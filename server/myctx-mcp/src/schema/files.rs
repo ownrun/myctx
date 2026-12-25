@@ -4,9 +4,9 @@ use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{FileKind, FileLinkInfo};
+use myctx_core::validated::{DocumentUuid, FileUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 pub const ACCEPTED_UPLOAD_MIME_TYPES: &[&str] = &[
     "application/pdf",
@@ -109,7 +109,7 @@ pub struct GetFileOutput {
 
 #[derive(Debug, Serialize)]
 pub struct ReplacingFileInfo {
-    pub id: Uuid,
+    pub id: FileUuid,
     pub filename: String,
     pub mime_type: String,
 }
@@ -120,7 +120,7 @@ pub struct CreateUploadLinkOutput {
     pub raw_upload_url: String,
     pub expires_at: Timestamp,
     pub ttl_secs: u64,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_title: Option<String>,
     pub space: String,
@@ -136,7 +136,7 @@ pub struct UploadFileOutput {
     pub file: FileLinkInfo,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaced_file_id: Option<Uuid>,
+    pub replaced_file_id: Option<FileUuid>,
 }
 
 /// Decode and bound mutually exclusive `content_text` / `content_base64` for direct MCP file uploads.

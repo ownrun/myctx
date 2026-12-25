@@ -8,6 +8,7 @@ use myctx_browser_tests::fixtures::{
     space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::SourceUuid;
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
     DraftEnvelope, PaperlessTestResponse, SourceDefaultsView, SourceDraftView, SourceEnvelope,
@@ -16,7 +17,6 @@ use myctx_wire::sources::{
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
-use uuid::uuid;
 
 const SOURCES_CSRF: &str = "csrf-sources";
 
@@ -46,7 +46,7 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let created_id = uuid!("01950000-0000-7000-8000-00000000c001");
+    let created_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c001")?;
     let draft_consumed = Arc::new(AtomicBool::new(false));
     let draft_requested = Arc::new(Notify::new());
     let (release_draft_tx, release_draft_rx) = watch::channel(false);
@@ -198,7 +198,7 @@ async fn sources_settings_toggles_pause_and_deletes_connector_behind_confirm_mod
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let src_id = uuid!("01950000-0000-7000-8000-00000000c001");
+    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c001")?;
     let toggled = Arc::new(AtomicBool::new(false));
     let deleted = Arc::new(AtomicBool::new(false));
 
@@ -270,7 +270,7 @@ async fn settings_sources_fix_button_opens_edit_focuses_password_and_warns_on_se
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = uuid!("01950000-0000-7000-8000-00000000e101");
+    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
     let mut source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
     source.host = "imap.gmail.com".to_string();

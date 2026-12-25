@@ -3,10 +3,9 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::UploadFilename;
+use myctx_types::{DocumentUuid, UploadFilename};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
-use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use super::model::{
@@ -50,8 +49,8 @@ pub(super) struct UploadPickerState {
     set_attach_doc_results: WriteSignal<Vec<ContentDocumentSummary>>,
     attach_doc_loading: ReadSignal<bool>,
     set_attach_doc_loading: WriteSignal<bool>,
-    attach_target_doc: ReadSignal<Option<(Uuid, String, String)>>,
-    set_attach_target_doc: WriteSignal<Option<(Uuid, String, String)>>,
+    attach_target_doc: ReadSignal<Option<(DocumentUuid, String, String)>>,
+    set_attach_target_doc: WriteSignal<Option<(DocumentUuid, String, String)>>,
     on_uploaded: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -81,7 +80,7 @@ impl UploadPickerState {
             signal(Vec::<ContentDocumentSummary>::new());
         let (attach_doc_loading, set_attach_doc_loading) = signal(false);
         let (attach_target_doc, set_attach_target_doc) =
-            signal(Option::<(Uuid, String, String)>::None);
+            signal(Option::<(DocumentUuid, String, String)>::None);
 
         Self {
             api_store,
@@ -245,7 +244,7 @@ impl UploadPickerState {
         }
     }
 
-    pub(super) fn submit_staged_upload(self, target_doc: Option<(Uuid, String)>) {
+    pub(super) fn submit_staged_upload(self, target_doc: Option<(DocumentUuid, String)>) {
         if !self.can_upload_untracked() || self.uploading.get_untracked() {
             return;
         }
@@ -640,7 +639,7 @@ pub(super) fn FilesUploadPicker(
                                                         state.set_attach_doc_query.set(val.clone());
                                                         state.schedule_attach_doc_search(val);
                                                     })
-                                                    on_select=Callback::new(move |did: Uuid| {
+                                                    on_select=Callback::new(move |did: DocumentUuid| {
                                                         if let Some(doc) = state
                                                             .attach_doc_results
                                                             .get_untracked()

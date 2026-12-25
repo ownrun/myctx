@@ -3,11 +3,12 @@ use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::types::{MintUploadRequest, UploadTarget};
-use myctx_core::validated::{AuthScope, EffectiveScopes, ShortDescription, UserId};
+use myctx_core::validated::{
+    AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, UserId,
+};
 use myctx_files::FileLinks;
 use myctx_postgres_tests::isolated;
 use sqlx::PgPool;
-use uuid::Uuid;
 
 async fn replica(url: &str) -> Result<DbPools> {
     let pool = PgPool::connect(url).await?;
@@ -32,7 +33,7 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead])?;
         let (alice, bob) = tokio::join!(
             a.mint_download(
-                Uuid::now_v7(),
+                FileUuid::now_v7(),
                 alice_id,
                 DbRole::parse("alice")?,
                 "test".into(),
@@ -40,7 +41,7 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
                 None
             ),
             b.mint_download(
-                Uuid::now_v7(),
+                FileUuid::now_v7(),
                 bob_id,
                 DbRole::parse("bob")?,
                 "test".into(),
@@ -68,7 +69,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let config = FilesConfig::try_default()?;
         let caps = FileLinks::new(&pools, &config);
         let request = MintUploadRequest {
-            document_id: Uuid::now_v7(),
+            document_id: DocumentUuid::now_v7(),
             document_title: "Passport".to_string(),
             space: "alice".to_string(),
             user_id: alice_id,

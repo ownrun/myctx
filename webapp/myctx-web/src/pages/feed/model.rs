@@ -3,8 +3,8 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, ExternalKey, LinkRelation, LinkRelationError,
-    ShortDescription, ShortDescriptionError, SpaceName, SpaceNameError,
+    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, LinkRelation, LinkRelationError,
+    ShortDescription, ShortDescriptionError, SourceUuid, SpaceName, SpaceNameError,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -12,7 +12,6 @@ use myctx_wire::sources::{
     EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
     PaperlessTriagePayload, SourceKindWire,
 };
-use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::sources::parse_csv_list;
@@ -208,13 +207,13 @@ impl Error for FeedImportError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FeedItemKey {
     Imap {
-        source_id: Uuid,
+        source_id: SourceUuid,
         folder: String,
         uidvalidity: u32,
         uid: u32,
     },
     Paperless {
-        source_id: Uuid,
+        source_id: SourceUuid,
         doc_id: u64,
     },
 }
@@ -224,12 +223,12 @@ pub enum FeedUndoEntry {
     Imap {
         hit_key: FeedItemKey,
         member_key: Option<FeedItemKey>,
-        source_id: Uuid,
+        source_id: SourceUuid,
         external_key: ExternalKey,
     },
     Paperless {
         hit_key: FeedItemKey,
-        source_id: Uuid,
+        source_id: SourceUuid,
         doc_id: u64,
     },
 }
@@ -238,7 +237,7 @@ pub enum FeedUndoEntry {
 pub(super) struct FeedToast {
     pub(super) text: String,
     pub(super) undo_items: Vec<FeedUndoEntry>,
-    pub(super) open_document_id: Option<Uuid>,
+    pub(super) open_document_id: Option<DocumentUuid>,
 }
 
 pub fn hit_doc_id(hit: &EmailFeedHitView) -> u64 {
@@ -261,7 +260,7 @@ pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
     }
 }
 
-pub fn member_preview_key(source_id: Uuid, member: &EmailThreadMemberView) -> FeedItemKey {
+pub fn member_preview_key(source_id: SourceUuid, member: &EmailThreadMemberView) -> FeedItemKey {
     FeedItemKey::Imap {
         source_id,
         folder: member.folder.clone(),
@@ -434,7 +433,7 @@ pub fn apply_thread_import_result(
     msg: &mut EmailFeedHitView,
     covered_keys: &HashSet<FeedItemKey>,
     next_status: EmailImportStatusWire,
-    doc_id: Uuid,
+    doc_id: DocumentUuid,
     space: &str,
 ) {
     let src_id = msg.source_id;
@@ -497,10 +496,10 @@ pub fn compute_status_counts(messages: &[EmailFeedHitView]) -> EmailFeedCountsVi
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedRouteParams {
-    pub source: Option<Uuid>,
+    pub source: Option<SourceUuid>,
     pub status: FeedStatusFilter,
     pub query: Option<String>,
-    pub link: Option<Uuid>,
+    pub link: Option<DocumentUuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -510,7 +509,7 @@ pub(super) struct CustomImportInput<'a> {
     pub(super) use_custom: bool,
     pub(super) custom_title_raw: &'a str,
     pub(super) custom_tags_csv: &'a str,
-    pub(super) link_to_id: Option<Uuid>,
+    pub(super) link_to_id: Option<DocumentUuid>,
     pub(super) link_relation_raw: &'a str,
     pub(super) link_note_raw: &'a str,
 }
@@ -520,7 +519,7 @@ pub(super) struct CustomImportFields {
     pub(super) space: Option<String>,
     pub(super) title: Option<String>,
     pub(super) tags: Vec<String>,
-    pub(super) link_to_id: Option<Uuid>,
+    pub(super) link_to_id: Option<DocumentUuid>,
     pub(super) link_relation: Option<String>,
     pub(super) link_note: Option<String>,
 }

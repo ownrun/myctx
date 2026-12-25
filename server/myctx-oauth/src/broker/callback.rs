@@ -4,10 +4,9 @@ use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
 use myctx_core::error::AppError;
 use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, AuthTransactionRecord};
-use myctx_core::validated::{OidcEmail, UserId};
+use myctx_core::validated::{OidcEmail, SessionUuid, UserId};
 use reqwest::header;
 use serde::Deserialize;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::OAuthState;
@@ -558,7 +557,7 @@ async fn mint_callback_web_session(
     verified: &VerifiedCallbackId,
 ) -> Result<SignIn, CallbackError> {
     let raw_session_token = format!("{WEB_SESSION_TOKEN_PREFIX}{}", generate_random_token());
-    let session_id = Uuid::now_v7();
+    let session_id = SessionUuid::now_v7();
     let sessions_cfg = state.config.auth.sessions;
     let absolute_expires_at =
         verified.now + SignedDuration::from_secs(sessions_cfg.absolute_ttl_secs as i64);

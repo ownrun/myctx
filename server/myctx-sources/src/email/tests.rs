@@ -1,6 +1,6 @@
 use anyhow::Context as _;
+use myctx_core::validated::SourceUuid;
 use myctx_types::validated::{DocumentTitle, Tag, TagError, ValidationError};
-use uuid::Uuid;
 
 use super::parse::{MAX_ATTACHMENTS_PER_EMAIL, MAX_BODY_CHARS};
 use super::*;
@@ -74,7 +74,7 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         sync_mode: crate::store::SyncMode::Auto,
     };
 
-    let src_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
     let document = prepare_email_document(
         EmailSource {
             id: src_id,
@@ -137,7 +137,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
     assert_eq!(preview.subject, parsed.subject);
     let mut previous = parsed.clone();
     previous.subject = "a".repeat(200);
-    let id = Uuid::nil();
+    let id = SourceUuid::now_v7();
     assert_eq!(
         compute_external_key(id, &previous),
         compute_external_key(id, &parsed)
@@ -186,7 +186,7 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
     let mut cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"imap.example.com"}"#)?;
     let parsed =
         parse_rfc5322(b"Subject: Trip\r\n\r\nItinerary", false, 1024).context("expected email")?;
-    let id = Uuid::nil();
+    let id = SourceUuid::now_v7();
     let sync = |config: &ImapSourceConfig| {
         prepare_email_document(
             EmailSource {
@@ -303,7 +303,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
     assert!(
         prepare_email_document(
             EmailSource {
-                id: Uuid::now_v7(),
+                id: SourceUuid::now_v7(),
                 name: "Gmail",
                 account_username: "alice@example.com"
             },
@@ -436,8 +436,8 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Resu
     assert!(parsed.message_id.is_none());
 
     // Two UUIDv7 source IDs created back-to-back share the top timestamp prefix.
-    let src_a = Uuid::now_v7();
-    let src_b = Uuid::now_v7();
+    let src_a = SourceUuid::now_v7();
+    let src_b = SourceUuid::now_v7();
     assert_ne!(src_a, src_b);
 
     let key_a1 = compute_external_key(src_a, &parsed);
@@ -500,7 +500,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_subj = prepare_email_document(
         EmailSource {
-            id: Uuid::now_v7(),
+            id: SourceUuid::now_v7(),
             name: "Work",
             account_username: "u@example.com",
         },
@@ -528,7 +528,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_cyr = prepare_email_document(
         EmailSource {
-            id: Uuid::now_v7(),
+            id: SourceUuid::now_v7(),
             name: "Mail",
             account_username: "u@example.ru",
         },
@@ -557,7 +557,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     }]);
     let document_list = prepare_email_document(
         EmailSource {
-            id: Uuid::now_v7(),
+            id: SourceUuid::now_v7(),
             name: "Personal",
             account_username: "u@example.com",
         },
@@ -585,7 +585,7 @@ fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
     assert!(
         prepare_email_document(
             EmailSource {
-                id: Uuid::now_v7(),
+                id: SourceUuid::now_v7(),
                 name: "Personal",
                 account_username: "u@example.com"
             },
@@ -688,7 +688,7 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
     };
     let document = prepare_email_document(
         EmailSource {
-            id: Uuid::now_v7(),
+            id: SourceUuid::now_v7(),
             name: "Gmail",
             account_username: "a@example.com",
         },
@@ -728,7 +728,7 @@ fn external_key_from_message_id_matches_full_parse_and_summary_reports_importabl
         "JVBERi0xLjQKJSB0ZXN0Cg==\r\n",
         "--ATT--\r\n"
     );
-    let src_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
     let (parsed, summaries) = parse_rfc5322_with_summary(raw_att.as_bytes(), false, 1024)
         .context("expected parsed email with summary")?;
     assert!(
@@ -765,8 +765,8 @@ fn external_key_from_message_id_matches_full_parse_and_summary_reports_importabl
 
     // Two back-to-back UUIDv7 sources created in the same millisecond/65s window must
     // produce distinct full 32-hex source prefixes (no 8-hex UUIDv7 timestamp collision).
-    let src_a = Uuid::now_v7();
-    let src_b = Uuid::now_v7();
+    let src_a = SourceUuid::now_v7();
+    let src_b = SourceUuid::now_v7();
     assert_ne!(src_a, src_b);
     let key_a = compute_external_key_from_message_id(src_a, "<same@example.com>")
         .context("expected external key for src_a")?;
@@ -782,8 +782,8 @@ fn external_key_from_message_id_matches_full_parse_and_summary_reports_importabl
         .context("expected source prefix in key_b")?;
     assert_eq!(prefix_a.len(), 32);
     assert_eq!(prefix_b.len(), 32);
-    assert_eq!(prefix_a, src_a.simple().to_string());
-    assert_eq!(prefix_b, src_b.simple().to_string());
+    assert_eq!(prefix_a, src_a.as_uuid().simple().to_string());
+    assert_eq!(prefix_b, src_b.as_uuid().simple().to_string());
     assert_ne!(prefix_a, prefix_b);
     assert_eq!(key_a.len(), 6 + 32 + 1 + 24);
     Ok(())
@@ -1028,7 +1028,7 @@ fn normalize_thread_subject_strips_reply_forward_and_list_prefixes() {
 #[test]
 fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachments()
 -> anyhow::Result<()> {
-    let src_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
     let cfg = ImapSourceConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,

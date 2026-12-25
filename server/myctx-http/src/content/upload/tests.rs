@@ -34,23 +34,25 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
     let empty_q = SingleShotUploadQuery::default();
     assert_eq!(parse_single_shot_replace_file_id(&empty_q)?, None);
 
-    let target = Uuid::now_v7();
+    let target = FileUuid::now_v7();
     let valid_q = SingleShotUploadQuery {
         is_secret: false,
         replace_file_id: Some(format!("  {target}  ")),
     };
     assert_eq!(parse_single_shot_replace_file_id(&valid_q)?, Some(target));
 
-    ["", "   ", "not-a-uuid"].into_iter().try_for_each(|bad| {
-        let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
-            is_secret: false,
-            replace_file_id: Some(bad.to_string()),
-        }) else {
-            anyhow::bail!("invalid replace_file_id `{bad}` must fail");
-        };
-        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-        anyhow::Ok(())
-    })?;
+    ["", "   ", "not-a-uuid", &Uuid::nil().to_string()]
+        .into_iter()
+        .try_for_each(|bad| {
+            let Err(err) = parse_single_shot_replace_file_id(&SingleShotUploadQuery {
+                is_secret: false,
+                replace_file_id: Some(bad.to_string()),
+            }) else {
+                anyhow::bail!("invalid replace_file_id `{bad}` must fail");
+            };
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+            anyhow::Ok(())
+        })?;
 
     // Unknown query parameter rejected by deny_unknown_fields.
     let unknown_res: Result<SingleShotUploadQuery, _> =
@@ -783,7 +785,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let commit_err = commit_single_shot_upload(
         failing_pools,
         write_ctx,
-        myctx_files::UploadDestination::Existing(Uuid::now_v7()),
+        myctx_files::UploadDestination::Existing(myctx_core::validated::DocumentUuid::now_v7()),
         None,
         false,
         parsed_for_commit_err,

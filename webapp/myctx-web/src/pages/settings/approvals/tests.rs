@@ -1,4 +1,5 @@
-use myctx_types::ConnectionId;
+use myctx_types::{ConnectionId, FileUuid};
+use uuid::Uuid;
 
 use super::*;
 
@@ -14,8 +15,8 @@ fn sample_approval(
     field_id: &str,
 ) -> anyhow::Result<SecretApprovalView> {
     Ok(SecretApprovalView {
-        id: Uuid::from_u128(id),
-        document_id: Uuid::from_u128(100),
+        id: ApprovalUuid::from_non_nil(Uuid::from_u128(id))?,
+        document_id: DocumentUuid::from_non_nil(Uuid::from_u128(100))?,
         title: Some("Home Network".to_string()),
         space: Some("family".to_string()),
         key: "secret.wifi_password".to_string(),
@@ -74,7 +75,7 @@ fn formats_agent_and_field_labels_and_groups_approvals() -> anyhow::Result<()> {
 
     // File secrets get "File: " prefix and unusual keys with spaces/control chars are JSON-escaped.
     let mut file_row = row;
-    file_row.file_id = Some(Uuid::from_u128(99));
+    file_row.file_id = Some(FileUuid::from_non_nil(Uuid::from_u128(99))?);
     file_row.key = "tax return\n2026.pdf".to_string();
     assert_eq!(secret_label(&file_row), "File: \"tax return\\n2026.pdf\"");
 
@@ -163,7 +164,7 @@ fn matches_default_name_keeps_token_grants_distinct_and_scopes_reported_name() -
     a.client_id = "external-as".to_string();
 
     let mut b = a.clone();
-    b.id = Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0099);
+    b.id = ApprovalUuid::from_non_nil(Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0099))?;
     b.agent_id =
         AgentId::try_new("0000000000000000000000000000000000000000000000000000000000000002")?;
     b.reported_name = None;

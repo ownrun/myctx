@@ -1,7 +1,9 @@
-use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SourcePrefix, SpaceName, Tag};
+use myctx_types::{
+    AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId, SourcePrefix,
+    SourceUuid, SpaceName, Tag,
+};
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
-use uuid::Uuid;
 
 use crate::api::ApiClientError;
 
@@ -14,7 +16,7 @@ pub enum CircleRouteTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceRouteTarget {
     New,
-    Edit(Uuid),
+    Edit(SourceUuid),
 }
 
 #[derive(
@@ -101,8 +103,8 @@ pub struct SettingsRoute {
     pub agent: Option<AgentId>,
     pub field: Option<SecretFieldId>,
     pub connection: Option<ConnectionId>,
-    pub focus_approval: Option<Uuid>,
-    pub shared_grant: Option<Uuid>,
+    pub focus_approval: Option<ApprovalUuid>,
+    pub shared_grant: Option<ApprovalUuid>,
     pub audit_filter: AuditFilter,
 }
 
@@ -163,7 +165,7 @@ impl SettingsRoute {
         }
     }
 
-    pub fn secrets(field: Option<SecretFieldId>, focus_approval: Option<Uuid>) -> Self {
+    pub fn secrets(field: Option<SecretFieldId>, focus_approval: Option<ApprovalUuid>) -> Self {
         Self {
             tab: SettingsTab::Secrets,
             source: None,
@@ -177,7 +179,7 @@ impl SettingsRoute {
     }
 
     #[cfg(test)]
-    pub fn secrets_shared(shared_grant: Uuid) -> Self {
+    pub fn secrets_shared(shared_grant: ApprovalUuid) -> Self {
         Self {
             tab: SettingsTab::Secrets,
             source: None,
@@ -270,7 +272,7 @@ pub enum ConsoleRoute {
         archived: bool,
     },
     Document {
-        id: Uuid,
+        id: DocumentUuid,
         view: Option<String>,
         hmode: Option<String>,
         version: Option<i32>,
@@ -282,10 +284,10 @@ pub enum ConsoleRoute {
         query: Option<String>,
     },
     Feed {
-        source: Option<Uuid>,
+        source: Option<SourceUuid>,
         status: FeedStatusFilter,
         query: Option<String>,
-        link: Option<Uuid>,
+        link: Option<DocumentUuid>,
     },
     Circles {
         circle: Option<CircleRouteTarget>,
@@ -356,7 +358,7 @@ impl ConsoleRoute {
         }
     }
 
-    pub const fn document(id: Uuid) -> Self {
+    pub const fn document(id: DocumentUuid) -> Self {
         Self::Document {
             id,
             view: None,
@@ -613,7 +615,7 @@ impl ConsoleRoute {
 
         if let Some(id) = document
             .or(legacy_item)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+            .and_then(|s| DocumentUuid::parse(s.trim()).ok())
         {
             let doc_view = normalize_doc_view(view.as_deref());
             let is_hist = doc_view.as_deref() == Some("history");
@@ -663,12 +665,12 @@ impl ConsoleRoute {
         let trimmed_hash = hash.trim();
         let hash_approval = trimmed_hash
             .strip_prefix("#approval-")
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+            .and_then(|s| ApprovalUuid::parse(s.trim()).ok());
         let hash_shared = trimmed_hash
             .strip_prefix("#shared-")
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+            .and_then(|s| ApprovalUuid::parse(s.trim()).ok());
         let focus_approval =
-            hash_approval.or_else(|| approval.and_then(|s| Uuid::parse_str(s.trim()).ok()));
+            hash_approval.or_else(|| approval.and_then(|s| ApprovalUuid::parse(s.trim()).ok()));
         let shared_grant = if focus_approval.is_none() {
             hash_shared
         } else {
@@ -683,10 +685,10 @@ impl ConsoleRoute {
                 query: cleaned_query,
             },
             Some("feed") => Self::Feed {
-                source: source.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+                source: source.and_then(|s| SourceUuid::parse(s.trim()).ok()),
                 status: FeedStatusFilter::from_query(status.as_deref()),
                 query: cleaned_query,
-                link: link.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+                link: link.and_then(|s| DocumentUuid::parse(s.trim()).ok()),
             },
             Some("sources") => {
                 let parsed_source = source.and_then(|raw| {
@@ -694,7 +696,7 @@ impl ConsoleRoute {
                     if trimmed.eq_ignore_ascii_case("new") {
                         Some(SourceRouteTarget::New)
                     } else {
-                        Uuid::parse_str(trimmed).ok().map(SourceRouteTarget::Edit)
+                        SourceUuid::parse(trimmed).ok().map(SourceRouteTarget::Edit)
                     }
                 });
                 Self::Settings(SettingsRoute::sources(parsed_source))
@@ -1131,7 +1133,9 @@ mod tests {
     #[test]
     fn route_roundtrips_documents_files_circles_and_settings() -> anyhow::Result<()> {
         let family = SpaceName::try_new("family")?;
-        let doc_id = Uuid::now_v7();
+        let doc_id = DocumentUuid::now_v7();
+        let source_id = SourceUuid::now_v7();
+        let approval_id = ApprovalUuid::now_v7();
         let cases = [
             ConsoleRoute::documents_all(),
             ConsoleRoute::Documents {
@@ -1202,7 +1206,7 @@ mod tests {
                 link: None,
             },
             ConsoleRoute::Feed {
-                source: Some(doc_id),
+                source: Some(source_id),
                 status: FeedStatusFilter::All,
                 query: Some("invoice".to_string()),
                 link: Some(doc_id),
@@ -1224,7 +1228,7 @@ mod tests {
             ConsoleRoute::Settings(SettingsRoute::sources(None)),
             ConsoleRoute::Settings(SettingsRoute::sources(Some(SourceRouteTarget::New))),
             ConsoleRoute::Settings(SettingsRoute::sources(Some(SourceRouteTarget::Edit(
-                doc_id,
+                source_id,
             )))),
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?))),
             ConsoleRoute::Settings(SettingsRoute::agents_connection(
@@ -1235,8 +1239,8 @@ mod tests {
                 Some(SecretFieldId::try_new(FIELD_DIGEST)?),
                 None,
             )),
-            ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(doc_id))),
-            ConsoleRoute::Settings(SettingsRoute::secrets_shared(doc_id)),
+            ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(approval_id))),
+            ConsoleRoute::Settings(SettingsRoute::secrets_shared(approval_id)),
         ];
         cases.into_iter().for_each(|route| {
             let href = route.to_href();
@@ -1253,7 +1257,9 @@ mod tests {
 
     #[test]
     fn route_matches_canonical_and_legacy_permalinks() -> anyhow::Result<()> {
-        let id = Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555);
+        let id = ApprovalUuid::from_non_nil(uuid::Uuid::from_u128(
+            0x5555_5555_5555_4555_8555_5555_5555_5555,
+        ))?;
         let agent = AgentId::try_new(AGENT_DIGEST)?;
         let conn = ConnectionId::try_new(CONN_DIGEST)?;
         let field = SecretFieldId::try_new(FIELD_DIGEST)?;
@@ -1307,8 +1313,8 @@ mod tests {
 
     #[test]
     fn route_reads_legacy_item_bookmark_and_gives_document_precedence() {
-        let legacy = Uuid::now_v7();
-        let current = Uuid::now_v7();
+        let legacy = DocumentUuid::now_v7();
+        let current = DocumentUuid::now_v7();
         assert_eq!(
             ConsoleRoute::from_search(&format!("?item={legacy}")),
             ConsoleRoute::document(legacy)
@@ -1351,7 +1357,7 @@ mod tests {
 
     #[test]
     fn login_href_and_reauth_validation_preserve_return_to_and_reject_unsafe_urls() {
-        let doc_id = Uuid::now_v7();
+        let doc_id = DocumentUuid::now_v7();
         let href = build_login_href(&ConsoleRoute::document(doc_id));
         assert!(href.starts_with("/login?return_to="));
         assert!(href.contains(&doc_id.to_string()));

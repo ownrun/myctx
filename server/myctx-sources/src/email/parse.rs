@@ -1,10 +1,10 @@
 use jiff::Timestamp;
 use mail_parser::{AddressList, MessageParser, PartRole};
+use myctx_core::validated::SourceUuid;
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
 use myctx_types::validated::{DocumentTitle, Tag, ValidationError};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use uuid::Uuid;
 
 use super::EmailSource;
 use super::html::{
@@ -390,7 +390,10 @@ pub fn prepare_email_document_for_import(
 
 /// Compute a deterministic `external_key` directly from `(source_id, Message-ID)` so header-only
 /// `search_emails` results produce the exact same key as full `parse_rfc5322` imports.
-pub fn compute_external_key_from_message_id(source_id: Uuid, message_id: &str) -> Option<String> {
+pub fn compute_external_key_from_message_id(
+    source_id: SourceUuid,
+    message_id: &str,
+) -> Option<String> {
     let normalized = message_id
         .trim()
         .trim_matches(|c| c == '<' || c == '>')
@@ -400,19 +403,19 @@ pub fn compute_external_key_from_message_id(source_id: Uuid, message_id: &str) -
     }
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(source_id.as_bytes());
+    hasher.update(source_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"mid:");
     hasher.update(normalized.to_lowercase().as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = source_id.simple();
+    let src_hex = source_id.as_uuid().simple();
     Some(format!("email:{src_hex}:{hash_hex}"))
 }
 
 /// Compute a stable, lowercase `external_key` slug for idempotent upserts.
 /// Scoped per source so each user's space stays deduplicated cleanly on re-sync.
-pub fn compute_external_key(source_id: Uuid, parsed: &ParsedEmail) -> String {
+pub fn compute_external_key(source_id: SourceUuid, parsed: &ParsedEmail) -> String {
     if let Some(ref mid) = parsed.message_id
         && let Some(key) = compute_external_key_from_message_id(source_id, mid)
     {
@@ -420,7 +423,7 @@ pub fn compute_external_key(source_id: Uuid, parsed: &ParsedEmail) -> String {
     }
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(source_id.as_bytes());
+    hasher.update(source_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"fallback:");
     hasher.update(parsed.from_address_haystack.as_bytes());
@@ -436,7 +439,7 @@ pub fn compute_external_key(source_id: Uuid, parsed: &ParsedEmail) -> String {
     hasher.update(snippet.as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = source_id.simple();
+    let src_hex = source_id.as_uuid().simple();
     format!("email:{src_hex}:{hash_hex}")
 }
 

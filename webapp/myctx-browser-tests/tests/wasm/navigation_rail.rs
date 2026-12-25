@@ -8,11 +8,11 @@ use myctx_browser_tests::fixtures::{
     tag_summary, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{ApprovalUuid, DocumentUuid, SessionUuid};
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::{AuthAuditEntryView, AuthProvidersResponse};
 use myctx_wire::content::ContentDocumentVersionsResponse;
 use serde_json::{Value, json};
-use uuid::{Uuid, uuid};
 
 fn demo_auth_providers() -> Result<AuthProvidersResponse> {
     Ok(auth_providers_response(vec![auth_provider_view(
@@ -20,7 +20,7 @@ fn demo_auth_providers() -> Result<AuthProvidersResponse> {
     )?]))
 }
 
-fn demo_auth_info(session_id: Uuid) -> Result<myctx_wire::auth::AuthInfoResponse> {
+fn demo_auth_info(session_id: SessionUuid) -> Result<myctx_wire::auth::AuthInfoResponse> {
     let mut info = auth_info_response(session_id)?;
     info.audit_log.push(AuthAuditEntryView {
         id: 1,
@@ -39,7 +39,7 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = uuid!("77777777-7777-4777-8777-777777777777");
+    let doc_id = DocumentUuid::parse("77777777-7777-4777-8777-777777777777")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
@@ -167,7 +167,7 @@ async fn theme_preserves_myctx_console_theme_tracks_os_prefers_color_scheme_in_s
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let session_id = uuid!("01950000-0000-7000-8000-000000000100");
+    let session_id = SessionUuid::parse("01950000-0000-7000-8000-000000000100")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
@@ -276,9 +276,9 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let approval_id = uuid!("01950000-0000-7000-8000-000000000777");
-    let doc_id = uuid!("01950000-0000-7000-8000-000000000888");
-    let session_id = uuid!("01950000-0000-7000-8000-000000000100");
+    let approval_id = ApprovalUuid::parse("01950000-0000-7000-8000-000000000777")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000888")?;
+    let session_id = SessionUuid::parse("01950000-0000-7000-8000-000000000100")?;
     let expiry = future_expiry(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)

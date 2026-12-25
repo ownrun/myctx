@@ -490,7 +490,7 @@ struct SyncSourcesArgs {
     user: Option<String>,
     /// Sync only a single source UUID
     #[arg(long, conflicts_with = "user")]
-    source: Option<uuid::Uuid>,
+    source: Option<myctx_core::validated::SourceUuid>,
 }
 
 #[tokio::main]
@@ -1656,7 +1656,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .0;
         (updated, false)
     } else {
-        let new_id = uuid::Uuid::now_v7();
+        let new_id = myctx_core::validated::SourceUuid::now_v7();
         let aad_owner = owner_user_id.to_string();
         let binding = EndpointBinding {
             owner_role: &aad_owner,

@@ -5,6 +5,7 @@ mod tests;
 mod thread;
 
 pub use html::html_to_plain_text;
+use myctx_core::validated::SourceUuid;
 pub use parse::{
     AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
     ParseEmailWithSelectionError, ParsedEmail, PreparedEmailDocument, compute_external_key,
@@ -19,12 +20,11 @@ pub use thread::{
     prepare_email_thread_document_for_import, short_sender_name,
     subject_has_reply_or_forward_prefix,
 };
-use uuid::Uuid;
 
 /// Mailbox attribution shared by single-message and thread imports.
 #[derive(Clone, Copy)]
 pub struct EmailSource<'a> {
-    pub id: Uuid,
+    pub id: SourceUuid,
     pub name: &'a str,
     pub account_username: &'a str,
 }

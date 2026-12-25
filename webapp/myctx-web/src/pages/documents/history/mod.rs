@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
-use uuid::Uuid;
 
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
 pub use self::model::{HistoryMode, HistoryStateUpdate};
@@ -24,7 +24,7 @@ use crate::ui::{
 #[component]
 pub fn HistoryPanel(
     api: ConsoleApi,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     current_version: i32,
     initial_mode: HistoryMode,
     initial_version: Option<i32>,

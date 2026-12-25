@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{CircleName, SpaceName, Username};
+use myctx_types::{CircleName, DocumentUuid, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
@@ -41,7 +41,7 @@ pub fn AccessPanel(
     let (target_space, set_target_space) = signal(String::new());
     let (moving_space, set_moving_space) = signal(false);
     let (panel_error, set_panel_error) = signal(Option::<String>::None);
-    let last_space_doc_key = StoredValue::new_local(Option::<(uuid::Uuid, String)>::None);
+    let last_space_doc_key = StoredValue::new_local(Option::<(DocumentUuid, String)>::None);
     let (member_name, set_member_name) = signal(String::new());
     let (member_role, set_member_role) = signal("read".to_string());
     let (circle_name, set_circle_name) = signal(String::new());

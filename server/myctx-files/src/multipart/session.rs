@@ -5,7 +5,6 @@ use jiff_sqlx::ToSqlx;
 use myctx_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
-use myctx_core::RowTimestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
@@ -13,9 +12,10 @@ use myctx_core::types::{
     lcb2_ciphertext_len,
 };
 use myctx_core::validated::{
-    AgentId, AuditReason, AuthScope, BlobId, EffectiveScopes, ShortDescription, StoreId, StoreName,
-    UserId,
+    AgentId, AuditReason, AuthScope, BlobId, DocumentUuid, EffectiveScopes, FileUuid,
+    ShortDescription, StoreId, StoreName, UploadUuid, UserId,
 };
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use rand::Rng as _;
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
@@ -44,7 +44,7 @@ impl FileTransfers {
     pub async fn authenticate_capability_session(
         &self,
         tok: &str,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
     ) -> Result<MultipartCaller, AppError> {
         let provided_hash = hash_capability_token(tok);
         let row = sqlx::query(
@@ -57,7 +57,7 @@ impl FileTransfers {
              FROM mcp.blob_uploads
              WHERE id = $1",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .fetch_optional(self.pools.main_pool())
         .await
         .map_err(AppError::from_sqlx)?;
@@ -128,8 +128,8 @@ impl FileTransfers {
     pub async fn assert_upload_belongs_to_document(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
-        expected_document_id: Uuid,
+        upload_id: UploadUuid,
+        expected_document_id: DocumentUuid,
     ) -> Result<(), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if access.document_id != expected_document_id {
@@ -141,7 +141,7 @@ impl FileTransfers {
     async fn load_session_access(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
     ) -> Result<SessionAccessRow, AppError> {
         let row = sqlx::query(
             "SELECT
@@ -153,7 +153,7 @@ impl FileTransfers {
              FROM mcp.blob_uploads
              WHERE id = $1",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .fetch_optional(self.pools.main_pool())
         .await
         .map_err(AppError::from_sqlx)?;
@@ -164,7 +164,7 @@ impl FileTransfers {
         let raw_status: String = row.get("status");
         let access = SessionAccessRow {
             user_id: row.get("user_id"),
-            document_id: row.get("document_id"),
+            document_id: row.entity_uuid("document_id")?,
             capability_token_hash: row.get("capability_token_hash"),
             status: parse_upload_status(&raw_status)?,
             is_expired: row.get("is_expired"),
@@ -200,8 +200,8 @@ impl FileTransfers {
     async fn verify_live_write_authz(
         &self,
         caller: &MultipartCaller,
-        document_id: Uuid,
-        replace_file_id: Option<Uuid>,
+        document_id: DocumentUuid,
+        replace_file_id: Option<FileUuid>,
     ) -> Result<(), AppError> {
         UploadDestination::Existing(document_id)
             .preflight(
@@ -216,7 +216,7 @@ impl FileTransfers {
     async fn verify_live_read_authz(
         &self,
         caller: &MultipartCaller,
-        document_id: Uuid,
+        document_id: DocumentUuid,
     ) -> Result<(), AppError> {
         let tx_ctx = self.upload_context(caller);
         self.pools
@@ -224,7 +224,7 @@ impl FileTransfers {
                 Box::pin(async move {
                     let row =
                         sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
-                            .bind(document_id)
+                            .bind(document_id.as_uuid())
                             .fetch_optional(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
@@ -254,8 +254,9 @@ impl FileTransfers {
         .bind(hash_capability_token(token).as_slice())
         .fetch_optional(self.pools.main_pool())
         .await?;
-        let (id, digest, chunks) =
+        let (raw_id, digest, chunks) =
             row.ok_or_else(|| AppError::NotFound("Upload link is invalid or expired.".into()))?;
+        let id = UploadUuid::from_non_nil(raw_id).map_err(|err| AppError::Internal(err.into()))?;
         let caller = self.authenticate_capability_session(token, id).await?;
         let status = self.get_status(&caller, id).await?;
         if digest.as_deref() != Some(declaration.as_slice())
@@ -349,8 +350,8 @@ impl FileTransfers {
         let gen_commitment =
             compute_gen_kek_commitment(store_id, gen_id, gen_kek).map_err(anyhow::Error::from)?;
 
-        let upload_id = Uuid::now_v7();
-        let file_id = Uuid::now_v7();
+        let upload_id = UploadUuid::now_v7();
+        let file_id = FileUuid::now_v7();
         let blob_id = BlobId::now_v7();
         let s3_key = s3_store.store_config().blob_object_key(blob_id);
 
@@ -461,12 +462,12 @@ impl FileTransfers {
                1, $24, 'initializing', $25, $26, $27
              )",
         )
-        .bind(upload_id)
-        .bind(file_id)
+        .bind(upload_id.as_uuid())
+        .bind(file_id.as_uuid())
         .bind(caller.user_id.as_uuid())
         .bind(&actor)
-        .bind(input.document_id)
-        .bind(input.replace_file_id)
+        .bind(input.document_id.as_uuid())
+        .bind(input.replace_file_id.map(FileUuid::into_uuid))
         .bind(cap_hash_slice)
         .bind(s3_store.store_name().as_str())
         .bind(store_id.as_uuid())
@@ -519,7 +520,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'initializing'",
                 )
-                .bind(upload_id)
+                .bind(upload_id.as_uuid())
                 .execute(self.pools.main_pool())
                 .await
                 {
@@ -543,7 +544,7 @@ impl FileTransfers {
                 sqlx::query_scalar::<_, Option<bool>>("SELECT mcp.spend_multipart_link($1,$2,$3)")
                     .bind(cap_hash_slice)
                     .bind(ticket)
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .fetch_one(&mut *tx)
                     .await?
                     == Some(true)
@@ -555,7 +556,7 @@ impl FileTransfers {
                     "UPDATE mcp.blob_uploads SET s3_upload_id=$2, status='open',
                 declaration_digest=$3,updated_at=now() WHERE id=$1 AND status='initializing'",
                 )
-                .bind(upload_id)
+                .bind(upload_id.as_uuid())
                 .bind(&s3_upload_id)
                 .bind(claim.as_ref().map(|(_, digest)| digest.as_slice()))
                 .execute(&mut *tx)
@@ -631,7 +632,7 @@ impl FileTransfers {
     /// handle for the sweeper before attempting cleanup outside PostgreSQL.
     async fn reconcile_open(
         &self,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
         store: &S3BlobStore,
         key: &str,
         s3_id: &str,
@@ -642,15 +643,16 @@ impl FileTransfers {
              SET status='abort_requested',s3_upload_id=$2,capability_token_hash=NULL,updated_at=now()
              WHERE id=$1 AND status='initializing'",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .bind(s3_id)
         .execute(pool)
         .await?
-        .rows_affected() == 1;
+        .rows_affected()
+            == 1;
         if !pending {
             let observed: Option<(String, Option<String>)> =
                 sqlx::query_as("SELECT status,s3_upload_id FROM mcp.blob_uploads WHERE id=$1")
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .fetch_optional(pool)
                     .await?;
             if let Some((status, Some(saved))) = observed {
@@ -667,7 +669,7 @@ impl FileTransfers {
                 "UPDATE mcp.blob_uploads SET status='aborted',encrypted_dek=NULL,updated_at=now()
                  WHERE id=$1 AND status='abort_requested'",
             )
-            .bind(upload_id)
+            .bind(upload_id.as_uuid())
             .execute(pool)
             .await?;
         }
@@ -678,7 +680,7 @@ impl FileTransfers {
     pub async fn get_status(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
     ) -> Result<MultipartStatusResponse, AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if access.status.is_terminal() {
@@ -690,7 +692,7 @@ impl FileTransfers {
         }
 
         let row = sqlx::query(session_select_sql!("WHERE id = $1"))
-            .bind(upload_id)
+            .bind(upload_id.as_uuid())
             .fetch_optional(self.pools.main_pool())
             .await
             .map_err(AppError::from_sqlx)?;
@@ -746,7 +748,7 @@ impl FileTransfers {
     pub async fn complete_upload(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
     ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if access.status == MultipartUploadStatus::Published {
@@ -766,7 +768,7 @@ impl FileTransfers {
                 .await
                 .map_err(AppError::from_sqlx)?;
             let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
-                .bind(upload_id)
+                .bind(upload_id.as_uuid())
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -824,7 +826,7 @@ impl FileTransfers {
                         ..
                     } = self.resolve_verified_session_store(&session, false)?;
                     sqlx::query("UPDATE mcp.blob_uploads SET updated_at = now() WHERE id = $1")
-                        .bind(upload_id)
+                        .bind(upload_id.as_uuid())
                         .execute(&mut *tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -887,7 +889,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'open'",
                         )
-                        .bind(upload_id)
+                        .bind(upload_id.as_uuid())
                         .execute(&mut *tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -915,7 +917,7 @@ impl FileTransfers {
                              updated_at = now()
                          WHERE id = $1 AND status = 'open'",
                     )
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .execute(&mut *tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -990,7 +992,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'completing'",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .bind(&out.etag)
                 .execute(self.pools.main_pool())
                 .await
@@ -1014,7 +1016,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'completing'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .bind(etag.as_deref())
                         .execute(self.pools.main_pool())
                         .await
@@ -1031,7 +1033,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'completing'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .execute(self.pools.main_pool())
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1055,7 +1057,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'completing'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .execute(self.pools.main_pool())
                         .await
                         {
@@ -1092,7 +1094,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'completing'",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .execute(self.pools.main_pool())
                 .await
                 {
@@ -1118,10 +1120,13 @@ impl FileTransfers {
         }
     }
 
-    async fn verify_concurrent_complete_transition(&self, upload_id: Uuid) -> Result<(), AppError> {
+    async fn verify_concurrent_complete_transition(
+        &self,
+        upload_id: UploadUuid,
+    ) -> Result<(), AppError> {
         let cur: Option<String> =
             sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
-                .bind(upload_id)
+                .bind(upload_id.as_uuid())
                 .fetch_optional(self.pools.main_pool())
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1257,7 +1262,7 @@ impl FileTransfers {
 
             let current_status: Option<String> =
                 sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
-                    .bind(session.id)
+                    .bind(session.id.as_uuid())
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1281,7 +1286,7 @@ impl FileTransfers {
                 Some(MultipartUploadStatus::ObjectCommitted) => {
                     let already_published: bool =
                         sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
-                            .bind(session.file_id)
+                            .bind(session.file_id.as_uuid())
                             .bind(&external_uri)
                             .fetch_one(&mut *tx)
                             .await
@@ -1294,7 +1299,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'object_committed'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .execute(&mut *tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1379,7 +1384,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'object_committed'",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .execute(self.pools.main_pool())
                 .await
                 {
@@ -1416,7 +1421,7 @@ impl FileTransfers {
                         is_pub = sqlx::query_scalar::<_, bool>(
                             "SELECT mcp.check_file_published($1, $2)",
                         )
-                        .bind(session.file_id)
+                        .bind(session.file_id.as_uuid())
                         .bind(&external_uri)
                         .fetch_one(&mut *tx)
                         .await?;
@@ -1430,7 +1435,7 @@ impl FileTransfers {
                              WHERE id = $1 AND status = 'object_committed'"
                         };
                         sqlx::query(update)
-                            .bind(session.id)
+                            .bind(session.id.as_uuid())
                             .execute(&mut *tx)
                             .await?;
                         tx.commit().await?;
@@ -1466,8 +1471,8 @@ impl FileTransfers {
     async fn fetch_published_file_result(
         &self,
         caller: &MultipartCaller,
-        file_id: Uuid,
-        replace_file_id: Option<Uuid>,
+        file_id: FileUuid,
+        replace_file_id: Option<FileUuid>,
     ) -> Result<UploadedFileResult, AppError> {
         let tx_ctx = self.upload_context(caller);
         self.pools
@@ -1490,7 +1495,7 @@ impl FileTransfers {
                          CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
                          WHERE f.id = $1",
                     )
-                    .bind(file_id)
+                    .bind(file_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1499,8 +1504,8 @@ impl FileTransfers {
                     };
                     let size_i64: i64 = row.get("size_bytes");
                     Ok(UploadedFileResult {
-                        file_id: row.get("id"),
-                        document_id: row.get("document_id"),
+                        file_id: row.entity_uuid("id")?,
+                        document_id: row.entity_uuid("document_id")?,
                         space: row.get("space"),
                         filename: row.get("filename"),
                         description: row.get("description"),
@@ -1525,7 +1530,7 @@ impl FileTransfers {
     pub async fn abort_upload(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
     ) -> Result<(), AppError> {
         let access = self.load_session_access(caller, upload_id).await?;
         if matches!(
@@ -1559,7 +1564,7 @@ impl FileTransfers {
                  WHERE id = $1
                  FOR UPDATE",
             )
-            .bind(upload_id)
+            .bind(upload_id.as_uuid())
             .fetch_optional(&mut *tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -1598,7 +1603,7 @@ impl FileTransfers {
                              updated_at = now()
                          WHERE id = $1 AND status IN ('initializing', 'open')",
                     )
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .execute(&mut *tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1653,7 +1658,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'abort_requested'",
                 )
-                .bind(upload_id)
+                .bind(upload_id.as_uuid())
                 .execute(self.pools.main_pool())
                 .await
             {
@@ -1668,7 +1673,7 @@ impl FileTransfers {
 pub async fn load_session_access(
     service: &FileTransfers,
     caller: &MultipartCaller,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
 ) -> Result<SessionAccessRow, AppError> {
     service.load_session_access(caller, upload_id).await
 }
@@ -1676,8 +1681,8 @@ pub async fn load_session_access(
 pub async fn verify_live_write_authz(
     service: &FileTransfers,
     caller: &MultipartCaller,
-    document_id: Uuid,
-    replace_file_id: Option<Uuid>,
+    document_id: DocumentUuid,
+    replace_file_id: Option<FileUuid>,
 ) -> Result<(), AppError> {
     service
         .verify_live_write_authz(caller, document_id, replace_file_id)

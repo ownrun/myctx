@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::validated::UserId;
-use uuid::Uuid;
+use myctx_core::validated::{DocumentUuid, SourceUuid, UserId};
 
 use super::types::EmailFeedSourceStatus;
 use crate::imap::ImapSearchHit;
@@ -17,9 +16,9 @@ pub const FEED_CACHE_MAX_PER_OWNER: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedCacheKey {
-    pub revisions: Vec<(Uuid, Timestamp)>,
+    pub revisions: Vec<(SourceUuid, Timestamp)>,
     pub owner_user_id: UserId,
-    pub source_id: Option<Uuid>,
+    pub source_id: Option<SourceUuid>,
     pub kind: Option<SourceKind>,
     pub folder: Option<String>,
     pub query: Option<String>,
@@ -33,7 +32,7 @@ pub struct FeedCacheKey {
 
 #[derive(Debug, Clone)]
 pub struct ExistingDocumentInfo {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub archived: bool,
     pub covered_keys: HashSet<String>,
@@ -68,7 +67,7 @@ pub enum RawFeedHitPayload {
 /// or stale `import_status` annotations).
 #[derive(Debug, Clone)]
 pub struct RawFeedHit {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub payload: RawFeedHitPayload,
     pub external_key: Option<String>,

@@ -2,7 +2,6 @@ use anyhow::Context as _;
 use axum::http::StatusCode;
 use jiff::civil::date;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
-use uuid::Uuid;
 
 use super::*;
 use crate::error::HttpError as _;
@@ -430,8 +429,8 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
 
 #[test]
 fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Result<()> {
-    let source_id = Uuid::now_v7();
-    let target_id = Uuid::now_v7();
+    let source_id = SourceUuid::now_v7();
+    let target_id = DocumentUuid::now_v7();
 
     let mut minimal: EmailImportPayload =
         serde_json::from_str(r#"{"folder":"INBOX","uid":7,"uidvalidity":123,"tags":null}"#)?;
@@ -584,7 +583,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
 
 #[test]
 fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow::Result<()> {
-    let source_id = Uuid::now_v7();
+    let source_id = SourceUuid::now_v7();
 
     // Explicit null deserializes to None (preserves save_attachments behavior)
     let null_indices: EmailImportPayload = serde_json::from_str(
@@ -652,8 +651,8 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
 
 #[test]
 fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
-    let src_id = Uuid::now_v7();
-    let target_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
+    let target_id = DocumentUuid::now_v7();
     // Feed payload accepts optional `kind` ("imap", "paperless", omitted) and rejects unknown kinds
     let pl_feed: EmailFeedPayload = serde_json::from_str(r#"{"kind":"paperless","limit":15}"#)?;
     let req = parse_email_feed_payload(&pl_feed)?;
@@ -701,8 +700,8 @@ fn paperless_feed_kind_and_import_payload_validation() -> anyhow::Result<()> {
 
 #[test]
 fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyhow::Result<()> {
-    let source_id = Uuid::now_v7();
-    let target_id = Uuid::now_v7();
+    let source_id = SourceUuid::now_v7();
+    let target_id = DocumentUuid::now_v7();
 
     // 0 messages rejected with 400
     let empty: EmailThreadImportPayload = serde_json::from_str(r#"{"messages":[]}"#)?;

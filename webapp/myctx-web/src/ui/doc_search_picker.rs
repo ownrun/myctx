@@ -2,14 +2,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::ev;
 use leptos::prelude::*;
-use uuid::Uuid;
+use myctx_types::DocumentUuid;
 
 static NEXT_PICKER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Single selectable document option rendered by [`DocumentSearchPicker`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocPickerOption {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub title: String,
     pub meta: String,
     pub badge: Option<String>,
@@ -35,7 +35,7 @@ pub fn DocumentSearchPicker(
     #[prop(optional, default = "link-search-hit")] option_class: &'static str,
     #[prop(optional)] input_id: Option<&'static str>,
     on_input: Callback<String>,
-    on_select: Callback<Uuid>,
+    on_select: Callback<DocumentUuid>,
 ) -> impl IntoView {
     let uid = NEXT_PICKER_ID.fetch_add(1, Ordering::Relaxed);
     let listbox_id = format!("picker-{uid}-listbox");
@@ -250,13 +250,13 @@ pub(crate) fn step_picker_index(
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
+    use myctx_types::DocumentUuid;
 
     use super::{DocPickerOption, step_picker_index};
 
     fn opt(title: &str, disabled: bool) -> DocPickerOption {
         DocPickerOption {
-            id: Uuid::nil(),
+            id: DocumentUuid::now_v7(),
             title: title.to_string(),
             meta: "personal".to_string(),
             badge: None,

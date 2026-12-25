@@ -1,4 +1,5 @@
 use myctx_wire::auth::{ProviderRegistrationMode, UserIdentityView};
+use uuid::Uuid;
 
 use super::*;
 
@@ -133,7 +134,7 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
         action: "session_revoked".to_string(),
         actor: "alice".to_string(),
         provider_id: Some("dex".to_string()),
-        session_id: Some(Uuid::from_u128(1)),
+        session_id: Some(SessionUuid::from_non_nil(Uuid::from_u128(1))?),
         details: serde_json::json!({}),
     };
     let link_entry = AuthAuditEntryView {

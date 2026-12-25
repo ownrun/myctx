@@ -6,9 +6,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use myctx_core::validated::ApprovalUuid;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
-use uuid::Uuid;
 
 use crate::http::{ConsoleRouter, redirect_see_other};
 
@@ -236,7 +236,7 @@ fn immutable_asset_response(
 }
 
 async fn get_approval_redirect(Path(id): Path<String>) -> Response {
-    if let Ok(review_id) = Uuid::parse_str(id.trim()) {
+    if let Ok(review_id) = id.trim().parse::<ApprovalUuid>() {
         return redirect_see_other(&format!("/?tab=secrets#approval-{review_id}"));
     }
     let mut resp = StatusCode::NOT_FOUND.into_response();

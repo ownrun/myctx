@@ -16,12 +16,11 @@ pub use myctx_types::{
 };
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::config::DbRole;
 use crate::validated::{
-    AuditReason, EffectiveScopes, OidcProviderId, OidcSubject, ShortDescription, StoredOidcIssuer,
-    UserId, Username,
+    ApprovalUuid, AuditReason, AuthTxUuid, DocumentUuid, EffectiveScopes, FileUuid, OidcProviderId,
+    OidcSubject, SessionUuid, ShortDescription, StoredOidcIssuer, UserId, Username,
 };
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
@@ -54,7 +53,7 @@ impl AuthUser {
 /// Durable sliding Web Console BFF session stored in `mcp.web_sessions`.
 #[derive(Debug, Clone)]
 pub struct WebSessionRecord {
-    pub id: Uuid,
+    pub id: SessionUuid,
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
@@ -104,7 +103,7 @@ impl AuthTransactionPurpose {
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
 #[derive(Debug, Clone)]
 pub struct AuthTransactionRecord {
-    pub id: Uuid,
+    pub id: AuthTxUuid,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
     pub nonce: String,
@@ -121,7 +120,7 @@ pub struct AuthTransactionRecord {
 /// Parameters for creating a new durable row in `mcp.auth_transactions`.
 #[derive(Debug, Clone)]
 pub struct NewAuthTransaction {
-    pub id: Uuid,
+    pub id: AuthTxUuid,
     pub tx_hash: [u8; 32],
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
@@ -186,15 +185,15 @@ pub struct AuthAuditRow {
     pub action: String,
     pub actor: String,
     pub provider_id: Option<String>,
-    pub session_id: Option<Uuid>,
+    pub session_id: Option<SessionUuid>,
     pub details: serde_json::Value,
 }
 
 /// Safe metadata summary for a file attached to a `context.documents` row (never contains raw bytes).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileLinkInfo {
-    pub id: Uuid,
-    pub document_id: Uuid,
+    pub id: FileUuid,
+    pub document_id: DocumentUuid,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -210,7 +209,7 @@ pub struct FileLinkInfo {
 /// Stored with the link. Never expose the grant or sign-in binding in a URL.
 #[derive(Debug, Clone)]
 pub struct ApprovedDownload {
-    pub grant: Uuid,
+    pub grant: ApprovalUuid,
     pub client: secrecy::SecretString,
 }
 
@@ -219,7 +218,7 @@ pub struct ApprovedDownload {
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
     pub approval: Option<ApprovedDownload>,
-    pub file_id: Uuid,
+    pub file_id: FileUuid,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
@@ -242,11 +241,11 @@ pub enum UploadState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UploadTarget {
     AttachNew,
-    ReplaceExisting { file_id: Uuid },
+    ReplaceExisting { file_id: FileUuid },
 }
 
 impl UploadTarget {
-    pub fn replace_file_id(self) -> Option<Uuid> {
+    pub fn replace_file_id(self) -> Option<FileUuid> {
         match self {
             Self::AttachNew => None,
             Self::ReplaceExisting { file_id } => Some(file_id),
@@ -257,7 +256,7 @@ impl UploadTarget {
 /// Parameters required to mint a new short-lived upload capability (`/u/<tok>`).
 #[derive(Debug, Clone)]
 pub struct MintUploadRequest {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub document_title: String,
     pub space: String,
     pub user_id: UserId,
@@ -272,7 +271,7 @@ pub struct MintUploadRequest {
 /// Active upload capability stored in PostgreSQL (`/u/<tok>`).
 #[derive(Debug, Clone)]
 pub struct UploadCap {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub document_title: String,
     pub space: String,
     pub user_id: UserId,

@@ -1,6 +1,7 @@
-use myctx_types::{ConnectionId, SecretFieldId};
+use myctx_types::{ApprovalUuid, ConnectionId, SecretFieldId};
 use myctx_wire::agents::AgentDocumentView;
 use myctx_wire::circles::AclRole;
+use uuid::Uuid;
 
 use super::*;
 
@@ -22,7 +23,7 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
 
 fn sample_doc(role: AclRole, has_secret: bool) -> anyhow::Result<AgentDocumentView> {
     Ok(AgentDocumentView {
-        id: Uuid::from_u128(1),
+        id: DocumentUuid::from_non_nil(Uuid::from_u128(1))?,
         title: "Taxes".to_string(),
         space: "personal".to_string(),
         role,
@@ -106,7 +107,7 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyh
         &snap,
         false,
         true,
-        &[Uuid::from_u128(1)],
+        &[DocumentUuid::from_non_nil(Uuid::from_u128(1))?],
         &[]
     ));
     assert!(is_edit_draft_dirty(
@@ -148,7 +149,7 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyh
 #[test]
 fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agents()
 -> anyhow::Result<()> {
-    let doc_id = Uuid::from_u128(7);
+    let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(7))?;
     let family = CircleName::try_new("family")?;
     let cabin = CircleName::try_new("cabin")?;
     let doc_circles = vec![family.clone(), cabin];
@@ -176,7 +177,7 @@ fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agen
 
     let agent = sample_agent(false)?;
     let approval_only = SecretApprovalView {
-        id: Uuid::from_u128(10),
+        id: ApprovalUuid::from_non_nil(Uuid::from_u128(10))?,
         document_id: doc_id,
         title: Some("Doc".to_string()),
         space: Some("alice".to_string()),

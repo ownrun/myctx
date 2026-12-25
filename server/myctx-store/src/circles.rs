@@ -5,7 +5,7 @@ use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, CircleAccess};
-use myctx_core::validated::UserId;
+use myctx_core::validated::{DocumentUuid, UserId};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -70,7 +70,7 @@ pub struct LeaveCircleResult {
 
 #[derive(Debug, Clone)]
 pub struct DocumentAclResult {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
@@ -89,7 +89,7 @@ pub struct InviteCircleMemberParams {
 
 #[derive(Debug, Clone)]
 pub struct AddDocumentMemberParams {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub member: String,
     pub role: AclRole,
     pub confirm_share_secret: bool,
@@ -99,7 +99,7 @@ pub struct AddDocumentMemberParams {
 
 #[derive(Debug, Clone)]
 pub struct LinkDocumentCircleParams {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub circle: String,
     pub access: CircleAccess,
     pub confirm_share_secret: bool,
@@ -110,7 +110,7 @@ pub struct LinkDocumentCircleParams {
 
 #[derive(Debug, Clone)]
 pub struct MoveDocumentSpaceParams {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub target_space: String,
     pub expected_version: Option<i32>,
     pub confirm_share_secret: bool,
@@ -125,7 +125,7 @@ pub struct MoveDocumentSpaceParams {
 
 #[derive(Debug, Clone)]
 pub struct MoveDocumentSpaceResult {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub title: String,
     pub from_space: String,
     pub to_space: String,
@@ -143,7 +143,7 @@ pub struct MoveDocumentSpaceResult {
 #[derive(Clone, Copy)]
 enum MemberScope<'a> {
     Circle(&'a str),
-    Document(Uuid),
+    Document(DocumentUuid),
 }
 
 impl MemberScope<'_> {
@@ -381,7 +381,7 @@ async fn load_scoped_member(
              JOIN context.user_directory u ON u.id = im.user_id
              WHERE im.document_id = $1::uuid AND u.username = $2",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(member)
         .fetch_optional(&mut **tx)
         .await
@@ -412,7 +412,7 @@ async fn scoped_member_recheck_err(
         MemberScope::Document(document_id) => sqlx::query_scalar(
             "SELECT role FROM context.document_members WHERE document_id = $1::uuid AND user_id = $2",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(target_user_id)
         .fetch_optional(&mut **tx)
         .await
@@ -463,7 +463,7 @@ async fn mutate_scoped_member_role(
             MemberScope::Document(document_id) => sqlx::query(
                 "UPDATE context.document_members SET role = $3 WHERE document_id = $1::uuid AND user_id = $2",
             )
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .bind(target_user_id)
             .bind(new_role.as_str())
             .execute(&mut **tx)
@@ -941,7 +941,7 @@ pub async fn leave_circle(
 
 async fn fetch_document_access_meta(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<(Option<Timestamp>, i16, bool), AppError> {
     let row = sqlx::query(
         "SELECT archived_at,
@@ -950,7 +950,7 @@ async fn fetch_document_access_meta(
                  AND context.has_scope('vault:read')) AS can_access_vault
          FROM context.documents WHERE id = $1::uuid",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
@@ -964,7 +964,7 @@ async fn fetch_document_access_meta(
 
 async fn require_document_owner(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     owner_msg: &'static str,
     archived_msg: Option<&'static str>,
 ) -> Result<(), AppError> {
@@ -982,13 +982,13 @@ async fn require_document_owner(
 
 async fn finish_document_acl(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     order: MemberOrder,
     has_attached_secret: Option<bool>,
 ) -> Result<DocumentAclResult, AppError> {
     let my_access: Option<String> =
         sqlx::query_scalar("SELECT context.my_document_access_name($1::uuid)")
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -1014,13 +1014,13 @@ async fn finish_document_acl(
 
 async fn document_circle_exists(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     circle: &str,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM context.document_circles WHERE document_id = $1::uuid AND circle = $2)",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .bind(circle)
     .fetch_one(&mut **tx)
     .await
@@ -1090,7 +1090,7 @@ pub async fn add_document_member(
                 sqlx::query(
                     "INSERT INTO context.document_members (document_id, user_id, role) VALUES ($1::uuid, $2, $3)",
                 )
-                .bind(params.document_id)
+                .bind(params.document_id.as_uuid())
                 .bind(target_user_id)
                 .bind(params.role.as_str())
                 .execute(&mut **tx)
@@ -1106,7 +1106,7 @@ pub async fn add_document_member(
 pub async fn set_document_member_role(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     member: String,
     new_role: AclRole,
     order: MemberOrder,
@@ -1142,7 +1142,7 @@ pub async fn set_document_member_role(
 pub async fn remove_document_member(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     member: String,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
@@ -1170,7 +1170,7 @@ pub async fn remove_document_member(
                 let del = sqlx::query(
                     "DELETE FROM context.document_members WHERE document_id = $1::uuid AND user_id = $2",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .bind(target_user_id)
                 .execute(&mut **tx)
                 .await
@@ -1196,7 +1196,7 @@ pub async fn remove_document_member(
 pub async fn leave_document(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
     pools
@@ -1209,7 +1209,7 @@ pub async fn leave_document(
                     "DELETE FROM context.document_members
                      WHERE document_id = $1::uuid AND user_id = context.acting_user_id()",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1297,7 +1297,7 @@ pub async fn link_document_circle(
                 sqlx::query(
                     "INSERT INTO context.document_circles (document_id, circle, access) VALUES ($1::uuid, $2, $3)",
                 )
-                .bind(params.document_id)
+                .bind(params.document_id.as_uuid())
                 .bind(&params.circle)
                 .bind(params.access.as_str())
                 .execute(&mut **tx)
@@ -1313,7 +1313,7 @@ pub async fn link_document_circle(
 pub async fn set_document_circle_access(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     circle: String,
     access: CircleAccess,
     order: MemberOrder,
@@ -1332,7 +1332,7 @@ pub async fn set_document_circle_access(
                 let upd = sqlx::query(
                     "UPDATE context.document_circles SET access = $3 WHERE document_id = $1::uuid AND circle = $2",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .bind(&circle)
                 .bind(access.as_str())
                 .execute(&mut **tx)
@@ -1363,7 +1363,7 @@ pub async fn set_document_circle_access(
 pub async fn unlink_document_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     circle: String,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
@@ -1401,7 +1401,7 @@ pub async fn unlink_document_circle(
                 let del = sqlx::query(
                     "DELETE FROM context.document_circles WHERE document_id = $1::uuid AND circle = $2",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .bind(&circle)
                 .execute(&mut **tx)
                 .await
@@ -1444,7 +1444,7 @@ pub async fn move_document_space(
                              AND context.has_scope('vault:read')) AS can_access_vault
                      FROM context.documents WHERE id = $1::uuid",
                 )
-                .bind(params.document_id)
+                .bind(params.document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
@@ -1498,7 +1498,7 @@ pub async fn move_document_space(
                         "SELECT space, title, version, archived_at, updated_at, updated_by
                          FROM context.documents WHERE id = $1::uuid FOR UPDATE",
                     )
-                    .bind(params.document_id)
+                    .bind(params.document_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -1586,7 +1586,7 @@ pub async fn move_document_space(
                                 sqlx::query_scalar::<_, i32>(
                                     "SELECT COUNT(*)::integer FROM vault.active_files WHERE document_id = $1::uuid",
                                 )
-                                .bind(params.document_id)
+                                .bind(params.document_id.as_uuid())
                                 .fetch_one(&mut **tx)
                                 .await
                                 .map_err(AppError::from_sqlx)?,
@@ -1602,7 +1602,7 @@ pub async fn move_document_space(
                                AND archived_at IS NULL
                              RETURNING space, title, version, updated_at",
                         )
-                        .bind(params.document_id)
+                        .bind(params.document_id.as_uuid())
                         .bind(&params.target_space)
                         .bind(params.expected_version)
                         .fetch_one(&mut **tx)

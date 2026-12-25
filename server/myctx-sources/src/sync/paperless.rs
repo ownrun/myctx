@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
+use myctx_core::validated::SourceUuid;
 use uuid::Uuid;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
@@ -24,7 +25,7 @@ impl SourceSyncEngine {
     async fn load_enabled_paperless_source(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
     ) -> Result<(SourceRecord, PaperlessSourceConfig, PaperlessCredentials), AppError> {
         let source = self
             .load_user_source_of_kind(
@@ -52,7 +53,7 @@ impl SourceSyncEngine {
     pub async fn preview_paperless_document(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         doc_id: u64,
         max_body_chars: usize,
     ) -> Result<PaperlessPreviewOutcome, AppError> {
@@ -355,7 +356,7 @@ async fn insert_on_demand_paperless_in_tx(
                WHERE external_uri IS NOT NULL AND archived_at IS NULL
              DO NOTHING RETURNING id, checksum",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(&payload.filename)
         .bind(description)
         .bind("application/pdf")

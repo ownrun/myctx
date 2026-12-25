@@ -8,12 +8,13 @@ use jiff::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
 use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, NewAuthTransaction};
-use myctx_core::validated::{OidcProviderId, OidcSubject, StoredOidcIssuer, UserId, Username};
+use myctx_core::validated::{
+    AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
+};
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 use url::Url;
-use uuid::Uuid;
 
 use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
@@ -138,7 +139,7 @@ pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
 /// Verified durable browser session identity for Web Console routes (`/` and `/api/*`).
 #[derive(Debug, Clone)]
 pub struct WebSessionUser {
-    pub session_id: Uuid,
+    pub session_id: SessionUuid,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub display_name: myctx_core::validated::DisplayName,
@@ -211,7 +212,7 @@ pub async fn begin_oidc_browser_tx(
     let expires_at = Timestamp::now() + SignedDuration::from_secs(AUTH_TX_TTL_SECS as i64);
 
     let new_tx = NewAuthTransaction {
-        id: Uuid::now_v7(),
+        id: AuthTxUuid::now_v7(),
         tx_hash,
         purpose,
         provider_id: provider.config.id.clone(),
@@ -491,7 +492,7 @@ impl OAuthState {
     pub async fn revoke_single_session(
         &self,
         session: &WebSessionUser,
-        target_session_id: Uuid,
+        target_session_id: SessionUuid,
     ) -> Result<bool> {
         let revoked = self
             .repo

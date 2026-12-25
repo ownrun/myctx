@@ -6,9 +6,10 @@ pub mod secrets;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::RowTimestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind, is_managed_blob_uri};
+use myctx_core::validated::{DocumentUuid, FileUuid};
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -85,8 +86,8 @@ pub struct DocumentCircleRow {
 pub struct RawFileRow {
     pub revision: i32,
     pub is_secret: bool,
-    pub id: Uuid,
-    pub document_id: Uuid,
+    pub id: FileUuid,
+    pub document_id: DocumentUuid,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -287,10 +288,10 @@ pub async fn vault_secret_privileges(
 /// and never touches `vault.secrets.data`.
 pub async fn check_document_has_secret(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<Option<bool>, AppError> {
     let exists: bool = sqlx::query_scalar("SELECT context.document_has_secret($1::uuid)")
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -300,7 +301,7 @@ pub async fn check_document_has_secret(
 /// Fail-closed existence check for sharing/move confirmation gates via `context.document_has_secret(uuid)`.
 pub async fn check_document_has_secret_strict(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<Option<bool>, AppError> {
     check_document_has_secret(tx, document_id).await
 }
@@ -309,13 +310,13 @@ pub async fn check_document_has_secret_strict(
 /// archive or space move. Fails closed with `DocumentArchived` if archived or `WriteAccessDenied` if vanished.
 pub async fn lock_active_document_for_share(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     archived_msg: &'static str,
 ) -> Result<(), AppError> {
     let locked_active: Option<bool> = sqlx::query_scalar(
         "SELECT archived_at IS NULL FROM context.documents WHERE id = $1::uuid FOR SHARE",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -393,7 +394,7 @@ pub async fn load_my_circles(
 /// Load direct member and circle ACL rows for a document (strictly omits `from_secret_version`).
 pub async fn load_document_acl_rows(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     order: MemberOrder,
 ) -> Result<(Vec<DocumentMemberRow>, Vec<DocumentCircleRow>), AppError> {
     let mut members: Vec<DocumentMemberRow> = sqlx::query(
@@ -403,7 +404,7 @@ pub async fn load_document_acl_rows(
          WHERE im.document_id = $1::uuid
          ORDER BY u.username ASC",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
@@ -440,7 +441,7 @@ pub async fn load_document_acl_rows(
          WHERE document_id = $1::uuid
          ORDER BY circle ASC",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
@@ -458,12 +459,12 @@ pub async fn load_document_acl_rows(
     Ok((members, circles))
 }
 
-fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
-    RawFileRow {
+fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> Result<RawFileRow, AppError> {
+    Ok(RawFileRow {
         revision: r.get("revision"),
         is_secret: r.get("is_secret"),
-        id: r.get("id"),
-        document_id: r.get("document_id"),
+        id: r.entity_uuid("id")?,
+        document_id: r.entity_uuid("document_id")?,
         filename: r.get("filename"),
         description: r.get("description"),
         mime_type: r.get("mime_type"),
@@ -474,7 +475,7 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> RawFileRow {
         checksum: r.get("checksum"),
         created_by: r.get("created_by"),
         created_at: r.timestamp("created_at"),
-    }
+    })
 }
 
 pub use myctx_core::types::FILE_EXTRACTOR_VERSION;
@@ -508,7 +509,7 @@ pub struct FileSearch {
     query: Option<String>,
     kind: Option<FileKind>,
     space: Option<String>,
-    before: Option<(Timestamp, Uuid)>,
+    before: Option<(Timestamp, FileUuid)>,
     limit: i64,
 }
 
@@ -533,7 +534,7 @@ impl FileSearch {
             .map(|s| {
                 s.split_once(',')
                     .and_then(|(ts, id)| {
-                        Some((ts.parse::<Timestamp>().ok()?, id.parse::<Uuid>().ok()?))
+                        Some((ts.parse::<Timestamp>().ok()?, id.parse::<FileUuid>().ok()?))
                     })
                     .ok_or(FileSearchError::Cursor)
             })
@@ -625,7 +626,7 @@ pub async fn browse_files(
     .bind(search.kind.map(FileKind::as_str))
     .bind(search.space)
     .bind(created_at.map(ToSqlx::to_sqlx))
-    .bind(id)
+    .bind(id.map(FileUuid::into_uuid))
     .bind(search.limit + 1)
     .bind(FILE_EXTRACTOR_VERSION)
     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
@@ -636,14 +637,16 @@ pub async fn browse_files(
     rows.truncate(search.limit as usize);
     let files: Vec<_> = rows
         .iter()
-        .map(|r| FileMatch {
-            file: map_raw_file_row(r),
-            title: r.get("title"),
-            space: r.get("space"),
-            page: r.get("page_no"),
-            excerpt: r.get("excerpt"),
+        .map(|r| {
+            Ok(FileMatch {
+                file: map_raw_file_row(r)?,
+                title: r.get("title"),
+                space: r.get("space"),
+                page: r.get("page_no"),
+                excerpt: r.get("excerpt"),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
     let next_cursor = files
         .last()
         .filter(|_| more)
@@ -654,9 +657,9 @@ pub async fn browse_files(
 /// Load active file attachments for a document. Callers MUST confirm `can_access_vault` first.
 pub async fn load_document_files(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     newest_first: bool,
-    focus_file: Option<Uuid>,
+    focus_file: Option<FileUuid>,
 ) -> Result<Vec<RawFileRow>, AppError> {
     const MAX_DETAIL_FILES: i64 = 50;
     let sql = if newest_first {
@@ -669,13 +672,13 @@ pub async fn load_document_files(
         )
     };
     let rows = sqlx::query(sql)
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(MAX_DETAIL_FILES)
-        .bind(focus_file)
+        .bind(focus_file.map(FileUuid::into_uuid))
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-    Ok(rows.iter().map(map_raw_file_row).collect())
+    rows.iter().map(map_raw_file_row).collect()
 }
 
 pub const FILE_HISTORY_PAGE_SIZE: usize = 50;
@@ -684,8 +687,8 @@ pub const FILE_HISTORY_PAGE_SIZE: usize = 50;
 /// and earlier versions are filtered by the caller's RLS policies.
 pub async fn file_history(
     tx: &mut Transaction<'_, Postgres>,
-    current: Uuid,
-    version_id: Option<Uuid>,
+    current: FileUuid,
+    version_id: Option<FileUuid>,
     before: Option<i32>,
 ) -> Result<Vec<RawFileRow>, AppError> {
     if !can_read_vault(tx).await? {
@@ -701,60 +704,70 @@ pub async fn file_history(
          WHERE ($2::uuid IS NULL OR id=$2) AND ($3::integer IS NULL OR revision<$3)
          ORDER BY revision DESC LIMIT $4"
     ))
-    .bind(current)
-    .bind(version_id)
+    .bind(current.as_uuid())
+    .bind(version_id.map(FileUuid::into_uuid))
     .bind(before)
     .bind(FILE_HISTORY_PAGE_SIZE as i64 + 1)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    Ok(rows.iter().map(map_raw_file_row).collect())
+    rows.iter().map(map_raw_file_row).collect()
 }
 
 /// Copy a visible older version, retiring exactly the head the user reviewed.
 /// An inaccessible version or failed quota charge rolls back the retirement.
 pub async fn restore_file_revision(
     tx: &mut Transaction<'_, Postgres>,
-    current: Uuid,
-    source: Uuid,
-) -> Result<Uuid, AppError> {
+    current: FileUuid,
+    source: FileUuid,
+) -> Result<FileUuid, AppError> {
     let conflict =
         || AppError::Conflict("File changed or version unavailable. Refresh and retry.".into());
-    let document: Uuid = sqlx::query_scalar(
+    let raw_document: Uuid = sqlx::query_scalar(
         "SELECT document_id FROM vault.files WHERE id=$1 AND archived_at IS NULL
            AND context.has_scope('console:full') AND context.my_document_access(document_id)>=2",
     )
-    .bind(current)
+    .bind(current.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
     .ok_or_else(conflict)?;
+    let document =
+        DocumentUuid::from_non_nil(raw_document).map_err(|err| AppError::Internal(err.into()))?;
     lock_active_document_for_share(tx, document, "Restore the document first.").await?;
     let root: Uuid = sqlx::query_scalar(
         "UPDATE vault.files SET archived_at=now(), superseded=true
           WHERE id=$1 AND archived_at IS NULL RETURNING coalesce(attachment_id,id)",
     )
-    .bind(current)
+    .bind(current.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
     .ok_or_else(conflict)?;
-    sqlx::query_scalar(
+    let restored: Uuid = sqlx::query_scalar(
         "INSERT INTO vault.files (attachment_id,document_id,filename,description,mime_type,
                                   data,external_uri,external_size_bytes,checksum)
          SELECT $1,document_id,filename,description,mime_type,data,external_uri,external_size_bytes,checksum
            FROM vault.files WHERE id=$2 AND id<>$3 AND superseded
              AND coalesce(attachment_id,id)=$1 AND document_id=$4
-         RETURNING id"
-    ).bind(root).bind(source).bind(current).bind(document)
-    .fetch_optional(&mut **tx).await.map_err(AppError::from_sqlx)?.ok_or_else(conflict)
+         RETURNING id",
+    )
+    .bind(root)
+    .bind(source.as_uuid())
+    .bind(current.as_uuid())
+    .bind(document.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(conflict)?;
+    FileUuid::from_non_nil(restored).map_err(|err| AppError::Internal(err.into()))
 }
 
 /// Load metadata for a single active file (checks vault USAGE + `vault:read` first; returns `Ok(None)` when absent or no vault access).
 /// Uses `context.vault_parent_document_meta(f.document_id, false)` so `vault:read`-only callers work without `context:read`.
 pub async fn load_active_file_meta(
     tx: &mut Transaction<'_, Postgres>,
-    file_id: Uuid,
+    file_id: FileUuid,
     require_vault_error: Option<&'static str>,
 ) -> Result<Option<ActiveFileMeta>, AppError> {
     if !can_read_vault(tx).await? {
@@ -771,7 +784,7 @@ pub async fn load_active_file_meta(
          CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
          WHERE f.id = $1::uuid",
     ))
-    .bind(file_id)
+    .bind(file_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -780,11 +793,11 @@ pub async fn load_active_file_meta(
         return Ok(None);
     };
 
-    let raw = map_raw_file_row(&r);
+    let raw = map_raw_file_row(&r)?;
     let has_context_read: bool = r.get("has_context_read");
     let document_title = if has_context_read {
         sqlx::query_scalar::<_, String>("SELECT title FROM context.documents WHERE id = $1::uuid")
-            .bind(raw.document_id)
+            .bind(raw.document_id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?

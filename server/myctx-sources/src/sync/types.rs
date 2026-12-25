@@ -6,10 +6,10 @@ use jiff::civil::Date;
 use myctx_core::error::AppError;
 pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_core::validated::{
-    DocumentTitle, LinkRelation, McpAuditReason, ShortDescription, SpaceName, UserId,
+    DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, ShortDescription, SourceUuid,
+    SpaceName, UserId,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::SourceSyncEngine;
 use crate::email::EmailAttachmentMeta;
@@ -35,7 +35,7 @@ pub struct SyncAuditContext<'a> {
 /// Summary returned after syncing one email source.
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub owner_user_id: UserId,
     pub owner_role: String,
@@ -58,7 +58,7 @@ pub struct EmailThreadMember {
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<String>,
     pub matched: bool,
 }
@@ -77,7 +77,7 @@ pub struct SearchEmailHit {
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<String>,
     pub thread_id: Option<String>,
     pub thread_count: usize,
@@ -89,7 +89,7 @@ pub struct SearchEmailHit {
 /// Result returned by `SourceSyncEngine::search_source_emails`.
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchEmailsOutcome {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub folder: String,
     pub uidvalidity: u32,
@@ -100,7 +100,7 @@ pub struct SearchEmailsOutcome {
 /// Request parameters for `SourceSyncEngine::fetch_email_feed` / `fetch_sources_feed`.
 #[derive(Clone, Default)]
 pub struct EmailFeedRequest {
-    pub source_id: Option<Uuid>,
+    pub source_id: Option<SourceUuid>,
     pub kind: Option<SourceKind>,
     pub folder: Option<String>,
     pub query: Option<String>,
@@ -134,7 +134,7 @@ impl std::fmt::Debug for EmailFeedRequest {
 /// Per-source outcome reported in `EmailFeedOutcome.sources`.
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailFeedSourceStatus {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub kind: SourceKind,
     pub folder: String,
@@ -147,7 +147,7 @@ pub struct EmailFeedSourceStatus {
 
 impl EmailFeedSourceStatus {
     pub fn ok(
-        source_id: Uuid,
+        source_id: SourceUuid,
         source_name: String,
         kind: SourceKind,
         folder: String,
@@ -168,7 +168,7 @@ impl EmailFeedSourceStatus {
     }
 
     pub fn err(
-        source_id: Uuid,
+        source_id: SourceUuid,
         source_name: String,
         kind: SourceKind,
         folder: String,
@@ -201,7 +201,7 @@ pub struct EmailFeedCounts {
 /// One unified feed row across IMAP email and Paperless-ngx connectors.
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailFeedHit {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub kind: SourceKind,
     pub folder: String,
@@ -217,7 +217,7 @@ pub struct EmailFeedHit {
     pub has_attachments: bool,
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_id: Option<u64>,
@@ -267,7 +267,7 @@ impl EmailFeedOutcome {
 /// Full read-only preview returned by `SourceSyncEngine::get_source_email` (zero DB writes).
 #[derive(Debug, Clone, Serialize)]
 pub struct GetEmailOutcome {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub folder: String,
     pub uid: u32,
@@ -281,7 +281,7 @@ pub struct GetEmailOutcome {
     pub message_id: Option<String>,
     pub external_key: String,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<String>,
     pub body: String,
     pub body_total_chars: usize,
@@ -292,14 +292,14 @@ pub struct GetEmailOutcome {
 /// A link created alongside an imported document.
 #[derive(Debug, Clone)]
 pub struct ImportLink {
-    pub to_id: Uuid,
+    pub to_id: DocumentUuid,
     pub relation: LinkRelation,
     pub note: ShortDescription,
 }
 
 impl ImportLink {
     pub fn parse(
-        to_id: Option<Uuid>,
+        to_id: Option<DocumentUuid>,
         relation: Option<&str>,
         note: Option<&str>,
     ) -> Result<Option<Self>, AppError> {
@@ -338,7 +338,7 @@ pub struct ImportOptions {
 /// Input parameters for an individual email import.
 #[derive(Debug, Clone)]
 pub struct ImportEmailRequest {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub message: ImapMessageFetchRef,
     pub options: ImportOptions,
     /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
@@ -353,7 +353,7 @@ pub struct ImportEmailRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportEmailOutcome {
     pub outcome: ImportEmailStatus,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -412,7 +412,7 @@ impl ThreadMessages {
 /// Input parameters for `SourceSyncEngine::import_source_email_thread`.
 #[derive(Debug, Clone)]
 pub struct ImportEmailThreadRequest {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub messages: ThreadMessages,
     pub options: ImportOptions,
     /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
@@ -423,7 +423,7 @@ pub struct ImportEmailThreadRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportEmailThreadOutcome {
     pub outcome: ImportEmailStatus,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -435,7 +435,7 @@ pub struct ImportEmailThreadOutcome {
 /// Read-only preview returned by `SourceSyncEngine::preview_paperless_document` (zero DB writes).
 #[derive(Debug, Clone, Serialize)]
 pub struct PaperlessPreviewOutcome {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub doc_id: u64,
     pub title: String,
@@ -449,7 +449,7 @@ pub struct PaperlessPreviewOutcome {
     pub external_uri: String,
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatus,
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<String>,
     pub content: String,
     pub content_total_chars: usize,
@@ -459,7 +459,7 @@ pub struct PaperlessPreviewOutcome {
 /// Input parameters for `SourceSyncEngine::import_paperless_document`.
 #[derive(Debug, Clone)]
 pub struct ImportPaperlessRequest {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub doc_id: u64,
     pub options: ImportOptions,
     pub save_pdf: Option<bool>,
@@ -469,7 +469,7 @@ pub struct ImportPaperlessRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportPaperlessOutcome {
     pub outcome: ImportEmailStatus,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -482,7 +482,7 @@ pub struct ImportPaperlessOutcome {
 /// Paperless triage response including the original document ID.
 #[derive(Debug, Clone, Serialize)]
 pub struct PaperlessTriageOutcome {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub doc_id: u64,
     pub external_key: String,
     pub import_status: EmailImportStatus,
@@ -491,7 +491,7 @@ pub struct PaperlessTriageOutcome {
 /// Summary of one recently imported email returned by `query_source_import_stats`.
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceImportedEmailSummary {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub title: String,
     pub space: String,
     pub updated_at: Timestamp,

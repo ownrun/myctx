@@ -1,6 +1,6 @@
 use leptos::prelude::*;
+use myctx_types::DocumentUuid;
 use myctx_wire::content::FileListEntry;
-use uuid::Uuid;
 
 use crate::api::build_file_download_url;
 use crate::ui::{
@@ -17,7 +17,7 @@ pub(super) fn FilesTable(
     next_cursor: ReadSignal<Option<String>>,
     has_any_filter: Signal<bool>,
     on_clear_all: Callback<()>,
-    on_open_doc: Callback<Uuid>,
+    on_open_doc: Callback<DocumentUuid>,
     on_preview: Callback<PreviewTarget>,
     on_load_more: Callback<String>,
 ) -> impl IntoView {

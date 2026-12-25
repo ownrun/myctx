@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::UserId;
+use myctx_core::validated::{DocumentUuid, SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::cache::{
@@ -29,7 +29,7 @@ use crate::store::{SourceKind, format_paperless_external_key};
 #[test]
 fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Result<()> {
     let set = Mutex::new(HashSet::new());
-    let id = Uuid::now_v7();
+    let id = SourceUuid::now_v7();
 
     // 1. Acquire blocks concurrent re-entry, drop releases cleanly
     {
@@ -62,7 +62,7 @@ fn in_flight_guard_enforces_single_flight_and_releases_on_error() -> anyhow::Res
 #[tokio::test]
 async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow::Result<()> {
     let set = Arc::new(Mutex::new(HashSet::new()));
-    let id = Uuid::now_v7();
+    let id = SourceUuid::now_v7();
 
     let set_clone = set.clone();
     let timed_out = tokio::time::timeout(Duration::from_millis(20), async move {
@@ -88,8 +88,8 @@ async fn in_flight_guard_releases_on_async_cancellation_and_timeout() -> anyhow:
 
 #[test]
 fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
-    let a = Uuid::now_v7();
-    let b = Uuid::now_v7();
+    let a = SourceUuid::now_v7();
+    let b = SourceUuid::now_v7();
     assert_eq!(advisory_lock_key(a), advisory_lock_key(a));
     assert_ne!(advisory_lock_key(a), advisory_lock_key(b));
 }
@@ -97,7 +97,7 @@ fn advisory_lock_key_is_deterministic_and_distinct_for_close_uuidv7s() {
 #[test]
 fn import_links_validate_the_target_relation_and_note_together() -> anyhow::Result<()> {
     assert!(super::ImportLink::parse(None, None, None)?.is_none());
-    let target = Some(Uuid::now_v7());
+    let target = Some(DocumentUuid::now_v7());
     let link = super::ImportLink::parse(target, Some("Evidence_For"), Some("  note "))?
         .context("missing link")?;
     assert_eq!(link.relation.as_str(), "evidence_for");
@@ -148,7 +148,7 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
 fn dummy_cached_payload(tag: &str) -> CachedFeedPayload {
     CachedFeedPayload {
         sources: vec![EmailFeedSourceStatus::ok(
-            Uuid::now_v7(),
+            SourceUuid::now_v7(),
             tag.to_string(),
             SourceKind::Imap,
             "INBOX".to_string(),
@@ -204,7 +204,9 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
 
     let mut edited = alice_k.clone();
-    edited.revisions.push((Uuid::now_v7(), Timestamp::now()));
+    edited
+        .revisions
+        .push((SourceUuid::now_v7(), Timestamp::now()));
     assert!(cache.get(&edited, t0).is_none());
     cache.insert(edited.clone(), dummy_cached_payload("new mailbox"), t0);
     let later = edited.revisions[0].1 + jiff::SignedDuration::from_secs(1);
@@ -324,7 +326,7 @@ fn compute_feed_pagination_advances_strictly_and_prevents_loops() -> Result<()> 
 
 #[test]
 fn classify_email_status_enforces_imported_archived_dismissed_new_precedence() {
-    let document_id = Uuid::now_v7();
+    let document_id = DocumentUuid::now_v7();
     let mut existing = HashMap::new();
     existing.insert(
         "k_imp".to_string(),
@@ -426,7 +428,7 @@ fn email_feed_request_debug_redacts_query_from_and_subject() {
 }
 
 fn make_raw_hit(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     uid: u32,
     day: u32,
@@ -459,8 +461,8 @@ fn make_raw_hit(
 
 #[test]
 fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_counts() -> Result<()> {
-    let noisy_id = Uuid::now_v7();
-    let quiet_id = Uuid::now_v7();
+    let noisy_id = SourceUuid::now_v7();
+    let quiet_id = SourceUuid::now_v7();
 
     // 20 newer hits in noisy source (Dec 11..Dec 30)
     let noisy_hits: Vec<RawFeedHit> = (11u32..=30)
@@ -505,7 +507,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     existing.insert(
         "noisy-30".to_string(),
         ExistingDocumentInfo {
-            id: Uuid::now_v7(),
+            id: DocumentUuid::now_v7(),
             space: "alice".to_string(),
             archived: false,
             covered_keys: HashSet::new(),
@@ -559,7 +561,7 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     // Edge case: N = 4 sources with limit = 10 (floor = 3, 4 * 3 = 12 > 10) must never exceed limit
     let four_sources: Vec<Vec<RawFeedHit>> = (0..4)
         .map(|idx| {
-            let sid = Uuid::now_v7();
+            let sid = SourceUuid::now_v7();
             (1u32..=6)
                 .map(|d| {
                     make_raw_hit(
@@ -701,8 +703,8 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
 
 #[test]
 fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
-    let imap_id = Uuid::now_v7();
-    let pl_id = Uuid::now_v7();
+    let imap_id = SourceUuid::now_v7();
+    let pl_id = SourceUuid::now_v7();
     let dt_pl = "2026-12-20T09:00:00Z".parse::<Timestamp>()?;
     let pl_key = format_paperless_external_key(pl_id, 418);
 
@@ -781,7 +783,7 @@ struct ThreadHeaders<'a> {
 }
 
 fn make_threaded_raw_hit(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     uid: u32,
     date_rfc3339: &str,
@@ -822,9 +824,9 @@ fn make_threaded_raw_hit(
 
 #[test]
 fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only() -> Result<()> {
-    let src_a = Uuid::now_v7();
-    let src_b = Uuid::now_v7();
-    let pl_id = Uuid::now_v7();
+    let src_a = SourceUuid::now_v7();
+    let src_b = SourceUuid::now_v7();
+    let pl_id = SourceUuid::now_v7();
 
     // 1. Primary RFC 5322 3-message chain in src_a (supplied out-of-order!)
     let m3 = make_threaded_raw_hit(
@@ -1068,7 +1070,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         well_visit
             .thread_id
             .as_deref()
-            .is_some_and(|id| id.starts_with(&format!("thread:{}:", src_a.simple())))
+            .is_some_and(|id| id.starts_with(&format!("thread:{}:", src_a.as_uuid().simple())))
     );
     assert_eq!(well_visit.uid, 30, "lead row must use latest message UID");
     assert_eq!(
@@ -1140,7 +1142,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
 
 #[test]
 fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
-    let src_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
 
     // Thread 1: only message #2 mentions "allergy" (in its subject); #1 and #3 are siblings.
     let t1_m1 = make_threaded_raw_hit(
@@ -1242,7 +1244,7 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
 
 #[test]
 fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() -> Result<()> {
-    let src_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
     let m1 = make_threaded_raw_hit(
         src_id,
         "Gmail",
@@ -1295,7 +1297,7 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
         RawFeedHitPayload::ImapThread { thread_id, .. } => thread_id.clone(),
         _ => anyhow::bail!("expected grouped ImapThread"),
     };
-    let document_id = Uuid::now_v7();
+    let document_id = DocumentUuid::now_v7();
 
     // 1. M1 individually imported, M2 is New -> thread bubbles back to New!
     let mut existing = HashMap::new();

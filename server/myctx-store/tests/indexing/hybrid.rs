@@ -218,7 +218,7 @@ async fn check_file_only(
         let hits =
             query_search_documents(&env.pools, &ctx, config, search_query(query, 2), 0..2).await?;
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].id, doc);
+        assert_eq!(hits[0].id.as_uuid(), doc);
         let matches = hits[0].matches.as_deref().context("file-only hits")?;
         assert_eq!(matches.len(), 3);
         assert_eq!(matches[0].filename(), Some("report.pdf"));
@@ -422,7 +422,7 @@ async fn check_revocation(
         |text: &str| query_search_documents(&env.pools, &ctx, config, search_query(text, 2), 0..2);
     let before = search("nebula").await?;
     assert_eq!(
-        before.iter().map(|r| r.id).collect::<Vec<_>>(),
+        before.iter().map(|r| r.id.as_uuid()).collect::<Vec<_>>(),
         [article, retained]
     );
 
@@ -448,7 +448,7 @@ async fn check_revocation(
         revoke
     )?;
     assert_eq!(after.len(), 1);
-    assert_eq!(after[0].id, retained);
+    assert_eq!(after[0].id.as_uuid(), retained);
     assert_eq!(after[0].match_type.as_deref(), Some("semantic"));
     Ok(())
 }
@@ -489,7 +489,7 @@ async fn check_search_timing(
         .with_subscriber(subscriber)
         .await?;
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].id, winner, "{outcome}");
+    assert_eq!(hits[0].id.as_uuid(), winner, "{outcome}");
     let log = std::fs::read_to_string(path.path())?;
     let events: Vec<Value> = log
         .lines()

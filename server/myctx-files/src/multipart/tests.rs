@@ -142,8 +142,8 @@ async fn in_process_lock_prevents_concurrent_same_upload_and_releases_cleanly() 
     let fixture = crate::test_support::local_files()?;
     let svc = &fixture.state.transfers;
 
-    let upload_a = Uuid::now_v7();
-    let upload_b = Uuid::now_v7();
+    let upload_a = myctx_core::validated::UploadUuid::now_v7();
+    let upload_b = myctx_core::validated::UploadUuid::now_v7();
     let g1 = svc
         .try_acquire_in_process_lock(upload_a)
         .context("first lock must succeed")?;
@@ -181,7 +181,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
             &caller,
             MultipartInitInput {
                 is_secret: false,
-                document_id: Uuid::now_v7(),
+                document_id: myctx_core::validated::DocumentUuid::now_v7(),
                 filename: "video.mp4".to_string(),
                 description: String::new(),
                 declared_mime_type: None,

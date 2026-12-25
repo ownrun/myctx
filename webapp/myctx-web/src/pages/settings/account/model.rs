@@ -1,15 +1,14 @@
 use std::collections::HashSet;
 
-use myctx_types::OidcProviderId;
+use myctx_types::{OidcProviderId, SessionUuid};
 use myctx_wire::auth::{AuthAuditEntryView, AuthProviderView, UserIdentityView};
-use uuid::Uuid;
 
 use crate::routes::AuditFilter;
 use crate::ui::PendingConfirm;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PendingAccountAction {
-    RevokeSession { id: Uuid, is_current: bool },
+    RevokeSession { id: SessionUuid, is_current: bool },
     LogoutAll,
     UnlinkIdentity { id: String, label: String },
 }

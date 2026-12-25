@@ -16,7 +16,7 @@ use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
     MultipartUploadStatus,
 };
-use myctx_core::validated::{BlobId, StoreId};
+use myctx_core::validated::{BlobId, StoreId, UploadUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
@@ -73,7 +73,7 @@ impl FileTransfers {
     pub async fn upload_part_stream<S>(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
         part_number: u32,
         mut body_stream: S,
     ) -> Result<MultipartPartResponse, AppError>
@@ -155,7 +155,7 @@ impl FileTransfers {
     async fn claim_part_upload_lease(
         &self,
         caller: &MultipartCaller,
-        upload_id: Uuid,
+        upload_id: UploadUuid,
         part_number: u32,
     ) -> Result<ClaimedPartUpload, AppError> {
         let mut tx = self
@@ -165,7 +165,7 @@ impl FileTransfers {
             .await
             .map_err(AppError::from_sqlx)?;
         let row = sqlx::query(session_select_sql!("WHERE id = $1 FOR UPDATE"))
-            .bind(upload_id)
+            .bind(upload_id.as_uuid())
             .fetch_optional(&mut *tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -265,7 +265,7 @@ impl FileTransfers {
              WHERE id = $1
              RETURNING in_flight_lease_epoch",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .bind(part_number as i32)
         .bind(attempt_id)
         .fetch_one(&mut *tx)
@@ -369,7 +369,7 @@ impl FileTransfers {
                            AND in_flight_attempt_id = $2
                            AND in_flight_lease_epoch = $3",
                     )
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .bind(claimed.attempt_id)
                     .bind(claimed.lease_epoch)
                     .execute(self.pools.main_pool())
@@ -828,7 +828,7 @@ impl FileTransfers {
                AND in_flight_until > now()
              RETURNING id, resolved_mime_type",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .bind(next_part_after as i32)
         .bind(uploaded.new_resolved_mime.as_deref())
         .bind(uploaded.new_filename.as_deref())
@@ -866,7 +866,7 @@ impl FileTransfers {
                    ciphertext_bytes = EXCLUDED.ciphertext_bytes,
                    created_at = now()",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .bind(part_number as i32)
         .bind(&uploaded.completed.etag)
         .bind(expected_pt_i64)

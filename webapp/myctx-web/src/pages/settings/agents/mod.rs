@@ -9,12 +9,11 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AgentId, AgentName, CircleName};
+use myctx_types::{AgentId, AgentName, CircleName, DocumentUuid};
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
     InactiveAgentView, SecretApprovalView,
 };
-use uuid::Uuid;
 
 use self::defaults::NewAgentLimit;
 use self::model::*;
@@ -41,7 +40,7 @@ pub fn AgentsSettingsView(
     #[prop(optional)] on_pending_count: Option<Callback<usize>>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
-    on_open_doc: Callback<Uuid>,
+    on_open_doc: Callback<DocumentUuid>,
     on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
@@ -99,7 +98,7 @@ pub fn AgentsSettingsView(
     let (edit_snapshot, set_edit_snapshot) = signal(Option::<AgentEditSnapshot>::None);
     let (edit_selected_only, set_edit_selected_only) = signal(false);
     let (edit_files, set_edit_files) = signal(true);
-    let (edit_documents, set_edit_documents) = signal(Vec::<Uuid>::new());
+    let (edit_documents, set_edit_documents) = signal(Vec::<DocumentUuid>::new());
     let (edit_circles, set_edit_circles) = signal(Vec::<CircleName>::new());
 
     let (renaming, set_renaming) = signal(false);
@@ -955,7 +954,7 @@ pub fn AgentsSettingsView(
                         let init_docs = agent.documents.clone();
                         let init_circles = agent.circles.clone();
 
-                        let approved_doc_ids: HashSet<Uuid> = live_approvals
+                        let approved_doc_ids: HashSet<DocumentUuid> = live_approvals
                             .iter()
                             .filter(|r| {
                                 (access_agent_id(r) == &agent.id || r.agent_id == agent.id)

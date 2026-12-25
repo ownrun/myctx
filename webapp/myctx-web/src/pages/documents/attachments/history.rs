@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::FileUuid;
 use myctx_wire::content::FileVersionsResponse;
-use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
 use crate::routes::FlashMessage;
@@ -17,18 +17,18 @@ pub(super) struct FileHistoryState {
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
     pub hist_gen: GenCounter,
-    pub busy_file: ReadSignal<Option<Uuid>>,
-    pub set_busy_file: WriteSignal<Option<Uuid>>,
-    pub open_history_file: ReadSignal<Option<Uuid>>,
-    pub set_open_history_file: WriteSignal<Option<Uuid>>,
+    pub busy_file: ReadSignal<Option<FileUuid>>,
+    pub set_busy_file: WriteSignal<Option<FileUuid>>,
+    pub open_history_file: ReadSignal<Option<FileUuid>>,
+    pub set_open_history_file: WriteSignal<Option<FileUuid>>,
     pub file_history: ReadSignal<Option<Result<FileVersionsResponse, ApiClientError>>>,
     pub set_file_history: WriteSignal<Option<Result<FileVersionsResponse, ApiClientError>>>,
     pub loading_more_hist: ReadSignal<bool>,
     pub set_loading_more_hist: WriteSignal<bool>,
-    pub confirm_protect: ReadSignal<Option<(Uuid, String, bool)>>,
-    pub set_confirm_protect: WriteSignal<Option<(Uuid, String, bool)>>,
-    pub confirm_restore_file: ReadSignal<Option<(Uuid, Uuid, i32, String)>>,
-    pub set_confirm_restore_file: WriteSignal<Option<(Uuid, Uuid, i32, String)>>,
+    pub confirm_protect: ReadSignal<Option<(FileUuid, String, bool)>>,
+    pub set_confirm_protect: WriteSignal<Option<(FileUuid, String, bool)>>,
+    pub confirm_restore_file: ReadSignal<Option<(FileUuid, FileUuid, i32, String)>>,
+    pub set_confirm_restore_file: WriteSignal<Option<(FileUuid, FileUuid, i32, String)>>,
     pub on_reload_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -43,14 +43,15 @@ impl FileHistoryState {
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let hist_gen = GenCounter::new();
-        let (busy_file, set_busy_file) = signal(Option::<Uuid>::None);
-        let (open_history_file, set_open_history_file) = signal(Option::<Uuid>::None);
+        let (busy_file, set_busy_file) = signal(Option::<FileUuid>::None);
+        let (open_history_file, set_open_history_file) = signal(Option::<FileUuid>::None);
         let (file_history, set_file_history) =
             signal(Option::<Result<FileVersionsResponse, ApiClientError>>::None);
         let (loading_more_hist, set_loading_more_hist) = signal(false);
-        let (confirm_protect, set_confirm_protect) = signal(Option::<(Uuid, String, bool)>::None);
+        let (confirm_protect, set_confirm_protect) =
+            signal(Option::<(FileUuid, String, bool)>::None);
         let (confirm_restore_file, set_confirm_restore_file) =
-            signal(Option::<(Uuid, Uuid, i32, String)>::None);
+            signal(Option::<(FileUuid, FileUuid, i32, String)>::None);
 
         Self {
             api_store,
@@ -74,7 +75,7 @@ impl FileHistoryState {
         }
     }
 
-    pub(super) fn load_file_history(self, file_id: Uuid, before: Option<i32>, append: bool) {
+    pub(super) fn load_file_history(self, file_id: FileUuid, before: Option<i32>, append: bool) {
         let Some(client) = self.api_store.try_get_value() else {
             return;
         };
@@ -128,7 +129,7 @@ impl FileHistoryState {
         });
     }
 
-    pub(super) fn toggle_history(self, file_id: Uuid) {
+    pub(super) fn toggle_history(self, file_id: FileUuid) {
         if self.open_history_file.get_untracked() == Some(file_id) {
             self.hist_gen.bump();
             self.set_open_history_file.set(None);

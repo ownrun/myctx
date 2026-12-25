@@ -1,10 +1,10 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, FileLinkInfo, SearchMatch, SecretFileRef, SourceKind, SyncMode};
+use myctx_core::validated::{DocumentUuid, FileUuid, SourceUuid};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::sharing::{CircleLinkAccess, CircleSummary};
 
@@ -174,7 +174,7 @@ pub struct CatalogEntry {
 
 #[derive(Debug, Serialize)]
 pub struct RecentDocumentSummary {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -188,7 +188,7 @@ pub struct RecentDocumentSummary {
 
 #[derive(Debug, Serialize)]
 pub struct ExpiringDocumentSummary {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -201,7 +201,7 @@ pub struct ExpiringDocumentSummary {
 
 #[derive(Debug, Serialize)]
 pub struct OrientSourceSummary {
-    pub id: Uuid,
+    pub id: SourceUuid,
     pub kind: SourceKind,
     pub name: String,
     pub sync_mode: SyncMode,
@@ -234,7 +234,7 @@ pub struct OrientOutput {
 
 #[derive(Debug, Serialize)]
 pub struct SearchHit {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -271,7 +271,7 @@ pub struct SearchDocumentsOutput {
 
 #[derive(Debug, Serialize)]
 pub struct DocumentLinkEntry {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub title: String,
     pub space: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -290,7 +290,7 @@ pub struct DocumentLinks {
 
 #[derive(Debug, Serialize)]
 pub struct GetDocumentOutput {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub my_access: AclRole,
     pub title: String,
@@ -338,7 +338,7 @@ pub struct GetDocumentOutput {
 
 #[derive(Debug, Serialize)]
 pub struct SaveDocumentOutput {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -358,7 +358,7 @@ pub struct SaveDocumentOutput {
 
 #[derive(Debug, Serialize)]
 pub struct MoveDocumentSpaceOutput {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub title: String,
     pub from_space: String,
     pub to_space: String,
@@ -370,12 +370,19 @@ pub struct MoveDocumentSpaceOutput {
     pub updated_at: Timestamp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ArchiveTargetId {
+    Document(DocumentUuid),
+    File(FileUuid),
+}
+
 #[derive(Debug, Serialize)]
 pub struct ArchiveDocumentOutput {
     pub target: &'static str,
-    pub id: Uuid,
+    pub id: ArchiveTargetId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<Uuid>,
+    pub document_id: Option<DocumentUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -392,17 +399,17 @@ pub struct ArchiveDocumentOutput {
 #[derive(Debug, Serialize)]
 pub struct BulkArchiveOutput {
     pub outcome: &'static str,
-    pub archived_ids: Vec<Uuid>,
-    pub already_archived_ids: Vec<Uuid>,
-    pub skipped_ids: Vec<Uuid>,
+    pub archived_ids: Vec<DocumentUuid>,
+    pub already_archived_ids: Vec<DocumentUuid>,
+    pub skipped_ids: Vec<DocumentUuid>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct RestoreDocumentOutput {
     pub target: &'static str,
-    pub id: Uuid,
+    pub id: ArchiveTargetId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<Uuid>,
+    pub document_id: Option<DocumentUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -10,13 +10,12 @@ use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AclRole;
-use myctx_core::validated::{DocumentTitle, Tag};
+use myctx_core::validated::{DocumentTitle, DocumentUuid, FileUuid, Tag};
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination};
-use uuid::Uuid;
 
 use super::dto::{
     ContentDocumentDetailResponse, ContentFileView, DocumentDetailQuery,
@@ -42,11 +41,11 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
 }
 
 fn detail_params(
-    document_id: Uuid,
+    document_id: DocumentUuid,
     body_offset: i32,
     max_body_chars: i32,
     include_archived: bool,
-    focus_file: Option<Uuid>,
+    focus_file: Option<FileUuid>,
 ) -> GetDocumentParams {
     GetDocumentParams {
         lookup: DocumentLookup::ById {

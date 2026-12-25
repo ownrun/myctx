@@ -1969,7 +1969,7 @@ mod tests {
 
         // The next pass starts at UID 2, gathers nothing and reports the failure.
         let cursor = ImapCursor {
-            source_id: uuid::Uuid::nil(),
+            source_id: myctx_core::validated::SourceUuid::now_v7(),
             folder: "INBOX".to_string(),
             uidvalidity: res.uidvalidity,
             last_uid: res.highest_seen_uid,

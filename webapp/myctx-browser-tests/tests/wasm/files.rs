@@ -8,19 +8,19 @@ use myctx_browser_tests::fixtures::{
     space_summary, vault_overview,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{DocumentUuid, FileUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{FileStorageKind, UploadedFileView};
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_and_2_step_dropzone_upload_flow()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f801")?;
-    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f802")?;
-    let uploaded_file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f809")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f801")?;
+    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f802")?;
+    let uploaded_file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f809")?;
     let uploaded_count = Arc::new(AtomicUsize::new(0));
 
     let me = signed_in_me_builder()
@@ -191,8 +191,9 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
 async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
-    let file_id = Uuid::parse_str("dddddddd-dddd-4ddd-8ddd-dddddddddddd")?;
+    let doc_id = DocumentUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
+    let file_id = FileUuid::parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")?;
+    let seed_id = FileUuid::parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview())
@@ -219,8 +220,6 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
             }
             let mut resp = empty_files_response();
             if q.is_none() {
-                let seed_id =
-                    Uuid::parse_str("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee").unwrap_or(file_id);
                 let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
                 seed.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -291,8 +290,8 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
 async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f811")?;
-    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f812")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f811")?;
+    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f812")?;
 
     // Alice is in no circle. Mom shared one document with her.
     page.route_json("**/api/me", signed_in_me()?).await?;

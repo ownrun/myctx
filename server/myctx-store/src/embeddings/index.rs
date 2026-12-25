@@ -227,7 +227,11 @@ async fn encode_parts(
     parts: &[Chunk],
 ) -> Result<Option<Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
-    if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
+    let doc_id = myctx_core::validated::DocumentUuid::from_non_nil(id)?;
+    if !pools
+        .reserve_embedding_bytes(ctx, Some(doc_id), bytes)
+        .await?
+    {
         // Reservations are billed to the document account, regardless of writer.
         return Ok(None);
     }

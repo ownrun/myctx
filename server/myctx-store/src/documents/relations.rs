@@ -2,9 +2,10 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
-use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::{DocumentLinkDirection, RelatedDocumentKind};
+use myctx_core::validated::DocumentUuid;
+use myctx_core::{RowEntityUuid, RowTimestamp, to_raw_uuids};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -14,7 +15,7 @@ use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl
 
 #[derive(Debug, Serialize)]
 pub struct DocumentRelations {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub access: DocumentAccessSummary,
     pub links: Vec<DocumentLink>,
     pub related: Vec<RelatedDocument>,
@@ -32,7 +33,7 @@ pub struct DocumentLink {
 
 #[derive(Debug, Serialize)]
 pub struct LinkTarget {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: Option<String>,
@@ -49,7 +50,7 @@ pub struct DocumentAccessSummary {
 
 #[derive(Debug, Serialize)]
 pub struct RelatedDocument {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -68,7 +69,7 @@ const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<Option<DocumentRelations>, AppError> {
     let target = sqlx::query(
         "SELECT id, space, body, tags,
@@ -78,7 +79,7 @@ pub async fn load(
          FROM context.documents
          WHERE id = $1::uuid",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -122,23 +123,24 @@ pub async fn load(
     })
     .collect();
 
-    let mut seen: HashSet<Uuid> = HashSet::new();
+    let mut seen: HashSet<DocumentUuid> = HashSet::new();
     seen.insert(document_id);
     let mut related: Vec<RelatedDocument> = Vec::with_capacity(MAX_RELATED_DOCUMENTS);
 
     let push_related = |rows: Vec<sqlx::postgres::PgRow>,
                         related: &mut Vec<RelatedDocument>,
-                        seen: &mut HashSet<Uuid>,
+                        seen: &mut HashSet<DocumentUuid>,
                         relation_kind: RelatedDocumentKind,
                         direction: Option<DocumentLinkDirection>,
-                        has_shared_tags: bool| {
+                        has_shared_tags: bool|
+     -> Result<(), AppError> {
         let room = MAX_RELATED_DOCUMENTS.saturating_sub(related.len());
-        related.extend(
-            rows.into_iter()
-                .filter(|r| seen.insert(r.get("id")))
-                .take(room)
-                .map(|r| RelatedDocument {
-                    id: r.get("id"),
+        let parsed: Vec<RelatedDocument> = rows
+            .into_iter()
+            .map(|r| {
+                let id: DocumentUuid = r.entity_uuid("id")?;
+                Ok(RelatedDocument {
+                    id,
                     space: r.get("space"),
                     title: r.get("title"),
                     tags: r.get("tags"),
@@ -153,8 +155,11 @@ pub async fn load(
                     } else {
                         Vec::new()
                     },
-                }),
-        );
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        related.extend(parsed.into_iter().filter(|d| seen.insert(d.id)).take(room));
+        Ok(())
     };
 
     // Priority 1: Predecessor / replacement siblings sharing `external_key` (active + archived).
@@ -174,7 +179,7 @@ pub async fn load(
              ORDER BY archived_at NULLS FIRST, updated_at DESC, id DESC
              LIMIT $3",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(ext_key)
         .bind(MAX_PREDECESSOR_LIMIT)
         .fetch_all(&mut **tx)
@@ -187,7 +192,7 @@ pub async fn load(
             RelatedDocumentKind::Predecessor,
             None,
             false,
-        );
+        )?;
     }
 
     // Priority 2a: Outgoing UUID references extracted from target body (PK lookup).
@@ -204,8 +209,8 @@ pub async fn load(
                  ORDER BY updated_at DESC, id DESC
                  LIMIT $3",
             )
-            .bind(&outgoing_uuids)
-            .bind(document_id)
+            .bind(to_raw_uuids(&outgoing_uuids))
+            .bind(document_id.as_uuid())
             .bind(MAX_REFERENCE_LIMIT)
             .fetch_all(&mut **tx)
             .await
@@ -217,7 +222,7 @@ pub async fn load(
                 RelatedDocumentKind::Reference,
                 Some(DocumentLinkDirection::Outgoing),
                 false,
-            );
+            )?;
         }
     }
 
@@ -234,7 +239,7 @@ pub async fn load(
              ORDER BY updated_at DESC, id DESC
              LIMIT $3",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(&document_id_str)
         .bind(MAX_REFERENCE_LIMIT)
         .fetch_all(&mut **tx)
@@ -247,7 +252,7 @@ pub async fn load(
             RelatedDocumentKind::Reference,
             Some(DocumentLinkDirection::Incoming),
             false,
-        );
+        )?;
     }
 
     // Priority 3: Shared meaningful tags (excluding generic `"email"`).
@@ -278,7 +283,7 @@ pub async fn load(
                    i.id DESC
                  LIMIT $4",
             )
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .bind(&meaningful_tags)
             .bind(&target_space)
             .bind(MAX_SHARED_TAGS_CANDIDATES)
@@ -292,7 +297,7 @@ pub async fn load(
                 RelatedDocumentKind::SharedTags,
                 None,
                 true,
-            );
+            )?;
         }
     }
 
@@ -306,7 +311,7 @@ pub async fn load(
 
 /// Linear-time scanner extracting up to `max_count` distinct canonical hyphenated UUIDs
 /// (`8-4-4-4-12` hex) from a document body, excluding `exclude`.
-fn extract_body_uuids(body: &str, exclude: Uuid, max_count: usize) -> Vec<Uuid> {
+fn extract_body_uuids(body: &str, exclude: DocumentUuid, max_count: usize) -> Vec<DocumentUuid> {
     let bytes = body.as_bytes();
     if bytes.len() < 36 || max_count == 0 {
         return Vec::new();
@@ -317,7 +322,11 @@ fn extract_body_uuids(body: &str, exclude: Uuid, max_count: usize) -> Vec<Uuid> 
         let left_ok = start == 0 || !bytes[start - 1].is_ascii_hexdigit();
         let right_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
         (hyphens && left_ok && right_ok)
-            .then(|| Uuid::try_parse_ascii(&bytes[start..end]).ok())
+            .then(|| {
+                Uuid::try_parse_ascii(&bytes[start..end])
+                    .ok()
+                    .and_then(|u| DocumentUuid::from_non_nil(u).ok())
+            })
             .flatten()
     };
     let mut next = 0usize;
@@ -338,10 +347,10 @@ mod tests {
     use super::*;
     #[test]
     fn extract_body_uuids_handles_dedup_self_exclusion_and_boundaries() -> anyhow::Result<()> {
-        let self_id = Uuid::parse_str("019450a1-0000-7000-8000-000000000001")?;
-        let ref_a = Uuid::parse_str("019450a1-0000-7000-8000-000000000002")?;
-        let ref_b = Uuid::parse_str("019450a1-0000-7000-8000-000000000003")?;
-        let ref_c = Uuid::parse_str("019450a1-0000-7000-8000-000000000004")?;
+        let self_id = DocumentUuid::parse("019450a1-0000-7000-8000-000000000001")?;
+        let ref_a = DocumentUuid::parse("019450a1-0000-7000-8000-000000000002")?;
+        let ref_b = DocumentUuid::parse("019450a1-0000-7000-8000-000000000003")?;
+        let ref_c = DocumentUuid::parse("019450a1-0000-7000-8000-000000000004")?;
 
         let body = format!(
             "Self: {self_id}\nSee also [{ref_a}](documents/{ref_a}) and ({ref_b}).\n\

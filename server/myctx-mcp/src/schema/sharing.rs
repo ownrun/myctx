@@ -1,9 +1,9 @@
 use jiff::Timestamp;
 pub use myctx_core::types::{AclRole, CircleAccess as CircleLinkAccess};
+use myctx_core::validated::DocumentUuid;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -168,7 +168,7 @@ pub struct ManageCircleListOutput {
 
 #[derive(Debug, Serialize)]
 pub struct ManageDocumentAccessOutput {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<AclRole>,
@@ -181,8 +181,8 @@ pub struct ManageDocumentAccessOutput {
 #[derive(Debug, Serialize)]
 pub struct ManageDocumentLinksOutput {
     pub action: &'static str,
-    pub from_id: Uuid,
-    pub to_id: Uuid,
+    pub from_id: DocumentUuid,
+    pub to_id: DocumentUuid,
     pub relation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

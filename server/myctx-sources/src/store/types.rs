@@ -4,9 +4,8 @@ use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
-use myctx_core::validated::{ImapFolder, Tag, UserId};
+use myctx_core::validated::{ImapFolder, SourceUuid, Tag, UserId};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::crypto::{
     CredentialKeyVersion, EndpointBinding, ImapCredentials, PaperlessCredentials,
@@ -429,7 +428,7 @@ impl SourceConfig {
 /// Full row from `ingest.sources` (includes encrypted credential bytes for internal sync/edit use).
 #[derive(Debug, Clone)]
 pub struct SourceRecord {
-    pub id: Uuid,
+    pub id: SourceUuid,
     /// Immutable owner user UUID (`ingest.sources.owner_user_id -> context.users(id)`).
     pub owner_user_id: UserId,
     /// Immutable AES-256-GCM AAD owner identifier (`ingest.sources.aad_owner`):
@@ -524,7 +523,7 @@ impl SourceRecord {
 /// Incremental IMAP watermark row from `ingest.imap_cursors`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapCursor {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub folder: String,
     pub uidvalidity: u32,
     pub last_uid: u32,

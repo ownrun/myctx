@@ -10,8 +10,8 @@ mod tests;
 mod toolbar;
 
 use leptos::prelude::*;
+use myctx_types::{DocumentUuid, SourceUuid};
 use myctx_wire::sources::SourceView;
-use uuid::Uuid;
 
 use self::list::FeedListPane;
 pub use self::model::*;
@@ -28,14 +28,14 @@ use crate::ui::{EmptyState, Icon, IconName, IconSize};
 pub fn FeedView(
     api: ConsoleApi,
     sources: ReadSignal<Vec<SourceView>>,
-    selected_source_id: Signal<Option<Uuid>>,
+    selected_source_id: Signal<Option<SourceUuid>>,
     status_filter: Signal<FeedStatusFilter>,
     route_query: Signal<Option<String>>,
-    route_link_id: Signal<Option<Uuid>>,
+    route_link_id: Signal<Option<DocumentUuid>>,
     allowed_spaces: Signal<Vec<String>>,
     target_space: String,
     on_update_route: Callback<FeedRouteParams>,
-    on_open_doc: Callback<Uuid>,
+    on_open_doc: Callback<DocumentUuid>,
     on_open_sources_settings: Callback<()>,
     on_imported_doc: Callback<()>,
     on_flash: Callback<FlashMessage>,

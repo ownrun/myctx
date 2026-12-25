@@ -1,11 +1,14 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use myctx_core::RowEntityUuid as _;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{
     AuthUser, BlobRef, FileLinkInfo, FileStorageKind, MintUploadRequest, UploadTarget,
 };
-use myctx_core::validated::{AuthScope, McpAuditReason, ShortDescription, UploadFilename};
+use myctx_core::validated::{
+    AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, UploadFilename,
+};
 use myctx_files::{
     DirectUploadRequest, resolve_file_size, store_direct_upload, store_direct_upload_with_registry,
 };
@@ -183,7 +186,7 @@ pub async fn get_file(
                                        AND data IS NOT NULL
                                        AND octet_length(data) <= $2::integer",
                                 )
-                                .bind(file_id)
+                                .bind(file_id.as_uuid())
                                 .bind(cap_i32)
                                 .fetch_optional(&mut **tx)
                                 .await
@@ -253,8 +256,9 @@ pub async fn create_upload_link(
     let reason = McpAuditReason::try_optional(input.reason.as_deref())?
         .map(McpAuditReason::into_inner)
         .unwrap_or_default();
-    let document_id = parse_uuid(&input.document_id, "document_id")?;
-    let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
+    let document_id: DocumentUuid = parse_uuid(&input.document_id, "document_id")?;
+    let replace_file_id: Option<FileUuid> =
+        parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
 
     let ctx = ro_ctx(deps, auth);
 
@@ -297,7 +301,7 @@ pub async fn create_upload_link(
                     "SELECT space, archived_at IS NOT NULL AS is_archived
                      FROM context.vault_parent_document_meta($1::uuid, true)",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -306,7 +310,7 @@ pub async fn create_upload_link(
                     let readable = sqlx::query(
                         "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
                     )
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -332,7 +336,7 @@ pub async fn create_upload_link(
                 let space: String = meta_row.get("space");
                 let title: Option<String> = if has_context_read {
                     sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1::uuid")
-                        .bind(document_id)
+                        .bind(document_id.as_uuid())
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?
@@ -347,8 +351,8 @@ pub async fn create_upload_link(
                          FROM vault.active_files
                          WHERE id = $1::uuid AND document_id = $2::uuid",
                     )
-                    .bind(rep_id)
-                    .bind(document_id)
+                    .bind(rep_id.as_uuid())
+                    .bind(document_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -360,7 +364,7 @@ pub async fn create_upload_link(
                     })?;
 
                     Some(ReplacingFileInfo {
-                        id: rf.get("id"),
+                        id: rf.entity_uuid("id")?,
                         filename: rf.get("filename"),
                         mime_type: rf.get("mime_type"),
                     })
@@ -420,8 +424,9 @@ pub async fn upload_file(
     input: UploadFileInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let document_id = parse_uuid(&input.document_id, "document_id")?;
-    let replace_file_id = parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
+    let document_id: DocumentUuid = parse_uuid(&input.document_id, "document_id")?;
+    let replace_file_id: Option<FileUuid> =
+        parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
     let filename = UploadFilename::try_new(&input.filename)?.into_inner();
     let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
 

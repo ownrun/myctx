@@ -3,12 +3,14 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::RowTimestamp;
 use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
-use myctx_core::validated::{AuditReason, Sha256Hex, ShortDescription, UploadFilename};
+use myctx_core::validated::{
+    AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, UploadFilename,
+};
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -34,13 +36,13 @@ pub enum StagedUpload {
 /// Input parameters for a direct in-memory MCP file upload (`upload_file` tool).
 #[derive(Debug, Clone)]
 pub struct DirectUploadRequest {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub filename: String,
     pub bytes: Vec<u8>,
     pub mime_type: Option<String>,
     pub is_text: bool,
     pub description: String,
-    pub replace_file_id: Option<Uuid>,
+    pub replace_file_id: Option<FileUuid>,
     pub reason: String,
 }
 
@@ -48,8 +50,8 @@ pub struct DirectUploadRequest {
 /// Used directly as the `201 Created` JSON payload of `PUT /u/{tok}/raw` and by MCP `upload_file`.
 #[derive(Debug, Clone, Serialize)]
 pub struct UploadedFileResult {
-    pub file_id: Uuid,
-    pub document_id: Uuid,
+    pub file_id: FileUuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub filename: String,
     pub description: String,
@@ -60,7 +62,7 @@ pub struct UploadedFileResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaced_file_id: Option<Uuid>,
+    pub replaced_file_id: Option<FileUuid>,
     pub created_by: String,
     pub created_at: Timestamp,
 }
@@ -102,8 +104,8 @@ pub enum ReplaceMissingBehavior {
 /// without holding `context:read`.
 pub async fn verify_upload_preflight(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: Uuid,
-    replace_file_id: Option<Uuid>,
+    document_id: DocumentUuid,
+    replace_file_id: Option<FileUuid>,
     replace_missing: ReplaceMissingBehavior,
 ) -> Result<(), AppError> {
     let allowed: bool = sqlx::query_scalar(
@@ -126,7 +128,7 @@ pub async fn verify_upload_preflight(
     let archived = sqlx::query_scalar::<_, bool>(
         "SELECT archived_at IS NOT NULL FROM context.vault_parent_document_meta($1, true)",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -134,7 +136,7 @@ pub async fn verify_upload_preflight(
     let Some(archived) = archived else {
         // Distinguish read-only access (403) from missing/inaccessible document (404).
         let readable = sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -159,8 +161,8 @@ pub async fn verify_upload_preflight(
     if let Some(old_id) = replace_file_id {
         let old_exists =
             sqlx::query("SELECT 1 FROM vault.active_files WHERE id = $1 AND document_id = $2")
-                .bind(old_id)
-                .bind(document_id)
+                .bind(old_id.as_uuid())
+                .bind(document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -188,7 +190,7 @@ pub async fn verify_upload_preflight(
 /// Works for both full-context callers and `vault:read` + `vault:write` tokens without `context:write`.
 pub async fn lock_active_writable_document(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<String, AppError> {
     let check_meta =
         async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<(String, bool), AppError> {
@@ -199,7 +201,7 @@ pub async fn lock_active_writable_document(
                context.has_scope('context:write') AS has_context_write
              FROM context.vault_parent_document_meta($1, true)",
             )
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -207,7 +209,7 @@ pub async fn lock_active_writable_document(
             let Some(row) = row else {
                 let readable =
                     sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
-                        .bind(document_id)
+                        .bind(document_id.as_uuid())
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -238,7 +240,7 @@ pub async fn lock_active_writable_document(
     let locked = sqlx::query(
         "SELECT space FROM context.documents WHERE id = $1 AND archived_at IS NULL FOR SHARE",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -258,7 +260,7 @@ pub async fn lock_active_writable_document(
 /// A new personal document and its first attachment must commit together.
 #[derive(Clone, Copy)]
 pub enum UploadDestination {
-    Existing(Uuid),
+    Existing(DocumentUuid),
     NewPrivate,
 }
 
@@ -269,7 +271,7 @@ impl UploadDestination {
         self,
         pools: &DbPools,
         ctx: &TxContext,
-        replace_file_id: Option<Uuid>,
+        replace_file_id: Option<FileUuid>,
         missing: ReplaceMissingBehavior,
     ) -> Result<(), AppError> {
         let Self::Existing(id) = self else {
@@ -286,17 +288,24 @@ impl UploadDestination {
         self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         filename: &str,
-    ) -> Result<(Uuid, String), AppError> {
+    ) -> Result<(DocumentUuid, String), AppError> {
         match self {
             Self::Existing(id) => Ok((id, lock_active_writable_document(tx, id).await?)),
-            Self::NewPrivate => sqlx::query_as(
-                "INSERT INTO context.documents (space, title, body)
-                 VALUES (context.acting_user(), $1, '') RETURNING id, space",
-            )
-            .bind(filename)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx),
+            Self::NewPrivate => {
+                let (raw_id, space): (Uuid, String) = sqlx::query_as(
+                    "INSERT INTO context.documents (space, title, body)
+                     VALUES (context.acting_user(), $1, '') RETURNING id, space",
+                )
+                .bind(filename)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+                Ok((
+                    DocumentUuid::from_non_nil(raw_id)
+                        .map_err(|err| AppError::Internal(err.into()))?,
+                    space,
+                ))
+            }
         }
     }
 }
@@ -311,7 +320,7 @@ pub struct CommitUploadParams {
     /// When `true` and storing inline `BYTEA`, pass empty `mime_type` so `trg_vault_files_before_write`
     /// double-checks magic bytes on the DB side (only safe for the 5 DB-auto-detectable magic formats).
     pub allow_db_mime_autodetect: bool,
-    pub replace_file_id: Option<Uuid>,
+    pub replace_file_id: Option<FileUuid>,
 }
 
 /// Atomically lock the parent document, soft-archive any replaced file, and insert the new
@@ -338,7 +347,7 @@ pub async fn commit_staged_upload_with_file_id(
     write_ctx: &TxContext,
     params: CommitUploadParams,
     staged: StagedUpload,
-    preallocated_file_id: Option<Uuid>,
+    preallocated_file_id: Option<FileUuid>,
 ) -> Result<UploadedFileResult, AppError> {
     let origin = preallocated_file_id.map_or(UploadOrigin::Direct, UploadOrigin::Multipart);
     commit_upload(pools, write_ctx, params, staged, origin).await
@@ -346,7 +355,7 @@ pub async fn commit_staged_upload_with_file_id(
 
 pub(crate) enum UploadOrigin {
     Direct,
-    Multipart(Uuid),
+    Multipart(FileUuid),
     Link(Uuid),
 }
 
@@ -402,7 +411,7 @@ async fn publish_upload(
                     "Upload links require an existing document.".into(),
                 ));
             };
-            crate::capability::spend(tx, *doc, Some(attempt), None).await?;
+            crate::capability::spend(tx, doc.as_uuid(), Some(attempt), None).await?;
             None
         }
     };
@@ -436,7 +445,7 @@ async fn publish_upload(
 
                 let publishable: bool =
                     sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
-                        .bind(file_id)
+                        .bind(file_id.as_uuid())
                         .bind(&uri)
                         .fetch_one(&mut **tx)
                         .await
@@ -478,8 +487,8 @@ async fn publish_upload(
              WHERE id = $1 AND document_id = $2 AND archived_at IS NULL
              RETURNING coalesce(attachment_id, id)",
         )
-        .bind(old_id)
-        .bind(document_id)
+        .bind(old_id.as_uuid())
+        .bind(document_id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -497,8 +506,8 @@ async fn publish_upload(
          VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
     )
-    .bind(preallocated_file_id)
-    .bind(document_id)
+    .bind(preallocated_file_id.map(FileUuid::into_uuid))
+    .bind(document_id.as_uuid())
     .bind(filename)
     .bind(description)
     .bind(mime_type)
@@ -513,7 +522,7 @@ async fn publish_upload(
     .map_err(AppError::from_sqlx)?;
 
     Ok(UploadedFileResult {
-        file_id: row.get("id"),
+        file_id: row.entity_uuid("id")?,
         document_id,
         space,
         filename: row.get("filename"),
@@ -790,7 +799,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: Uuid::now_v7(),
+                document_id: DocumentUuid::now_v7(),
                 filename: "note.txt".to_string(),
                 bytes: Vec::new(),
                 mime_type: None,
@@ -812,7 +821,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: Uuid::now_v7(),
+                document_id: DocumentUuid::now_v7(),
                 filename: "big.bin".to_string(),
                 bytes: vec![b'x'; 2048],
                 mime_type: None,
@@ -834,7 +843,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: Uuid::now_v7(),
+                document_id: DocumentUuid::now_v7(),
                 filename: "../../..".to_string(),
                 bytes: b"hello".to_vec(),
                 mime_type: None,
@@ -856,7 +865,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: Uuid::now_v7(),
+                document_id: DocumentUuid::now_v7(),
                 filename: "note.txt".to_string(),
                 bytes: b"hello".to_vec(),
                 mime_type: Some("bad mime".to_string()),
@@ -877,7 +886,7 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: Uuid::now_v7(),
+                document_id: DocumentUuid::now_v7(),
                 filename: "note.txt".into(),
                 bytes: b"hello".to_vec(),
                 mime_type: None,

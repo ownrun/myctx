@@ -11,14 +11,13 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, is_valid_sha256_hex};
-use myctx_core::validated::EffectiveScopes;
+use myctx_core::validated::{EffectiveScopes, FileUuid};
 use myctx_files::download::{
     load_inline_file_preview, load_inline_file_version, load_legacy_inline_file_bytes,
 };
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
 use myctx_store::{file_history, load_active_file_meta};
-use uuid::Uuid;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};
@@ -175,7 +174,7 @@ pub(super) async fn open_file(
             "This file does not exist or you do not have access to it.",
         )
     };
-    let Ok(file_id) = Uuid::parse_str(&raw_id) else {
+    let Ok(file_id) = raw_id.parse::<FileUuid>() else {
         return unavailable();
     };
     let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {

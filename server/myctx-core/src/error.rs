@@ -4,14 +4,15 @@ use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 
 use crate::validated::{
-    AgeRecipientError, AllowedEmailError, AuditReasonError, AuthScope, BlobIdError,
-    CircleNameError, DisplayNameError, DocumentTitleError, EmailDomainError, ExternalKeyError,
+    AgeRecipientError, AllowedEmailError, ApprovalUuidError, AuditReasonError, AuthScope,
+    AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentTitleError,
+    DocumentUuidError, EmailDomainError, ExternalKeyError, FileUuidError,
     GenerationCommitmentError, ImapFolderError, InvalidScopeCombination, InviteTtlHoursError,
     LinkRelationError, McpAuditReasonError, OidcIssuerError, OidcProviderIdError, OidcSubjectError,
-    S3BucketError, S3PrefixError, S3RegionError, SecretFieldKeyError, Sha256HexError,
-    ShortDescriptionError, SourceNameError, SpaceNameError, StoreBlobUriError, StoreIdError,
-    StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError, UserIdError,
-    UsernameError, ValidationError,
+    S3BucketError, S3PrefixError, S3RegionError, SecretFieldKeyError, SecretRequestUuidError,
+    SessionUuidError, Sha256HexError, ShortDescriptionError, SourceNameError, SourceUuidError,
+    SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
+    TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
 };
 
 /// Machine-readable error codes returned inside MCP tool error JSON payloads.
@@ -588,6 +589,14 @@ macro_rules! impl_from_validation_error {
 
 impl_from_validation_error!(
     UserIdError,
+    DocumentUuidError,
+    FileUuidError,
+    UploadUuidError,
+    SourceUuidError,
+    SessionUuidError,
+    ApprovalUuidError,
+    SecretRequestUuidError,
+    AuthTxUuidError,
     UsernameError,
     DisplayNameError,
     OidcIssuerError,

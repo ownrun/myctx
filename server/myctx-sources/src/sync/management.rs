@@ -1,6 +1,6 @@
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-use uuid::Uuid;
+use myctx_core::validated::SourceUuid;
 
 use super::{EmailImportStatus, SourceSyncEngine};
 use crate::crypto::{EndpointBinding, PaperlessEndpointBinding};
@@ -29,7 +29,7 @@ impl SourceSyncEngine {
         change: SourceChange,
         audit: SourceAuditMeta<'_>,
     ) -> Result<(SourceRecord, String), AppError> {
-        let source_id = Uuid::now_v7();
+        let source_id = SourceUuid::now_v7();
         let owner = auth.user_id.to_string();
         let (encrypted, username) = match (&change.config, change.credentials) {
             (SourceConfig::Imap(cfg), CredentialUpdate::Replace(creds)) => {
@@ -88,7 +88,7 @@ impl SourceSyncEngine {
     pub async fn update_source(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         change: SourceChange,
         preserve_sync_mode: bool,
         audit: SourceAuditMeta<'_>,
@@ -122,7 +122,7 @@ impl SourceSyncEngine {
     pub async fn test_source(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         audit: SourceAuditMeta<'_>,
     ) -> Result<ConnectionTest, AppError> {
         let source = store::get_user_source(&self.pools, &self.read_ctx(auth), source_id)
@@ -181,7 +181,7 @@ impl SourceSyncEngine {
     pub async fn set_dismissed(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         target: store::TriageTarget,
         dismiss: bool,
         audit: SourceAuditMeta<'_>,

@@ -1,4 +1,5 @@
 use jiff::Timestamp;
+use myctx_core::validated::SourceUuid;
 use myctx_core::validated::UserId;
 use uuid::Uuid;
 
@@ -195,9 +196,12 @@ fn sync_mode_defaults_to_auto_and_roundtrips_manual_json() -> anyhow::Result<()>
 
 #[test]
 fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
-    let src_a = Uuid::now_v7();
-    let src_b = Uuid::now_v7();
-    let valid = format!("email:{}:0123456789abcdef01234567", src_a.simple());
+    let src_a = SourceUuid::now_v7();
+    let src_b = SourceUuid::now_v7();
+    let valid = format!(
+        "email:{}:0123456789abcdef01234567",
+        src_a.as_uuid().simple()
+    );
     assert_eq!(valid.len(), EMAIL_EXTERNAL_KEY_LEN);
     assert!(validate_email_external_key(src_a, &valid).is_ok());
 
@@ -206,12 +210,27 @@ fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
 
     // Uppercase hex, wrong length, whitespace, control chars, raw subject rejected
     let bad_cases = [
-        format!("email:{}:0123456789ABCDEF01234567", src_a.simple()),
-        format!("email:{}:0123456789abcdef0123456", src_a.simple()),
-        format!("email:{}:0123456789abcdef012345678", src_a.simple()),
-        format!(" email:{}:0123456789abcdef01234567", src_a.simple()),
-        format!("email:{}:0123456789abcdef01234567\n", src_a.simple()),
-        format!("email:{}:0123456789abcdef0123456g", src_a.simple()),
+        format!(
+            "email:{}:0123456789ABCDEF01234567",
+            src_a.as_uuid().simple()
+        ),
+        format!("email:{}:0123456789abcdef0123456", src_a.as_uuid().simple()),
+        format!(
+            "email:{}:0123456789abcdef012345678",
+            src_a.as_uuid().simple()
+        ),
+        format!(
+            " email:{}:0123456789abcdef01234567",
+            src_a.as_uuid().simple()
+        ),
+        format!(
+            "email:{}:0123456789abcdef01234567\n",
+            src_a.as_uuid().simple()
+        ),
+        format!(
+            "email:{}:0123456789abcdef0123456g",
+            src_a.as_uuid().simple()
+        ),
         "Subject: Bank Statement".to_string(),
         String::new(),
     ];
@@ -225,10 +244,10 @@ fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
 
 #[test]
 fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> {
-    let src_a = Uuid::now_v7();
-    let src_b = Uuid::now_v7();
+    let src_a = SourceUuid::now_v7();
+    let src_b = SourceUuid::now_v7();
     let valid = format_paperless_external_key(src_a, 418);
-    assert_eq!(valid, format!("paperless:{}:418", src_a.simple()));
+    assert_eq!(valid, format!("paperless:{}:418", src_a.as_uuid().simple()));
     assert_eq!(validate_paperless_external_key(src_a, &valid)?, 418);
     assert!(validate_triage_external_key(src_a, &valid).is_ok());
 
@@ -237,11 +256,11 @@ fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> 
 
     // Leading zero, doc_id 0, >12 digits, non-digits rejected
     [
-        format!("paperless:{}:0", src_a.simple()),
-        format!("paperless:{}:0418", src_a.simple()),
-        format!("paperless:{}:1234567890123", src_a.simple()),
-        format!("paperless:{}:418abc", src_a.simple()),
-        format!("paperless:{}:", src_a.simple()),
+        format!("paperless:{}:0", src_a.as_uuid().simple()),
+        format!("paperless:{}:0418", src_a.as_uuid().simple()),
+        format!("paperless:{}:1234567890123", src_a.as_uuid().simple()),
+        format!("paperless:{}:418abc", src_a.as_uuid().simple()),
+        format!("paperless:{}:", src_a.as_uuid().simple()),
     ]
     .into_iter()
     .for_each(|bad| {
@@ -290,7 +309,7 @@ fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyho
     let now = Timestamp::now();
 
     // 1. Legacy pre-migration IMAP row: owner_user_id is UUIDv7, aad_owner is legacy slug "alice".
-    let legacy_id = Uuid::now_v7();
+    let legacy_id = SourceUuid::now_v7();
     let imap_cfg = ImapSourceConfig {
         host: "imap.example.com".to_string(),
         port: 993,
@@ -351,7 +370,7 @@ fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyho
     assert_eq!(dec_legacy.password, "legacy-app-password");
 
     // 2. Newly created Paperless row: aad_owner = owner_user_id.to_string().
-    let new_id = Uuid::now_v7();
+    let new_id = SourceUuid::now_v7();
     let uuid_aad = owner_user_id.to_string();
     let pl_cfg = PaperlessSourceConfig {
         base_url: "https://paperless.example.com".to_string(),

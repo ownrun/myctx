@@ -61,8 +61,8 @@ use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::config::RecipientPolicy;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::validated::GenerationCommitment;
+use myctx_core::validated::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub use self::types::{
@@ -171,7 +171,7 @@ impl FileTransfers {
         })
     }
 
-    fn try_acquire_in_process_lock(&self, upload_id: Uuid) -> Option<OwnedMutexGuard<()>> {
+    fn try_acquire_in_process_lock(&self, upload_id: UploadUuid) -> Option<OwnedMutexGuard<()>> {
         let lock_arc = {
             let mut map = match self.in_process_locks.lock() {
                 Ok(g) => g,
@@ -191,7 +191,12 @@ impl FileTransfers {
         lock_arc.try_lock_owned().ok()
     }
 
-    async fn release_fenced_lease(&self, upload_id: Uuid, attempt_id: Uuid, lease_epoch: i64) {
+    async fn release_fenced_lease(
+        &self,
+        upload_id: UploadUuid,
+        attempt_id: uuid::Uuid,
+        lease_epoch: i64,
+    ) {
         release_fenced_lease_on_pool(self.pools.main_pool(), upload_id, attempt_id, lease_epoch)
             .await;
     }

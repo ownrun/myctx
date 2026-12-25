@@ -10,6 +10,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::DocumentUuid;
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, PutSecretRequest, SecretRevealRequest, SecretRevealResponse,
@@ -71,7 +72,7 @@ pub fn SecretPanel(
     let (revealing_version, set_revealing_version) = signal(Option::<i32>::None);
     let (reveal_error, set_reveal_error) = signal(Option::<String>::None);
     let last_doc_key =
-        StoredValue::new_local(Option::<(uuid::Uuid, bool, Option<i32>, bool)>::None);
+        StoredValue::new_local(Option::<(DocumentUuid, bool, Option<i32>, bool)>::None);
     let (confirm_restore_ver, set_confirm_restore_ver) = signal(Option::<i32>::None);
 
     let clear_revealed = move || {

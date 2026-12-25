@@ -8,7 +8,7 @@ use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
-use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
+use myctx_core::validated::{AuthScope, EffectiveScopes, FileUuid, UserId};
 use myctx_files::download::load_legacy_inline_file_bytes;
 use myctx_store::FILE_EXTRACTOR_VERSION;
 use reqwest::{Client, StatusCode, Url};
@@ -24,7 +24,7 @@ const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Files whose content could not be read, by ID and checksum.
 /// Not stored as an empty page, because that would delete text imported from Paperless.
-pub type UnreadableFiles = HashSet<(Uuid, String)>;
+pub type UnreadableFiles = HashSet<(FileUuid, String)>;
 
 type FileCandidate = (Uuid, String, bool, Option<String>, Option<i64>, String);
 
@@ -123,7 +123,7 @@ impl Extractor {
         pools: &DbPools,
         blobs: &dyn BlobStore,
         user: UserId,
-        cursor: &mut Option<Uuid>,
+        cursor: &mut Option<FileUuid>,
         unreadable: &mut UnreadableFiles,
     ) -> Result<bool> {
         let scopes = if self.allow_secrets {
@@ -143,9 +143,11 @@ impl Extractor {
             "pdf-worker".into(),
             pools.file_statement_timeout_ms(),
         );
-        let after = *cursor;
-        let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<String>) =
-            unreadable.iter().cloned().unzip();
+        let after = cursor.map(FileUuid::into_uuid);
+        let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<String>) = unreadable
+            .iter()
+            .map(|(id, checksum)| (id.into_uuid(), checksum.clone()))
+            .unzip();
         let candidate = pools
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
@@ -182,10 +184,11 @@ impl Extractor {
                 })
             })
             .await?;
-        let Some((id, checksum, inline, uri, size, mime)) = candidate else {
+        let Some((raw_id, checksum, inline, uri, size, mime)) = candidate else {
             *cursor = None;
             return Ok(false);
         };
+        let id = FileUuid::from_non_nil(raw_id)?;
         *cursor = Some(id);
         let bytes = if inline {
             load_legacy_inline_file_bytes(pools, &ctx, id)
@@ -240,7 +243,7 @@ impl Extractor {
                  CROSS JOIN unnest($4::text[]) WITH ORDINALITY AS p(body,n)
                  ON CONFLICT DO NOTHING",
                     )
-                    .bind(id)
+                    .bind(id.as_uuid())
                     .bind(checksum)
                     .bind(FILE_EXTRACTOR_VERSION)
                     .bind(pages)

@@ -1,3 +1,4 @@
+use myctx_types::DocumentUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::circles::{AclRole, CircleAccess, CircleMemberView, CircleView};
 use myctx_wire::content::ContentDocumentDetailResponse;
@@ -9,9 +10,9 @@ use super::model::merge_effective_people;
 fn sample_doc(
     members: Vec<DocumentMemberView>,
     circles: Vec<DocumentCircleView>,
-) -> ContentDocumentDetailResponse {
-    ContentDocumentDetailResponse {
-        id: Uuid::from_u128(1),
+) -> anyhow::Result<ContentDocumentDetailResponse> {
+    Ok(ContentDocumentDetailResponse {
+        id: DocumentUuid::from_non_nil(Uuid::from_u128(1))?,
         space: "alice".to_string(),
         title: "Home Insurance".to_string(),
         body: String::new(),
@@ -36,7 +37,7 @@ fn sample_doc(
         members,
         circles,
         files: Vec::new(),
-    }
+    })
 }
 
 fn sample_circle(name: &str, members: Vec<(&str, AclRole)>) -> CircleView {
@@ -66,7 +67,8 @@ fn acl_role_orders_owner_write_read() {
 }
 
 #[test]
-fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first() {
+fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
+-> anyhow::Result<()> {
     let doc = sample_doc(
         vec![
             DocumentMemberView {
@@ -97,7 +99,7 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
                 from_version: 2,
             },
         ],
-    );
+    )?;
     let circles = vec![
         sample_circle(
             "household",
@@ -148,4 +150,5 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
         harvey.via_circles,
         vec![("household".to_string(), AclRole::Read)]
     );
+    Ok(())
 }

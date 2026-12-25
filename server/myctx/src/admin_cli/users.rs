@@ -706,7 +706,7 @@ fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
     let config =
         SourceConfig::from_kind_and_json(kind, config_val).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(SourceRecord {
-        id: row.get("id"),
+        id: myctx_core::validated::SourceUuid::from_non_nil(row.get::<Uuid, _>("id"))?,
         owner_user_id,
         aad_owner: row.get("aad_owner"),
         name: row.get("name"),

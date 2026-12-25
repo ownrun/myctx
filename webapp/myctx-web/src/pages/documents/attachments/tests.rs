@@ -1,3 +1,4 @@
+use myctx_types::FileUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::content::{ContentFileView, PreviewKind};
 use uuid::Uuid;
@@ -8,17 +9,21 @@ use super::model::{
 };
 use crate::api::upload::{PendingInitAction, UploadPhase};
 
+fn file_id(n: u128) -> anyhow::Result<FileUuid> {
+    Ok(FileUuid::from_non_nil(Uuid::from_u128(n))?)
+}
+
 fn sample_file(
     id: u128,
     filename: &str,
     mime_type: &str,
     preview_kind: Option<PreviewKind>,
     description: &str,
-) -> ContentFileView {
-    ContentFileView {
+) -> anyhow::Result<ContentFileView> {
+    Ok(ContentFileView {
         revision: 1,
         is_secret: false,
-        id: Uuid::from_u128(id),
+        id: file_id(id)?,
         filename: filename.to_string(),
         description: description.to_string(),
         mime_type: mime_type.to_string(),
@@ -27,22 +32,23 @@ fn sample_file(
         downloadable: true,
         preview_kind,
         created_at: Timestamp::UNIX_EPOCH,
-    }
+    })
 }
 
 #[test]
-fn classify_and_count_attachment_kinds_handles_pdf_extension_mime_and_preview_kind() {
+fn classify_and_count_attachment_kinds_handles_pdf_extension_mime_and_preview_kind()
+-> anyhow::Result<()> {
     let files = vec![
-        sample_file(1, "policy.pdf", "application/octet-stream", None, ""),
-        sample_file(2, "scan", "application/pdf", Some(PreviewKind::Pdf), ""),
-        sample_file(3, "photo.webp", "image/webp", Some(PreviewKind::Image), ""),
+        sample_file(1, "policy.pdf", "application/octet-stream", None, "")?,
+        sample_file(2, "scan", "application/pdf", Some(PreviewKind::Pdf), "")?,
+        sample_file(3, "photo.webp", "image/webp", Some(PreviewKind::Image), "")?,
         sample_file(
             4,
             "notes.txt",
             "text/plain",
             Some(PreviewKind::Text),
             "renewal notes",
-        ),
+        )?,
     ];
 
     assert_eq!(classify_attachment_kind(&files[0]), AttachmentKind::Pdf);
@@ -59,10 +65,11 @@ fn classify_and_count_attachment_kinds_handles_pdf_extension_mime_and_preview_ki
             other: 1,
         }
     );
+    Ok(())
 }
 
 #[test]
-fn filter_attachments_combines_kind_filter_and_case_insensitive_search() {
+fn filter_attachments_combines_kind_filter_and_case_insensitive_search() -> anyhow::Result<()> {
     let files = vec![
         sample_file(
             1,
@@ -70,36 +77,37 @@ fn filter_attachments_combines_kind_filter_and_case_insensitive_search() {
             "application/pdf",
             Some(PreviewKind::Pdf),
             "2026 renewal",
-        ),
+        )?,
         sample_file(
             2,
             "deck.png",
             "image/png",
             Some(PreviewKind::Image),
             "front porch",
-        ),
+        )?,
         sample_file(
             3,
             "notes.txt",
             "text/plain",
             Some(PreviewKind::Text),
             "Porch paint",
-        ),
+        )?,
     ];
 
     let pdfs = filter_attachments(files.clone(), "pdf", "");
     assert_eq!(pdfs.len(), 1);
-    assert_eq!(pdfs[0].id, Uuid::from_u128(1));
+    assert_eq!(pdfs[0].id, file_id(1)?);
 
     let porch_all = filter_attachments(files.clone(), "all", "  PORCH ");
     assert_eq!(
         porch_all.iter().map(|f| f.id).collect::<Vec<_>>(),
-        vec![Uuid::from_u128(2), Uuid::from_u128(3)]
+        vec![file_id(2)?, file_id(3)?]
     );
 
     let porch_other = filter_attachments(files, "other", "porch");
     assert_eq!(porch_other.len(), 1);
-    assert_eq!(porch_other[0].id, Uuid::from_u128(3));
+    assert_eq!(porch_other[0].id, file_id(3)?);
+    Ok(())
 }
 
 #[test]

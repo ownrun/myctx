@@ -1,8 +1,7 @@
 use jiff::Timestamp;
 pub use myctx_types::{AclRole, CircleAccess};
-use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
+use myctx_types::{CircleName, DocumentUuid, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{DocumentCircleView, DocumentMemberView};
 
@@ -141,7 +140,7 @@ pub struct SetCircleAccessRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentAclMutationResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,
@@ -160,7 +159,7 @@ pub struct MoveDocumentSpaceRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveDocumentSpaceResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub version: i32,
     pub updated_at: Timestamp,

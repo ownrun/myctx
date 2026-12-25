@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::FileUuid;
 use myctx_wire::content::{ContentDocumentsResponse, DocumentsQuery, SearchMatch};
-use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi};
 
@@ -13,7 +13,7 @@ static NEXT_PREVIEW_ID: AtomicU64 = AtomicU64::new(1);
 /// Ephemeral focus target when opening a document from a `SearchMatch` hit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentFocusTarget {
-    File(Uuid),
+    File(FileUuid),
     SecretField(String),
 }
 
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn document_focus_target_maps_all_search_match_variants() {
+    fn document_focus_target_maps_all_search_match_variants() -> anyhow::Result<()> {
         let secret_hit = SearchMatch::SecretField {
             key: "wifi_password".to_string(),
         };
@@ -174,7 +174,7 @@ mod tests {
             DocumentFocusTarget::SecretField("wifi_password".to_string())
         );
 
-        let file_id = Uuid::from_u128(42);
+        let file_id = FileUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
         let file_hit = SearchMatch::File {
             file_id,
             filename: "policy.pdf".to_string(),
@@ -186,7 +186,7 @@ mod tests {
             DocumentFocusTarget::File(file_id)
         );
 
-        let secret_file_id = Uuid::from_u128(99);
+        let secret_file_id = FileUuid::from_non_nil(uuid::Uuid::from_u128(99))?;
         let secret_file_hit = SearchMatch::SecretFile {
             file_id: secret_file_id,
             filename: "passport.pdf".to_string(),
@@ -196,6 +196,7 @@ mod tests {
             DocumentFocusTarget::from_match(&secret_file_hit),
             DocumentFocusTarget::File(secret_file_id)
         );
+        Ok(())
     }
 
     #[test]

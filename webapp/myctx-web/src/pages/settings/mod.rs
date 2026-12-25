@@ -4,9 +4,8 @@ mod approvals;
 pub mod sources;
 
 use leptos::prelude::*;
-use myctx_types::AgentId;
+use myctx_types::{AgentId, DocumentUuid, SourceUuid};
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
-use uuid::Uuid;
 
 use self::account::AccountSettingsView;
 use self::agents::AgentsSettingsView;
@@ -31,8 +30,8 @@ pub fn SettingsView(
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
-    on_open_doc: Callback<Uuid>,
-    on_open_feed_source: Callback<Option<Uuid>>,
+    on_open_doc: Callback<DocumentUuid>,
+    on_open_feed_source: Callback<Option<SourceUuid>>,
     on_sources_synced: Callback<()>,
     on_signed_out: Callback<Option<String>>,
     on_pending_count: Callback<usize>,

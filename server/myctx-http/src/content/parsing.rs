@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
 use myctx_core::types::{BlobRef, MAX_QUERY_CHARS, PreviewKind};
+use myctx_core::validated::FileUuid;
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use uuid::Uuid;
 
 use super::dto::{
     DocumentDetailQuery, DocumentsQuery, ParsedDetailParams, ParsedVersionDetailParams,
@@ -288,8 +288,9 @@ pub fn classify_file_for_ui(
     }
 }
 
-pub fn parse_file_id(raw: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_not_a_uuid| bad_request("Invalid file ID."))
+pub fn parse_file_id(raw: &str) -> Result<FileUuid, ApiErr> {
+    raw.parse::<FileUuid>()
+        .map_err(|_not_a_uuid| bad_request("Invalid file ID."))
 }
 
 #[cfg(test)]

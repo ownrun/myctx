@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
+use myctx_types::FileUuid;
 use myctx_wire::content::{ContentFileView, PreviewKind};
-use uuid::Uuid;
 
 use super::engine::UploadController;
 use super::model::{count_attachment_kinds, filter_attachments};
@@ -103,9 +103,9 @@ pub(super) fn AttachmentsTable(
     set_file_filter: WriteSignal<String>,
     file_kind_filter: ReadSignal<&'static str>,
     set_file_kind_filter: WriteSignal<&'static str>,
-    file_agents_map: Memo<BTreeMap<Uuid, Vec<String>>>,
-    highlight_file_id: Signal<Option<Uuid>>,
-    busy_file: ReadSignal<Option<Uuid>>,
+    file_agents_map: Memo<BTreeMap<FileUuid, Vec<String>>>,
+    highlight_file_id: Signal<Option<FileUuid>>,
+    busy_file: ReadSignal<Option<FileUuid>>,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
     is_owner: bool,
@@ -113,8 +113,8 @@ pub(super) fn AttachmentsTable(
     can_access_vault: Signal<bool>,
     max_upload_label: Option<String>,
     on_preview: Callback<PreviewTarget>,
-    on_toggle_history: Callback<Uuid>,
-    on_request_protect: Callback<(Uuid, String, bool)>,
+    on_toggle_history: Callback<FileUuid>,
+    on_request_protect: Callback<(FileUuid, String, bool)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let filtered_files = Signal::derive(move || {
@@ -224,17 +224,17 @@ pub(super) fn AttachmentsTable(
 #[component]
 fn AttachmentRow(
     file: ContentFileView,
-    file_agents_map: Memo<BTreeMap<Uuid, Vec<String>>>,
-    highlight_file_id: Signal<Option<Uuid>>,
-    busy_file: ReadSignal<Option<Uuid>>,
+    file_agents_map: Memo<BTreeMap<FileUuid, Vec<String>>>,
+    highlight_file_id: Signal<Option<FileUuid>>,
+    busy_file: ReadSignal<Option<FileUuid>>,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
     is_owner: bool,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     on_preview: Callback<PreviewTarget>,
-    on_toggle_history: Callback<Uuid>,
-    on_request_protect: Callback<(Uuid, String, bool)>,
+    on_toggle_history: Callback<FileUuid>,
+    on_request_protect: Callback<(FileUuid, String, bool)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let fid = file.id;

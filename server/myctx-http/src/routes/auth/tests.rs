@@ -54,7 +54,7 @@ fn activity_uses_document_keys_for_old_and_current_events() {
 fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow::Result<()> {
     let now = Timestamp::now();
     let session = WebSessionUser {
-        session_id: Uuid::now_v7(),
+        session_id: myctx_core::validated::SessionUuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
         display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
@@ -81,7 +81,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
     let state = test_state(test_config()?)?;
     let now = Timestamp::now();
     let fresh_session = WebSessionUser {
-        session_id: Uuid::now_v7(),
+        session_id: myctx_core::validated::SessionUuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
         display_name: myctx_core::validated::DisplayName::try_new("Alice")?,

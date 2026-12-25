@@ -3,9 +3,8 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::SpaceName;
+use myctx_types::{DocumentUuid, SpaceName};
 use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
-use uuid::Uuid;
 
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -16,7 +15,7 @@ use crate::ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName
 
 #[component]
 pub(super) fn ReaderTopbarAndConfirm(
-    id: Uuid,
+    id: DocumentUuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     edit_load_gen: GenCounter,
@@ -28,7 +27,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     history_ver_state: ReadSignal<Option<i32>>,
     history_cmp_state: ReadSignal<Option<i32>>,
     inspector_open: ReadSignal<bool>,
-    inspector_links: ReadSignal<Vec<(Uuid, String, String)>>,
+    inspector_links: ReadSignal<Vec<(DocumentUuid, String, String)>>,
     is_editing: Memo<bool>,
     secret_dirty: ReadSignal<bool>,
     upload_busy: ReadSignal<bool>,

@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{ExternalKey, SpaceName};
+use myctx_types::{DocumentUuid, ExternalKey, SourceUuid, SpaceName};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
@@ -11,7 +11,6 @@ use myctx_wire::sources::{
     ImportEmailOutcomeView, ImportEmailStatusWire, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourceKindWire, ThreadMessageInput,
 };
-use uuid::Uuid;
 
 use super::model::{
     CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedItemKey, FeedToast, FeedUndoEntry,
@@ -148,7 +147,11 @@ impl FeedState {
         });
     }
 
-    pub(super) fn load_thread_member_preview(self, source_id: Uuid, member: EmailThreadMemberView) {
+    pub(super) fn load_thread_member_preview(
+        self,
+        source_id: SourceUuid,
+        member: EmailThreadMemberView,
+    ) {
         let m_key = member_preview_key(source_id, &member);
         if let Some(cached) = self.email_cache.get_untracked().get(&m_key).cloned() {
             self.set_thread_previews.update(|m| {
@@ -364,7 +367,7 @@ impl FeedState {
         self,
         key: &FeedItemKey,
         next_status: EmailImportStatusWire,
-        existing_doc: Option<Uuid>,
+        existing_doc: Option<DocumentUuid>,
         existing_space: Option<String>,
     ) {
         let key_owned = key.clone();
@@ -388,7 +391,7 @@ impl FeedState {
         key: &FeedItemKey,
         covered: &HashSet<FeedItemKey>,
         next_status: EmailImportStatusWire,
-        doc_id: Uuid,
+        doc_id: DocumentUuid,
         space: &str,
     ) {
         let key_owned = key.clone();
@@ -406,7 +409,7 @@ impl FeedState {
         parent_key: &FeedItemKey,
         m_key: &FeedItemKey,
         next_status: EmailImportStatusWire,
-        existing_doc: Option<Uuid>,
+        existing_doc: Option<DocumentUuid>,
         existing_space: Option<String>,
     ) {
         let parent_owned = parent_key.clone();

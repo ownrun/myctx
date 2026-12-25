@@ -7,6 +7,7 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::{DocumentUuid, SourceUuid};
 use myctx_wire::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
@@ -16,7 +17,6 @@ use myctx_wire::sources::{
 };
 use serde_json::json;
 use tokio::sync::Mutex;
-use uuid::{Uuid, uuid};
 
 fn default_source_defaults() -> SourceDefaultsView {
     SourceDefaultsView {
@@ -26,7 +26,7 @@ fn default_source_defaults() -> SourceDefaultsView {
 }
 
 fn imap_source_status(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     folder: &str,
     hit_count: usize,
@@ -46,7 +46,7 @@ fn imap_source_status(
 }
 
 fn paperless_source_status(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     folder: &str,
     hit_count: usize,
@@ -66,7 +66,7 @@ fn paperless_source_status(
 }
 
 fn imap_feed_hit(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     folder: &str,
     uid: u32,
@@ -108,7 +108,7 @@ fn imap_feed_hit(
 }
 
 fn paperless_feed_hit(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     doc_id: u64,
     subject: &str,
@@ -194,7 +194,7 @@ async fn assert_mobile_viewport_no_overflow(
 
 async fn setup_paperless_clinic_routes(
     page: &Page,
-    src_pl: Uuid,
+    src_pl: SourceUuid,
 ) -> Result<Arc<Mutex<Vec<PaperlessImportPayload>>>> {
     let imported_payloads: Arc<Mutex<Vec<PaperlessImportPayload>>> =
         Arc::new(Mutex::new(Vec::new()));
@@ -287,6 +287,7 @@ async fn setup_paperless_clinic_routes(
     )
     .await?;
 
+    let imported_doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f699")?;
     let imported_payloads_route = Arc::clone(&imported_payloads);
     page.route(
         format!("**/api/sources/{src_pl}/paperless/import*"),
@@ -305,7 +306,7 @@ async fn setup_paperless_clinic_routes(
                 imported_payloads_route.lock().await.push(payload);
                 RouteAction::json(ImportEmailOutcomeView {
                     outcome: ImportEmailStatusWire::Created,
-                    document_id: uuid!("01950000-0000-7000-8000-00000000f699"),
+                    document_id: imported_doc_id,
                     space: "alice".to_string(),
                     title: "Clinic Lab Summary".to_string(),
                     external_key: "paperless:doc/99".to_string(),
@@ -326,9 +327,9 @@ async fn setup_paperless_clinic_routes(
 async fn setup_imap_and_paperless_feed_routes(
     page: &Page,
 ) -> Result<Arc<Mutex<Option<EmailImportPayload>>>> {
-    let imap_id = uuid!("01950000-0000-7000-8000-00000000c010");
-    let pl_id = uuid!("01950000-0000-7000-8000-00000000c011");
-    let imported_doc_id = uuid!("01950000-0000-7000-8000-00000000d099");
+    let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c010")?;
+    let pl_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c011")?;
+    let imported_doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000d099")?;
     let import_req_body: Arc<Mutex<Option<EmailImportPayload>>> = Arc::new(Mutex::new(None));
 
     let me = signed_in_me_builder()
@@ -546,7 +547,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let pl_id = uuid!("01950000-0000-7000-8000-00000000c011");
+    let pl_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c011")?;
     let dismissed_pl = Arc::new(AtomicBool::new(false));
     let undismissed_pl = Arc::new(AtomicBool::new(false));
 
@@ -700,7 +701,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let imap_id = uuid!("01950000-0000-7000-8000-00000000c020");
+    let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c020")?;
     let preview_folders: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let dismissed_keys: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -872,7 +873,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
 async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let imap_id = uuid!("01950000-0000-7000-8000-00000000c021");
+    let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c021")?;
     let feed_calls = Arc::new(AtomicUsize::new(0));
 
     let me = signed_in_me_builder()
@@ -1004,7 +1005,7 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = uuid!("01950000-0000-7000-8000-000000000950");
+    let src_id = SourceUuid::parse("01950000-0000-7000-8000-000000000950")?;
     let mut imap_source = imap_source_view(src_id, "Household Mail", vec!["INBOX"]);
     imap_source.sender_rules_text = "billing@utility.example=bills".to_string();
 
@@ -1057,7 +1058,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = uuid!("01950000-0000-7000-8000-00000000e101");
+    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000e101")?;
 
     let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
     imap_source.host = "imap.gmail.com".to_string();
@@ -1232,7 +1233,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
 async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = uuid!("01950000-0000-7000-8000-00000000f501");
+    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000f501")?;
 
     let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
     imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
@@ -1310,7 +1311,7 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_id = uuid!("01950000-0000-7000-8000-00000000f599");
+    let src_id = SourceUuid::parse("01950000-0000-7000-8000-00000000f599")?;
 
     let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX", "Receipts"]);
     imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
@@ -1424,7 +1425,7 @@ async fn desktop_feed_select_mode_renders_split_import_bar_and_toggles_row_selec
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_pl = uuid!("01950000-0000-7000-8000-00000000f602");
+    let src_pl = SourceUuid::parse("01950000-0000-7000-8000-00000000f602")?;
     let _imported_payloads = setup_paperless_clinic_routes(&page, src_pl).await?;
 
     // Desktop Select mode shows quiet-checkbox and split destination Import button inside collection-canvas.
@@ -1467,7 +1468,7 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let src_pl = uuid!("01950000-0000-7000-8000-00000000f602");
+    let src_pl = SourceUuid::parse("01950000-0000-7000-8000-00000000f602")?;
     let imported_payloads = setup_paperless_clinic_routes(&page, src_pl).await?;
 
     // Narrow viewport (720px) focused Paperless reader: single canvas-topbar, NO mobile topbar,

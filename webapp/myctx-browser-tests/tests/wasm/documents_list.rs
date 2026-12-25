@@ -9,11 +9,11 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, tag_summary, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{ContentBulkArchiveRequest, ContentBulkArchiveResponse, ListingMode};
 use serde_json::json;
 use tokio::sync::Mutex;
 use url::Url;
-use uuid::Uuid;
 
 async fn check_documents_request<F, Fut>(
     page: &Page,
@@ -36,8 +36,8 @@ where
 
 async fn setup_owned_and_readonly_documents(
     page: &Page,
-    owned_id: Uuid,
-    read_only_id: Uuid,
+    owned_id: DocumentUuid,
+    read_only_id: DocumentUuid,
 ) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
 
@@ -83,7 +83,7 @@ async fn setup_owned_and_readonly_documents(
 async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333")?;
+    let doc_id = DocumentUuid::parse("33333333-3333-4333-8333-333333333333")?;
     let requests = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
 
     page.route_json("**/api/me", signed_in_me()?).await?;
@@ -177,7 +177,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("66666666-6666-4666-8666-666666666666")?;
+    let doc_id = DocumentUuid::parse("66666666-6666-4666-8666-666666666666")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
@@ -271,7 +271,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111")?;
+    let doc_id = DocumentUuid::parse("11111111-1111-4111-8111-111111111111")?;
 
     page.route_json(
         "**/api/me",
@@ -354,7 +354,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
+    let doc_id = DocumentUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
 
     page.route_json(
         "**/api/me",
@@ -458,8 +458,8 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
 async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let owned_id = Uuid::parse_str("01950000-0000-7000-8000-000000000911")?;
-    let read_only_id = Uuid::parse_str("01950000-0000-7000-8000-000000000912")?;
+    let owned_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000911")?;
+    let read_only_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000912")?;
 
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
@@ -497,8 +497,8 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let owned_id = Uuid::parse_str("01950000-0000-7000-8000-000000000911")?;
-    let read_only_id = Uuid::parse_str("01950000-0000-7000-8000-000000000912")?;
+    let owned_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000911")?;
+    let read_only_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000912")?;
     let bulk_payloads: Arc<Mutex<Vec<ContentBulkArchiveRequest>>> =
         Arc::new(Mutex::new(Vec::new()));
 

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
+use myctx_types::SourceUuid;
 use myctx_wire::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
-use uuid::Uuid;
 
 use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_batch_selectable};
 use super::state::FeedState;
@@ -221,7 +221,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             });
             return;
         }
-        let next_src = Uuid::parse_str(val.trim()).ok();
+        let next_src = SourceUuid::parse(val.trim()).ok();
         state.set_selected_kind.set(None);
         let _ = state.on_update_route.try_run(FeedRouteParams {
             source: next_src,

@@ -10,6 +10,7 @@ use myctx_browser_tests::fixtures::{
     signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::{DocumentUuid, FileUuid};
 use myctx_wire::DocumentMemberView;
 use myctx_wire::circles::DocumentAclMutationResponse;
 use myctx_wire::content::{
@@ -19,9 +20,8 @@ use myctx_wire::content::{
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
-use uuid::Uuid;
 
-fn router_setup_email_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
+fn router_setup_email_doc(doc_id: DocumentUuid) -> ContentDocumentDetailResponse {
     let body = [
         "Email from Lee <lee@example.com> - Router Setup",
         "",
@@ -55,8 +55,8 @@ fn router_setup_email_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
 }
 
 fn travel_dossier_doc(
-    doc_id: Uuid,
-    file_id: Uuid,
+    doc_id: DocumentUuid,
+    file_id: FileUuid,
     members: Vec<DocumentMemberView>,
 ) -> ContentDocumentDetailResponse {
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
@@ -88,8 +88,8 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("88888888-8888-4888-8888-888888888888")?;
-    let file_id = Uuid::parse_str("99999999-9999-4999-8999-999999999999")?;
+    let doc_id = DocumentUuid::parse("88888888-8888-4888-8888-888888888888")?;
+    let file_id = FileUuid::parse("99999999-9999-4999-8999-999999999999")?;
     let chunk_calls = Arc::new(AtomicUsize::new(0));
     let chunk_started = Arc::new(Notify::new());
     let (release_tx, release_rx) = watch::channel(false);
@@ -193,7 +193,7 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000921")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000921")?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -244,7 +244,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000921")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000921")?;
     let archive_payloads: Arc<Mutex<Vec<ContentDocumentMutationRequest>>> =
         Arc::new(Mutex::new(Vec::new()));
 
@@ -358,7 +358,7 @@ struct PolicyNotesEditorFixture {
 
 async fn setup_policy_notes_editor(
     page: &Page,
-    doc_id: Uuid,
+    doc_id: DocumentUuid,
     simulate_conflicts: bool,
 ) -> Result<PolicyNotesEditorFixture> {
     let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line");
@@ -460,7 +460,7 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f101")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f101")?;
     let fixture = setup_policy_notes_editor(&page, doc_id, false).await?;
 
     // 1. Stale v1 draft (same user) and v2 draft belonging to another user must NOT be offered.
@@ -567,7 +567,7 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f101")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f101")?;
     let fixture = setup_policy_notes_editor(&page, doc_id, true).await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
@@ -633,8 +633,8 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
-    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = vec![owner_member("alice")];
 
     page.add_init_script(
@@ -728,8 +728,8 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
 async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
-    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = vec![owner_member("alice")];
     let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -842,8 +842,8 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
 async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f401")?;
-    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f402")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
+    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = Arc::new(Mutex::new(vec![owner_member("alice")]));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)

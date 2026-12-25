@@ -3,9 +3,8 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentTitle, Tag};
+use myctx_types::{DocumentTitle, DocumentUuid, Tag};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
-use uuid::Uuid;
 
 use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
@@ -22,7 +21,7 @@ use crate::ui::{
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub user_id_store: StoredValue<String>,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
@@ -65,7 +64,7 @@ impl EditorController {
         reason = "coordinates document edit state with reader panel lifecycle, vault secret state, and URL sync"
     )]
     pub(super) fn new(
-        id: Uuid,
+        id: DocumentUuid,
         user_id_store: StoredValue<String>,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,

@@ -3,10 +3,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use myctx_core::error::AppError;
+use myctx_core::validated::UploadUuid;
 use myctx_files::{
     FileTransfers, MultipartCaller, MultipartPartResponse, UploadCompletion, format_bytes,
 };
-use uuid::Uuid;
 
 use crate::error::HttpError as _;
 
@@ -39,7 +39,7 @@ pub async fn upload_part(
     transfers: &FileTransfers,
     max_plaintext_bytes: u64,
     caller: &MultipartCaller,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
     part_number: u32,
     body: Body,
 ) -> Result<MultipartPartResponse, AppError> {

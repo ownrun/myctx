@@ -1,11 +1,10 @@
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use uuid::Uuid;
 
-use crate::RowTimestamp;
 use crate::db::{DbPools, TxContext};
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
-use crate::validated::UserId;
+use crate::validated::{SessionUuid, SourceUuid, UserId};
+use crate::{RowEntityUuid, RowTimestamp};
 
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
@@ -87,7 +86,7 @@ pub struct SourceAuditMeta<'a> {
 pub struct AuditEvent<'a> {
     pub owner_user_id: Option<UserId>,
     pub owner_role: &'a str,
-    pub source_id: Option<Uuid>,
+    pub source_id: Option<SourceUuid>,
     pub action: SourceAuditAction,
     pub actor: SourceAuditActor<'a>,
     pub auth_key_id: Option<&'a str>,
@@ -134,7 +133,7 @@ async fn insert_audit_row(
     )
     .bind(event.owner_user_id.map(UserId::into_uuid))
     .bind(event.owner_role)
-    .bind(event.source_id)
+    .bind(event.source_id.map(SourceUuid::into_uuid))
     .bind(event.action.as_str())
     .bind(event.actor.as_str())
     .bind(event.auth_key_id)
@@ -189,7 +188,7 @@ pub struct NewAuthAuditEvent<'a> {
     pub action: AuthAuditAction,
     pub actor: &'a str,
     pub provider_id: Option<&'a str>,
-    pub session_id: Option<Uuid>,
+    pub session_id: Option<SessionUuid>,
     pub details: serde_json::Value,
 }
 
@@ -216,7 +215,7 @@ pub async fn insert_auth_audit_event(pool: &PgPool, event: &NewAuthAuditEvent<'_
     .bind(event.action.as_str())
     .bind(event.actor)
     .bind(event.provider_id)
-    .bind(event.session_id)
+    .bind(event.session_id.map(SessionUuid::into_uuid))
     .bind(details)
     .execute(pool)
     .await
@@ -255,18 +254,14 @@ pub async fn list_user_auth_audit_log(
 
     rows.into_iter()
         .map(|row| {
-            let raw_uid: Option<Uuid> = row.get("user_id");
-            let parsed_uid = raw_uid
-                .map(|u| UserId::from_non_nil(u).map_err(|e| AppError::Internal(e.into())))
-                .transpose()?;
             Ok(AuthAuditRow {
                 id: row.get("id"),
                 occurred_at: row.timestamp("occurred_at"),
-                user_id: parsed_uid,
+                user_id: row.opt_entity_uuid("user_id")?,
                 action: row.get("action"),
                 actor: row.get("actor"),
                 provider_id: row.get("provider_id"),
-                session_id: row.get("session_id"),
+                session_id: row.opt_entity_uuid("session_id")?,
                 details: row.get("details"),
             })
         })

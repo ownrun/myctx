@@ -2,8 +2,8 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{SecretReadTarget, SecretReadView, SecretReader};
-use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::ui::{
@@ -14,7 +14,7 @@ use crate::ui::{
 #[component]
 pub(super) fn SecretReads(
     api: ConsoleApi,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
     let alive = AliveGuard::new();

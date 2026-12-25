@@ -109,7 +109,7 @@ async fn approval_redirect_validates_uuid_and_sets_no_store_headers() -> Result<
         crate::test_support::test_config()?,
     )?);
     let app = router().with_state(state);
-    let review_id = Uuid::now_v7();
+    let review_id = myctx_core::validated::ApprovalUuid::now_v7();
 
     let resp = app
         .clone()

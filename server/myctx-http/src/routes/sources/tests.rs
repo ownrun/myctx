@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_core::validated::UserId;
+use myctx_core::validated::{SourceUuid, UserId};
 use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
     SyncMode, parse_sender_rules_lines,
@@ -13,7 +13,7 @@ use super::*;
 fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Result<()> {
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     let src = SourceRecord {
-        id: Uuid::now_v7(),
+        id: SourceUuid::now_v7(),
         owner_user_id,
         aad_owner: owner_user_id.to_string(),
         kind: SourceKind::Imap,
@@ -90,7 +90,7 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
 
 #[test]
 fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
-    let src_id = Uuid::now_v7();
+    let src_id = SourceUuid::now_v7();
     let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     let pl_src = SourceRecord {
         id: src_id,

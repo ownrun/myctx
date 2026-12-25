@@ -1,5 +1,6 @@
 use myctx_text::markdown::HeadingEntry;
-use myctx_types::SourcePrefix;
+use myctx_types::{DocumentUuid, SourcePrefix};
+use uuid::Uuid;
 
 use super::*;
 
@@ -70,8 +71,8 @@ fn builds_heading_ancestors_for_nested_h3_headings() {
 }
 
 #[test]
-fn scopes_local_draft_storage_keys_by_user_id() {
-    let doc_id = Uuid::from_u128(42);
+fn scopes_local_draft_storage_keys_by_user_id() -> anyhow::Result<()> {
+    let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(42))?;
     let alice_key = draft_storage_key("user-alice", doc_id);
     let bob_key = draft_storage_key("user-bob", doc_id);
     assert!(alice_key.starts_with(LOCAL_DRAFT_PREFIX));
@@ -81,6 +82,7 @@ fn scopes_local_draft_storage_keys_by_user_id() {
         draft_storage_key("   ", doc_id),
         format!("{LOCAL_DRAFT_PREFIX}{doc_id}")
     );
+    Ok(())
 }
 
 #[test]

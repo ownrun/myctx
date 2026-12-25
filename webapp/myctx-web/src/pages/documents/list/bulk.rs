@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
-use uuid::Uuid;
 
 use super::model::{MAX_BULK_SELECT, is_archivable_row};
 use crate::api::{ApiClientError, ConsoleApi};
@@ -16,8 +16,8 @@ use crate::ui::{AliveGuard, FlashError, Icon, IconName, IconSize};
 pub(super) struct BulkSelectState {
     pub select_mode: ReadSignal<bool>,
     pub set_select_mode: WriteSignal<bool>,
-    pub selected: ReadSignal<BTreeSet<Uuid>>,
-    pub set_selected: WriteSignal<BTreeSet<Uuid>>,
+    pub selected: ReadSignal<BTreeSet<DocumentUuid>>,
+    pub set_selected: WriteSignal<BTreeSet<DocumentUuid>>,
     pub confirming_bulk: ReadSignal<bool>,
     pub set_confirming_bulk: WriteSignal<bool>,
     pub bulk_reason: ReadSignal<String>,
@@ -26,14 +26,14 @@ pub(super) struct BulkSelectState {
     pub set_bulk_busy: WriteSignal<bool>,
     pub bulk_error: ReadSignal<Option<String>>,
     pub set_bulk_error: WriteSignal<Option<String>>,
-    pub archivable_ids: Memo<Vec<Uuid>>,
+    pub archivable_ids: Memo<Vec<DocumentUuid>>,
     pub all_archivable_selected: Memo<bool>,
 }
 
 impl BulkSelectState {
     pub(super) fn new(items: ReadSignal<Vec<ContentDocumentSummary>>) -> Self {
         let (select_mode, set_select_mode) = signal(false);
-        let (selected, set_selected) = signal(BTreeSet::<Uuid>::new());
+        let (selected, set_selected) = signal(BTreeSet::<DocumentUuid>::new());
         let (confirming_bulk, set_confirming_bulk) = signal(false);
         let (bulk_reason, set_bulk_reason) = signal(String::new());
         let (bulk_busy, set_bulk_busy) = signal(false);
@@ -63,9 +63,10 @@ impl BulkSelectState {
 
         // Prune stale bulk selection when rows change or become non-archivable.
         Effect::new(move || {
-            let valid: BTreeSet<Uuid> = archivable_ids.get().into_iter().collect();
+            let valid: BTreeSet<DocumentUuid> = archivable_ids.get().into_iter().collect();
             let cur = selected.get_untracked();
-            let next: BTreeSet<Uuid> = cur.into_iter().filter(|id| valid.contains(id)).collect();
+            let next: BTreeSet<DocumentUuid> =
+                cur.into_iter().filter(|id| valid.contains(id)).collect();
             if next.len() != selected.with_untracked(BTreeSet::len) {
                 set_selected.set(next.clone());
             }
@@ -116,7 +117,7 @@ impl BulkSelectState {
     }
 
     pub(super) fn select_all_visible(&self) {
-        let ids: BTreeSet<Uuid> = self
+        let ids: BTreeSet<DocumentUuid> = self
             .archivable_ids
             .get_untracked()
             .into_iter()
@@ -141,7 +142,7 @@ pub(super) fn BulkActionBar(
 ) -> impl IntoView {
     let confirm_bulk_archive = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        let ids: Vec<Uuid> = bulk.selected.get_untracked().into_iter().collect();
+        let ids: Vec<DocumentUuid> = bulk.selected.get_untracked().into_iter().collect();
         if ids.is_empty() {
             return;
         }

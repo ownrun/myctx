@@ -7,12 +7,13 @@ use std::ops::Range;
 use std::time::Instant;
 
 use jiff::Timestamp;
-use myctx_core::RowTimestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 pub use myctx_core::types::DocumentSortOrder;
 use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
+use myctx_core::validated::{DocumentUuid, FileUuid};
+use myctx_core::{RowEntityUuid, RowTimestamp, collect_entity_uuids, to_raw_uuids};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -37,7 +38,7 @@ pub(crate) enum SearchPreview {
 /// Unified row returned by search, expiring, and browse document queries.
 #[derive(Debug, Clone)]
 pub struct DocumentListRow {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub snippet: Option<String>,
@@ -126,8 +127,14 @@ pub struct BrowseDocumentsQuery<'a> {
 /// Lookup key for fetching a document.
 #[derive(Debug, Clone)]
 pub enum DocumentLookup {
-    ById { id: Uuid, include_archived: bool },
-    ByExternalKey { space: String, external_key: String },
+    ById {
+        id: DocumentUuid,
+        include_archived: bool,
+    },
+    ByExternalKey {
+        space: String,
+        external_key: String,
+    },
 }
 
 /// Parameters for `get_document_detail`.
@@ -140,14 +147,14 @@ pub struct GetDocumentParams {
     pub member_order: MemberOrder,
     pub include_links: bool,
     pub files_newest_first: bool,
-    pub focus_file: Option<Uuid>,
+    pub focus_file: Option<FileUuid>,
     pub include_secret_privileges: bool,
 }
 
 /// Typed directional link row joined with its target/source document metadata.
 #[derive(Debug, Clone)]
 pub struct DocumentLinkDetailRow {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: Option<String>,
@@ -183,7 +190,7 @@ pub struct DocumentVersionDetailRow {
 /// Complete document detail record returned by `get_document_detail`.
 #[derive(Debug, Clone)]
 pub struct DocumentDetailRecord {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub body: String,
@@ -222,7 +229,7 @@ pub struct DocumentDetailRecord {
 /// Outcome of `archive_document` or `restore_document`.
 #[derive(Debug, Clone)]
 pub struct DocumentArchiveStateResult {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub version: i32,
@@ -233,16 +240,16 @@ pub struct DocumentArchiveStateResult {
 /// Outcome of `bulk_archive_documents`.
 #[derive(Debug, Clone)]
 pub struct BulkArchiveResult {
-    pub archived_ids: Vec<Uuid>,
-    pub already_archived_ids: Vec<Uuid>,
-    pub skipped_ids: Vec<Uuid>,
+    pub archived_ids: Vec<DocumentUuid>,
+    pub already_archived_ids: Vec<DocumentUuid>,
+    pub skipped_ids: Vec<DocumentUuid>,
 }
 
 /// Outcome of `upsert_document_link`.
 #[derive(Debug, Clone)]
 pub struct DocumentLinkMutationResult {
-    pub from_id: Uuid,
-    pub to_id: Uuid,
+    pub from_id: DocumentUuid,
+    pub to_id: DocumentUuid,
     pub relation: String,
     pub note: String,
     pub created_by: String,
@@ -253,8 +260,8 @@ pub struct DocumentLinkMutationResult {
 /// Batch vault attachment counts and secret presence for a list of document IDs.
 #[derive(Debug, Default)]
 pub struct DocumentsVaultCounts {
-    pub file_counts: HashMap<Uuid, i64>,
-    pub secret_ids: HashSet<Uuid>,
+    pub file_counts: HashMap<DocumentUuid, i64>,
+    pub secret_ids: HashSet<DocumentUuid>,
 }
 
 // ============================================================================
@@ -264,9 +271,9 @@ pub struct DocumentsVaultCounts {
 pub(crate) fn map_document_list_row(
     r: sqlx::postgres::PgRow,
     with_search_meta: bool,
-) -> DocumentListRow {
-    DocumentListRow {
-        id: r.get("id"),
+) -> Result<DocumentListRow, AppError> {
+    Ok(DocumentListRow {
+        id: r.entity_uuid("id")?,
         space: r.get("space"),
         title: r.get("title"),
         snippet: if with_search_meta {
@@ -299,7 +306,7 @@ pub(crate) fn map_document_list_row(
         } else {
             None
         },
-    }
+    })
 }
 
 /// Both clients rank the same hybrid candidates before applying page limits.
@@ -428,7 +435,7 @@ pub async fn load_search_previews(
 ) -> Result<(), AppError> {
     #[derive(Serialize)]
     struct Request {
-        id: Uuid,
+        id: DocumentUuid,
         version: i32,
         #[serde(flatten)]
         preview: Option<SearchPreview>,
@@ -450,7 +457,7 @@ pub async fn load_search_previews(
     if requests.is_empty() {
         return Ok(());
     }
-    let mut previews: HashMap<Uuid, _> = sqlx::query(include_str!("search_previews.sql"))
+    let mut previews: HashMap<DocumentUuid, _> = sqlx::query(include_str!("search_previews.sql"))
         .bind(sqlx::types::Json(requests))
         .bind(query)
         .bind(crate::FILE_EXTRACTOR_VERSION)
@@ -459,8 +466,8 @@ pub async fn load_search_previews(
         .await
         .map_err(AppError::from_sqlx)?
         .into_iter()
-        .map(|r| (r.get("id"), r))
-        .collect();
+        .map(|r| Ok((r.entity_uuid("id")?, r)))
+        .collect::<Result<HashMap<_, _>, AppError>>()?;
     rows.iter_mut()
         .try_for_each(|row| -> Result<(), AppError> {
             if let Some(preview) = previews.remove(&row.id) {
@@ -555,7 +562,7 @@ async fn lexical_with_timing(
         .map(|r| -> Result<DocumentListRow, AppError> {
             let terms: Option<String> = r.get("terms");
             let raw_evidence: Option<serde_json::Value> = r.get("matches");
-            let mut row = map_document_list_row(r, true);
+            let mut row = map_document_list_row(r, true)?;
             if let Some(serde_json::Value::Array(hints)) = raw_evidence {
                 if hints.iter().any(|hit| hit["kind"] == "file") {
                     // Only ordinary files need a second read. Keep the protected
@@ -637,10 +644,10 @@ pub async fn query_expiring_documents(
         .await
         .map_err(AppError::from_sqlx)?;
 
-        return Ok(rows
+        return rows
             .into_iter()
             .map(|r| map_document_list_row(r, false))
-            .collect());
+            .collect();
     }
 
     macro_rules! expiring_sql {
@@ -717,10 +724,9 @@ pub async fn query_expiring_documents(
         .await
         .map_err(AppError::from_sqlx)?;
 
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|r| map_document_list_row(r, false))
-        .collect())
+        .collect()
 }
 
 /// Execute browse query on `context.documents` with space/circle, tag, origin, and sort filters.
@@ -788,10 +794,9 @@ pub async fn query_browse_documents(
         .await
         .map_err(AppError::from_sqlx)?;
 
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|r| map_document_list_row(r, false))
-        .collect())
+        .collect()
 }
 
 // ============================================================================
@@ -801,7 +806,7 @@ pub async fn query_browse_documents(
 /// Load a single historical version snapshot from `context.document_versions` (omitting `old_data`).
 pub async fn load_document_version_detail(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     version: i32,
     body_offset: i32,
     max_body_chars: i32,
@@ -826,7 +831,7 @@ pub async fn load_document_version_detail(
          ORDER BY changed_at DESC
          LIMIT 1",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .bind(version)
     .bind(body_offset)
     .bind(max_body_chars)
@@ -856,7 +861,7 @@ pub async fn load_document_version_detail(
 /// Load outgoing and incoming explicit links from `context.document_links` (two-sided RLS applies).
 pub async fn load_document_links_by_dir(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     order_by_created_desc: bool,
 ) -> Result<(Vec<DocumentLinkDetailRow>, Vec<DocumentLinkDetailRow>), AppError> {
     const MAX_LINKS_PER_DIRECTION: i64 = 50;
@@ -899,39 +904,41 @@ pub async fn load_document_links_by_dir(
         )
     };
 
-    let map_row = |r: sqlx::postgres::PgRow| DocumentLinkDetailRow {
-        document_id: r.get("document_id"),
-        space: r.get("space"),
-        title: r.get("title"),
-        external_key: r.get("external_key"),
-        version: r.get("version"),
-        updated_at: r.timestamp("updated_at"),
-        archived_at: r.opt_timestamp("archived_at"),
-        relation: r.get("relation"),
-        note: r.get("note"),
-        created_by: r.get("created_by"),
-        created_at: r.timestamp("created_at"),
+    let map_row = |r: sqlx::postgres::PgRow| -> Result<DocumentLinkDetailRow, AppError> {
+        Ok(DocumentLinkDetailRow {
+            document_id: r.entity_uuid("document_id")?,
+            space: r.get("space"),
+            title: r.get("title"),
+            external_key: r.get("external_key"),
+            version: r.get("version"),
+            updated_at: r.timestamp("updated_at"),
+            archived_at: r.opt_timestamp("archived_at"),
+            relation: r.get("relation"),
+            note: r.get("note"),
+            created_by: r.get("created_by"),
+            created_at: r.timestamp("created_at"),
+        })
     };
 
     let outgoing = sqlx::query(out_sql)
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(MAX_LINKS_PER_DIRECTION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
         .into_iter()
         .map(map_row)
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
 
     let incoming = sqlx::query(in_sql)
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(MAX_LINKS_PER_DIRECTION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
         .into_iter()
         .map(map_row)
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
 
     Ok((outgoing, incoming))
 }
@@ -939,38 +946,40 @@ pub async fn load_document_links_by_dir(
 /// Batch-load active file counts and secret existence (NEVER touching secret data) for a slice of document IDs.
 pub async fn load_documents_vault_counts(
     tx: &mut Transaction<'_, Postgres>,
-    ids: &[Uuid],
+    ids: &[DocumentUuid],
 ) -> Result<DocumentsVaultCounts, AppError> {
     if ids.is_empty() {
         return Ok(DocumentsVaultCounts::default());
     }
+    let raw_ids = to_raw_uuids(ids);
 
     let file_counts = if can_read_vault(tx).await? {
         sqlx::query(
             "SELECT document_id, COUNT(*)::bigint AS cnt
              FROM vault.active_files WHERE document_id = ANY($1::uuid[]) GROUP BY document_id",
         )
-        .bind(ids)
+        .bind(&raw_ids)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
         .into_iter()
-        .map(|r| (r.get("document_id"), r.get("cnt")))
-        .collect()
+        .map(|r| Ok((r.entity_uuid("document_id")?, r.get("cnt"))))
+        .collect::<Result<HashMap<_, _>, AppError>>()?
     } else {
         HashMap::new()
     };
 
     // Existence-only check via SECURITY DEFINER helper (works even without `vault:read`).
-    let secret_ids = sqlx::query_scalar::<_, Uuid>(
+    let raw_secret_ids = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM unnest($1::uuid[]) AS id WHERE context.document_has_secret(id)",
     )
-    .bind(ids)
+    .bind(&raw_ids)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
-    .into_iter()
-    .collect();
+    .map_err(AppError::from_sqlx)?;
+    let secret_ids = collect_entity_uuids::<DocumentUuid>(raw_secret_ids)?
+        .into_iter()
+        .collect();
 
     Ok(DocumentsVaultCounts {
         file_counts,
@@ -1037,7 +1046,7 @@ pub async fn get_document_detail_in_tx(
             "archived_at",
             "context.documents WHERE id = $1::uuid AND ($4::boolean OR archived_at IS NULL)"
         ))
-        .bind(id)
+        .bind(id.as_uuid())
         .bind(params.body_offset)
         .bind(params.max_body_chars)
         .bind(include_archived)
@@ -1064,7 +1073,7 @@ pub async fn get_document_detail_in_tx(
     }
     .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
 
-    let document_id: Uuid = row.get("id");
+    let document_id: DocumentUuid = row.entity_uuid("id")?;
     let latest_version: i32 = row.get("version");
     let my_access = access_role(row.get("my_access_level"));
     let can_access_vault: bool = row.get("can_access_vault");
@@ -1091,7 +1100,7 @@ pub async fn get_document_detail_in_tx(
             let privs = vault_secret_privileges(tx).await?;
             let sec_ver: Option<i32> = if privs.can_select_secrets {
                 sqlx::query_scalar("SELECT version FROM vault.secrets WHERE document_id = $1::uuid")
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -1202,7 +1211,7 @@ pub async fn get_document_detail_in_tx(
 /// Apply a partial edit, preserving omitted fields and checking the caller's version.
 pub async fn patch_document_in_tx(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     expected_version: i32,
     title: Option<&str>,
     body: Option<&str>,
@@ -1218,7 +1227,7 @@ pub async fn patch_document_in_tx(
            AND version = $2::integer
            AND archived_at IS NULL",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .bind(expected_version)
     .bind(title)
     .bind(body)
@@ -1253,14 +1262,14 @@ pub async fn patch_document_in_tx(
 
 async fn fetch_document_diag(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<sqlx::postgres::PgRow, AppError> {
     sqlx::query(
         "SELECT id, space, title, version, archived_at, updated_at, updated_by,
                 context.my_document_access(id) AS my_access
          FROM context.documents WHERE id = $1::uuid",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
@@ -1280,15 +1289,18 @@ fn version_conflict_err(expected_version: i32, row: &sqlx::postgres::PgRow) -> A
     version_conflict(expected_version, row).into_app_error(None)
 }
 
-fn map_archive_row(row: &sqlx::postgres::PgRow, changed: bool) -> DocumentArchiveStateResult {
-    DocumentArchiveStateResult {
-        id: row.get("id"),
+fn map_archive_row(
+    row: &sqlx::postgres::PgRow,
+    changed: bool,
+) -> Result<DocumentArchiveStateResult, AppError> {
+    Ok(DocumentArchiveStateResult {
+        id: row.entity_uuid("id")?,
         space: row.get("space"),
         title: row.get("title"),
         version: row.get("version"),
         archived_at: row.opt_timestamp("archived_at"),
         changed,
-    }
+    })
 }
 
 fn check_archive_diag(
@@ -1302,7 +1314,7 @@ fn check_archive_diag(
     }
     let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
     if archive == archived_at.is_some() {
-        return Ok(Some(map_archive_row(row, false)));
+        return Ok(Some(map_archive_row(row, false)?));
     }
     if row.get::<i32, _>("version") != expected_version {
         return Err(version_conflict_err(expected_version, row));
@@ -1315,7 +1327,7 @@ fn check_archive_diag(
 pub async fn set_document_archived(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     expected_version: i32,
     archive: bool,
 ) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
@@ -1347,14 +1359,14 @@ pub async fn set_document_archived(
                 }
 
                 let updated = sqlx::query(update_sql)
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .bind(expected_version)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
 
                 if let Some(row) = updated {
-                    return Ok(map_archive_row(&row, true));
+                    return map_archive_row(&row, true);
                 }
 
                 // Diagnostic re-check on concurrent modification
@@ -1384,7 +1396,7 @@ pub async fn set_document_archived(
 pub async fn bulk_archive_documents(
     pools: &DbPools,
     ctx: &TxContext,
-    dedup_ids: Vec<Uuid>,
+    dedup_ids: Vec<DocumentUuid>,
     sort_output: bool,
 ) -> Result<BulkArchiveResult, AppError> {
     let out = pools
@@ -1398,7 +1410,7 @@ pub async fn bulk_archive_documents(
                      WHERE id = ANY($1::uuid[]) AND context.my_document_access(id) = 3
                      ORDER BY id ASC",
                 )
-                .bind(&dedup_ids)
+                .bind(to_raw_uuids(&dedup_ids))
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1406,13 +1418,18 @@ pub async fn bulk_archive_documents(
                 let (archived_rows, active_rows): (Vec<_>, Vec<_>) = owned_rows
                     .iter()
                     .partition(|row| row.get::<bool, _>("is_archived"));
-                let to_archive: Vec<Uuid> = active_rows.iter().map(|row| row.get("id")).collect();
-                let mut already_archived_set: HashSet<Uuid> =
-                    archived_rows.iter().map(|row| row.get("id")).collect();
+                let to_archive: Vec<DocumentUuid> = active_rows
+                    .iter()
+                    .map(|row| row.entity_uuid("id"))
+                    .collect::<Result<Vec<_>, AppError>>()?;
+                let mut already_archived_set: HashSet<DocumentUuid> = archived_rows
+                    .iter()
+                    .map(|row| row.entity_uuid("id"))
+                    .collect::<Result<HashSet<_>, AppError>>()?;
 
-                let archived_set: HashSet<Uuid> = if !to_archive.is_empty() {
+                let archived_set: HashSet<DocumentUuid> = if !to_archive.is_empty() {
                     // Lock and archive strictly active caller-owned candidates in canonical `id ASC` order.
-                    let updated: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
+                    let raw_updated = sqlx::query_scalar::<_, Uuid>(
                         "WITH locked AS (
                            SELECT id
                            FROM context.documents
@@ -1428,31 +1445,34 @@ pub async fn bulk_archive_documents(
                          WHERE i.id = locked.id
                          RETURNING i.id",
                     )
-                    .bind(&to_archive)
+                    .bind(to_raw_uuids(&to_archive))
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?
-                    .into_iter()
-                    .collect();
+                    .map_err(AppError::from_sqlx)?;
+                    let updated: HashSet<DocumentUuid> =
+                        collect_entity_uuids::<DocumentUuid>(raw_updated)?
+                            .into_iter()
+                            .collect();
 
                     // Re-classify any candidate missed due to a concurrent archive or ownership change.
-                    let missed: Vec<Uuid> = to_archive
+                    let missed: Vec<DocumentUuid> = to_archive
                         .into_iter()
                         .filter(|id| !updated.contains(id))
                         .collect();
                     if !missed.is_empty() {
-                        let recheck_archived: Vec<Uuid> = sqlx::query_scalar(
+                        let raw_recheck: Vec<Uuid> = sqlx::query_scalar(
                             "SELECT id
                              FROM context.documents
                              WHERE id = ANY($1::uuid[])
                                AND archived_at IS NOT NULL
                                AND context.my_document_access(id) = 3",
                         )
-                        .bind(&missed)
+                        .bind(to_raw_uuids(&missed))
                         .fetch_all(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
-                        already_archived_set.extend(recheck_archived);
+                        already_archived_set
+                            .extend(collect_entity_uuids::<DocumentUuid>(raw_recheck)?);
                     }
 
                     updated
@@ -1498,12 +1518,12 @@ pub async fn bulk_archive_documents(
 
 async fn require_document_visible(
     tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
+    id: DocumentUuid,
     err_msg: &'static str,
 ) -> Result<(), AppError> {
     let exists: Option<i32> =
         sqlx::query_scalar("SELECT 1 FROM context.documents WHERE id = $1::uuid")
-            .bind(id)
+            .bind(id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -1517,8 +1537,8 @@ async fn require_document_visible(
 pub async fn upsert_document_link(
     pools: &DbPools,
     ctx: &TxContext,
-    from_id: Uuid,
-    to_id: Uuid,
+    from_id: DocumentUuid,
+    to_id: DocumentUuid,
     relation: String,
     note: String,
     reject_archived_source: bool,
@@ -1531,7 +1551,7 @@ pub async fn upsert_document_link(
                             context.my_document_access(id) AS my_access
                      FROM context.documents WHERE id = $1::uuid",
                 )
-                .bind(from_id)
+                .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
@@ -1574,8 +1594,8 @@ pub async fn upsert_document_link(
                      RETURNING from_id, to_id, relation, note, created_by, created_at,
                                (old.note IS DISTINCT FROM new.note) AS changed",
                 )
-                .bind(from_id)
-                .bind(to_id)
+                .bind(from_id.as_uuid())
+                .bind(to_id.as_uuid())
                 .bind(&relation)
                 .bind(&note)
                 .fetch_one(&mut **tx)
@@ -1583,8 +1603,8 @@ pub async fn upsert_document_link(
                 .map_err(AppError::from_sqlx)?;
 
                 Ok(DocumentLinkMutationResult {
-                    from_id: row.get("from_id"),
-                    to_id: row.get("to_id"),
+                    from_id: row.entity_uuid("from_id")?,
+                    to_id: row.entity_uuid("to_id")?,
                     relation: row.get("relation"),
                     note: row.get("note"),
                     created_by: row.get("created_by"),
@@ -1600,8 +1620,8 @@ pub async fn upsert_document_link(
 pub async fn delete_document_link(
     pools: &DbPools,
     ctx: &TxContext,
-    from_id: Uuid,
-    to_id: Uuid,
+    from_id: DocumentUuid,
+    to_id: DocumentUuid,
     relation: String,
     check_to_id_first: bool,
     check_to_id_after: bool,
@@ -1616,7 +1636,7 @@ pub async fn delete_document_link(
                 let from_access: Option<i16> = sqlx::query_scalar(
                     "SELECT context.my_document_access(id) FROM context.documents WHERE id = $1::uuid",
                 )
-                .bind(from_id)
+                .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1645,8 +1665,8 @@ pub async fn delete_document_link(
                     "DELETE FROM context.document_links
                      WHERE from_id = $1::uuid AND to_id = $2::uuid AND relation = $3",
                 )
-                .bind(from_id)
-                .bind(to_id)
+                .bind(from_id.as_uuid())
+                .bind(to_id.as_uuid())
                 .bind(&relation)
                 .execute(&mut **tx)
                 .await
@@ -1667,7 +1687,7 @@ mod tests {
 
     #[test]
     fn parse_search_matches_decodes_known_variants_and_rejects_malformed() -> anyhow::Result<()> {
-        let file_id = Uuid::now_v7();
+        let file_id = FileUuid::now_v7();
         let parsed = parse_search_matches(serde_json::json!([
             { "kind": "secret_field", "key": "pin" },
             { "kind": "secret_file", "file_id": file_id, "filename": "id.pdf", "page": 2 },

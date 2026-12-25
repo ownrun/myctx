@@ -18,7 +18,7 @@ use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::validated::EffectiveScopes;
+use myctx_core::validated::{EffectiveScopes, FileUuid, UploadUuid};
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_files::upload::{
     CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadDestination,
@@ -26,7 +26,6 @@ use myctx_files::upload::{
 };
 use myctx_oauth::WebSessionUser;
 use serde::Deserialize;
-use uuid::Uuid;
 
 use crate::ConsoleState;
 use crate::files::form::{
@@ -109,8 +108,8 @@ fn console_multipart_caller(session: &WebSessionUser) -> MultipartCaller {
     }
 }
 
-fn parse_upload_id(raw: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_not_a_uuid| {
+fn parse_upload_id(raw: &str) -> Result<UploadUuid, ApiErr> {
+    raw.parse::<UploadUuid>().map_err(|_not_a_uuid| {
         ApiErr::from(api_error(StatusCode::BAD_REQUEST, "Invalid upload ID."))
     })
 }
@@ -138,7 +137,7 @@ struct RawMultipartInitInput {
     #[serde(default)]
     expected_sha256: Option<String>,
     #[serde(default)]
-    replace_file_id: Option<Uuid>,
+    replace_file_id: Option<FileUuid>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -205,7 +204,7 @@ async fn resolve_console_multipart_upload(
     session: &WebSessionUser,
     raw_id: &str,
     raw_upload_id: &str,
-) -> Result<(MultipartCaller, Uuid), ApiErr> {
+) -> Result<(MultipartCaller, UploadUuid), ApiErr> {
     let document_id = parse_document_id(raw_id)?;
     let upload_id = parse_upload_id(raw_upload_id)?;
     let caller = console_multipart_caller(session);
@@ -324,7 +323,7 @@ struct SingleShotUploadQuery {
 
 fn parse_single_shot_replace_file_id(
     query: &SingleShotUploadQuery,
-) -> Result<Option<Uuid>, AppError> {
+) -> Result<Option<FileUuid>, AppError> {
     let Some(raw) = query.replace_file_id.as_deref() else {
         return Ok(None);
     };
@@ -334,9 +333,12 @@ fn parse_single_shot_replace_file_id(
             "Invalid `replace_file_id` query parameter.".to_string(),
         ));
     }
-    Uuid::parse_str(trimmed).map(Some).map_err(|_not_a_uuid| {
-        AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string())
-    })
+    trimmed
+        .parse::<FileUuid>()
+        .map(Some)
+        .map_err(|_not_a_uuid| {
+            AppError::BadRequest("Invalid `replace_file_id` query parameter.".to_string())
+        })
 }
 
 struct ParsedSingleShotUpload {
@@ -416,7 +418,7 @@ async fn commit_single_shot_upload(
     pools: DbPools,
     write_ctx: TxContext,
     destination: UploadDestination,
-    replace_file_id: Option<Uuid>,
+    replace_file_id: Option<FileUuid>,
     is_secret: bool,
     parsed: ParsedSingleShotUpload,
 ) -> Result<UploadedFileResult, AppError> {
@@ -509,7 +511,7 @@ async fn upload_to(
     state: Arc<ConsoleState>,
     session: WebSessionUser,
     destination: UploadDestination,
-    replace_file_id: Option<Uuid>,
+    replace_file_id: Option<FileUuid>,
     is_secret: bool,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult {

@@ -1031,7 +1031,7 @@ pub async fn mcp_uploads(
         tx.clear_cached_statements().await?;
         verify_upload_preflight(
             &mut tx,
-            Uuid::parse_str(&up_document_id)?,
+            myctx::validated::DocumentUuid::parse(&up_document_id)?,
             None,
             ReplaceMissingBehavior::NotFound,
         )

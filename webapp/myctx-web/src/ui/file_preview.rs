@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::FileUuid;
 use myctx_wire::content::{ContentFileTextResponse, ContentFileView, PreviewKind};
-use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
 use crate::ui::copy_button::{CopyButton, CopyFeedback};
@@ -19,12 +19,12 @@ use crate::ui::modal::ModalShell;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
     pub file: ContentFileView,
-    pub history_of: Option<Uuid>,
+    pub history_of: Option<FileUuid>,
     pub page: Option<u32>,
 }
 
 impl PreviewTarget {
-    pub const fn new(file: ContentFileView, history_of: Option<Uuid>) -> Self {
+    pub const fn new(file: ContentFileView, history_of: Option<FileUuid>) -> Self {
         Self {
             file,
             history_of,
@@ -50,7 +50,7 @@ pub fn FilePreviewModal(
     let alive = AliveGuard::new();
     let text_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let text_cache = StoredValue::new_local(HashMap::<Uuid, ContentFileTextResponse>::new());
+    let text_cache = StoredValue::new_local(HashMap::<FileUuid, ContentFileTextResponse>::new());
     let copy_feedback = CopyFeedback::new();
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let close_btn_ref = NodeRef::<leptos::html::Button>::new();
@@ -380,17 +380,18 @@ fn wrap_gallery_index(current: usize, total: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::FileUuid;
     use myctx_wire::content::{ContentFileView, PreviewKind};
     use uuid::Uuid;
 
     use super::{PreviewTarget, resolve_gallery, wrap_gallery_index};
 
-    fn sample_target(id: u128, history_of: Option<Uuid>) -> PreviewTarget {
-        PreviewTarget::new(
+    fn sample_target(id: u128, history_of: Option<FileUuid>) -> anyhow::Result<PreviewTarget> {
+        Ok(PreviewTarget::new(
             ContentFileView {
                 revision: 1,
                 is_secret: false,
-                id: Uuid::from_u128(id),
+                id: FileUuid::from_non_nil(Uuid::from_u128(id))?,
                 filename: format!("file-{id}.pdf"),
                 description: String::new(),
                 mime_type: "application/pdf".to_string(),
@@ -401,15 +402,16 @@ mod tests {
                 created_at: myctx_wire::Timestamp::from_second(1_797_724_800).unwrap_or_default(),
             },
             history_of,
-        )
+        ))
     }
 
     #[test]
-    fn resolves_gallery_index_distinguishing_history_of_and_single_fallback() {
-        let root = Uuid::from_u128(99);
-        let a = sample_target(1, None);
-        let b = sample_target(1, Some(root));
-        let c = sample_target(2, None);
+    fn resolves_gallery_index_distinguishing_history_of_and_single_fallback() -> anyhow::Result<()>
+    {
+        let root = FileUuid::from_non_nil(Uuid::from_u128(99))?;
+        let a = sample_target(1, None)?;
+        let b = sample_target(1, Some(root))?;
+        let c = sample_target(2, None)?;
 
         let (items, idx) = resolve_gallery(b.clone(), vec![a.clone(), b.clone(), c.clone()]);
         assert_eq!(items.len(), 3);
@@ -423,6 +425,7 @@ mod tests {
         let (one, idx_one) = resolve_gallery(a.clone(), vec![a.clone()]);
         assert_eq!(one, vec![a]);
         assert_eq!(idx_one, 0);
+        Ok(())
     }
 
     #[test]

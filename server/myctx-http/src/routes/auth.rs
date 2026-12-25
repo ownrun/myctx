@@ -9,13 +9,13 @@ use axum::routing::{any, get, post};
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::Config;
 use myctx_core::types::{AuthAuditRow, OidcIdentityRecord, WebSessionRecord};
+use myctx_core::validated::SessionUuid;
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
     AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, LinkIdentityPayload, LoginQuery,
     LogoutResponse, MeResponse, UploadCapabilitiesView, UserIdentityView, WebSessionView,
 };
-use uuid::Uuid;
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
 use crate::ConsoleState;
@@ -47,7 +47,7 @@ pub fn public_routes() -> ConsoleRouter {
 
 fn web_session_view(
     rec: WebSessionRecord,
-    current_session_id: Uuid,
+    current_session_id: SessionUuid,
     config: &Config,
 ) -> WebSessionView {
     let provider_id = config

@@ -248,7 +248,12 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             .sources
             .get()
             .into_iter()
-            .find(|s| s.id.simple().to_string().starts_with(pref.as_str()))
+            .find(|s| {
+                s.id.as_uuid()
+                    .simple()
+                    .to_string()
+                    .starts_with(pref.as_str())
+            })
             .map_or_else(|| "Email source".to_string(), |s| s.name),
         ConsoleRoute::Documents { .. } => "All spaces".to_string(),
         ConsoleRoute::Files { .. } => "Files".to_string(),

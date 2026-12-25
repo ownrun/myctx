@@ -1,7 +1,7 @@
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
-    DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
+    DocumentTitle, DocumentUuid, ImapFolder, McpAuditReason, SourceName, SourceUuid, SpaceName, Tag,
 };
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
@@ -21,7 +21,6 @@ pub use myctx_wire::sources::{
     EmailThreadImportPayload, EmailTriagePayload, PaperlessImportPayload, PaperlessPreviewPayload,
     PaperlessTriagePayload, SourcePayload,
 };
-use uuid::Uuid;
 
 const MAX_EMAIL_SEARCH_TERM_CHARS: usize = 200;
 const DEFAULT_EMAIL_SEARCH_LIMIT: usize = 20;
@@ -135,7 +134,7 @@ fn parse_import_options(
     space: Option<&str>,
     title: Option<&str>,
     tags: &[String],
-    link_to_id: Option<Uuid>,
+    link_to_id: Option<DocumentUuid>,
     link_relation: Option<&str>,
     link_note: Option<&str>,
     reason: &str,
@@ -162,7 +161,7 @@ fn normalize_email_import_attachment_indices(indices: &[usize]) -> Result<Vec<us
 }
 
 pub fn parse_email_import_payload(
-    source_id: Uuid,
+    source_id: SourceUuid,
     payload: &EmailImportPayload,
 ) -> Result<ImportEmailRequest, AppError> {
     let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
@@ -192,7 +191,7 @@ pub fn parse_email_import_payload(
 }
 
 pub fn parse_email_thread_import_payload(
-    source_id: Uuid,
+    source_id: SourceUuid,
     payload: &EmailThreadImportPayload,
 ) -> Result<ImportEmailThreadRequest, AppError> {
     let message_inputs: Vec<ImportThreadMessageInput> = payload
@@ -225,7 +224,7 @@ pub fn parse_email_thread_import_payload(
 }
 
 pub fn parse_paperless_import_payload(
-    source_id: Uuid,
+    source_id: SourceUuid,
     payload: &PaperlessImportPayload,
 ) -> Result<ImportPaperlessRequest, AppError> {
     validate_paperless_doc_id(payload.doc_id)?;

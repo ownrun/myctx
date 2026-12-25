@@ -34,6 +34,7 @@ use myctx_blobs::StoreRegistry;
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
+use myctx_core::validated::UploadUuid;
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
     format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,
@@ -47,7 +48,6 @@ pub use upload::{
     commit_staged_upload_with_file_id, resolve_file_size, store_direct_upload,
     store_direct_upload_with_registry,
 };
-use uuid::Uuid;
 
 /// Holds capacity until the transfer finishes or is cancelled.
 #[must_use = "keep the slot for the duration of the transfer"]
@@ -62,7 +62,7 @@ pub struct FileTransfers {
     pools: DbPools,
     registry: Option<Arc<StoreRegistry>>,
     transfer_semaphore: Arc<Semaphore>,
-    in_process_locks: Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>,
+    in_process_locks: Mutex<HashMap<UploadUuid, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for FileTransfers {

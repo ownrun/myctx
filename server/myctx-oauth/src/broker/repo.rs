@@ -15,7 +15,9 @@ use myctx_core::error::McpErrorCode;
 use myctx_core::types::{
     AuthAuditAction, AuthTransactionRecord, NewAuthTransaction, WebSessionRecord,
 };
-use myctx_core::validated::{DisplayName, EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId};
+#[cfg(any(test, feature = "test-util"))]
+use myctx_core::validated::{DisplayName, OidcSubject, StoredOidcIssuer};
+use myctx_core::validated::{EffectiveScopes, SessionUuid, UserId};
 use sqlx::Row as _;
 #[cfg(any(test, feature = "test-util"))]
 use tokio::sync::RwLock;
@@ -50,7 +52,7 @@ trait AuthRepoBackend {
         action: AuthAuditAction,
         actor: &str,
         provider_id: Option<&str>,
-        session_id: Option<Uuid>,
+        session_id: Option<SessionUuid>,
         details: serde_json::Value,
     );
 
@@ -88,14 +90,18 @@ trait AuthRepoBackend {
 
     async fn touch_web_session_row(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         last_seen_at: Timestamp,
         idle_expires_at: Timestamp,
     );
 
-    async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool>;
+    async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool>;
 
-    async fn revoke_web_session_owned(&self, session_id: Uuid, user_id: UserId) -> Result<bool>;
+    async fn revoke_web_session_owned(
+        &self,
+        session_id: SessionUuid,
+        user_id: UserId,
+    ) -> Result<bool>;
 
     /// None means the notification was already applied.
     async fn apply_logout(&self, request: &LogoutRequest<'_>) -> Result<Option<LogoutResult>>;
@@ -147,7 +153,7 @@ impl AuthRepoBackend for PgAuthRepo {
         action: AuthAuditAction,
         actor: &str,
         provider_id: Option<&str>,
-        session_id: Option<Uuid>,
+        session_id: Option<SessionUuid>,
         details: serde_json::Value,
     ) {
         let event = NewAuthAuditEvent {
@@ -231,7 +237,7 @@ impl AuthRepoBackend for PgAuthRepo {
 
     async fn touch_web_session_row(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         last_seen_at: Timestamp,
         idle_expires_at: Timestamp,
     ) {
@@ -248,14 +254,18 @@ impl AuthRepoBackend for PgAuthRepo {
         }
     }
 
-    async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool> {
+    async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
         self.pools
             .revoke_web_session_by_id(session_id)
             .await
             .context("failed revoking web session")
     }
 
-    async fn revoke_web_session_owned(&self, session_id: Uuid, user_id: UserId) -> Result<bool> {
+    async fn revoke_web_session_owned(
+        &self,
+        session_id: SessionUuid,
+        user_id: UserId,
+    ) -> Result<bool> {
         self.pools
             .revoke_web_session(session_id, user_id)
             .await
@@ -579,7 +589,7 @@ impl AuthRepo {
         action: AuthAuditAction,
         actor: &str,
         provider_id: Option<&str>,
-        session_id: Option<Uuid>,
+        session_id: Option<SessionUuid>,
         details: serde_json::Value,
     ) {
         dispatch_repo!(
@@ -641,7 +651,7 @@ impl AuthRepo {
 
     pub async fn touch_web_session_row(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         last_seen_at: Timestamp,
         idle_expires_at: Timestamp,
     ) {
@@ -651,13 +661,13 @@ impl AuthRepo {
         );
     }
 
-    pub async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool> {
+    pub async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
         dispatch_repo!(self, revoke_web_session_by_id(session_id))
     }
 
     pub async fn revoke_web_session_owned(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         user_id: UserId,
     ) -> Result<bool> {
         dispatch_repo!(self, revoke_web_session_owned(session_id, user_id))
@@ -776,7 +786,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         action: AuthAuditAction,
         _actor: &str,
         _provider_id: Option<&str>,
-        _session_id: Option<Uuid>,
+        _session_id: Option<SessionUuid>,
         _details: serde_json::Value,
     ) {
         self.store.write().await.audit_actions.push(action);
@@ -971,7 +981,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
 
     async fn touch_web_session_row(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         last_seen_at: Timestamp,
         idle_expires_at: Timestamp,
     ) {
@@ -986,7 +996,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             });
     }
 
-    async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool> {
+    async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
         let mut store = self.store.write().await;
         let session = store
             .sessions
@@ -997,7 +1007,11 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .is_some())
     }
 
-    async fn revoke_web_session_owned(&self, session_id: Uuid, user_id: UserId) -> Result<bool> {
+    async fn revoke_web_session_owned(
+        &self,
+        session_id: SessionUuid,
+        user_id: UserId,
+    ) -> Result<bool> {
         let mut store = self.store.write().await;
         let session = store
             .sessions

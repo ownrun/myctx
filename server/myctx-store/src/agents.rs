@@ -3,18 +3,18 @@
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::to_raw_uuids;
 use myctx_core::types::AclRole;
-use myctx_core::validated::{AgentId, CircleName};
+use myctx_core::validated::{AgentId, CircleName, DocumentUuid};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLimits {
     pub revision: i64,
     pub selected: bool,
     pub files: bool,
-    pub documents: Vec<Uuid>,
+    pub documents: Vec<DocumentUuid>,
     pub circles: Vec<CircleName>,
 }
 
@@ -42,7 +42,7 @@ pub struct AgentDirectoryEntry {
     pub selected: bool,
     pub files: bool,
     #[serde(default)]
-    pub documents: Vec<Uuid>,
+    pub documents: Vec<DocumentUuid>,
     #[serde(default)]
     pub circles: Vec<CircleName>,
     #[serde(default)]
@@ -51,7 +51,7 @@ pub struct AgentDirectoryEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDocumentEntry {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub title: String,
     pub space: String,
     pub role: AclRole,
@@ -92,7 +92,7 @@ pub async fn save(
                         .bind(limits.revision)
                         .bind(limits.selected)
                         .bind(limits.files)
-                        .bind(limits.documents)
+                        .bind(to_raw_uuids(&limits.documents))
                         .bind(circles)
                         .fetch_one(&mut **tx)
                         .await
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn agent_directory_entry_decodes_postgres_jsonb_timestamps_and_rejects_invalid_ids()
     -> anyhow::Result<()> {
-        let doc_id = Uuid::now_v7();
+        let doc_id = DocumentUuid::now_v7();
         let entry: AgentDirectoryEntry = serde_json::from_value(serde_json::json!({
             "id": AGENT_HEX,
             "name": "Research Bot",
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn agent_documents_page_decodes_roles_circles_and_rejects_invalid_role() -> anyhow::Result<()> {
-        let doc_id = Uuid::now_v7();
+        let doc_id = DocumentUuid::now_v7();
         let page: AgentDocumentsPage = serde_json::from_value(serde_json::json!({
             "revision": 2,
             "circles": ["family", "taxes"],

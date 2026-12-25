@@ -4,11 +4,11 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use myctx_core::RowEntityUuid as _;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, UserId};
+use myctx_core::validated::{AuthScope, DocumentUuid, SourceUuid, UserId};
 use sqlx::Row;
-use uuid::Uuid;
 
 use super::SourceSyncEngine;
 use super::cache::{
@@ -86,7 +86,7 @@ impl FeedFilterParams {
     fn cache_key(
         &self,
         owner_user_id: UserId,
-        source_id: Option<Uuid>,
+        source_id: Option<SourceUuid>,
         kind: Option<SourceKind>,
         sources: &[SourceRecord],
     ) -> FeedCacheKey {
@@ -149,22 +149,23 @@ pub async fn resolve_email_statuses(
                     .map_err(AppError::from_sqlx)?;
 
                     let mut map: HashMap<String, ExistingDocumentInfo> = HashMap::new();
-                    rows.into_iter().for_each(|row| {
+                    rows.into_iter().try_for_each(|row| -> Result<(), AppError> {
                         let ek: String = row.get("external_key");
-                        map.entry(ek).or_insert_with(|| {
+                        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(ek) {
                             let thread_header: Option<String> = row.get("thread_header");
                             let covered_keys = thread_header
                                 .as_deref()
                                 .map(parse_thread_message_keys_from_header)
                                 .unwrap_or_default();
-                            ExistingDocumentInfo {
-                                id: row.get::<Uuid, _>("id"),
+                            e.insert(ExistingDocumentInfo {
+                                id: row.entity_uuid("id")?,
                                 space: row.get::<String, _>("space"),
                                 archived: row.get::<bool, _>("archived"),
                                 covered_keys,
-                            }
-                        });
-                    });
+                            });
+                        }
+                        Ok(())
+                    })?;
                     Ok(map)
                 })
             })
@@ -203,7 +204,7 @@ impl SourceSyncEngine {
     }
 
     fn build_grouped_imap_hits(
-        source_id: Uuid,
+        source_id: SourceUuid,
         source_name: &str,
         folder: String,
         uidvalidity: u32,
@@ -656,7 +657,7 @@ impl SourceSyncEngine {
     pub async fn search_source_emails(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         req: &ImapSearchRequest,
     ) -> Result<SearchEmailsOutcome, AppError> {
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, source_id).await?;
@@ -725,7 +726,7 @@ impl SourceSyncEngine {
     pub async fn get_source_email(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         message: &ImapMessageFetchRef,
         max_body_chars: usize,
     ) -> Result<GetEmailOutcome, AppError> {
@@ -835,7 +836,7 @@ pub fn classify_email_status(
     ext_key: Option<&str>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> (EmailImportStatus, Option<Uuid>, Option<String>) {
+) -> (EmailImportStatus, Option<DocumentUuid>, Option<String>) {
     let Some(key) = ext_key else {
         return (EmailImportStatus::New, None, None);
     };
@@ -928,7 +929,7 @@ fn header_matches_query(hit: &ImapSearchHit, query: &str) -> bool {
 /// (evaluating `query` against member headers in addition to any pre-marked `matched = true` from
 /// live IMAP search), preserving all sibling context messages with `matched: false`.
 pub fn group_source_imap_members(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     mut members: Vec<RawImapMember>,
     query: Option<&str>,
@@ -1098,7 +1099,7 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
     let filter_to_matched = trimmed_query.is_some();
 
     let mut passthrough = Vec::new();
-    let mut imap_by_source: HashMap<Uuid, (String, Vec<RawImapMember>)> = HashMap::new();
+    let mut imap_by_source: HashMap<SourceUuid, (String, Vec<RawImapMember>)> = HashMap::new();
 
     hits.into_iter().for_each(|raw| match raw.payload {
         RawFeedHitPayload::Imap {
@@ -1141,7 +1142,7 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
 
 struct AnnotatedThread {
     import_status: EmailImportStatus,
-    existing_document_id: Option<Uuid>,
+    existing_document_id: Option<DocumentUuid>,
     existing_space: Option<String>,
     members: Vec<EmailThreadMember>,
 }
@@ -1416,8 +1417,8 @@ pub fn annotate_feed_payload(
     Vec<EmailFeedHit>,
 ) {
     let mut counts = EmailFeedCounts::default();
-    let mut hit_count_by_source: HashMap<Uuid, usize> = HashMap::new();
-    let mut new_count_by_source: HashMap<Uuid, usize> = HashMap::new();
+    let mut hit_count_by_source: HashMap<SourceUuid, usize> = HashMap::new();
+    let mut new_count_by_source: HashMap<SourceUuid, usize> = HashMap::new();
     let mut messages = Vec::with_capacity(hits.len());
 
     hits.into_iter().for_each(|raw| {

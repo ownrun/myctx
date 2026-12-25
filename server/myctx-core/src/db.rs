@@ -10,7 +10,6 @@ use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
-use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, McpErrorCode};
 use crate::types::{
@@ -18,8 +17,10 @@ use crate::types::{
     OidcIdentityRecord, WebSessionRecord,
 };
 use crate::validated::{
-    CircleName, DisplayName, EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId, Username,
+    CircleName, DisplayName, DocumentUuid, EffectiveScopes, OidcSubject, SessionUuid,
+    StoredOidcIssuer, UserId, Username,
 };
+use crate::{RowEntityUuid, RowTimestamp};
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +104,7 @@ pub struct RedeemedInvite {
 /// Parameters for creating a durable Web Console session in `mcp.web_sessions`.
 #[derive(Debug, Clone)]
 pub struct NewWebSession {
-    pub id: Uuid,
+    pub id: SessionUuid,
     pub token_hash: [u8; 32],
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
@@ -187,7 +188,7 @@ impl TxContext {
 pub enum UploadTarget {
     Attachment,
     NewDocument,
-    Edit(Uuid),
+    Edit(DocumentUuid),
 }
 
 /// Snapshot for early rejection. Publication rechecks the actual deltas in SQL.
@@ -413,7 +414,7 @@ impl DbPools {
     pub async fn reserve_embedding_bytes(
         &self,
         ctx: &TxContext,
-        document: Option<Uuid>,
+        document: Option<DocumentUuid>,
         bytes: usize,
     ) -> Result<bool, AppError> {
         if !self.limit_embeddings {
@@ -428,7 +429,7 @@ impl DbPools {
                 Box::pin(async move {
                     sqlx::query("SELECT context.reserve_embedding_bytes($1, $2)")
                         .bind(bytes)
-                        .bind(document)
+                        .bind(document.map(DocumentUuid::into_uuid))
                         .execute(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -463,7 +464,7 @@ impl DbPools {
             return Ok(UploadBudget::default());
         }
         let edited = match target {
-            UploadTarget::Edit(id) => Some(id),
+            UploadTarget::Edit(id) => Some(id.into_uuid()),
             _ => None,
         };
         // The only read-only transaction that needs the policy.
@@ -930,7 +931,7 @@ impl DbPools {
                authenticated_at, eligibility_checked_at, last_seen_at, idle_expires_at,
                absolute_expires_at, revoked_at, user_agent, created_at",
         )
-        .bind(session.id)
+        .bind(session.id.as_uuid())
         .bind(session.token_hash.as_slice())
         .bind(session.user_id.as_uuid())
         .bind(session.identity_issuer.as_str())
@@ -972,7 +973,7 @@ impl DbPools {
 
     pub async fn touch_web_session(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         last_seen_at: Timestamp,
         idle_expires_at: Timestamp,
     ) -> Result<(), AppError> {
@@ -983,7 +984,7 @@ impl DbPools {
              WHERE id = $1
                AND revoked_at IS NULL",
         )
-        .bind(session_id)
+        .bind(session_id.as_uuid())
         .bind(last_seen_at.to_sqlx())
         .bind(idle_expires_at.to_sqlx())
         .execute(&self.main)
@@ -994,7 +995,7 @@ impl DbPools {
 
     pub async fn update_web_session_eligibility(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         checked_at: Timestamp,
     ) -> Result<(), AppError> {
         sqlx::query(
@@ -1003,7 +1004,7 @@ impl DbPools {
              WHERE id = $1
                AND revoked_at IS NULL",
         )
-        .bind(session_id)
+        .bind(session_id.as_uuid())
         .bind(checked_at.to_sqlx())
         .execute(&self.main)
         .await
@@ -1037,7 +1038,7 @@ impl DbPools {
 
     pub async fn revoke_web_session(
         &self,
-        session_id: Uuid,
+        session_id: SessionUuid,
         user_id: UserId,
     ) -> Result<bool, AppError> {
         let res = sqlx::query(
@@ -1047,7 +1048,7 @@ impl DbPools {
                AND user_id = $2
                AND revoked_at IS NULL",
         )
-        .bind(session_id)
+        .bind(session_id.as_uuid())
         .bind(user_id.as_uuid())
         .execute(&self.main)
         .await
@@ -1055,14 +1056,17 @@ impl DbPools {
         Ok(res.rows_affected() > 0)
     }
 
-    pub async fn revoke_web_session_by_id(&self, session_id: Uuid) -> Result<bool, AppError> {
+    pub async fn revoke_web_session_by_id(
+        &self,
+        session_id: SessionUuid,
+    ) -> Result<bool, AppError> {
         let res = sqlx::query(
             "UPDATE mcp.web_sessions
              SET revoked_at = now()
              WHERE id = $1
                AND revoked_at IS NULL",
         )
-        .bind(session_id)
+        .bind(session_id.as_uuid())
         .execute(&self.main)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1114,7 +1118,7 @@ impl DbPools {
                invite_token_hash, link_user_id, require_fresh_auth, created_at,
                expires_at, consumed_at",
         )
-        .bind(tx.id)
+        .bind(tx.id.as_uuid())
         .bind(tx.tx_hash.as_slice())
         .bind(tx.purpose.as_str())
         .bind(tx.provider_id.as_str())
@@ -2078,7 +2082,7 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
     let csrf_bytes: Vec<u8> = row.get("csrf_secret");
     let csrf_secret = parse_bytes_32(csrf_bytes, "mcp.web_sessions.csrf_secret")?;
     Ok(WebSessionRecord {
-        id: row.get("id"),
+        id: row.entity_uuid("id")?,
         user_id,
         identity_issuer: crate::validated::StoredOidcIssuer::try_new(
             row.get::<String, _>("identity_issuer"),
@@ -2125,7 +2129,7 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
         .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
         .transpose()?;
     Ok(AuthTransactionRecord {
-        id: row.get("id"),
+        id: row.entity_uuid("id")?,
         purpose,
         provider_id: crate::validated::OidcProviderId::try_new(row.get::<String, _>("provider_id"))
             .map_err(|err| {

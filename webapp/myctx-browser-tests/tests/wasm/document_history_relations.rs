@@ -8,13 +8,13 @@ use myctx_browser_tests::fixtures::{
     empty_overview, empty_relations_response, empty_secret_approvals, owner_member, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse, ContentDocumentLinkTarget,
     ContentDocumentLinkView, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
     ContentVersionSummary, DeleteDocumentLinkResponse,
 };
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 fn version_summary(
     detail: &ContentVersionDetailResponse,
@@ -37,7 +37,7 @@ fn version_summary(
     }
 }
 
-fn boiler_guide_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
+fn boiler_guide_doc(doc_id: DocumentUuid) -> ContentDocumentDetailResponse {
     let mut doc = document_detail(
         doc_id,
         "alice",
@@ -57,7 +57,7 @@ fn boiler_guide_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
 async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapshot() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f201")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f201")?;
 
     let doc = boiler_guide_doc(doc_id);
     let v1 = ContentVersionDetailResponse {
@@ -176,8 +176,8 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f201")?;
-    let doc2_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f202")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f201")?;
+    let doc2_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f202")?;
     let links: Arc<Mutex<Vec<ContentDocumentLinkView>>> = Arc::new(Mutex::new(Vec::new()));
     let created_links = Arc::new(AtomicUsize::new(0));
     let deleted_links = Arc::new(AtomicUsize::new(0));
@@ -317,7 +317,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
 async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f701")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f701")?;
 
     let v2 = ContentVersionDetailResponse {
         document_id: doc_id,
@@ -410,7 +410,7 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
 async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f701")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f701")?;
 
     let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
     doc.tags = vec!["home".to_string()];

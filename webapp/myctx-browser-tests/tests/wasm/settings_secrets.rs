@@ -8,25 +8,24 @@ use myctx_browser_tests::fixtures::{
     signed_in_secrets_me, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::AgentId;
+use myctx_types::{AgentId, ApprovalUuid, DocumentUuid};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentView, ApprovalDecision};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
 use tokio::sync::Mutex;
-use uuid::{Uuid, uuid};
 
 // Deterministic fixed epoch: 2025-12-20T12:00:00Z.
 const FIXED_NOW_MS: i64 = 1_766_232_000_000;
 const FIXED_NOW_MS_F64: f64 = 1_766_232_000_000.0;
 
-const DEEP_LINK_APPROVAL_ID: Uuid = uuid!("55555555-5555-4555-8555-555555555555");
-const SHARED_GRANT_ID: Uuid = uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-const ROUTER_DOC_ID: Uuid = uuid!("66666666-6666-4666-8666-666666666666");
+const DEEP_LINK_APPROVAL_ID: &str = "55555555-5555-4555-8555-555555555555";
+const SHARED_GRANT_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ROUTER_DOC_ID: &str = "66666666-6666-4666-8666-666666666666";
 
-const HOME_VAULT_DOC_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e401");
-const REQ_ALLOW_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e402");
-const REQ_DENY_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e403");
-const BACKUP_GRANT_ID: Uuid = uuid!("01950000-0000-7000-8000-00000000e404");
+const HOME_VAULT_DOC_ID: &str = "01950000-0000-7000-8000-00000000e401";
+const REQ_ALLOW_ID: &str = "01950000-0000-7000-8000-00000000e402";
+const REQ_DENY_ID: &str = "01950000-0000-7000-8000-00000000e403";
+const BACKUP_GRANT_ID: &str = "01950000-0000-7000-8000-00000000e404";
 
 struct DeepLinkApprovalRoutes {
     posted_body: Arc<Mutex<Option<ApprovalDecisionRequest>>>,
@@ -42,9 +41,13 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
     let short_expiry = Timestamp::from_millisecond(FIXED_NOW_MS + 4_000)
         .context("build fixed expiry timestamp")?;
 
+    let deep_link_approval_id = ApprovalUuid::parse(DEEP_LINK_APPROVAL_ID)?;
+    let shared_grant_id = ApprovalUuid::parse(SHARED_GRANT_ID)?;
+    let router_doc_id = DocumentUuid::parse(ROUTER_DOC_ID)?;
+
     let mut base_pending = secret_approval_view(
-        DEEP_LINK_APPROVAL_ID,
-        ROUTER_DOC_ID,
+        deep_link_approval_id,
+        router_doc_id,
         "Router Credentials",
         "wifi_password",
         ApprovalDecision::Pending,
@@ -54,8 +57,8 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
     base_pending.earlier_title = Some("Bank login".to_string());
 
     let mut shared_grant = secret_approval_view(
-        SHARED_GRANT_ID,
-        ROUTER_DOC_ID,
+        shared_grant_id,
+        router_doc_id,
         "Router Credentials",
         "wifi_password",
         ApprovalDecision::Always,
@@ -139,9 +142,14 @@ async fn setup_secret_decisions_routes(
     page.route_json("**/api/agents*", Vec::<AgentView>::new())
         .await?;
 
+    let home_vault_doc_id = DocumentUuid::parse(HOME_VAULT_DOC_ID)?;
+    let req_allow_id = ApprovalUuid::parse(REQ_ALLOW_ID)?;
+    let req_deny_id = ApprovalUuid::parse(REQ_DENY_ID)?;
+    let backup_grant_id = ApprovalUuid::parse(BACKUP_GRANT_ID)?;
+
     let mut row_allow = secret_approval_view(
-        REQ_ALLOW_ID,
-        HOME_VAULT_DOC_ID,
+        req_allow_id,
+        home_vault_doc_id,
         "Home Vault",
         "wifi_password",
         initial_allow_decision,
@@ -152,8 +160,8 @@ async fn setup_secret_decisions_routes(
     row_allow.nested = Some(false);
 
     let mut row_backup = secret_approval_view(
-        BACKUP_GRANT_ID,
-        HOME_VAULT_DOC_ID,
+        backup_grant_id,
+        home_vault_doc_id,
         "Home Vault",
         "wifi_password",
         ApprovalDecision::Always,
@@ -168,8 +176,8 @@ async fn setup_secret_decisions_routes(
     row_backup.nested = Some(false);
 
     let mut row_deny = secret_approval_view(
-        REQ_DENY_ID,
-        HOME_VAULT_DOC_ID,
+        req_deny_id,
+        home_vault_doc_id,
         "Home Vault",
         "alarm_code",
         ApprovalDecision::Pending,
@@ -206,14 +214,14 @@ async fn setup_secret_decisions_routes(
                 let mut guard = rows_route.lock().await;
                 match body.action {
                     ApprovalAction::Always => {
-                        if let Some(r) = guard.iter_mut().find(|r| r.id == REQ_ALLOW_ID) {
+                        if let Some(r) = guard.iter_mut().find(|r| r.id == req_allow_id) {
                             r.decision = ApprovalDecision::Always;
                             r.granted_at = Some(utc_ts(2026, 12, 20, 12, 2, 0));
                             r.expires_at = None;
                         }
                     }
                     ApprovalAction::Deny => {
-                        guard.retain(|r| r.id != REQ_DENY_ID);
+                        guard.retain(|r| r.id != req_deny_id);
                     }
                     ApprovalAction::RevokeField => {
                         guard.clear();
@@ -322,7 +330,7 @@ async fn settings_secrets_shared_hash_redirects_to_field_detail_route() -> Resul
 async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_key() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000e201")?;
     let expiry = future_expiry(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
@@ -331,7 +339,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
         .await?;
 
     let mut pending = secret_approval_view(
-        uuid!("01950000-0000-7000-8000-00000000e301"),
+        ApprovalUuid::parse("01950000-0000-7000-8000-00000000e301")?,
         doc_id,
         "Policy",
         "policy_number",
@@ -343,7 +351,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
     pending.nested = Some(false);
 
     let mut granted = secret_approval_view(
-        uuid!("01950000-0000-7000-8000-00000000e302"),
+        ApprovalUuid::parse("01950000-0000-7000-8000-00000000e302")?,
         doc_id,
         "Policy",
         "agent_pin",
@@ -445,7 +453,10 @@ async fn settings_secrets_field_detail_revokes_all_behind_confirm_modal() -> Res
     assert_eq!(recorded[0].action, ApprovalAction::RevokeField);
     assert_eq!(
         recorded[0].expected_ids,
-        Some(vec![REQ_ALLOW_ID, BACKUP_GRANT_ID])
+        Some(vec![
+            ApprovalUuid::parse(REQ_ALLOW_ID)?,
+            ApprovalUuid::parse(BACKUP_GRANT_ID)?,
+        ])
     );
 
     page.close().await
@@ -457,8 +468,9 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let cimd_url = "https://client.example.com/oauth/client-metadata.json";
-    let cimd_approval_id = uuid!("01950000-0000-7000-8000-00000000e501");
-    let unknown_approval_id = uuid!("01950000-0000-7000-8000-00000000e599");
+    let cimd_approval_id = ApprovalUuid::parse("01950000-0000-7000-8000-00000000e501")?;
+    let unknown_approval_id = ApprovalUuid::parse("01950000-0000-7000-8000-00000000e599")?;
+    let home_vault_doc_id = DocumentUuid::parse(HOME_VAULT_DOC_ID)?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -467,7 +479,7 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
 
     let mut cimd_row = secret_approval_view(
         cimd_approval_id,
-        HOME_VAULT_DOC_ID,
+        home_vault_doc_id,
         "Home Vault",
         "router_pin",
         ApprovalDecision::Pending,

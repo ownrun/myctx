@@ -58,11 +58,13 @@ mod identity;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod uuids;
 
 pub use auth::*;
 pub use domain::*;
 pub use identity::*;
 pub use storage::*;
+pub use uuids::*;
 
 fn to_ascii_lowercase_string(s: String) -> String {
     s.to_ascii_lowercase()
@@ -77,6 +79,22 @@ fn to_ascii_lowercase_string(s: String) -> String {
 pub enum ValidationError {
     #[error(transparent)]
     UserId(#[from] UserIdError),
+    #[error(transparent)]
+    DocumentUuid(#[from] DocumentUuidError),
+    #[error(transparent)]
+    FileUuid(#[from] FileUuidError),
+    #[error(transparent)]
+    UploadUuid(#[from] UploadUuidError),
+    #[error(transparent)]
+    SourceUuid(#[from] SourceUuidError),
+    #[error(transparent)]
+    SessionUuid(#[from] SessionUuidError),
+    #[error(transparent)]
+    ApprovalUuid(#[from] ApprovalUuidError),
+    #[error(transparent)]
+    SecretRequestUuid(#[from] SecretRequestUuidError),
+    #[error(transparent)]
+    AuthTxUuid(#[from] AuthTxUuidError),
     #[error(transparent)]
     Username(#[from] UsernameError),
     #[error(transparent)]
@@ -183,6 +201,14 @@ macro_rules! impl_json_schema_delegate {
 #[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     UserId => String,
+    DocumentUuid => String,
+    FileUuid => String,
+    UploadUuid => String,
+    SourceUuid => String,
+    SessionUuid => String,
+    ApprovalUuid => String,
+    SecretRequestUuid => String,
+    AuthTxUuid => String,
     Username => String,
     DisplayName => String,
     OidcIssuer => String,

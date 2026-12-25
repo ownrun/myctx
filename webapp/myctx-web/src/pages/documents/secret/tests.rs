@@ -1,4 +1,4 @@
-use myctx_types::{AgentId, ConnectionId, SecretFieldId};
+use myctx_types::{AgentId, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use serde_json::json;
 use uuid::Uuid;
@@ -18,8 +18,8 @@ fn sample_approval(
     decision: ApprovalDecision,
 ) -> anyhow::Result<SecretApprovalView> {
     Ok(SecretApprovalView {
-        id: Uuid::from_u128(id),
-        document_id: Uuid::from_u128(10),
+        id: ApprovalUuid::from_non_nil(Uuid::from_u128(id))?,
+        document_id: DocumentUuid::from_non_nil(Uuid::from_u128(10))?,
         title: Some("Home Vault".to_string()),
         space: Some("personal".to_string()),
         key: key.to_string(),
@@ -223,7 +223,7 @@ fn validate_secret_rows_enforces_empty_key_length_and_field_count_limits() {
 fn granted_agents_by_field_filters_fallbacks_and_deduplicates() -> anyhow::Result<()> {
     // Ignored: file approval (file_id is Some).
     let mut file_approval = sample_approval(1, "pin", ApprovalDecision::Always)?;
-    file_approval.file_id = Some(Uuid::from_u128(999));
+    file_approval.file_id = Some(FileUuid::from_non_nil(Uuid::from_u128(999))?);
     file_approval.custom_name = Some("File Agent".to_string());
 
     // Ignored: Pending decision.

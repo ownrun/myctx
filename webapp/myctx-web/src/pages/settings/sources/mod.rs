@@ -9,10 +9,10 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::SourceUuid;
 use myctx_wire::sources::{
     SourceDefaultsView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
-use uuid::Uuid;
 
 use self::imap_form::ImapSourceEditor;
 pub use self::model::*;
@@ -36,7 +36,7 @@ pub fn SourcesSettingsView(
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
-    on_open_feed_source: Callback<Option<Uuid>>,
+    on_open_feed_source: Callback<Option<SourceUuid>>,
     on_sources_synced: Callback<()>,
     on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
@@ -48,10 +48,11 @@ pub fn SourcesSettingsView(
     let target_space_store = StoredValue::new_local(target_space);
 
     let (add_kind, set_add_kind) = signal(Option::<SourceKindWire>::None);
-    let (focus_secret_target, set_focus_secret_target) = signal(Option::<Uuid>::None);
-    let (busy_by_source, set_busy_by_source) = signal(HashMap::<Uuid, BusyAction>::new());
-    let (discovered_folders, set_discovered_folders) = signal(HashMap::<Uuid, Vec<String>>::new());
-    let (discovered_tags, set_discovered_tags) = signal(HashMap::<Uuid, Vec<String>>::new());
+    let (focus_secret_target, set_focus_secret_target) = signal(Option::<SourceUuid>::None);
+    let (busy_by_source, set_busy_by_source) = signal(HashMap::<SourceUuid, BusyAction>::new());
+    let (discovered_folders, set_discovered_folders) =
+        signal(HashMap::<SourceUuid, Vec<String>>::new());
+    let (discovered_tags, set_discovered_tags) = signal(HashMap::<SourceUuid, Vec<String>>::new());
     let (confirm_delete, set_confirm_delete) = signal(Option::<SourceView>::None);
     let (saving, set_saving) = signal(false);
     let (editor_error, set_editor_error) = signal(Option::<String>::None);
@@ -102,7 +103,7 @@ pub fn SourcesSettingsView(
         let _ = on_unsaved.try_run(false);
     });
 
-    let set_busy = move |id: Uuid, action: Option<BusyAction>| {
+    let set_busy = move |id: SourceUuid, action: Option<BusyAction>| {
         let _ = set_busy_by_source.try_update(|map| match action {
             Some(act) => {
                 map.insert(id, act);
@@ -363,111 +364,115 @@ pub fn SourcesSettingsView(
         });
     };
 
-    let submit_payload = Callback::new(move |(edit_id, payload): (Option<Uuid>, SourcePayload)| {
-        if saving.get_untracked() {
-            return;
-        }
-        if let Some(id) = edit_id
-            && busy_by_source.get_untracked().contains_key(&id)
-        {
-            return;
-        }
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let Some((save_seq, editor_arc)) = editor_gen.current_token() else {
-            return;
-        };
-        set_editor_error.set(None);
-        set_saving.set(true);
-        if let Some(id) = edit_id {
-            set_busy(id, Some(BusyAction::Save));
-        }
-        spawn_local(async move {
-            let res = match edit_id {
-                Some(id) => client.update_source(id, &payload).await,
-                None => client.create_source(&payload).await,
-            };
-            if !alive_tok.load(Ordering::Acquire) {
-                if let Err(err) = res {
-                    let _ = on_flash.try_run(FlashMessage::err(format!(
-                        "Failed to save connector: {}",
-                        err.message
-                    )));
-                }
+    let submit_payload = Callback::new(
+        move |(edit_id, payload): (Option<SourceUuid>, SourcePayload)| {
+            if saving.get_untracked() {
                 return;
             }
+            if let Some(id) = edit_id
+                && busy_by_source.get_untracked().contains_key(&id)
+            {
+                return;
+            }
+            let Some(client) = api_store.try_get_value() else {
+                return;
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let Some((save_seq, editor_arc)) = editor_gen.current_token() else {
+                return;
+            };
+            set_editor_error.set(None);
+            set_saving.set(true);
             if let Some(id) = edit_id {
-                set_busy(id, None);
+                set_busy(id, Some(BusyAction::Save));
             }
-            let same_editor = editor_arc.load(Ordering::Acquire) == save_seq;
-            if same_editor {
-                let _ = set_saving.try_set(false);
-            }
-            match res {
-                Ok(env) => {
-                    let saved = env.source;
-                    if let Some(id) = edit_id {
-                        let _ = set_sources.try_update(|list| {
-                            if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
-                                *slot = saved.clone();
-                            }
-                        });
-                        if same_editor {
-                            let _ = set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
-                            let _ = set_pending_draft.try_set(None);
-                            let _ = on_unsaved.try_run(false);
-                            let _ = on_select_route.try_run(SettingsRoute::sources(None));
-                        }
-                        if saved.is_paperless() {
-                            let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                "Saved changes to \"{}\".",
-                                saved.name
-                            )));
-                        } else if saved.sync_mode == SyncModeWire::Auto {
-                            let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                "Saved \"{}\" (Auto-import to Documents).",
-                                saved.name
-                            )));
-                        } else {
-                            let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                "Saved \"{}\" (Triage in Feed).",
-                                saved.name
-                            )));
-                        }
-                    } else {
-                        let created_id = saved.id;
-                        let created_for_test = saved.clone();
-                        let _ = set_sources.try_update(|list| list.push(saved));
-                        if same_editor {
-                            let _ = set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
-                            let _ = set_pending_draft.try_set(None);
-                            let _ = on_unsaved.try_run(false);
-                            let _ = on_replace_route.try_run(SettingsRoute::sources(Some(
-                                SourceRouteTarget::Edit(created_id),
-                            )));
-                        }
-                        let _ = run_test.try_run(created_for_test);
-                    }
-                }
-                Err(err) => {
-                    if is_auth_redirect_error(&err) {
-                        on_auth_err(err);
-                    } else if same_editor {
-                        let _ = set_editor_error.try_set(Some(err.message));
-                    } else {
+            spawn_local(async move {
+                let res = match edit_id {
+                    Some(id) => client.update_source(id, &payload).await,
+                    None => client.create_source(&payload).await,
+                };
+                if !alive_tok.load(Ordering::Acquire) {
+                    if let Err(err) = res {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
                             "Failed to save connector: {}",
                             err.message
                         )));
                     }
+                    return;
                 }
-            }
-        });
-    });
+                if let Some(id) = edit_id {
+                    set_busy(id, None);
+                }
+                let same_editor = editor_arc.load(Ordering::Acquire) == save_seq;
+                if same_editor {
+                    let _ = set_saving.try_set(false);
+                }
+                match res {
+                    Ok(env) => {
+                        let saved = env.source;
+                        if let Some(id) = edit_id {
+                            let _ = set_sources.try_update(|list| {
+                                if let Some(slot) = list.iter_mut().find(|s| s.id == id) {
+                                    *slot = saved.clone();
+                                }
+                            });
+                            if same_editor {
+                                let _ =
+                                    set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
+                                let _ = set_pending_draft.try_set(None);
+                                let _ = on_unsaved.try_run(false);
+                                let _ = on_select_route.try_run(SettingsRoute::sources(None));
+                            }
+                            if saved.is_paperless() {
+                                let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                    "Saved changes to \"{}\".",
+                                    saved.name
+                                )));
+                            } else if saved.sync_mode == SyncModeWire::Auto {
+                                let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                    "Saved \"{}\" (Auto-import to Documents).",
+                                    saved.name
+                                )));
+                            } else {
+                                let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                    "Saved \"{}\" (Triage in Feed).",
+                                    saved.name
+                                )));
+                            }
+                        } else {
+                            let created_id = saved.id;
+                            let created_for_test = saved.clone();
+                            let _ = set_sources.try_update(|list| list.push(saved));
+                            if same_editor {
+                                let _ =
+                                    set_clear_secret_nonce.try_update(|n| *n = n.saturating_add(1));
+                                let _ = set_pending_draft.try_set(None);
+                                let _ = on_unsaved.try_run(false);
+                                let _ = on_replace_route.try_run(SettingsRoute::sources(Some(
+                                    SourceRouteTarget::Edit(created_id),
+                                )));
+                            }
+                            let _ = run_test.try_run(created_for_test);
+                        }
+                    }
+                    Err(err) => {
+                        if is_auth_redirect_error(&err) {
+                            on_auth_err(err);
+                        } else if same_editor {
+                            let _ = set_editor_error.try_set(Some(err.message));
+                        } else {
+                            let _ = on_flash.try_run(FlashMessage::err(format!(
+                                "Failed to save connector: {}",
+                                err.message
+                            )));
+                        }
+                    }
+                }
+            });
+        },
+    );
 
     let back_to_list = Callback::new(move |()| {
         set_pending_draft.set(None);

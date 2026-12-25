@@ -2,11 +2,11 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_types::SourceUuid;
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
 };
 use strum::VariantArray;
-use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
 use super::model::*;
@@ -31,7 +31,7 @@ pub(super) fn ImapSourceEditor(
     busy: Signal<Option<BusyAction>>,
     discovered_folders: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<Uuid>, SourcePayload)>,
+    on_submit: Callback<(Option<SourceUuid>, SourcePayload)>,
     on_test: Callback<SourceView>,
     on_sync: Callback<SourceView>,
     on_toggle: Callback<SourceView>,

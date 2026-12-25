@@ -1,11 +1,10 @@
 use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::generate_random_token;
-use myctx_core::validated::UserId;
+use myctx_core::validated::{SourceUuid, UserId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, types::Json};
-use uuid::Uuid;
 
 use crate::store::{ImapTlsMode, SourceKind, SyncMode};
 
@@ -14,7 +13,7 @@ use crate::store::{ImapTlsMode, SourceKind, SyncMode};
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_id: Option<Uuid>,
+    pub source_id: Option<SourceUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<SourceKind>,
     #[serde(skip_serializing_if = "Option::is_none")]

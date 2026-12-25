@@ -378,9 +378,13 @@ pub async fn sources_ui_and_sync(
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
-    let queued = get_user_source(&env.pools, &alice_ctx(env), source_id)
-        .await?
-        .context("mailbox before sync")?;
+    let queued = get_user_source(
+        &env.pools,
+        &alice_ctx(env),
+        myctx::validated::SourceUuid::from_non_nil(source_id)?,
+    )
+    .await?
+    .context("mailbox before sync")?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
@@ -457,12 +461,13 @@ pub async fn sources_ui_and_sync(
         .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
+    let source_uuid = myctx::validated::SourceUuid::from_non_nil(source_id)?;
     let find_due = async || {
         let targets = list_sources_to_sync(&env.pools).await?;
         targets.into_iter().find(|t| t.due).context("due mailbox")
     };
     let load = async || {
-        get_user_source(&env.pools, &alice_ctx(env), source_id)
+        get_user_source(&env.pools, &alice_ctx(env), source_uuid)
             .await?
             .context("mailbox")
     };
@@ -476,7 +481,7 @@ pub async fn sources_ui_and_sync(
     assert!(!listed.is_current(&load().await?));
     let synced = env.sync_engine.sync_due_sources().await?;
     assert_eq!(synced.len(), 1);
-    assert_eq!(synced[0].source_id, source_id);
+    assert_eq!(synced[0].source_id, source_uuid);
     assert_eq!(synced[0].owner_user_id, env.alice_id);
     assert!(
         env.sync_engine.sync_due_sources().await?.is_empty(),
@@ -3314,8 +3319,9 @@ fn alice_ctx(env: &TestServer) -> TxContext {
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
     use myctx::sources::store::{advance_imap_cursor, get_imap_cursor};
+    let source_uuid = myctx::validated::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice_ctx(env));
-    let source = get_user_source(pools, ctx, source_id)
+    let source = get_user_source(pools, ctx, source_uuid)
         .await?
         .context("new mailbox")?;
     let folder = "test-folder";
@@ -3327,7 +3333,7 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
             .is_err()
     );
     assert_eq!(
-        get_imap_cursor(pools, ctx, source_id, folder).await?,
+        get_imap_cursor(pools, ctx, source_uuid, folder).await?,
         Some(next)
     );
     // Simulate a source reset on another replica, including losing the cursor.
@@ -3346,7 +3352,7 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
             .is_err()
     );
     assert!(
-        get_imap_cursor(pools, ctx, source_id, folder)
+        get_imap_cursor(pools, ctx, source_uuid, folder)
             .await?
             .is_none()
     );

@@ -8,12 +8,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff_sqlx::ToSqlx;
+use myctx_core::RowEntityUuid;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
-use sqlx::Row;
+use myctx_core::validated::{AuthScope, DocumentUuid, EffectiveScopes, SourceUuid, UserId};
 use tokio::sync::watch;
-use uuid::Uuid;
 
 use super::import::{
     StagedAttachment, check_vault_files_insert_privilege_in_tx, insert_staged_attachments_in_tx,
@@ -237,7 +236,7 @@ impl SourceSyncEngine {
     }
 
     /// Sync a specific source by ID (must belong to an enabled `mcp.users` entry).
-    pub async fn sync_source_by_id(&self, source_id: Uuid) -> Result<SyncOutcome> {
+    pub async fn sync_source_by_id(&self, source_id: SourceUuid) -> Result<SyncOutcome> {
         let targets = list_sources_to_sync(&self.pools)
             .await
             .with_context(|| format!("failed finding source {source_id}"))?;
@@ -724,7 +723,7 @@ impl SourceSyncEngine {
                     Box::pin(async move {
                         let current: bool =
                             sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
-                                .bind(source_id)
+                                .bind(source_id.as_uuid())
                                 .bind(revision.to_sqlx())
                                 .bind(folder)
                                 .bind(previous.map(|p| p.0))
@@ -815,7 +814,7 @@ async fn insert_email_and_attachments_in_tx(
             attached_files: 0,
         });
     };
-    let document_id: Uuid = row.get("id");
+    let document_id: DocumentUuid = row.entity_uuid("id")?;
     let attached_files =
         insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
