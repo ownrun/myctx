@@ -8,6 +8,8 @@ The space menus on Documents and Files offer the spaces of documents that others
 
 An upload link works again at once after a request with an invalid `expected_sha256`.
 
+With `RUST_LOG` set to `trace`, or to `trace` for `async_imap`, the server wrote IMAP passwords to its log in plain text, and could write emails too. It no longer can at any level. The default and the documented settings were not affected. If you used trace logging with an email source, delete those logs and change the mailbox password.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.
@@ -55,7 +57,6 @@ If the owner of the space does not recognize a key, check the body and history o
 - **Circles.** An assistant limited to selected documents could archive, restore or change the settings of a selected circle that its user owns, which changes who can open the linked documents. This now needs `sharing:write` instead of `context:write`. Inviting, changing or removing members no longer needs `context:write` as well. `context:read` and `sharing:write` are enough.
 - **Database login.** The runtime login could become the database owner through a temporary type. It can no longer create temporary objects. The migration applies this when `context` owns the database, as in every documented setup. Otherwise, run `REVOKE TEMPORARY ON DATABASE <name> FROM PUBLIC` as the database owner.
 - **Database owner.** Someone who controls `context` could become the PostgreSQL administrator when an operator ran `roles.sql` or `myctx db bootstrap` again, or restored a backup as `postgres`. Neither runs code that `context` can change any more. Restore with the [new commands](docs/operations/backup-and-restore.md#restore-a-backup).
-- **Mail passwords in logs.** With `RUST_LOG` set to `trace`, or to `trace` for `async_imap`, the server wrote IMAP passwords to its log in plain text, and could write emails too. It no longer can at any level. The default and the documented settings were not affected. If you used trace logging with an email source, delete those logs and change the mailbox password.
 - **Unsaved edits.** Document edits that had not reached the server stayed in the browser tab after sign-out. The next person to sign in in that tab was offered them if they could edit the same document. They now belong to one person and are deleted at sign-out, or when the console finds that the session has ended. Check that your edits are saved before you sign out.
 
 ### Secrets and assistants
