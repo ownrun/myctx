@@ -1,9 +1,8 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_core::config::ProviderRegistrationMode;
-use myctx_core::db::{IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams};
 use myctx_core::error::AppError;
-use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, AuthTransactionRecord};
+use myctx_core::types::AuthAuditAction;
 use myctx_core::validated::{OidcEmail, SessionUuid, UserId};
 use reqwest::header;
 use serde::Deserialize;
@@ -19,6 +18,10 @@ use super::oidc::{
 use super::session::{
     AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32,
     generate_random_token, hash_token,
+};
+use crate::db::{
+    AuthTransactionPurpose, AuthTransactionRecord, IdentityLookupStatus, NewWebSession,
+    ProvisionOidcUserParams,
 };
 
 const MAX_USER_AGENT_CHARS: usize = 256;

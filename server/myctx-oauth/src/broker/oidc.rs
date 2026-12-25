@@ -15,7 +15,6 @@ use myctx_core::config::{
     ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
     sanitize_actor,
 };
-use myctx_core::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::net::is_non_public_ip;
 use myctx_core::types::{AuthAuditAction, AuthUser};
@@ -33,6 +32,7 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use super::OAuthState;
+use crate::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;

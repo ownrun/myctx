@@ -1,8 +1,7 @@
-use myctx_core::types::AuthTransactionPurpose;
-
 use super::OAuthState;
 use super::repo::InviteSummary;
 use super::session::{begin_oidc_browser_tx, hash_token};
+use crate::db::AuthTransactionPurpose;
 
 pub struct PendingInvite<'a> {
     state: &'a OAuthState,
