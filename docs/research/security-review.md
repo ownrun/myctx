@@ -16,17 +16,17 @@ The fixes for the high and medium findings were designed against the code and ch
 
 | Finding | Severity | Status |
 | --- | --- | --- |
-| Moving a record into a circle shared it without `sharing:write`, and a limited agent could move a selected record out of its selection | high | Fixed in #142 |
-| An on-demand import could write a private mail thread into a record another user planted with the importer's key | high | Key guard in #142. The related thread steering is closed in #145 |
+| Moving a record into a circle shared it without `sharing:write`, and a limited agent could move a selected record out of its selection | high | Fixed in `e4e0fed0` |
+| An on-demand import could write a private mail thread into a record another user planted with the importer's key | high | Key guard in `e4e0fed0`. The related thread steering is closed in `b7907ea5` |
 | An agent can rename a record before asking to read its secret, so the approval card shows a misleading title | medium | The request shows the [earlier title](#31-approval-card-shows-the-live-title). Renames are still allowed |
-| A failed multipart completion locked the upload for 15 minutes and the Console discarded it | medium | Clients keep the upload in #143. The server side is [open](#32-upload-completion-on-the-server) |
-| Unauthenticated `GET /login` writes a row per request | medium | Pruned every minute in #142. Rate limiting is left to the proxy |
-| One download link could hold every transfer permit until restart | medium | Released on stall in #143, HTTP/1.1 only in #145. The [per-user cap](#33-transfer-slots-per-user) is open |
-| A few large mails stopped background mail sync | medium | Fixed in #143 |
-| "Sign out all" locked the user out of the Console until the IdP session ended | medium | Fixed in #142 |
-| The RC1 import script rejected every current database | medium | Fixed in #143 |
-| No test covered writes by a limited agent | medium | Closed in #142 |
-| No test presented an invalid ID token to the Console callback | medium | Closed in #142 |
+| A failed multipart completion locked the upload for 15 minutes and the Console discarded it | medium | Clients keep the upload in `1a3c5cea`. The server side is [open](#32-upload-completion-on-the-server) |
+| Unauthenticated `GET /login` writes a row per request | medium | Pruned every minute in `e4e0fed0`. Rate limiting is left to the proxy |
+| One download link could hold every transfer permit until restart | medium | Released on stall in `1a3c5cea`, HTTP/1.1 only in `b7907ea5`. The [per-user cap](#33-transfer-slots-per-user) is open |
+| A few large mails stopped background mail sync | medium | Fixed in `1a3c5cea` |
+| "Sign out all" locked the user out of the Console until the IdP session ended | medium | Fixed in `e4e0fed0` |
+| The RC1 import script rejected every current database | medium | Fixed in `1a3c5cea` |
+| No test covered writes by a limited agent | medium | Closed in `e4e0fed0` |
+| No test presented an invalid ID token to the Console callback | medium | Closed in `e4e0fed0` |
 
 ## 3. Open items
 
@@ -40,7 +40,7 @@ The approval card names the record by its current title (`crates/myctx-store/src
 
 ### 3.2 Upload completion on the server
 
-After a failed completion the server still answers `409 COMPLETION_IN_PROGRESS` for about 15 minutes, and Cancel returns 409 meanwhile. Since #143 the upload is kept and the user presses **Resume**.
+After a failed completion the server still answers `409 COMPLETION_IN_PROGRESS` for about 15 minutes, and Cancel returns 409 meanwhile. Since `1a3c5cea` the upload is kept and the user presses **Resume**.
 
 - **Designed, not built.** Run the completion in a detached task. On failure, release the claim by backdating `updated_at`, fenced on the claim's own timestamp, except when the S3 call itself timed out: the store may still be assembling the object. Release once after the sweeper's work on a claimed row. Let abort move a `completing` session with no live claim to `abort_requested`.
 - **When.** Build it when the wait hurts. Its one known hazard, a second completion while the store is still assembling the first, depends on store behaviour that was not measured.
@@ -54,14 +54,13 @@ One enabled user, or the holder of a live link, can hold every transfer slot by 
 
 ### 3.4 Listener limits
 
-The listener has no header, idle or write timeout and no connection limit, and `axum::serve` offers no setting for them. The setup guide leaves these to the proxy as of #145. Stalled sockets stay open after the download task frees its slot, about half a megabyte each, and graceful shutdown waits for them with no deadline.
+The listener has no header, idle or write timeout and no connection limit, and `axum::serve` offers no setting for them. The setup guide leaves these to the proxy as of `b7907ea5`. Stalled sockets stay open after the download task frees its slot, about half a megabyte each, and graceful shutdown waits for them with no deadline.
 
 ### 3.5 Smaller residuals
 
 - **Import keys.** Keys planted before the upgrade still match; the changelog has a query that lists them. The owner's own agent can still put the owner's import key on a shared record. Within the audience the user chose, a steered conversation can still overwrite an older thread record. A record that was once in an `auto_co_own` circle can become unmergeable.
 - **Scopes.** A `context:write` token can still create a record directly in an `auto_co_own` circle.
 - **Sign-in.** The callback guard does not cover an invite redemption that was in flight during a sign-out.
-- **RC1.** Between import and `myctx migrate`, the server starts and reports ready on the base schema, and `myctx check` exits successfully. If no RC1 installation with data remains, delete `examples/upgrade/rc1.sql` and its changelog section.
 - **Mail sync.** A single message that never downloads within the operation timeout blocks its folder and every folder after it.
 
 <a name="administrator-commands"></a>
@@ -89,13 +88,26 @@ Added and fixed 2026-12-24. When only the old account had access to a document o
 ## 4. Lessons from checking the fixes
 
 - **A timer inside a response body never fires for a client that stopped reading.** hyper stops polling the body, so a stall has to be detected in a separate task.
-- **Cleartext HTTP/2 came from a dependency feature.** `reqwest`'s `http2` feature switched it on in the shared `hyper-util`. A test in `crates/myctx/src/server.rs` now fails if it returns.
+- **Cleartext HTTP/2 came from a dependency feature.** `reqwest`'s `http2` feature switched it on in the shared `hyper-util`. A test in `server/myctx/src/server.rs` now fails if it returns.
 - **Exception checks in SQL suites must use `IS DISTINCT FROM`.** A check written with `<>` passes when nothing was raised, because both captured values are null.
 - **Search needs a UTF-8 character type.** With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text, and `postgres/tests/12_search_aliases.sql` fails.
 
 ## 5. All findings
 
-Every finding that survived verification, as a backlog. Severity is the verifier's, not the first auditor's. "Partly" means the mechanism is real but the first report overstated the impact or precondition. Identifiers starting with F come from the first pass and G from the second. For the high and medium rows, the [status table](#2-status-of-the-high-and-medium-findings) says what was done; their suggested fix here is the first auditor's.
+Every finding that survived verification, as it was at commit `23b9f5f`. Paths and line numbers may no longer exist.
+
+These low findings changed since then. The others were not checked again, so some may be fixed too.
+
+| ID | Status |
+| --- | --- |
+| F3, F24, F42 | Fixed in `2652a6ac` |
+| F4 | Partly fixed in `5387e184`. Upload sessions still have no row rules |
+| F13 | Fixed in `4731a9d1` |
+| F23 | Fixed in `e1d93dcb` |
+| F68 | Fixed in `a592f538` |
+| G124 | Fixed in `15278aed` |
+
+Severity is the verifier's, not the first auditor's. "Partly" means the mechanism is real but the first report overstated the impact or precondition. Identifiers starting with F come from the first pass and G from the second. For the high and medium rows, the [status table](#2-status-of-the-high-and-medium-findings) says what was done; their suggested fix here is the first auditor's.
 
 ### 5.1 SQL and row security
 

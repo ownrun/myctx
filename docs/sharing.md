@@ -12,14 +12,40 @@ Ask your agent to share the [CSV export note](using.md#save-a-note). Replace `al
 
 Alex can now ask their own agent about the decision. Changes to the note appear on the next lookup. To try this with two fictional accounts, use the [local sharing demo](../examples/integrations/rauthy-external-as/README.md#share-the-note).
 
-In the web console, open **Document actions and views > Access**. Under **People with access**, select the username, choose **read** and click **Add**. Check **Shared circles** for any other access.
+In the web console, only an owner of the note can do this. Restore an archived note first.
+
+1. Open the note.
+2. Click the people icon, **Access and sharing**, above the note. On a phone, open the **Access** tab.
+3. Under **People with access**, choose the person, leave the role on **read** and click **Add**.
+4. Check **Shared circles** for anyone else who has access.
+
+<a name="stop-sharing"></a>
+
+### 1.1 Stop sharing
+
+1. Open the note and click **Access and sharing**.
+2. Under **People with access**, click **Remove** beside the person and confirm.
+3. If the person is still listed with "Via" and a circle name, they also have access through that circle. Under **Shared circles**, click **Unlink** and confirm. Everyone who had access only through that circle loses it. To stop only this person, a circle owner can open the circle and click **Remove** beside their name under **Members**. They then lose every document shared only through that circle. If you unlink and the note lives in that circle, it moves to another linked circle or to an owner's personal space.
+4. Check that the person is gone from the list. The list does not show people from a circle you are not in. If **Shared circles** still names such a circle, unlink it if the person may be in it.
+
+They keep anything they already copied or downloaded. If they could see a door code, change it. You cannot remove another **owner**, so make someone an owner only if you want to share control for good.
 
 <a name="1-spaces-and-circles"></a>
 <a name="spaces-and-circles"></a>
 
 ## 2. Spaces and circles
 
-Use a **circle** to give a group access to several documents. Create one in **Settings > Circles**. A document lives in your personal space or in a circle. New documents in a circle give its writers permission to edit them. You can also share a personal document with a circle.
+Use a **circle** to share several documents with the same people, such as your household.
+
+1. At the bottom of the side menu, click your name beside the gear icon to open **Settings**. Choose **Circles** and click **New circle**. Enter a name and click **Create circle**.
+2. Open the circle. Under **Members**, choose a person and a role, then click **Invite**. They get access at once and do not need to accept.
+3. Open a note you own and click **Access and sharing**. Under **Shared circles**, choose the circle, choose **read** or **write** and click **Link**. If the circle has **Joint ownership** on, a **write** link makes its owners owners of your note too, and unlinking does not undo that.
+
+Both the member role and the link start at **write**. Choose **read** for people who should not edit.
+
+Everyone in the circle can read its documents, including their secret fields in the web console. Keep a code that not everyone should see in a separate private note.
+
+A document lives in your personal space or in a circle. New documents in a circle give its writers permission to edit them.
 
 <a name="2-two-independent-locks"></a>
 <a name="two-locks"></a>
@@ -46,15 +72,19 @@ The web console uses the full permissions of the signed-in person. For example, 
 
 ### 3.1 Limit one assistant
 
-Open **Agents** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
+Until you set a limit, an assistant that can read notes can reach every note you can read.
 
-1. Choose **Edit access**. Clear **Allow ordinary files** to block file searches, downloads and uploads. An assistant that can read the note can still ask you for one secret field or file.
-2. Choose **Only selected documents and circles** and select the documents or circles to include. The selection is a union. New documents shared with a selected circle are included. An empty selection blocks all documents.
-3. Choose **Save access**. Check the documents, attachments and approved secrets. A narrower selection removes pending requests and grants for excluded documents. Expanding it later requires fresh approval for those secrets.
+1. In the web console, open **Agents** and choose the assistant. If it is missing, ask it to run `orient`, then refresh the page.
+2. Choose **Edit access**, then **Only selected documents and circles**. Tick what it may see. If you tick nothing, it sees no documents. A circle includes documents added to it later.
+3. Clear **Allow ordinary files** if it should not search, open or upload files. It can still ask you for one secret field or file.
+4. Choose **Save access**. Documents you left out lose their secret requests and approvals.
+5. In a new chat, ask the assistant to find a note you left out. It should find nothing.
 
-A selection never gives the assistant more access than you have. It can still edit selected documents if permitted. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Existing copies and earlier chat responses remain available to their recipients.
+With a selection, the assistant cannot create notes, change sharing or use connectors. It can still edit the selected notes if it has write access. Earlier chat answers and copies stay where they are.
 
-Turn on **Limit new agents** to start every agent that connects for the first time with an empty selection. It finds nothing until you select documents for it. Agents that already connected keep their access.
+**Before you connect another assistant**, turn on **Limit new agents** at the top of the **Agents** page. New assistants then see no documents until you choose documents for them. Assistants that already connected keep their access.
+
+**Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
 
 Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in and can only receive single-use secret approvals.
 
@@ -112,7 +142,7 @@ flowchart LR
     direct --> result
 ```
 
-To revoke fully, check both **People with access** and **Shared circles**.
+To end someone's access, see [Stop sharing](#stop-sharing).
 
 Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document remains in the circle, the database unlinks and, if needed, rehomes it. An `external_key` is private to the person who set it and stops matching when the document leaves the space. See [document keys](decisions/0008-document-keys.md).
 
@@ -129,9 +159,24 @@ In the main search, a protected file can match by its indexed text for a console
 
 You do not need to enable secret access for each assistant at sign-in. An assistant that can read a note can ask for one field or file. Only your approval releases the value. Existing file-only clients can still request a field by document ID.
 
+<a name="store-a-secret"></a>
+
+### 4.1 Store a door code or password
+
+Do not type the code into a chat or into the note text. Note text is searchable and is not encrypted in the database.
+
+1. Ask your assistant to save a private note, for example "Front door". Leave the code out.
+2. Open the note in the web console. Click the lock icon, **Vault secret**. On a phone, open the **Secret** tab.
+3. Click **Add secret**. Enter a field name such as `door_code` and the code as its value.
+4. Click **Save secret**.
+
+No lock icon? You need write access to the note, and the person who runs the server must [turn on secrets](operations/secrets.md#enable-secrets).
+
+Everyone who can read the note can see the code in the console and can find the field name in search. Keep the code out of the name.
+
 <a name="protect-an-attachment"></a>
 
-### 4.1 Protect an attachment
+### 4.2 Protect an attachment
 
 In a document's **Files** view or the Files library, choose a file and check **Secret file** before uploading. Replacements keep the current protection. To protect an ordinary file before replacing it, choose **Make secret** first. For an existing attachment, the document owner can choose **Make secret** beside the file. This stops ordinary downloads, previews and searches of its contents, including through previously issued links. Readers still see its filename. Choose a name without sensitive information.
 
@@ -139,9 +184,15 @@ People who can read the document can still open the file in the console. To limi
 
 Ask your assistant to open the file. Check the filename, document and assistant in the approval link. **Allow once** lets it start one download. If the transfer fails after it starts, a new request may be needed. **Always allow** covers only that file for the same agent on all devices using this account. Protection applies to the whole attachment history. [Replacing or restoring a version](using.md#replace-or-restore-a-file) keeps it protected and clears previous approvals. Agents can request only the current version. **Remove protection** makes the file available to assistants with ordinary file access.
 
-### 4.2 Approve a field
+### 4.3 Approve a field
 
-When you ask for a secret field, the agent requests one top-level key with `get_secret`. Follow the approval link or open **Secrets** and choose **Review**. Check that the agent, document and field match your request. If the document was renamed since the secret was saved or shared with you, the request also shows the earlier title. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
+1. Ask in chat: "What is the door_code in my Front door note?"
+2. The assistant shows a link. Open it, or open **Secret access** in the web console and choose **Review**.
+3. Check the assistant, the note and the field name. If the page shows an earlier title, make sure that it is the note you mean. A field that holds several values releases all of them. If you did not ask for this, choose **Deny**.
+4. Choose **Allow once**.
+5. Go back to the same chat and say "Approved. Try again."
+
+The assistant can read the field one time. The value then stays in that chat and with the assistant's provider. If the retry fails, the request may have expired or the assistant may have renewed its sign-in. Ask for the code again to get a new link. See the [approval rules](permissions.md#53-approvals) for details.
 
 **Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, changing that field or losing your last route to the document ends access. Editing another field preserves access. Deleting and recreating a field or restoring an earlier value requires a new decision. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
 
@@ -154,7 +205,7 @@ If you own a document, open its **Vault secret** panel to see who read its secre
 You can review your approvals from either direction. Neither view reveals secret values.
 
 - **Agents** lists your agents. Select one to review document limits, pending requests and approved secrets. Saved approvals still apply when a disconnected agent signs in again.
-- **Secrets** lists pending requests and the fields and files shared with your agents. Search by document, space, field, filename or agent and choose **View access**. You can also follow the agent link on a protected attachment.
+- **Secret access** lists pending requests and the fields and files shared with your agents. Search by document, space, field, filename or agent and click the field or file name to see who has access. You can also follow the agent link on a protected attachment.
 
 Select **One read** or **Always** to open a grant. Expand **Details** to find other requests made with the same token when available. Agent, field and grant links are bookmarkable and show only your own access.
 
@@ -188,4 +239,4 @@ How far back a reader can see depends on how they got access.
 - **Circle share:** history starts when both conditions hold. The document is linked and the person is a member. Someone who joins later sees the current content and future changes.
 - **Multiple grants:** the earliest remaining access date wins. A file version that was current when access began remains available after replacement. Earlier versions cannot be downloaded or restored.
 
-Removing a direct share blocks future reads only if the person has no other access. Check [overlapping permissions](#when-permissions-overlap) before relying on revocation. Anyone who already downloaded a copy can keep it. See [trust boundaries](architecture.md#trust-boundaries).
+To end access, follow [Stop sharing](#stop-sharing). See [trust boundaries](architecture.md#trust-boundaries).

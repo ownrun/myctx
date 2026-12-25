@@ -1539,6 +1539,8 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
             .env("RESTIC_REPOSITORY", "local:/tmp/unused-repo")
             .env("BACKUP_STAGING_DIR", &staging_dir)
             .env("ALLOW_UNLOCKED_BACKUP", "1")
+            // Without it, root would switch to the postgres account.
+            .env("PGHOST", "/run/postgresql")
             .env("MYCTX_BIN", &stub_lc)
             .env("MOCK_MANIFEST_FILE", &manifest_src)
             .env("MOCK_EXCLUDES_FILE", &excludes_src)

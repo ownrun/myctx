@@ -34,6 +34,13 @@ If your server ever stored secrets, do this during the [upgrade](docs/operations
      myctx db encrypt-secrets
    ```
 
+   On the [standalone stack](one-click-deploy/README.md), from the directory that holds `.env`:
+
+   ```sh
+   DATABASE_URL="postgresql://context:$(sed -n 's/^CONTEXT_OWNER_PASSWORD=//p' .env)@postgres:5432/context" \
+     docker compose run --rm -e DATABASE_URL myctx db encrypt-secrets
+   ```
+
    On a host. The database owner may not read the key file, so root passes the key on:
 
    ```sh

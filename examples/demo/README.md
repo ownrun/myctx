@@ -8,14 +8,16 @@ Web Console, sharing, PDFs, history, and semantic search as **Mom**, **Dad**, **
 
 ## 1. Static preview
 
-Choose a [release](https://github.com/ownrun/myctx/releases) that includes `myctx-demo.html`, download the file and open it in your browser. It works offline without an account.
+Open the [live preview](https://ownrun.github.io/myctx/) in your browser. You need no account and install nothing. All data is fictional.
+
+To use it offline, download `myctx-demo.html` from a [release](https://github.com/ownrun/myctx/releases) that includes it and open the file.
 
 1. In **Shared policy**, preview the PDF as **Dad** and find the renewal date. Switch to **Lee**. The same filter now returns no results.
 2. In **One new reader**, compare **Mom**, **Dad** and **Dad after sharing**. Dad can find the note only after Mom shares it.
 3. In **Project history**, compare the current decision Lee can read with the earlier drafts Harvey can also open.
 4. In **Secrets**, choose **Allow once** and **Retry in chat**. Ask again, choose **Always allow** and try **Read again**. Revoke access, then compare **Unknown app**.
 
-The chat simulates a read using a fictional password embedded in the download. Open the file with `#approval` to start there.
+The chat simulates a read using a fictional password embedded in the download. Add `#approval` to the address to start there.
 
 Each view comes from a [query run under that account](preview/snapshot.sql). The download contains all the fictional snapshots. Switching accounts and filtering run in your browser.
 
@@ -71,16 +73,16 @@ Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operation
 
 ### 2.3 File upload
 
-1. As **Dad**, save a fictional `receipt.txt` as `shop-receipt.txt` via **Files > Upload file > New private document**. **Mom** cannot see it.
-2. Upload it again with **Attach to an existing document**, picking **Home insurance**.
-3. As **Mom**, search **Files** for `receipt`: she reads **Home insurance**, so the attachment appears. **Document actions and views > Access** lists readers.
+1. As **Dad**, open **Files > Upload** and choose a fictional `receipt.txt`. Keep **New private document**, change the filename to `shop-receipt.txt` and click **Upload privately**. **Mom** cannot see it.
+2. Upload it again with **Attach to document**, picking **Home insurance**.
+3. As **Mom**, search **Files** for `receipt`: she reads **Home insurance**, so the attachment appears. The **Access and sharing** icon above the document lists readers.
 
 <a name="trace-a-project-decision"></a>
 
 ### 2.4 Decision trace
 
 1. As **Lee**, open **EXP-42**. Lee joined Billing after the final edit and can read the current decision. Earlier drafts are hidden.
-2. As **Harvey**, open **Document actions and views > History** to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
+2. As **Harvey**, click the **Version history** icon above the document to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
 
 <a name="try-a-multilingual-search"></a>
 
@@ -88,7 +90,7 @@ Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operation
 
 1. As **Mom**, search `滤芯` ("filter cartridge"): **Kitchen filter test** matches a [seeded](stories.sql) search alias.
 2. **Dad** finds nothing.
-3. As **Mom**, open **Access**, add `demo_dad` with **read**, and repeat as **Dad**.
+3. As **Mom**, open the note, click **Access and sharing**, add `demo_dad` with **read**, and repeat as **Dad**.
 
 ### 2.6 Approve a secret read
 
@@ -99,7 +101,7 @@ From the repository root, ask the [simulated agent](approval.sql) to request a r
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -f /demo/approval.sql
 ```
 
-As **Dad**, open [Secrets](http://127.0.0.1:8091/?tab=secrets). Choose **Review** beside the request from `home-agent` for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
+As **Dad**, open [Secret access](http://127.0.0.1:8091/?tab=secrets). Choose **Review** beside the request from `home-agent` for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
 
 Run the retry command twice. The first read is approved. It prints the encrypted value, because this script asks PostgreSQL directly. A real agent asks the server and gets the password. The second read is denied.
 
@@ -108,7 +110,7 @@ Run the retry command twice. The first read is approved. It prints the encrypted
   psql -X -1 -v ON_ERROR_STOP=1 -U postgres -d context -v retry=1 -f /demo/approval.sql
 ```
 
-Run the first command again and reopen **Secrets**. Choose **Review** and **Always allow**. Repeat the first command twice, then open **Secrets**, search for `wifi_password`, choose **View access** and click **Revoke**. Try again.
+Run the first command again and reopen **Secret access**. Choose **Review** and **Always allow**. Repeat the first command twice, then open **Secret access**, search for `wifi_password`, click its name and click **Revoke**. Try again.
 
 <a name="stop-and-reset"></a>
 

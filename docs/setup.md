@@ -2,9 +2,12 @@
 
 This guide sets up a persistent instance with Docker Compose on Linux. Start with a fresh deployment directory. For an existing installation, follow the [upgrade guide](operations.md#upgrade).
 
-**Prefer a deployment template?** [Install without a checkout](../one-click-deploy/README.md) using published images. You can bundle Rauthy and Caddy or bring an existing sign-in provider. Follow that guide instead of the checkout and startup steps below.
+**Choose a path.** myctx has no sign-in passwords of its own. People sign in through a separate sign-in provider that supports OpenID Connect (OIDC).
 
-**Check sign-in first.** For the manual installation below, Compose runs myctx and PostgreSQL. You supply a stable HTTPS address and an [OpenID Connect (OIDC) provider that supports MCP](#register-the-oidc-client). Confirm that your provider meets those requirements before renting a VM.
+| Your situation | Path |
+| --- | --- |
+| I have no sign-in provider | Use the [bundled install](../one-click-deploy/README.md#1-linux-vm). It sets up myctx, PostgreSQL, HTTPS and a sign-in provider (Rauthy). You need two hostnames that point at the server. |
+| I have a sign-in provider | Check that it [meets the requirements](#register-the-oidc-client) before you rent a server. Then [install without a checkout](../one-click-deploy/README.md) or follow this guide. |
 
 ![DNS points to an HTTPS reverse proxy in front of myctx. The app uses an identity provider and private PostgreSQL. For semantic search, an optional embedding service converts text and queries into vectors that myctx compares using pgvector.](assets/setup.svg)
 
@@ -51,7 +54,7 @@ Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout
 
 If you already have a compatible provider, keep its existing issuer URL. If you host your own provider such as Rauthy on the same VM, give it a separate hostname (for example, `my-login.duckdns.org`) and configure HTTPS for it too. Only use accounts and credentials you control.
 
-Register a public client for the web console. Keep the issuer URL and client ID for the next step.
+Register the web console as a public client. This is an app entry without a password. Keep its client ID and the issuer URL, which is the exact HTTPS address of your provider, for the next step.
 
 | Setting | Value |
 | --- | --- |
@@ -60,9 +63,9 @@ Register a public client for the web console. Keep the issuer URL and client ID 
 | Scopes | `openid profile email groups` |
 | Provider | OIDC discovery and EdDSA, ES256 or RS256 signing |
 
-For **agent sign-in**, the provider must support [resource indicators](https://www.rfc-editor.org/rfc/rfc8707.html) and either client ID metadata documents (CIMD) or [dynamic client registration](https://www.rfc-editor.org/rfc/rfc7591.html). The token audience must include `https://ctx.example.com/mcp`. Test this separately from browser sign-in.
+Each AI assistant is a client too and registers itself. For this **agent sign-in**, the provider must support [resource indicators](https://www.rfc-editor.org/rfc/rfc8707.html) and either client ID metadata documents (CIMD) or [dynamic client registration](https://www.rfc-editor.org/rfc/rfc7591.html). It must issue access tokens as signed JWTs, because myctx cannot read opaque tokens. The token audience must include `https://ctx.example.com/mcp`. Test this separately from browser sign-in.
 
-The [configuration template](../examples/config/config.toml) allows members of the `myctx` group. Add your first user and check that the token includes the group. For per-client grants, define the scopes listed under `scopes_supported` in `[auth.external_as]` at your provider. The initial request is read-only.
+The [configuration template](../examples/config/config.toml) allows members of the `myctx` group. Add your first user and check that both the ID token and the access token include the group. For per-client grants, define the scopes listed under `scopes_supported` in `[auth.external_as]` at your provider. The initial request is read-only.
 
 <details>
 <summary>Provider examples and alternatives to custom scopes</summary>
@@ -114,7 +117,12 @@ docker compose version
 python3 prepare.py ctx.example.com https://id.example.com myctx-console
 ```
 
-[`prepare.py`](../examples/integrations/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. Ignore the sample if you use another proxy. Review `registration`, `groups_claim`, `allowed_groups`, and `[auth.external_as]` scopes before first start. [`init-db.sh`](../examples/integrations/docker/init-db.sh) sets role passwords only on an empty database.
+[`prepare.py`](../examples/integrations/docker/prepare.py) writes `config.toml`, a private `.env`, `secrets/` and a sample `Caddyfile` without overwriting. Ignore the sample if you use another proxy. [`init-db.sh`](../examples/integrations/docker/init-db.sh) sets role passwords only on an empty database.
+
+Before the first start, check `config.toml`:
+
+- `display_name` is the provider name on the sign-in button. Change it if your provider is not Rauthy. Leave `id` and `provider` as they are, or change both to the same value.
+- `groups_claim` is the token field that lists a person's groups. `allowed_groups` and `scopes_supported` must match the group and scopes from [step 2](#register-the-oidc-client).
 
 <a name="choose-an-image"></a>
 
@@ -203,7 +211,7 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 - Block `/readyz` and `/readyz/*` at the public edge. Forward the rest, including `/.well-known/`, `/oauth/` and `/mcp`, preserving the host, method, path and query string.
 - Pass through `Authorization`, `Origin`, cookies, MCP headers and response headers including `Set-Cookie` and `WWW-Authenticate`. Let clients receive the original 401 challenge. Disable shared caching.
 - For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. The [example proxy rules](../examples/integrations/caddy/Caddyfile) show which routes need larger limits.
-- Limit the request rate per client address, at least for `/login` and `/oauth/`. On these routes myctx limits concurrent requests, not their rate. The Caddy template does not do this: stock Caddy needs a rate-limit plugin or a limiter in front of it.
+- Recommended for a public server: limit the request rate per client address for `/login` and `/oauth/`. myctx limits only how many requests run at once, so one client can block sign-in for others. nginx (`limit_req`), Traefik (`RateLimit`) and Cloudflare (rate limiting rules) can do this. Stock Caddy cannot, so the Caddy setups in this guide have no rate limit. myctx also runs without one.
 - Omit or redact sensitive URLs in all proxy and load balancer logs. Protected file, upload, invite and draft links (`/f/`, `/u/`, `/invite/`, `/api/draft/`) can contain tokens. The `/oauth/callback` query can contain a sign-in code.
 
 <a name="42-optional-caddy-example"></a>
@@ -254,7 +262,7 @@ curl -sS -D - -o /dev/null https://ctx.example.com/mcp
 curl -sS -o /dev/null -w '%{http_code}\n' https://ctx.example.com/readyz
 ```
 
-- Health returns 200. Discovery includes `"resource": "https://ctx.example.com/mcp"`. If discovery returns 503, run `myctx doctor` in the service environment to check OIDC issuer connectivity.
+- Health returns 200. Discovery includes `"resource": "https://ctx.example.com/mcp"`. If discovery returns 503, [run `doctor`](operations.md#check-the-service) to check the connection to your sign-in provider.
 - An unauthenticated MCP request returns 401 with a `WWW-Authenticate` header pointing to the discovery document.
 - Public readiness is blocked (404 in the example). The private [startup check](#start-postgresql-and-myctx) still succeeds.
 
@@ -262,7 +270,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://ctx.example.com/readyz
 
 ## 5. First sign-in
 
-With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `myctx users add` and `myctx users invite` (see `myctx users --help`); open the `/invite/` link.
+With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, first [create the account and an invitation](operations.md#manage-people-and-sessions), then open the printed link. To add other people later, see [manage people](operations.md#manage-people-and-sessions).
 
 Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and run `orient`. Check that the username matches and review the granted permissions. The template starts with read access and secret tools disabled. To try a read-only search, [upload a fictional file](using.md#first-document) first.
 
@@ -288,12 +296,18 @@ sudo useradd --system --user-group --no-create-home myctx_mcp
 
 ### 6.1 Prepare PostgreSQL
 
-The database needs a UTF-8 character type (`LC_CTYPE` other than `C` or `POSIX`; `psql -l` shows it). With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text and typo-tolerant search finds nothing for it. The builtin `C.UTF-8` locale provider does not change this on its own; set `LC_CTYPE` as well.
-
-On a fresh cluster ([roles](../server/myctx/sql/roles.sql)):
+On a fresh cluster, create the database with a UTF-8 character type. You cannot change it later without a dump and restore. With `C` or `POSIX`, typo-tolerant search finds nothing in text with non-ASCII letters, and no error tells you.
 
 ```sh
-sudo -u postgres createdb context
+sudo -u postgres createdb --template=template0 --encoding=UTF8 --lc-ctype=en_US.UTF-8 context
+sudo -u postgres psql -Atc "SELECT datctype FROM pg_database WHERE datname = 'context'"
+```
+
+The second command must not print `C` or `POSIX`. If the locale name is invalid, choose a UTF-8 locale from `locale -a`.
+
+Install the extensions and [roles](../server/myctx/sql/roles.sql):
+
+```sh
 sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
 CREATE EXTENSION pg_trgm;
 CREATE EXTENSION unaccent;
@@ -321,14 +335,21 @@ sudo -u context env DATABASE_URL="$owner_url" /usr/local/bin/myctx db check
 
 Install [`examples/config/config.toml`](../examples/config/config.toml) and the [systemd unit](../examples/integrations/systemd/myctx.service). Set `server.public_base_url`, `[auth.provider]` (or `[[auth.providers]]`), and `[auth.external_as]`; confidential clients add `client_auth` and `client_secret_env`.
 
-Put secrets in `/etc/myctx/env` (mode `0600`, never in TOML) as variables or `*_FILE` paths, and uncomment `EnvironmentFile=-/etc/myctx/env` in the unit.
-
 ```sh
 sudo install -D -m 0644 examples/config/config.toml /etc/myctx/config.toml
 sudoedit /etc/myctx/config.toml
 sudo install -m 0644 examples/integrations/systemd/myctx.service /etc/systemd/system/
-sudoedit /etc/systemd/system/myctx.service
 ```
+
+With a public client you need no secrets file. For a client secret, [secret fields](operations/secrets.md#enable-secrets), mail sources or embeddings, put the variables in a private file, never in `config.toml`. The first command keeps a file that is already there.
+
+```sh
+sudo test -e /etc/myctx/env || sudo install -m 0600 /dev/null /etc/myctx/env
+sudoedit /etc/myctx/env
+sudoedit /etc/systemd/system/myctx.service # uncomment EnvironmentFile
+```
+
+Check the path. systemd does not report a missing file.
 
 For embeddings, [configure the provider and search mode](#embeddings-and-semantic-search) before starting the service.
 

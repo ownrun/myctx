@@ -116,11 +116,15 @@ Ask the 7 pm question as Alex. Confirm the answer is **courtyard entrance**. Now
 
 In a fresh chat as Alex, ask the same question and request a new myctx lookup. The answer should now be **side entrance**, citing the same note.
 
-To test revocation, open **Studio access** as `demo@localhost` in the [web console](http://localhost:8090/). Under **Access > People with access**, click **Remove** beside Alex and confirm. A new myctx search as Alex should no longer find the note. Earlier chat replies still contain the directions.
+To test revocation, open **Studio access** as `demo@localhost` in the [web console](http://localhost:8090/). Click the people icon, **Access and sharing**. Under **People with access**, click **Remove** beside Alex and confirm. A new myctx search as Alex should no longer find the note. Earlier chat replies still contain the directions.
 
 ### 2.3 Approve one secret read (optional)
 
-In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Create a separate private document called **Home Wi-Fi**. Choose **Add secret**, enter the first row, then **Add field** for the second. Click **Save secret**. Keep both values out of the document body.
+Ask your agent to create the note.
+
+> Save a private note called "Home Wi-Fi" in myctx. Write only "Guest network details" in it.
+
+In the [web console](http://localhost:8090/), sign in as `demo@localhost` and open **Home Wi-Fi**. Click the lock icon, **Vault secret**, then **Add secret**. Enter the first row, choose **Add field** for the second and click **Save secret**. Keep both values out of the note text.
 
 | Field name | Fictional value |
 | --- | --- |
@@ -148,7 +152,7 @@ The PIN needs its own approval. Choose **Deny**. The agent should stop without r
 
 Ask for `wifi_password` again. If **Always allow** is available, select it and retry in chat. This choice can cover [multiple devices](../../../docs/sharing.md#vault-access-and-attachments). In a fresh chat with the same client and account, ask for a new read. It should work without another prompt.
 
-In [Secrets](http://localhost:8090/?tab=secrets), find `wifi_password`, choose **View access** and click **Revoke**. Request a fresh read in a new chat. Expect another approval link.
+In [Secret access](http://localhost:8090/?tab=secrets), find `wifi_password`, click its name and click **Revoke**. Request a fresh read in a new chat. Expect another approval link.
 
 </details>
 
@@ -166,7 +170,7 @@ Check that the agent wants to download `router.txt` from **Home Wi-Fi**. Choose 
 <details>
 <summary>Optional exercise with record limits</summary>
 
-Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents I can access** after the test.
+Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents you can access** after the test.
 
 </details>
 

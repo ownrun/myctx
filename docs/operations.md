@@ -39,13 +39,20 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
-With Compose, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
+With the Compose files from the checkout, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
 ```sh
 docker compose run --rm \
   -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
   -e DATABASE_URL_FILE=/run/secrets/owner_url \
   myctx verify-blobs --all-stores --headers-only
+```
+
+The [standalone stack](../one-click-deploy/README.md) has no `admin` service. Reuse its setup job, in the directory that holds `.env`:
+
+```sh
+DATABASE_URL="postgresql://context:$(sed -n 's/^CONTEXT_OWNER_PASSWORD=//p' .env)@postgres:5432/context" \
+  docker compose run --rm -e DATABASE_URL bootstrap users list
 ```
 
 On a host with peer authentication, list accounts as follows.
@@ -59,7 +66,17 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
 
 ### 1.3 Manage people and sessions
 
-Your IdP owns passwords, MFA, and groups ([Decision 0002](decisions/0002-external-authorization.md)). For `registration = "invite_only"`:
+Your sign-in provider owns passwords, MFA and groups ([Decision 0002](decisions/0002-external-authorization.md)).
+
+**Add a person with `registration = "group"`.** The setup templates use this mode. You do not need a myctx command.
+
+1. At your sign-in provider, create an account for the person and add it to a group from `allowed_groups`. The templates use `myctx`. For bundled sign-in, use `https://auth.example.com/auth/v1/admin` and set a first password there. It cannot send email until you configure mail delivery.
+2. Ask the person to sign in at `https://ctx.example.com`. This creates their myctx account.
+3. To share several documents with them, use a [circle](sharing.md#spaces-and-circles).
+
+If they see "Your account is not a member of an authorized group for this server", check the group and let them sign in again.
+
+**Add a person with `registration = "invite_only"`.** Create the account and an invitation, then send them the printed link:
 
 ```sh
 myctx users add bob --display-name "Bob"
@@ -68,8 +85,8 @@ myctx users invite bob --public-base-url https://ctx.example.com
 
 More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../examples/config/config.toml) (JIT provisioning).
 
-- In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm **Sign out all browsers** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
-- AI client: revoke at the Authorization Server; issued tokens last until expiry.
+- In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm with **Sign out all** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
+- AI client: revoke at the Authorization Server; issued tokens last until expiry, unless `introspect` is on.
 - Everywhere: `myctx users revoke-sessions bob`. Like **Sign out all**, this does not end the session at the identity provider: a browser still signed in there can sign in to the Console again without a password. To keep an account out, suspend it or end its provider session.
 - Suspend: `myctx users disable bob` (undo: `myctx users enable bob`), plus removal from IdP `allowed_groups`.
 
@@ -123,7 +140,7 @@ sudo journalctl -u myctx -n 30 --no-pager
 Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun/myctx/releases) for migration notes first.
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
-2. Stop `myctx`, not PostgreSQL. On a host, install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
+2. Stop `myctx`, not PostgreSQL. On a host, install the [verified binary](../SECURITY.md#verify-a-linux-binary). On the [standalone stack](../one-click-deploy/README.md), run `docker compose stop myctx`, set `MYCTX_IMAGE` in `.env` to the new version and go to step 3. With the Compose files from the checkout, update the checkout too, because `docker-compose.yml` can change between versions.
 
    ```sh
    docker compose stop myctx
@@ -133,7 +150,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    ```
 
    `git stash show -p` lists your edits. Make them again in the new files. Then set `MYCTX_IMAGE` in `.env` to the new version.
-3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
+3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. For the standalone stack, run `docker compose run --rm bootstrap`. It checks the installation and applies pending migrations. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
 
    For manual installations, re-apply roles as PostgreSQL superuser.
 
@@ -148,7 +165,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
-6. Start `myctx`; repeat the [checks](#check-the-service). It starts only if the applied migrations are exactly the ones of its version.
+6. Start `myctx` (with Compose, `docker compose up -d --wait`). Repeat the [checks](#check-the-service). It starts only if the applied migrations are exactly the ones of its version.
 
 <a name="undo-an-upgrade"></a>
 
