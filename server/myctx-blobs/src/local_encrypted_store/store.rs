@@ -15,13 +15,13 @@ use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 use zeroize::Zeroizing;
 
-use super::admin::{
-    LocalEncryptedAdminStore, delete_local_encrypted_blob_sync,
+use super::envelopes::LocalKeyEnvelopeBackend;
+use super::gc::{
+    LocalEncryptedGcStore, delete_local_encrypted_blob_sync,
     delete_local_encrypted_blobs_batch_sync, list_local_encrypted_blobs_page_sync,
 };
-use super::envelopes::LocalKeyEnvelopeBackend;
 use super::marker::{LocalStoreMarker, read_and_validate_marker};
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin};
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::crypto::{AuthenticatedLcb2Footer, StoreKeyRuntime, plan_lcb2_range};
 use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
 use crate::lcb2_codec::{
@@ -245,9 +245,9 @@ impl LocalEncryptedBlobStore {
         Ok(())
     }
 
-    /// Construct an identity-free [`LocalEncryptedAdminStore`] handle for this store.
-    pub fn admin_store(&self) -> Result<LocalEncryptedAdminStore> {
-        LocalEncryptedAdminStore::open(self.store_name.clone(), self.store_config.clone())
+    /// Construct an identity-free [`LocalEncryptedGcStore`] handle for this store.
+    pub fn gc_store(&self) -> Result<LocalEncryptedGcStore> {
+        LocalEncryptedGcStore::open(self.store_name.clone(), self.store_config.clone())
     }
 
     fn extract_blob_id(&self, blob_ref: &BlobRef) -> Result<BlobId, BlobError> {
@@ -645,7 +645,7 @@ impl BlobStore for LocalEncryptedBlobStore {
     }
 }
 
-impl BlobStoreAdmin for LocalEncryptedBlobStore {
+impl BlobStoreGc for LocalEncryptedBlobStore {
     fn list_page(
         &self,
         cursor: Option<&str>,

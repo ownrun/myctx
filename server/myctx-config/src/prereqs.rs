@@ -104,8 +104,8 @@ impl Config {
         // BEFORE any create_dir_all, chmod, or probe write (RFC 0008 Section 3.3).
         self.files.stores.iter().try_for_each(|(store_name, cfg)| {
             match cfg {
-                StoreConfig::LocalCas(local) => {
-                    check_local_cas_pre_mutation(store_name, &local.blob_dir)?;
+                StoreConfig::LocalPlaintext(local) => {
+                    check_local_plaintext_pre_mutation(store_name, &local.blob_dir)?;
                 }
                 StoreConfig::LocalEncrypted(local) => {
                     check_local_encrypted_pre_mutation(store_name, &local.blob_dir)?;
@@ -115,7 +115,7 @@ impl Config {
             anyhow::Ok(())
         })?;
 
-        // Pass 2: initialize private directories ONLY for the legacy plaintext LocalCas store
+        // Pass 2: initialize private directories ONLY for the legacy LocalPlaintext store
         // (LocalEncrypted stores are never auto-created or mutated by serve).
         if let Some((_, local)) = self.files.legacy_cas_store() {
             ensure_private_dir(&local.blob_dir)?;
@@ -142,11 +142,11 @@ fn path_exists_lstat(path: &Path) -> Result<bool> {
     }
 }
 
-/// Pre-mutation downgrade guard for `LocalCas` stores (RFC 0008 Section 3.3).
+/// Pre-mutation downgrade guard for `LocalPlaintext` stores (RFC 0008 Section 3.3).
 ///
 /// Uses `symlink_metadata` (`lstat`) BEFORE any `create_dir_all`, `chmod`, or `.tmp` sweep,
 /// failing closed if `.myctx-store`, `keys`, or `blobs` exists (including dangling symlinks).
-pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
+pub fn check_local_plaintext_no_encrypted_artifacts(root: &Path) -> Result<()> {
     [LOCAL_STORE_MARKER_FILE, "keys", "blobs"].into_iter().try_for_each(|forbidden| {
         let sentinel = root.join(forbidden);
         if path_exists_lstat(&sentinel)? {
@@ -173,9 +173,9 @@ pub fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_local_cas_pre_mutation(store_name: &StoreName, blob_dir: &Path) -> Result<()> {
+fn check_local_plaintext_pre_mutation(store_name: &StoreName, blob_dir: &Path) -> Result<()> {
     match fs::symlink_metadata(blob_dir) {
-        Ok(_) => check_local_cas_no_encrypted_artifacts(blob_dir),
+        Ok(_) => check_local_plaintext_no_encrypted_artifacts(blob_dir),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err).with_context(|| {
             format!(

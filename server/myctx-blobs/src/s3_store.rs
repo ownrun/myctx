@@ -18,7 +18,7 @@ use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use zeroize::Zeroizing;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin, encode_hex_lower};
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, encode_hex_lower};
 use crate::crypto::{
     AuthenticatedLcb2Footer, Lcb2RangePlan, StoreKeyRuntime, encrypt_lcb2_bytes, plan_lcb2_range,
 };
@@ -35,7 +35,7 @@ use crate::s3::{CompletedPart, MAX_DELETE_OBJECTS_BATCH, PutCondition, S3Client,
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) S3-compatible blob store.
 #[derive(Clone)]
-pub struct S3BlobStore {
+pub struct S3EncryptedBlobStore {
     store_name: StoreName,
     store_config: S3StoreConfig,
     client: S3Client,
@@ -46,9 +46,9 @@ pub struct S3BlobStore {
     conditional_put_unsupported: Arc<AtomicBool>,
 }
 
-impl std::fmt::Debug for S3BlobStore {
+impl std::fmt::Debug for S3EncryptedBlobStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3BlobStore")
+        f.debug_struct("S3EncryptedBlobStore")
             .field("store_name", &self.store_name)
             .field("bucket", &self.store_config.bucket)
             .field("prefix", &self.store_config.prefix)
@@ -61,7 +61,7 @@ impl std::fmt::Debug for S3BlobStore {
 }
 
 /// Drop guard that triggers a best-effort background `AbortMultipartUpload` if a streaming
-/// `S3BlobStore::put` future is dropped/cancelled mid-transfer.
+/// `S3EncryptedBlobStore::put` future is dropped/cancelled mid-transfer.
 struct MultipartAbortGuard {
     client: S3Client,
     key: String,
@@ -116,7 +116,7 @@ impl Drop for MultipartAbortGuard {
     }
 }
 
-impl S3BlobStore {
+impl S3EncryptedBlobStore {
     /// Open an encrypted S3 store: eagerly fetch, decrypt, and commitment-verify EVERY generation
     /// in `store_config.encryption.generations`, then immediately drop & zeroize private identities.
     pub async fn open(
@@ -175,14 +175,14 @@ impl S3BlobStore {
         self.loaded_identity_count
     }
 
-    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreAdmin::list_page`.
+    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreGc::list_page`.
     pub fn blobs_list_prefix(&self) -> String {
         blobs_list_prefix_for(&self.store_config)
     }
 
-    /// Construct a least-privilege [`S3AdminStore`] handle sharing this store's `S3Client`.
-    pub fn admin_store(&self) -> S3AdminStore {
-        S3AdminStore::from_client(
+    /// Construct a least-privilege [`S3EncryptedGcStore`] handle sharing this store's `S3Client`.
+    pub fn gc_store(&self) -> S3EncryptedGcStore {
+        S3EncryptedGcStore::from_client(
             self.store_name.clone(),
             self.store_config.clone(),
             self.client.clone(),
@@ -227,7 +227,7 @@ impl S3BlobStore {
             && !is_valid_sha256_hex(sha)
         {
             return Err(BlobError::Internal(anyhow::anyhow!(
-                "invalid expected_sha256 format passed to S3BlobStore"
+                "invalid expected_sha256 format passed to S3EncryptedBlobStore"
             )));
         }
 
@@ -698,7 +698,7 @@ impl S3BlobStore {
     }
 }
 
-impl BlobStore for S3BlobStore {
+impl BlobStore for S3EncryptedBlobStore {
     fn put(
         &self,
         reader: Pin<Box<dyn AsyncRead + Send>>,
@@ -825,21 +825,21 @@ impl BlobStore for S3BlobStore {
     }
 }
 
-/// Least-privilege S3 administrative handle implementing [`BlobStoreAdmin`] without requiring
+/// Least-privilege S3 GC handle implementing [`BlobStoreGc`] without requiring
 /// `age` private decryption identities.
 ///
 /// Used by offline `gc-blobs` so orphan sweeps need only S3 credentials + `context` DB role and
 /// structurally NEVER list, read, or delete `<prefix>/keys/*`.
 #[derive(Clone)]
-pub struct S3AdminStore {
+pub struct S3EncryptedGcStore {
     store_name: StoreName,
     store_config: S3StoreConfig,
     client: S3Client,
 }
 
-impl std::fmt::Debug for S3AdminStore {
+impl std::fmt::Debug for S3EncryptedGcStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3AdminStore")
+        f.debug_struct("S3EncryptedGcStore")
             .field("store_name", &self.store_name)
             .field("bucket", &self.store_config.bucket)
             .field("prefix", &self.store_config.prefix)
@@ -847,15 +847,15 @@ impl std::fmt::Debug for S3AdminStore {
     }
 }
 
-impl S3AdminStore {
-    /// Open an identity-free administrative S3 handle using ONLY S3 credentials and config.
+impl S3EncryptedGcStore {
+    /// Open an identity-free S3 GC handle using ONLY S3 credentials and config.
     pub fn open(
         store_name: StoreName,
         store_config: S3StoreConfig,
         credentials: &S3Credentials,
     ) -> Result<Self> {
         let client = S3Client::new(&store_config, credentials).with_context(|| {
-            format!("failed initializing S3 admin client for store {store_name:?}")
+            format!("failed initializing S3 GC client for store {store_name:?}")
         })?;
         Ok(Self {
             store_name,
@@ -864,7 +864,7 @@ impl S3AdminStore {
         })
     }
 
-    /// Construct an administrative handle from an already-initialized [`S3Client`].
+    /// Construct a GC handle from an already-initialized [`S3Client`].
     pub fn from_client(
         store_name: StoreName,
         store_config: S3StoreConfig,
@@ -885,7 +885,7 @@ impl S3AdminStore {
         &self.store_config
     }
 
-    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreAdmin::list_page`.
+    /// Strict `<prefix>/blobs/` key prefix used for `BlobStoreGc::list_page`.
     pub fn blobs_list_prefix(&self) -> String {
         blobs_list_prefix_for(&self.store_config)
     }
@@ -995,7 +995,7 @@ async fn s3_delete_blobs_batch(
     Ok(out)
 }
 
-impl BlobStoreAdmin for S3AdminStore {
+impl BlobStoreGc for S3EncryptedGcStore {
     fn list_page(
         &self,
         cursor: Option<&str>,
@@ -1025,7 +1025,7 @@ impl BlobStoreAdmin for S3AdminStore {
     }
 }
 
-impl BlobStoreAdmin for S3BlobStore {
+impl BlobStoreGc for S3EncryptedBlobStore {
     fn list_page(
         &self,
         cursor: Option<&str>,
@@ -1077,7 +1077,7 @@ mod tests {
         upload_cutoff_bytes: u64,
         chunks_per_part: u32,
         min_mock_part_bytes: usize,
-    ) -> Result<(MockS3Server, S3BlobStore)> {
+    ) -> Result<(MockS3Server, S3EncryptedBlobStore)> {
         let fx = TestS3Fixture::open_new(
             "myctx-blobs",
             "myb2",
@@ -1091,7 +1091,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_admin() -> Result<()> {
+    async fn s3_blob_store_small_single_shot_fast_path_range_stat_and_gc() -> Result<()> {
         let (mock, store) = setup_s3_store(8 * 1024 * 1024, 5, 5 * 1024 * 1024).await?;
 
         let payload = b"%PDF-1.7 encrypted S3 single-shot test payload 0123456789".to_vec();
@@ -1296,7 +1296,7 @@ mod tests {
             session_token: None,
             session_token_path: None,
         };
-        let reopen = S3BlobStore::open(
+        let reopen = S3EncryptedBlobStore::open(
             store.store_name().clone(),
             store.store_config().clone(),
             &FilesConfig::try_default()?,
@@ -1446,7 +1446,7 @@ mod tests {
             session_token_path: None,
         };
         let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
-        let store = S3BlobStore::open(
+        let store = S3EncryptedBlobStore::open(
             store_name.clone(),
             store_cfg.clone(),
             &FilesConfig::try_default()?,
@@ -1488,7 +1488,7 @@ mod tests {
         // LegacyReadOnly store rejects put_with_gen.
         let mut ro_cfg = store_cfg;
         ro_cfg.encryption.recipient_policy = RecipientPolicy::LegacyReadOnly;
-        let ro_store = S3BlobStore::open(
+        let ro_store = S3EncryptedBlobStore::open(
             store_name,
             ro_cfg,
             &FilesConfig::try_default()?,
@@ -1577,7 +1577,7 @@ mod tests {
         let ids_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
 
         // Runtime open MUST succeed even when GetObject omits ETag.
-        let store = S3BlobStore::open(
+        let store = S3EncryptedBlobStore::open(
             store_name,
             store_cfg,
             &FilesConfig::try_default()?,

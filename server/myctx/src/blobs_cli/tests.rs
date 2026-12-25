@@ -973,11 +973,11 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     fs::write(&marker_path, &marker_backup)?;
     fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600))?;
 
-    // 4. Fail-closed: missing `sha256/` in LocalCas
+    // 4. Fail-closed: missing `sha256/` in LocalPlaintext
     fs::remove_dir(cas_dir.join("sha256"))?;
     assert!(
         build_backup_manifest_with_env(&cfg_path, &[]).is_err(),
-        "missing LocalCas sha256/ must fail closed"
+        "missing LocalPlaintext sha256/ must fail closed"
     );
     fs::create_dir(cas_dir.join("sha256"))?;
     fs::set_permissions(cas_dir.join("sha256"), fs::Permissions::from_mode(0o700))?;

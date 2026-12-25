@@ -11,7 +11,7 @@ use cookie::Cookie;
 use futures_util::FutureExt as _;
 use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, LocalFsBlobStore, encode_hex_lower};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::db::{DbPools, NewWebSession};
 use myctx_core::types::BlobPutResult;
@@ -365,7 +365,7 @@ max_initial_messages = 25
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
         config.verify_runtime_prereqs()?;
         let pools = DbPools::connect(&config).await?;
-        let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(blob_dir.clone())?);
+        let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(blob_dir.clone())?);
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
@@ -628,7 +628,7 @@ max_initial_messages = 25
         let mcp = myctx_mcp::streamable_http_service(
             self.config.clone(),
             self.pools.clone(),
-            Arc::new(LocalFsBlobStore::open(self.blob_dir.clone())?),
+            Arc::new(LocalPlaintextBlobStore::open(self.blob_dir.clone())?),
             None,
         )?;
         let app =

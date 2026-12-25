@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::marker::LocalStoreMarker;
 use super::store::open_verified_local_root;
-use crate::blob_store::BlobStoreAdmin;
+use crate::blob_store::BlobStoreGc;
 use crate::encrypted_store::extract_encrypted_blob_id;
 use crate::safe_fs::{
     DEFAULT_LOCK_TIMEOUT, MAINTENANCE_LOCK_FILE, SafeDir, StoreLockGuard, StoreLockHandle,
@@ -22,7 +22,7 @@ use crate::safe_fs::{
     invalid_timestamp_sentinel,
 };
 
-/// Summary returned by [`LocalEncryptedAdminStore::sweep_tmp_orphans`].
+/// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct TmpSweepStats {
     pub scanned: u64,
@@ -35,16 +35,16 @@ pub struct TmpSweepStats {
     pub failed: u64,
 }
 
-/// Least-privilege, identity-free administrative handle for `LocalEncrypted` stores (RFC 0008 Section 6.1).
+/// Least-privilege, identity-free GC handle for `LocalEncrypted` stores (RFC 0008 Section 6.1).
 ///
 /// Used by offline `gc-blobs`:
 /// - Requires ZERO `age` private identities and structurally NEVER opens or enumerates `keys/`.
 /// - Validates `.myctx-store` `store_id == config.encryption.store_id` AND fails closed if
 ///   `initial_store_name != configured store_name`.
-/// - Provides sorted within-shard `BlobStoreAdmin::list_page` and exclusive-lock `.tmp/*.part`
+/// - Provides sorted within-shard `BlobStoreGc::list_page` and exclusive-lock `.tmp/*.part`
 ///   orphan sweeps with strict timestamp safety.
 #[derive(Clone, Debug)]
-pub struct LocalEncryptedAdminStore {
+pub struct LocalEncryptedGcStore {
     store_name: StoreName,
     store_config: LocalEncryptedConfig,
     root_dir: SafeDir,
@@ -54,8 +54,8 @@ pub struct LocalEncryptedAdminStore {
     active_exclusive_lock: Arc<Mutex<Option<WeakStoreLock>>>,
 }
 
-impl LocalEncryptedAdminStore {
-    /// Open an identity-free administrative handle for a configured `LocalEncrypted` store.
+impl LocalEncryptedGcStore {
+    /// Open an identity-free GC handle for a configured `LocalEncrypted` store.
     pub fn open(store_name: StoreName, store_config: LocalEncryptedConfig) -> Result<Self> {
         let expected_store_id = store_config.encryption.require_store_id()?;
         // Strict store_name check: destructive GC fails closed on rename/name-reuse mismatch!
@@ -146,12 +146,12 @@ impl LocalEncryptedAdminStore {
             Some(weak) => match weak.upgrade() {
                 Some(handle) if handle.mode() == StoreLockMode::Exclusive => Ok(handle),
                 _ => Err(BlobError::Internal(anyhow::anyhow!(
-                    "exclusive maintenance lock for store {:?} was released before admin mutation",
+                    "exclusive maintenance lock for store {:?} was released before GC mutation",
                     self.store_name
                 ))),
             },
             None => Err(BlobError::Internal(anyhow::anyhow!(
-                "admin mutation on LocalEncryptedAdminStore {:?} requires an active exclusive maintenance lock",
+                "GC mutation on LocalEncryptedGcStore {:?} requires an active exclusive maintenance lock",
                 self.store_name
             ))),
         }
@@ -248,7 +248,7 @@ impl LocalEncryptedAdminStore {
     }
 }
 
-impl BlobStoreAdmin for LocalEncryptedAdminStore {
+impl BlobStoreGc for LocalEncryptedGcStore {
     fn list_page(
         &self,
         cursor: Option<&str>,

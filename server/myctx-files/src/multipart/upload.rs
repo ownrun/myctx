@@ -10,7 +10,7 @@ use myctx_blobs::crypto::{
     seal_lcb2_footer, serialize_sha256_checkpoint, unwrap_session_dek,
 };
 use myctx_blobs::s3::{CompletedPart, S3Error};
-use myctx_blobs::s3_store::S3BlobStore;
+use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
@@ -34,7 +34,7 @@ use crate::security::enforce_upload_mime_policy;
 
 struct ClaimedPartUpload {
     session: UploadSessionRow,
-    s3_store: Arc<S3BlobStore>,
+    s3_store: Arc<S3EncryptedBlobStore>,
     store_id: StoreId,
     gen_id: u32,
     gen_kek: Zeroizing<[u8; 32]>,

@@ -61,7 +61,7 @@ blob_dir = "{}"
         std::time::Duration::from_secs(10),
         std::time::Duration::from_secs(30),
     );
-    let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
+    let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
         blob_dir.path().to_path_buf(),
     )?);
     Ok((

@@ -103,10 +103,10 @@ async fn read_sniff_prefix_preserves_exact_stream_bytes_for_all_lengths() -> any
 #[tokio::test]
 async fn previews_read_the_file_prefix_and_return_exact_requested_bytes() -> anyhow::Result<()> {
     use anyhow::Context as _;
-    use myctx_blobs::{LocalFsBlobStore, test_helpers::TestTempDir};
+    use myctx_blobs::{LocalPlaintextBlobStore, test_helpers::TestTempDir};
 
     let root = TestTempDir::uncreated("preview-ranges");
-    let store = LocalFsBlobStore::open(root.path().to_path_buf())?;
+    let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
     let payload = b"%PDF-1.7 example content for a range";
     let put = store
         .put(Box::pin(Cursor::new(payload.to_vec())), 4096)

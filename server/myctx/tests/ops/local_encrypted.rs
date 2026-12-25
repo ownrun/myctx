@@ -448,11 +448,11 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
 async fn phase_migrate_local_to_enc_and_recover(
     ctx: &LocalEncryptedE2eCtx,
 ) -> Result<(Uuid, Vec<u8>)> {
-    // 2. Seed a legacy `LocalCas` row with EMPTY `checksum` -> migrate `local -> local_enc` with `verify: None`
+    // 2. Seed a legacy `LocalPlaintext` row with EMPTY `checksum` -> migrate `local -> local_enc` with `verify: None`
     let (_, cas_store) = ctx
         .registry
         .legacy_cas_store()
-        .context("missing legacy LocalCas store")?;
+        .context("missing legacy LocalPlaintext store")?;
     let pt_cas = b"%PDF-1.7\nlegacy plaintext payload with empty checksum\n%%EOF".to_vec();
     let cas_put = cas_store
         .put(Box::pin(Cursor::new(pt_cas.clone())), 1024 * 1024)

@@ -10,12 +10,12 @@ use myctx_types::validated::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
 use zeroize::Zeroizing;
 
-use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreAdmin};
+use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::crypto::{MAX_GEN_ENVELOPE_BYTES, StoreKeyRuntime};
 use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::s3::{PutCondition, S3Client};
-use crate::s3_store::S3BlobStore;
+use crate::s3_store::S3EncryptedBlobStore;
 use crate::safe_fs::StoreLockGuard;
 
 /// Maximum pagination iterations when listing `keys/gen-*.age` envelopes in S3.
@@ -453,7 +453,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
 /// (RFC 0008 Section 4.2).
 #[derive(Clone, Debug)]
 pub enum EncryptedStore {
-    S3(Arc<S3BlobStore>),
+    S3(Arc<S3EncryptedBlobStore>),
     Local(Arc<LocalEncryptedBlobStore>),
 }
 
@@ -490,7 +490,7 @@ impl EncryptedStore {
         }
     }
 
-    pub fn as_admin(&self) -> Arc<dyn BlobStoreAdmin> {
+    pub fn as_gc(&self) -> Arc<dyn BlobStoreGc> {
         match self {
             Self::S3(s) => s.clone(),
             Self::Local(l) => l.clone(),

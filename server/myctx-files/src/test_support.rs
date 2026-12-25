@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use myctx_blobs::{BlobStore, LocalFsBlobStore, test_helpers::TestTempDir};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, test_helpers::TestTempDir};
 use myctx_core::config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use sqlx::postgres::PgPoolOptions;
@@ -9,7 +9,7 @@ use crate::FilesState;
 
 pub struct LocalFiles {
     pub state: Arc<FilesState>,
-    pub blobs: Arc<LocalFsBlobStore>,
+    pub blobs: Arc<LocalPlaintextBlobStore>,
     _root: TestTempDir,
 }
 
@@ -53,7 +53,7 @@ max_concurrent_transfers = 1
         std::time::Duration::from_secs(10),
         std::time::Duration::from_secs(30),
     );
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
+    let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
     let state = Arc::new(FilesState::new(config, pools, blobs));
     Ok(LocalFiles {

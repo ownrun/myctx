@@ -76,11 +76,11 @@ async fn upload_error_response_maps_read_only_forbidden_to_403_html() -> anyhow:
 #[tokio::test]
 async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() -> anyhow::Result<()>
 {
-    use myctx_blobs::LocalFsBlobStore;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::TestTempDir;
 
     let root = TestTempDir::uncreated("rawstream-test");
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
+    let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
@@ -169,12 +169,12 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blobs()
 -> anyhow::Result<()> {
     use axum::http::Method;
-    use myctx_blobs::LocalFsBlobStore;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::TestTempDir;
     use tower::ServiceExt as _;
 
     let root = TestTempDir::uncreated("rawlimit-test");
-    let local_blobs = Arc::new(LocalFsBlobStore::open(root.path().to_path_buf())?);
+    let local_blobs = Arc::new(LocalPlaintextBlobStore::open(root.path().to_path_buf())?);
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
     let max_blob_bytes: u64 = 1024;
 
@@ -264,7 +264,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
     use age::secrecy::ExposeSecret as _;
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::mock_s3::MockS3Server;
-    use myctx_blobs::s3_store::S3BlobStore;
+    use myctx_blobs::s3_store::S3EncryptedBlobStore;
     use myctx_core::config::{
         DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
@@ -319,7 +319,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         session_token_path: None,
     };
     let s3 = Arc::new(
-        S3BlobStore::open(
+        S3EncryptedBlobStore::open(
             StoreName::try_new("myb2")?,
             store_cfg,
             &FilesConfig::try_default()?,

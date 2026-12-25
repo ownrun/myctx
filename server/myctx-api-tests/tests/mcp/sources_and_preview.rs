@@ -14,7 +14,7 @@ use myctx::files::FilesState;
 use myctx::server::{ServerComponents, build_app};
 use myctx::sources::store::{get_user_source, list_sources_to_sync};
 use myctx::validated::EffectiveScopes;
-use myctx_blobs::{BlobStore, LocalFsBlobStore};
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
@@ -1585,7 +1585,7 @@ async fn verify_successive_edits(
         config: env.config.clone(),
         oauth: env.oauth.clone(),
         sources: None,
-        blobs: Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?),
+        blobs: Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?),
         transfers: Arc::new(FileTransfers::new(env.config.clone(), pools.clone(), None)),
         pools,
     }));
@@ -3149,7 +3149,7 @@ async fn verify_preview_disabled_sources_and_triage_check(
     env: &TestServer,
     alice_cookie: &str,
 ) -> Result<()> {
-    let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+    let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let files = Arc::new(FilesState::new(
         env.config.clone(),
         env.pools.clone(),

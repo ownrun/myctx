@@ -29,8 +29,8 @@ pub struct MigrateBlobsOptions {
     pub to_store: StoreName,
     pub dry_run: bool,
     /// Optional explicit readback verification override:
-    /// - `None`: defaults to `true` for plaintext (`LocalCas`) -> encrypted migrations AND for
-    ///   encrypted -> plaintext (`LocalCas`) rollbacks (verifying CAS destination content), and
+    /// - `None`: defaults to `true` for plaintext (`LocalPlaintext`) -> encrypted migrations AND for
+    ///   encrypted -> plaintext (`LocalPlaintext`) rollbacks (verifying CAS destination content), and
     ///   `false` for encrypted -> encrypted migrations.
     /// - `Some(true)`: force full destination readback verification (`--verify`).
     /// - `Some(false)`: explicitly disable readback verification (`--no-verify`).
@@ -61,9 +61,9 @@ impl MigrateBlobsOptions {
     }
 }
 
-/// Open a [`StoreRegistry`] configured for [`run_migrate_blobs`], opening plaintext `LocalCas`
-/// stores read-only via [`myctx_blobs::LocalFsBlobStore::open_readonly`] during `--dry-run` or when
-/// `LocalCas` is only read (source or unrelated store).
+/// Open a [`StoreRegistry`] configured for [`run_migrate_blobs`], opening `LocalPlaintext`
+/// stores read-only via [`myctx_blobs::LocalPlaintextBlobStore::open_readonly`] during `--dry-run` or when
+/// `LocalPlaintext` is only read (source or unrelated store).
 pub async fn open_registry_for_migrate_blobs(
     config: &Config,
     opts: &MigrateBlobsOptions,
@@ -480,7 +480,7 @@ pub async fn run_migrate_blobs(
         );
     }
     // Verify destination handle is writable in registry when performing a live migration
-    // (dry-run registries intentionally open LocalCas handles read-only to guarantee zero mutation).
+    // (dry-run registries intentionally open LocalPlaintext handles read-only to guarantee zero mutation).
     if !opts.dry_run {
         let _ = registry
             .open_store_for_write(&opts.to_store)
@@ -834,9 +834,9 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use myctx_blobs::blob_store::{BlobStore, LocalFsBlobStore};
+    use myctx_blobs::blob_store::{BlobStore, LocalPlaintextBlobStore};
     use myctx_blobs::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
-    use myctx_blobs::s3_store::S3BlobStore;
+    use myctx_blobs::s3_store::S3EncryptedBlobStore;
     use myctx_blobs::test_helpers::TestS3Fixture;
     use myctx_core::config::RecipientPolicy;
     use myctx_core::types::BlobError;
@@ -849,7 +849,7 @@ mod tests {
         bucket: &str,
         prefix: &str,
         policy: RecipientPolicy,
-    ) -> Result<(MockS3Server, Arc<S3BlobStore>)> {
+    ) -> Result<(MockS3Server, Arc<S3EncryptedBlobStore>)> {
         let fx = TestS3Fixture::open_with_policy(
             bucket,
             store_name,
@@ -1030,7 +1030,9 @@ mod tests {
     async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local_with_zero_cross_user_dedup()
     -> Result<()> {
         let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("migrate-local");
-        let local = Arc::new(LocalFsBlobStore::open(local_root.path().to_path_buf())?);
+        let local = Arc::new(LocalPlaintextBlobStore::open(
+            local_root.path().to_path_buf(),
+        )?);
 
         let (mock_a, s3_a) =
             make_s3_store("s3_a", "mig-bucket-a", "a", RecipientPolicy::PqRequired).await?;
@@ -1169,7 +1171,9 @@ mod tests {
     async fn copy_and_verify_supports_all_local_encrypted_combinations_and_default_verify()
     -> Result<()> {
         let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("mig-all-cas");
-        let local = Arc::new(LocalFsBlobStore::open(local_root.path().to_path_buf())?);
+        let local = Arc::new(LocalPlaintextBlobStore::open(
+            local_root.path().to_path_buf(),
+        )?);
         let (_mock_s3, s3_store) =
             make_s3_store("my_s3", "mig-all-s3", "prod", RecipientPolicy::PqRequired).await?;
 
@@ -1203,7 +1207,7 @@ mod tests {
 
         // Default verify policy: plaintext -> encrypted AND encrypted -> plaintext default to true;
         // encrypted -> encrypted defaults to false.
-        let cas_cfg = StoreConfig::LocalCas(myctx_core::config::LocalCasConfig {
+        let cas_cfg = StoreConfig::LocalPlaintext(myctx_core::config::LocalPlaintextConfig {
             blob_dir: local_root.path().to_path_buf(),
         });
         let enc_cfg = StoreConfig::LocalEncrypted(Box::new(enc_a_fx.config));
@@ -1232,7 +1236,7 @@ mod tests {
             .put_to_store(&local_name, Box::pin(Cursor::new(payload.clone())), 4096)
             .await?;
 
-        // 1. local_cas -> local_enc_a TWICE (zero cross-user dedup: distinct BlobIds)
+        // 1. local_plaintext -> local_enc_a TWICE (zero cross-user dedup: distinct BlobIds)
         let enc_a_1 = copy_and_verify_single_blob(
             &registry,
             &cas_put.blob_ref,
@@ -1291,7 +1295,7 @@ mod tests {
         assert_eq!(back_enc.blob_ref.store_name(), Some(&enc_a_name));
         assert_ne!(back_enc.blob_ref, enc_a_1.blob_ref);
 
-        // 5. local_enc_a -> local_cas (clean rollback)
+        // 5. local_enc_a -> local_plaintext (clean rollback)
         assert!(local.delete(&cas_put.blob_ref).await?);
         let back_cas = copy_and_verify_single_blob(
             &registry,
@@ -1304,7 +1308,7 @@ mod tests {
         .await?;
         assert_eq!(back_cas.blob_ref, cas_put.blob_ref);
 
-        // 6. Reverse migration local_enc_a -> local_cas with damaged existing CAS file MUST fail
+        // 6. Reverse migration local_enc_a -> local_plaintext with damaged existing CAS file MUST fail
         //    closed on AlreadyExists dedup (even when verify == false AND when verify == true).
         let cas_file_path = local_root
             .join("sha256")
@@ -1347,13 +1351,13 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn open_registry_for_migrate_blobs_dry_run_does_not_mutate_0500_local_cas() -> Result<()>
-    {
+    async fn open_registry_for_migrate_blobs_dry_run_does_not_mutate_0500_local_plaintext()
+    -> Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
         use std::time::{Duration, SystemTime};
 
         let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("mig-ro-cas");
-        let _local_writable = LocalFsBlobStore::open(local_root.path().to_path_buf())?;
+        let _local_writable = LocalPlaintextBlobStore::open(local_root.path().to_path_buf())?;
         let stale_part = local_root.join(".tmp/stale-mig.part");
         fs::write(&stale_part, b"do-not-sweep-on-dry-run")?;
         let old_time = SystemTime::now() - Duration::from_secs(3 * 3600);

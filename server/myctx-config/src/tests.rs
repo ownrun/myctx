@@ -1665,7 +1665,7 @@ client_id = "lc"
     assert!(fresh_cfg.files.s3_store_names().is_empty());
     assert_eq!(fresh_cfg.files.encrypted_store_names(), vec![local_name]);
 
-    // 2. Mixed deployment: 1 LocalCas + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
+    // 2. Mixed deployment: 1 LocalPlaintext + 2 LocalEncrypted (1 writable + 1 legacy-read-only) + 1 S3Encrypted
     let mixed_toml = format!(
         r#"
 [server]
@@ -1710,16 +1710,19 @@ blob_dir = "/tmp/lc-mixed-cas"
     let cfg = Config::from_toml_and_secrets(&mixed_toml, secrets)?;
     assert_eq!(cfg.files.stores.len(), 4);
 
-    let local_cas = cfg
+    let local_plaintext = cfg
         .files
         .store(&StoreName::try_new("local")?)
         .context("local")?;
-    assert!(local_cas.uses_legacy_cas());
-    assert!(!local_cas.is_encrypted());
-    assert!(local_cas.is_writable());
-    assert!(!local_cas.supports_resumable_uploads());
-    assert_eq!(local_cas.local_root(), Some(Path::new("/tmp/lc-mixed-cas")));
-    assert!(local_cas.encryption().is_none());
+    assert!(local_plaintext.uses_legacy_cas());
+    assert!(!local_plaintext.is_encrypted());
+    assert!(local_plaintext.is_writable());
+    assert!(!local_plaintext.supports_resumable_uploads());
+    assert_eq!(
+        local_plaintext.local_root(),
+        Some(Path::new("/tmp/lc-mixed-cas"))
+    );
+    assert!(local_plaintext.encryption().is_none());
 
     let enc_ro = cfg
         .files
@@ -1956,7 +1959,7 @@ fn stage1_namespace_overlap_and_global_store_id_uniqueness() -> anyhow::Result<(
         anyhow::Ok(())
     })?;
 
-    // 4. LocalCas + LocalEncrypted overlap rejected (equal & nested)
+    // 4. LocalPlaintext + LocalEncrypted overlap rejected (equal & nested)
     let cas_overlap = wrap_files_toml(&format!(
         "[files]\ndefault_store = \"local_enc\"\n\
          [files.stores.local]\ntype = \"local\"\nblob_dir = \"/tmp/lc-cas-root\"\n{}",
@@ -2234,7 +2237,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
     let pq = myctx_types::validated::test_pq_age_recipient(91)?;
     let sid = StoreId::now_v7().to_string();
 
-    // 1. LocalCas with real or dangling symlink `.myctx-store`, `keys`, or `blobs`
+    // 1. LocalPlaintext with real or dangling symlink `.myctx-store`, `keys`, or `blobs`
     //    MUST fail closed BEFORE any directory creation or chmod!
     [".myctx-store", "keys", "blobs"]
         .into_iter()
@@ -2259,7 +2262,7 @@ fn verify_runtime_prereqs_pre_mutation_downgrade_and_local_encrypted_checks() ->
                 let err = cfg
                     .verify_runtime_prereqs()
                     .err()
-                    .context("LocalCas downgrade sentinel must fail closed")?;
+                    .context("LocalPlaintext downgrade sentinel must fail closed")?;
                 assert!(
                     err.to_string().contains("encrypted-store entry"),
                     "unexpected error for {sentinel} (dangling={dangling}): {err}"

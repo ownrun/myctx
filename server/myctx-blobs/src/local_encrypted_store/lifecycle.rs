@@ -19,8 +19,8 @@ use crate::crypto::{GenKekEnvelope, ParsedIdentities, decrypt_gen_kek_envelope_b
 use crate::encrypted_store::KeyEnvelopeBackend;
 use crate::safe_fs::{
     DEFAULT_LOCK_TIMEOUT, PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockMode,
-    acquire_store_lock, check_local_cas_no_encrypted_artifacts,
-    check_local_encrypted_no_cas_artifacts, create_root_dir_0700_and_sync_parent,
+    acquire_store_lock, check_local_encrypted_no_cas_artifacts,
+    check_local_plaintext_no_encrypted_artifacts, create_root_dir_0700_and_sync_parent,
     open_or_create_root_dir_and_sync_parent, sync_fd, validate_opened_local_store_dirfd_overlaps,
 };
 
@@ -531,7 +531,7 @@ pub fn run_local_filesystem_qualification(
     if is_encrypted {
         check_local_encrypted_no_cas_artifacts(root)?;
     } else {
-        check_local_cas_no_encrypted_artifacts(root)?;
+        check_local_plaintext_no_encrypted_artifacts(root)?;
     }
 
     let mut checks = Vec::new();

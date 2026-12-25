@@ -19,7 +19,9 @@ use myctx::types::BlobRef;
 use myctx::validated::StoreName;
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::TestTempDir;
-use myctx_blobs::{BlobStore, EncryptedStore, ParsedIdentities, S3BlobStore, StoreRegistry};
+use myctx_blobs::{
+    BlobStore, EncryptedStore, ParsedIdentities, S3EncryptedBlobStore, StoreRegistry,
+};
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body, mint_web_cookie,
 };
@@ -907,9 +909,9 @@ recipients = [{recipients_toml}]
         rewrap_out.rewrapped[0].new_etag
     );
 
-    // Reopen `S3BlobStore` with ONLY `id2` -> reads existing blobs seamlessly!
+    // Reopen `S3EncryptedBlobStore` with ONLY `id2` -> reads existing blobs seamlessly!
     let s3_cfg_v2 = Config::from_toml_and_secrets(&dual_toml_v2, build_s3_secrets(&id2_raw))?;
-    let s3_store_v2 = S3BlobStore::open(
+    let s3_store_v2 = S3EncryptedBlobStore::open(
         store_name.clone(),
         s3_cfg_v2
             .files
@@ -943,7 +945,7 @@ recipients = [{recipients_toml}]
 
     // Reopening with ONLY retired `id1` MUST fail closed!
     assert!(
-        S3BlobStore::open(
+        S3EncryptedBlobStore::open(
             store_name.clone(),
             s3_cfg_v2
                 .files

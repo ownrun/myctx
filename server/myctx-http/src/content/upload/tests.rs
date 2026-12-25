@@ -261,12 +261,13 @@ async fn post_multipart(
 #[tokio::test]
 async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> anyhow::Result<()> {
     use axum::body::to_bytes;
-    use myctx_blobs::LocalFsBlobStore;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::TestTempDir;
     use tokio::io::AsyncWriteExt as _;
 
     let tmp_dir = TestTempDir::new("console-ss")?;
-    let blobs: Arc<dyn BlobStore> = Arc::new(LocalFsBlobStore::open(tmp_dir.path().to_path_buf())?);
+    let blobs: Arc<dyn BlobStore> =
+        Arc::new(LocalPlaintextBlobStore::open(tmp_dir.path().to_path_buf())?);
     let max_bytes: u64 = 256;
     let app = single_shot_test_router(SingleShotTestHarness {
         blobs: blobs.clone(),

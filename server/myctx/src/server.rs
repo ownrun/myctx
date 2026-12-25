@@ -469,7 +469,7 @@ mod tests {
 
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
-    use myctx_blobs::LocalFsBlobStore;
+    use myctx_blobs::LocalPlaintextBlobStore;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
@@ -540,8 +540,9 @@ blob_dir = "{}"
             std::time::Duration::from_secs(10),
             std::time::Duration::from_secs(30),
         );
-        let blobs: Arc<dyn BlobStore> =
-            Arc::new(LocalFsBlobStore::open(blob_dir.path().to_path_buf())?);
+        let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(
+            blob_dir.path().to_path_buf(),
+        )?);
         let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
         let files = Arc::new(FilesState::new(
             config.clone(),
