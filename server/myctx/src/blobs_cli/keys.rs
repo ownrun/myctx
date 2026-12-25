@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{
     BlobStore as _, EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore,
-    ParsedIdentities, S3BlobStore, S3Client, S3KeyEnvelopeBackend, StoreLockGuard,
+    ParsedIdentities, S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend, StoreLockGuard,
     decrypt_gen_kek_envelope, decrypt_gen_kek_envelope_bootstrap, encode_hex_lower,
     encrypt_gen_kek_envelope, init_local_encrypted_store, inspect_local_encrypted_store,
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
@@ -1574,7 +1574,7 @@ pub async fn open_encrypted_store_from_cli_bundle(
             Ok(EncryptedStore::Local(Arc::new(store)))
         }
         EncryptedStoreCliTarget::S3 { store, credentials } => {
-            let s3 = S3BlobStore::open(
+            let s3 = S3EncryptedBlobStore::open(
                 bundle.store_name.clone(),
                 (**store).clone(),
                 &bundle.files,

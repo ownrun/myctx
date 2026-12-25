@@ -921,7 +921,7 @@ required_scopes = ["context:read"]
             std::time::Duration::from_secs(30),
         );
         let blob_dir = tempfile::Builder::new().prefix("lc-mcp-info-").tempdir()?;
-        let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalFsBlobStore::open(
+        let blobs: Arc<dyn BlobStore> = Arc::new(myctx_blobs::LocalPlaintextBlobStore::open(
             blob_dir.path().to_path_buf(),
         )?);
         let server = MyctxMcpServer::new(config.clone(), pools.clone(), blobs.clone(), None);

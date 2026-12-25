@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::crypto::{compute_gen_kek_commitment, open_lcb2_footer, wrap_session_dek};
 use myctx_blobs::s3::{CompletedPart, S3Error};
-use myctx_blobs::s3_store::S3BlobStore;
+use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
@@ -633,7 +633,7 @@ impl FileTransfers {
     async fn reconcile_open(
         &self,
         upload_id: UploadUuid,
-        store: &S3BlobStore,
+        store: &S3EncryptedBlobStore,
         key: &str,
         s3_id: &str,
     ) -> Result<bool, AppError> {
@@ -968,7 +968,7 @@ impl FileTransfers {
     async fn advance_completing_to_object_committed(
         &self,
         session: &UploadSessionRow,
-        s3_store: &S3BlobStore,
+        s3_store: &S3EncryptedBlobStore,
         store_id: StoreId,
         gen_id: u32,
         parts: &[CompletedPart],
@@ -1145,7 +1145,7 @@ impl FileTransfers {
     async fn reconcile_completing_via_footer(
         &self,
         session: &UploadSessionRow,
-        s3_store: &S3BlobStore,
+        s3_store: &S3EncryptedBlobStore,
         expected_store_id: StoreId,
         expected_gen_id: u32,
     ) -> FooterReconcileOutcome {
@@ -1692,7 +1692,7 @@ pub async fn verify_live_write_authz(
 pub async fn reconcile_completing_via_footer(
     service: &FileTransfers,
     session: &UploadSessionRow,
-    s3_store: &S3BlobStore,
+    s3_store: &S3EncryptedBlobStore,
     expected_store_id: StoreId,
     expected_gen_id: u32,
 ) -> FooterReconcileOutcome {

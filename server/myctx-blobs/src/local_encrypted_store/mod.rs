@@ -1,5 +1,5 @@
-mod admin;
 mod envelopes;
+mod gc;
 mod lifecycle;
 mod marker;
 mod store;
@@ -7,8 +7,8 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use admin::{LocalEncryptedAdminStore, TmpSweepStats};
 pub use envelopes::LocalKeyEnvelopeBackend;
+pub use gc::{LocalEncryptedGcStore, TmpSweepStats};
 pub use lifecycle::{
     LocalInspectResult, LocalQualifyCheck, LocalQualifyReport, LocalRecoverResult,
     init_local_encrypted_store, inspect_local_encrypted_store,

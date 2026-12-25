@@ -86,7 +86,7 @@ pub const DEFAULT_S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Legacy plaintext content-addressed local filesystem blob store (`type = "local"` without `[encryption]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalCasConfig {
+pub struct LocalPlaintextConfig {
     pub blob_dir: PathBuf,
 }
 
@@ -233,10 +233,10 @@ impl S3StoreConfig {
     }
 }
 
-/// Resolved named blob store backend (`LocalCas`, `LocalEncrypted`, or `S3Encrypted`).
+/// Resolved named blob store backend (`LocalPlaintext`, `LocalEncrypted`, or `S3Encrypted`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreConfig {
-    LocalCas(LocalCasConfig),
+    LocalPlaintext(LocalPlaintextConfig),
     LocalEncrypted(Box<LocalEncryptedConfig>),
     S3Encrypted(Box<S3StoreConfig>),
 }
@@ -245,16 +245,16 @@ impl StoreConfig {
     /// Return the store's encryption configuration if this store is encrypted (`LocalEncrypted` or `S3Encrypted`).
     pub fn encryption(&self) -> Option<&StoreEncryptionConfig> {
         match self {
-            Self::LocalCas(_) => None,
+            Self::LocalPlaintext(_) => None,
             Self::LocalEncrypted(local) => Some(&local.encryption),
             Self::S3Encrypted(s3) => Some(&s3.encryption),
         }
     }
 
-    /// Return the local filesystem root directory if this store is backed by local disk (`LocalCas` or `LocalEncrypted`).
+    /// Return the local filesystem root directory if this store is backed by local disk (`LocalPlaintext` or `LocalEncrypted`).
     pub fn local_root(&self) -> Option<&Path> {
         match self {
-            Self::LocalCas(local) => Some(local.blob_dir.as_path()),
+            Self::LocalPlaintext(local) => Some(local.blob_dir.as_path()),
             Self::LocalEncrypted(local) => Some(local.blob_dir.as_path()),
             Self::S3Encrypted(_) => None,
         }
@@ -262,7 +262,7 @@ impl StoreConfig {
 
     /// Return `true` iff this store uses the legacy plaintext content-addressed `blob:sha256/*` format.
     pub fn uses_legacy_cas(&self) -> bool {
-        matches!(self, Self::LocalCas(_))
+        matches!(self, Self::LocalPlaintext(_))
     }
 
     /// Return `true` iff this store is application-encrypted (`LocalEncrypted` or `S3Encrypted`).
@@ -461,19 +461,19 @@ impl FilesConfig {
         resolve_raw_files(RawFilesConfig::default(), FilesValidationMode::Strict)
     }
 
-    /// Return the single configured legacy plaintext `LocalCas` store, if any.
-    pub fn legacy_cas_store(&self) -> Option<(&StoreName, &LocalCasConfig)> {
+    /// Return the single configured legacy `LocalPlaintext` store, if any.
+    pub fn legacy_cas_store(&self) -> Option<(&StoreName, &LocalPlaintextConfig)> {
         self.stores.iter().find_map(|(name, cfg)| match cfg {
-            StoreConfig::LocalCas(local) => Some((name, local)),
+            StoreConfig::LocalPlaintext(local) => Some((name, local)),
             StoreConfig::LocalEncrypted(_) | StoreConfig::S3Encrypted(_) => None,
         })
     }
 
-    /// Iterate all local filesystem stores (`LocalCas` and `LocalEncrypted`) in deterministic order,
+    /// Iterate all local filesystem stores (`LocalPlaintext` and `LocalEncrypted`) in deterministic order,
     /// yielding `(store_name, blob_dir, is_encrypted)`.
     pub fn local_stores(&self) -> impl Iterator<Item = (&StoreName, &Path, bool)> {
         self.stores.iter().filter_map(|(name, cfg)| match cfg {
-            StoreConfig::LocalCas(local) => Some((name, local.blob_dir.as_path(), false)),
+            StoreConfig::LocalPlaintext(local) => Some((name, local.blob_dir.as_path(), false)),
             StoreConfig::LocalEncrypted(local) => Some((name, local.blob_dir.as_path(), true)),
             StoreConfig::S3Encrypted(_) => None,
         })
@@ -644,7 +644,7 @@ pub struct EncryptedStoreCliConfig {
 }
 
 /// Bootstrap bundle for `myctx local-qualify --store <name>` on any local store
-/// (`LocalCas` or `LocalEncrypted`) without requiring DB, OAuth, S3, or `age` identity secrets.
+/// (`LocalPlaintext` or `LocalEncrypted`) without requiring DB, OAuth, S3, or `age` identity secrets.
 #[derive(Debug, Clone)]
 pub struct LocalStoreQualifyConfig {
     pub store_name: StoreName,
@@ -829,7 +829,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
                     canonical.as_str().trim_end_matches('/').to_string(),
                 ));
             }
-            StoreConfig::LocalCas(local) => {
+            StoreConfig::LocalPlaintext(local) => {
                 let resolved = resolve_local_path_for_overlap(&local.blob_dir);
                 local_entries.push((name, local.blob_dir.as_path(), resolved));
             }
@@ -860,7 +860,7 @@ fn validate_store_namespaces(stores: &BTreeMap<StoreName, StoreConfig>) -> Resul
         })
     })?;
 
-    // 3. Stage 1 local directory overlap check across all LocalCas and LocalEncrypted stores.
+    // 3. Stage 1 local directory overlap check across all LocalPlaintext and LocalEncrypted stores.
     local_entries.iter().enumerate().try_for_each(|(idx, (name_a, raw_a, resolved_a))| {
         local_entries[idx + 1..].iter().try_for_each(|(name_b, raw_b, resolved_b)| {
             if local_paths_overlap(resolved_a, resolved_b) {
@@ -1084,7 +1084,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
     }
 
     let mut stores: BTreeMap<StoreName, StoreConfig> = BTreeMap::new();
-    let mut local_cas_blob_dir: Option<PathBuf> = None;
+    let mut local_plaintext_blob_dir: Option<PathBuf> = None;
 
     match raw.stores {
         None => {
@@ -1094,10 +1094,10 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             if blob_dir.as_os_str().is_empty() {
                 anyhow::bail!("files.blob_dir must not be empty");
             }
-            local_cas_blob_dir = Some(blob_dir.clone());
+            local_plaintext_blob_dir = Some(blob_dir.clone());
             stores.insert(
                 local_name,
-                StoreConfig::LocalCas(LocalCasConfig { blob_dir }),
+                StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }),
             );
         }
         Some(raw_stores) => {
@@ -1109,7 +1109,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
             if raw_stores.is_empty() {
                 anyhow::bail!("[files.stores] must configure at least one store");
             }
-            let mut local_cas_count = 0usize;
+            let mut local_plaintext_count = 0usize;
             raw_stores.into_iter().try_for_each(|(raw_name, raw_store)| {
                 let name = StoreName::try_new(&raw_name)
                     .with_context(|| format!("invalid store name in [files.stores.{raw_name}]"))?;
@@ -1122,8 +1122,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         blob_dir,
                         encryption: None,
                     } => {
-                        local_cas_count += 1;
-                        if local_cas_count > 1 {
+                        local_plaintext_count += 1;
+                        if local_plaintext_count > 1 {
                             anyhow::bail!(
                                 "at most one plaintext local store (type = \"local\" without [encryption]) may be configured in [files.stores]"
                             );
@@ -1132,8 +1132,8 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
                         if blob_dir.as_os_str().is_empty() {
                             anyhow::bail!("{label}.blob_dir must not be empty");
                         }
-                        local_cas_blob_dir = Some(blob_dir.clone());
-                        stores.insert(name, StoreConfig::LocalCas(LocalCasConfig { blob_dir }));
+                        local_plaintext_blob_dir = Some(blob_dir.clone());
+                        stores.insert(name, StoreConfig::LocalPlaintext(LocalPlaintextConfig { blob_dir }));
                     }
                     RawStoreConfig::Local {
                         blob_dir,
@@ -1303,7 +1303,7 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         );
     }
 
-    let compat_blob_dir = local_cas_blob_dir
+    let compat_blob_dir = local_plaintext_blob_dir
         .or_else(|| {
             stores
                 .get(&default_store)

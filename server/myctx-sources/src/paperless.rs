@@ -15,7 +15,7 @@ use tokio::time::timeout;
 use url::Url;
 
 use crate::crypto::PaperlessCredentials;
-use crate::imap::is_disallowed_ip;
+use crate::resolve::resolve_public_host;
 use crate::store::{
     PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
     validate_paperless_doc_id,
@@ -421,76 +421,29 @@ pub fn validate_and_normalize_base_url(raw: &str) -> Result<String, AppError> {
     Ok(normalized)
 }
 
-/// Resolve `base_url`'s host and verify that every resolved IP passes the same SSRF / private-IP
-/// guard as IMAP, unless explicitly allowlisted in `allowed_private_hosts`.
-pub async fn resolve_and_validate_paperless_addr(
-    base_url: &str,
-    allowed_private_hosts: &[String],
-) -> Result<(String, Vec<SocketAddr>), AppError> {
-    let normalized = validate_and_normalize_base_url(base_url)?;
-    let parsed = Url::parse(&normalized).map_err(|_not_a_url| {
-        AppError::BadRequest("Paperless server URL must be a valid URL.".to_string())
-    })?;
-    let raw_host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::BadRequest("Paperless server URL must include a host.".into()))?;
-    let host = raw_host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
-    let port = parsed
-        .port_or_known_default()
-        .ok_or_else(|| AppError::BadRequest("Paperless server URL has no valid port.".into()))?;
-
-    let allow_private = allowed_private_hosts.iter().any(|h| {
-        let candidate = h.trim().trim_start_matches('[').trim_end_matches(']');
-        candidate.eq_ignore_ascii_case(&host)
-    });
-
-    let addrs: Vec<SocketAddr> = timeout(
-        PAPERLESS_CONNECT_TIMEOUT,
-        tokio::net::lookup_host((host.as_str(), port)),
-    )
-    .await
-    .map_err(|_elapsed| {
-        AppError::BadGateway(format!("Paperless DNS resolution for {host} timed out."))
-    })?
-    .map_err(|e| {
-        tracing::warn!(%host, error = %e, "Paperless DNS resolution failed");
-        AppError::BadGateway(format!("Paperless DNS resolution for {host} failed."))
-    })?
-    .collect();
-
-    if addrs.is_empty() {
-        return Err(AppError::BadGateway(format!(
-            "Paperless DNS resolution for {host} returned no addresses."
-        )));
-    }
-
-    addrs.iter().try_for_each(|addr| {
-        if !allow_private && is_disallowed_ip(addr.ip()) {
-            tracing::warn!(
-                host = %host,
-                resolved_ip = %addr.ip(),
-                "refusing Paperless connection to disallowed private/reserved IP"
-            );
-            return Err(AppError::BadGateway(format!(
-                "Paperless connection refused for private/reserved address {host:?} (add to sources.allowed_private_hosts if this is an intentional local Paperless instance)."
-            )));
-        }
-        Ok::<_, AppError>(())
-    })?;
-
-    Ok((host, addrs))
-}
-
+/// Resolve `base_url`'s host under the shared private-address guard and pin the client to the result.
 async fn build_pinned_client(
     base_url: &str,
     allowed_private_hosts: &[String],
 ) -> Result<reqwest::Client, AppError> {
-    let (host, addrs) =
-        resolve_and_validate_paperless_addr(base_url, allowed_private_hosts).await?;
+    let parsed = Url::parse(base_url).map_err(|_not_a_url| {
+        AppError::BadRequest("Paperless server URL must be a valid URL.".to_string())
+    })?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AppError::BadRequest("Paperless server URL must include a host.".into()))?
+        .trim_matches(['[', ']']);
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| AppError::BadRequest("Paperless server URL has no valid port.".into()))?;
+    let addrs = resolve_public_host(host, port, allowed_private_hosts, PAPERLESS_CONNECT_TIMEOUT)
+        .await
+        .map_err(|e| AppError::BadGateway(format!("Paperless connection failed: {e}.")))?;
+    pinned_client(host, &addrs)
+}
 
+/// The client connects only to `addrs`, so a later DNS answer cannot redirect it.
+fn pinned_client(host: &str, addrs: &[SocketAddr]) -> Result<reqwest::Client, AppError> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(PAPERLESS_CONNECT_TIMEOUT)
@@ -498,7 +451,7 @@ async fn build_pinned_client(
         .no_proxy();
 
     if host.parse::<IpAddr>().is_err() {
-        builder = builder.resolve_to_addrs(&host, &addrs);
+        builder = builder.resolve_to_addrs(host, addrs);
     }
 
     builder.build().map_err(|e| {
@@ -993,34 +946,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_and_validate_paperless_addr_enforces_ssrf_and_hides_ip() -> anyhow::Result<()>
-    {
-        let Err(err) = resolve_and_validate_paperless_addr("http://127.0.0.1:8000", &[]).await
-        else {
-            anyhow::bail!("loopback must be blocked when not allowlisted");
+    async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
+        let Err(err) = build_pinned_client("http://localhost:8000", &[]).await else {
+            anyhow::bail!("localhost must be refused when not allowlisted");
         };
         assert!(
             err.to_string().contains("private/reserved address"),
-            "unexpected error: {err}"
+            "{err}"
         );
+        build_pinned_client("http://[::1]:8000", &["[::1]".into()]).await?;
+        Ok(())
+    }
 
-        let Err(localhost_err) =
-            resolve_and_validate_paperless_addr("http://localhost:8000", &[]).await
-        else {
-            anyhow::bail!("localhost must be blocked when not allowlisted");
+    #[tokio::test]
+    async fn client_connects_to_the_checked_address_without_another_lookup() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let client = pinned_client("paperless.invalid", &[addr])?;
+        let request = client
+            .get(format!("http://paperless.invalid:{}/", addr.port()))
+            .send();
+        let respond = async {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await?;
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                .await?;
+            anyhow::Ok(())
         };
-        let msg = localhost_err.to_string();
-        assert!(!msg.contains("127.0.0.1"), "leaked IPv4: {msg}");
-        assert!(!msg.contains("::1"), "leaked IPv6: {msg}");
-
-        let (host, addrs) = resolve_and_validate_paperless_addr(
-            "http://127.0.0.1:8000",
-            &["127.0.0.1".to_string()],
-        )
-        .await
-        .context("allowlisted loopback should succeed")?;
-        assert_eq!(host, "127.0.0.1");
-        assert_eq!(addrs, vec![SocketAddr::from(([127, 0, 0, 1], 8000))]);
+        let (response, ()) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(async { anyhow::Ok(request.await?) }, respond)
+        })
+        .await??;
+        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
         Ok(())
     }
 

@@ -7,9 +7,6 @@ use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 pub use myctx_core::types::generate_random_token as generate_token_256;
-use myctx_core::types::{
-    ApprovedDownload, DownloadCap, MintUploadRequest, UploadCap, UploadState, UploadTarget,
-};
 use myctx_core::validated::{
     AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid,
     ShortDescription, UserId,
@@ -26,6 +23,96 @@ pub fn generate_nonce_128() -> String {
     let mut bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Stored with the link. Never expose the grant or sign-in binding in a URL.
+#[derive(Debug, Clone)]
+pub struct ApprovedDownload {
+    pub grant: ApprovalUuid,
+    pub client: secrecy::SecretString,
+}
+
+/// Short-lived download capability bound to a specific file, user UUID, and scopes
+/// (`/f/raw` and `/f/<tok>/secret`).
+#[derive(Debug, Clone)]
+pub struct DownloadCap {
+    pub approval: Option<ApprovedDownload>,
+    pub file_id: FileUuid,
+    pub user_id: UserId,
+    pub db_role: DbRole,
+    pub actor: String,
+    pub scopes: EffectiveScopes,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
+/// 2-phase upload lock state preventing double-tap races while bounding retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadState {
+    Idle { failed_attempts: u8 },
+    InFlight { failed_attempts: u8 },
+    Consumed,
+    Multipart,
+    Exhausted,
+}
+
+/// Whether an upload link attaches a new file or replaces an existing attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UploadLinkTarget {
+    AttachNew,
+    ReplaceExisting { file_id: FileUuid },
+}
+
+impl UploadLinkTarget {
+    pub fn replace_file_id(self) -> Option<FileUuid> {
+        match self {
+            Self::AttachNew => None,
+            Self::ReplaceExisting { file_id } => Some(file_id),
+        }
+    }
+}
+
+/// Parameters required to mint a new short-lived upload capability (`/u/<tok>`).
+#[derive(Debug, Clone)]
+pub struct MintUploadRequest {
+    pub document_id: DocumentUuid,
+    pub document_title: String,
+    pub space: String,
+    pub user_id: UserId,
+    pub db_role: DbRole,
+    pub actor: String,
+    pub scopes: EffectiveScopes,
+    pub description: String,
+    pub target: UploadLinkTarget,
+    pub reason: String,
+}
+
+/// Active upload capability stored in PostgreSQL (`/u/<tok>`).
+#[derive(Debug, Clone)]
+pub struct UploadCap {
+    pub document_id: DocumentUuid,
+    pub document_title: String,
+    pub space: String,
+    pub user_id: UserId,
+    pub db_role: DbRole,
+    pub actor: String,
+    pub scopes: EffectiveScopes,
+    pub issued_at: Timestamp,
+    pub description: ShortDescription,
+    pub target: UploadLinkTarget,
+    pub reason: Option<AuditReason>,
+    pub state: UploadState,
+    pub expires_at: Timestamp,
+}
+
+impl UploadCap {
+    /// The gateway chooses a default only when the link was minted without a reason.
+    pub fn reason_or(&self, default: &'static str) -> String {
+        self.reason
+            .as_ref()
+            .map_or(default, AuditReason::as_str)
+            .to_owned()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,7 +160,7 @@ struct Upload {
     document_title: String,
     space: String,
     description: ShortDescription,
-    target: UploadTarget,
+    target: UploadLinkTarget,
     reason: Option<AuditReason>,
 }
 

@@ -2,10 +2,11 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use myctx_core::RowTimestamp;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::validated::DocumentUuid;
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -503,4 +504,160 @@ pub async fn list(
             })
         })
         .await
+}
+
+/// One tag of one space in `context.catalog`.
+#[derive(Debug)]
+pub struct CatalogRow {
+    pub space: String,
+    pub tag: String,
+    pub document_count: i64,
+    pub latest_update: Option<Timestamp>,
+    pub next_expiry: Option<Timestamp>,
+}
+
+#[derive(Debug)]
+pub struct RecentDocumentRow {
+    pub id: DocumentUuid,
+    pub space: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub external_key: Option<String>,
+    pub ends_on: Option<Timestamp>,
+    pub version: i32,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug)]
+pub struct ExpiringDocumentRow {
+    pub id: DocumentUuid,
+    pub space: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Timestamp,
+    pub days_left: i32,
+    pub updated_at: Timestamp,
+}
+
+/// Load the tags of each space, and whether there are more than `limit`.
+pub async fn load_catalog(
+    tx: &mut Transaction<'_, Postgres>,
+    space: Option<&str>,
+    limit: u32,
+) -> Result<(Vec<CatalogRow>, bool), AppError> {
+    let rows = sqlx::query(
+        "SELECT space, tag, document_count, latest_update, next_expiry
+         FROM context.catalog
+         WHERE ($1::text IS NULL OR space = $1)
+         ORDER BY space, document_count DESC, tag
+         LIMIT $2",
+    )
+    .bind(space)
+    .bind(i64::from(limit) + 1)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let has_more = rows.len() > limit as usize;
+    let catalog = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(|r| CatalogRow {
+            space: r.get("space"),
+            tag: r.get("tag"),
+            document_count: r.get("document_count"),
+            latest_update: r.opt_timestamp("latest_update"),
+            next_expiry: r.opt_timestamp("next_expiry"),
+        })
+        .collect();
+    Ok((catalog, has_more))
+}
+
+/// Load the active documents changed last, in a space or linked to that circle.
+pub async fn load_recent_documents(
+    tx: &mut Transaction<'_, Postgres>,
+    space: Option<&str>,
+    limit: u32,
+) -> Result<Vec<RecentDocumentRow>, AppError> {
+    sqlx::query(
+        "SELECT id, space, title, tags,
+                context.document_key(id, space, external_key) AS external_key,
+                ends_on, version, updated_at
+         FROM context.active_documents
+         WHERE (
+           $1::text IS NULL
+           OR space = $1
+           OR EXISTS (
+             SELECT 1 FROM context.document_circles ic
+             WHERE ic.document_id = context.active_documents.id AND ic.circle = $1
+           )
+         )
+         ORDER BY updated_at DESC
+         LIMIT $2",
+    )
+    .bind(space)
+    .bind(i64::from(limit))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|r| {
+        Ok(RecentDocumentRow {
+            id: r.entity_uuid("id")?,
+            space: r.get("space"),
+            title: r.get("title"),
+            tags: r.get("tags"),
+            external_key: r.get("external_key"),
+            ends_on: r.opt_timestamp("ends_on"),
+            version: r.get("version"),
+            updated_at: r.timestamp("updated_at"),
+        })
+    })
+    .collect()
+}
+
+/// Load the next ten documents that expire within `days`, and whether there are more.
+pub async fn load_expiring_soon(
+    tx: &mut Transaction<'_, Postgres>,
+    space: Option<&str>,
+    days: i32,
+) -> Result<(Vec<ExpiringDocumentRow>, bool), AppError> {
+    let rows = sqlx::query(
+        "SELECT id, space, title, tags, starts_on, ends_on, days_left, updated_at
+         FROM context.expiring_soon
+         WHERE days_left <= $1
+           AND (
+             $2::text IS NULL
+             OR space = $2
+             OR EXISTS (
+               SELECT 1 FROM context.document_circles ic
+               WHERE ic.document_id = context.expiring_soon.id AND ic.circle = $2
+             )
+           )
+         ORDER BY ends_on ASC
+         LIMIT 11",
+    )
+    .bind(days)
+    .bind(space)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let has_more = rows.len() > 10;
+    let expiring = rows
+        .into_iter()
+        .take(10)
+        .map(|r| {
+            Ok(ExpiringDocumentRow {
+                id: r.entity_uuid("id")?,
+                space: r.get("space"),
+                title: r.get("title"),
+                tags: r.get("tags"),
+                starts_on: r.opt_timestamp("starts_on"),
+                ends_on: r.timestamp("ends_on"),
+                days_left: r.get("days_left"),
+                updated_at: r.timestamp("updated_at"),
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok((expiring, has_more))
 }

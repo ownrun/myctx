@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{
-    MAX_GEN_ENVELOPE_BYTES, SafeDir, check_local_cas_no_encrypted_artifacts,
-    check_local_encrypted_no_cas_artifacts, read_and_validate_marker,
+    MAX_GEN_ENVELOPE_BYTES, SafeDir, check_local_encrypted_no_cas_artifacts,
+    check_local_plaintext_no_encrypted_artifacts, read_and_validate_marker,
     validate_local_store_dirfd_overlaps,
 };
 use serde::{Deserialize, Serialize};
@@ -250,7 +250,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 ///
 /// Validates:
 /// - `config_path` exists as a non-symlink regular file and parses cleanly under `[files]` rules.
-/// - Every configured `LocalCas` store has an existing non-symlink root, `sha256/` directory,
+/// - Every configured `LocalPlaintext` store has an existing non-symlink root, `sha256/` directory,
 ///   and ZERO encrypted store artifacts (`.myctx-store`, `keys`, `blobs`).
 /// - Every configured `LocalEncrypted` store has an existing non-symlink root, ZERO `sha256`
 ///   artifact, valid `.myctx-store` matching `store_id`, existing `keys/` and `blobs/`
@@ -337,8 +337,8 @@ pub fn build_backup_manifest_with_env(
 
     files.stores.iter().try_for_each(|(name, store_cfg)| {
         match store_cfg {
-            StoreConfig::LocalCas(local) => {
-                check_local_cas_no_encrypted_artifacts(&local.blob_dir).with_context(|| {
+            StoreConfig::LocalPlaintext(local) => {
+                check_local_plaintext_no_encrypted_artifacts(&local.blob_dir).with_context(|| {
                     format!(
                         "backup-manifest: local CAS store {name:?} at {} failed downgrade guard",
                         local.blob_dir.display()

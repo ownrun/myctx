@@ -201,7 +201,7 @@ flowchart LR
 - No server role can delete documents, circles, files or a document's set of secret fields. Documents, circles and files can be archived. A writer can remove single secret fields in the console, but not the last one. Earlier values stay in the history.
 - A transaction without a person or without scopes finds no documents, circles, files, secrets or sources and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
-- At startup the server checks its own rights and refuses to run if they are wrong. See [the checks](../server/myctx-core/src/db.rs).
+- At startup the server checks its own rights and refuses to run if they are wrong. See [the checks](../server/myctx/src/self_check.rs).
 
 Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records, secrets and sources. Protect it like the data itself.
 

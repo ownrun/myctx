@@ -5,10 +5,9 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
-use myctx_core::types::{UploadState, UploadTarget};
 use myctx_core::validated::ShortDescription;
 use myctx_files::capability::generate_nonce_128;
-use myctx_files::format_bytes;
+use myctx_files::{UploadLinkTarget, UploadState, format_bytes};
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
 use crate::error::HttpError as _;
@@ -120,10 +119,10 @@ pub async fn get_upload_page(
     let escaped_tok = escape_html(&tok);
 
     let replace_notice = match cap.target {
-        UploadTarget::ReplaceExisting { .. } => {
+        UploadLinkTarget::ReplaceExisting { .. } => {
             r#"<div class="notice">Replacing an existing attachment (the previous file stays archived).</div>"#
         }
-        UploadTarget::AttachNew => "",
+        UploadLinkTarget::AttachNew => "",
     };
 
     let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {

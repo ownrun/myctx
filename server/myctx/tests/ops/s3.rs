@@ -23,8 +23,8 @@ use myctx::validated::{BlobId, StoreId, StoreName};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
 use myctx_blobs::{
-    BlobStore as _, EncryptedStore, ParsedIdentities, S3BlobStore, S3Client, StoreRegistry,
-    compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
+    BlobStore as _, EncryptedStore, ParsedIdentities, S3Client, S3EncryptedBlobStore,
+    StoreRegistry, compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
 };
 use myctx_test_support::fixtures::{
     TEST_OIDC_ISSUER, TestServer, VaultBlob, encryption_toml_block, insert_vault_file_owner,
@@ -452,7 +452,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let (b2_g12_store_cfg, b2_g12_creds) = b2_cli_g12_enc.target.clone().into_s3(&myb2_name)?;
-        let s3_b2_g12 = S3BlobStore::open(
+        let s3_b2_g12 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             b2_g12_store_cfg.clone(),
             &b2_cli_g12_enc.files,
@@ -732,7 +732,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             },
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
-        let s3_b2_g123 = S3BlobStore::open(
+        let s3_b2_g123 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             b2_cli_g123.store.clone(),
             &b2_cli_g123.files,
@@ -979,7 +979,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
             |_| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unused")),
         )?;
         let (b2_g23_store_cfg, b2_g23_creds) = b2_cli_g23.target.clone().into_s3(&myb2_name)?;
-        let s3_b2_g23 = S3BlobStore::open(
+        let s3_b2_g23 = S3EncryptedBlobStore::open(
             myb2_name.clone(),
             b2_g23_store_cfg,
             &b2_cli_g23.files,
@@ -1397,7 +1397,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     assert_eq!(rep_s2l.migrated, 3);
     assert_eq!(rep_s2l.failed, 0);
 
-    // Read migrated `f_b2_extra` back cleanly from `LocalFsBlobStore` via `StoreRegistry`!
+    // Read migrated `f_b2_extra` back cleanly from `LocalPlaintextBlobStore` via `StoreRegistry`!
     let migrated_local_uri: String =
         sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
             .bind(f_b2_extra)

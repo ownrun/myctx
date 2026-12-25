@@ -19,7 +19,7 @@ use crate::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
 #[cfg(unix)]
 use crate::local_encrypted_store::{LocalEncryptedBlobStore, init_local_encrypted_store};
 use crate::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
-use crate::s3_store::S3BlobStore;
+use crate::s3_store::S3EncryptedBlobStore;
 
 /// RAII temporary directory backed by [`tempfile::TempDir`] and cleaned up automatically on drop
 /// (preventing `/tmp` leaks on panic).
@@ -318,7 +318,7 @@ impl TestLocalEncFixture {
     }
 }
 
-/// Initialized `S3BlobStore` test fixture backed by a live in-process [`MockS3Server`].
+/// Initialized `S3EncryptedBlobStore` test fixture backed by a live in-process [`MockS3Server`].
 pub struct TestS3Fixture {
     pub mock: MockS3Server,
     pub store_name: StoreName,
@@ -329,11 +329,11 @@ pub struct TestS3Fixture {
     pub recipient: AgeRecipient,
     pub commitment: GenerationCommitment,
     pub identities_raw: SecretString,
-    pub store: S3BlobStore,
+    pub store: S3EncryptedBlobStore,
 }
 
 impl TestS3Fixture {
-    /// Start a [`MockS3Server`], upload `keys/gen-1.age`, and open an [`S3BlobStore`].
+    /// Start a [`MockS3Server`], upload `keys/gen-1.age`, and open an [`S3EncryptedBlobStore`].
     pub async fn open_new(
         bucket: &str,
         store_name_str: &str,
@@ -354,7 +354,7 @@ impl TestS3Fixture {
         .await
     }
 
-    /// Start a [`MockS3Server`], upload `keys/gen-1.age`, and open an [`S3BlobStore`] with an
+    /// Start a [`MockS3Server`], upload `keys/gen-1.age`, and open an [`S3EncryptedBlobStore`] with an
     /// explicit [`RecipientPolicy`] (e.g. `LegacyReadOnly` for negative write tests).
     pub async fn open_with_policy(
         bucket: &str,
@@ -411,7 +411,7 @@ impl TestS3Fixture {
 
         let files_cfg = FilesConfig::try_default()?;
         let identities_raw = SecretString::from(pq_id.to_string().expose_secret().to_string());
-        let store = S3BlobStore::open(
+        let store = S3EncryptedBlobStore::open(
             store_name.clone(),
             config.clone(),
             &files_cfg,

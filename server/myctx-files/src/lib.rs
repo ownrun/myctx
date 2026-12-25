@@ -13,7 +13,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-pub use capability::{FileLinks, generate_nonce_128, generate_token_256};
+pub use capability::{
+    ApprovedDownload, DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadLinkTarget,
+    UploadState, generate_nonce_128, generate_token_256,
+};
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,
     assert_db_owner_context, min_safe_gc_grace_period, run_gc_blobs, run_gc_blobs_with_options,

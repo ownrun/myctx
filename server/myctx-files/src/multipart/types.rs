@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
-use myctx_blobs::s3_store::S3BlobStore;
+use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{
@@ -397,7 +397,7 @@ pub struct SessionAccessRow {
 
 /// Verified S3 store runtime tuple returned by `resolve_verified_session_store`.
 pub struct VerifiedSessionStore {
-    pub s3_store: Arc<S3BlobStore>,
+    pub s3_store: Arc<S3EncryptedBlobStore>,
     pub store_id: StoreId,
     pub gen_id: u32,
     pub gen_kek: Zeroizing<[u8; 32]>,
@@ -522,7 +522,7 @@ pub enum CompletePhaseAction {
     },
     RunS3Complete {
         session: Box<UploadSessionRow>,
-        s3_store: Arc<S3BlobStore>,
+        s3_store: Arc<S3EncryptedBlobStore>,
         store_id: StoreId,
         gen_id: u32,
         parts: Vec<CompletedPart>,

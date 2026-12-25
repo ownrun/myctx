@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -10,7 +9,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::TryStreamExt;
-use ipnet::{Ipv4Net, Ipv6Net};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
@@ -24,6 +22,7 @@ use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use crate::crypto::ImapCredentials;
 use crate::email::parse_rfc5322_header_preview;
+use crate::resolve::resolve_public_host;
 use crate::store::{ImapCursor, ImapSourceConfig, ImapTlsMode};
 
 /// `async-imap` logs passwords and emails at trace level, so `log/max_level_debug` compiles that out.
@@ -1257,7 +1256,13 @@ async fn connect_and_login(
     creds: &ImapCredentials,
     allowed_private_hosts: &[String],
 ) -> Result<ImapSession> {
-    let addrs = resolve_and_validate_imap_addr(&cfg.host, cfg.port, allowed_private_hosts).await?;
+    let addrs = resolve_public_host(
+        &cfg.host,
+        cfg.port,
+        allowed_private_hosts,
+        IMAP_CONNECT_TIMEOUT,
+    )
+    .await?;
     let tls_connector = build_tls_connector()?;
     let server_name = ServerName::try_from(cfg.host.clone())
         .with_context(|| format!("invalid TLS server name {:?}", cfg.host))?;
@@ -1345,131 +1350,6 @@ fn build_tls_connector() -> Result<TlsConnector> {
     Ok(TlsConnector::from(Arc::new(tls_config)))
 }
 
-/// Resolve `host:port` and verify that every resolved IP is not a private/loopback/Tailscale
-/// or RFC 6890 special-purpose address (SSRF protection), unless the host is explicitly
-/// allowlisted in `allowed_private_hosts`. Returns all validated addresses for IPv4/IPv6 fallback.
-pub async fn resolve_and_validate_imap_addr(
-    host: &str,
-    port: u16,
-    allowed_private_hosts: &[String],
-) -> Result<Vec<SocketAddr>> {
-    let normalized = host.trim().to_ascii_lowercase();
-    let allow_private = allowed_private_hosts
-        .iter()
-        .any(|h| h.trim().eq_ignore_ascii_case(&normalized));
-
-    let addrs: Vec<SocketAddr> = timeout(
-        IMAP_CONNECT_TIMEOUT,
-        tokio::net::lookup_host((normalized.as_str(), port)),
-    )
-    .await
-    .with_context(|| format!("DNS resolution for {normalized} timed out"))?
-    .with_context(|| format!("DNS resolution for {normalized} failed"))?
-    .collect();
-
-    if addrs.is_empty() {
-        anyhow::bail!("DNS resolution for {normalized} returned no addresses");
-    }
-
-    addrs.iter().try_for_each(|addr| {
-        if !allow_private && is_disallowed_ip(addr.ip()) {
-            tracing::warn!(
-                host = %normalized,
-                resolved_ip = %addr.ip(),
-                "refusing IMAP connection to disallowed private/reserved IP"
-            );
-            anyhow::bail!(
-                "refusing IMAP connection to private/reserved address for host {normalized:?} (add to sources.allowed_private_hosts if this is an intentional local mail server)",
-            );
-        }
-        anyhow::Ok(())
-    })?;
-
-    Ok(addrs)
-}
-
-/// Check whether an IP address is loopback, private, link-local, Tailscale/CGNAT (`100.64.0.0/10`),
-/// RFC 6890 special-purpose, multicast, broadcast, or unspecified.
-pub fn is_disallowed_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_ipv6(v6),
-    }
-}
-
-const DISALLOWED_IPV4_NETS: &[Ipv4Net] = &[
-    // 0.0.0.0/8 ("this network", includes unspecified 0.0.0.0)
-    Ipv4Net::new_assert(Ipv4Addr::new(0, 0, 0, 0), 8),
-    // 10.0.0.0/8 (RFC 1918 private)
-    Ipv4Net::new_assert(Ipv4Addr::new(10, 0, 0, 0), 8),
-    // 100.64.0.0/10 (Carrier-Grade NAT & Tailscale, RFC 6598)
-    Ipv4Net::new_assert(Ipv4Addr::new(100, 64, 0, 0), 10),
-    // 127.0.0.0/8 (loopback)
-    Ipv4Net::new_assert(Ipv4Addr::new(127, 0, 0, 0), 8),
-    // 169.254.0.0/16 (link-local)
-    Ipv4Net::new_assert(Ipv4Addr::new(169, 254, 0, 0), 16),
-    // 172.16.0.0/12 (RFC 1918 private)
-    Ipv4Net::new_assert(Ipv4Addr::new(172, 16, 0, 0), 12),
-    // 192.0.0.0/24 (IETF protocol assignments, RFC 6890)
-    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 0, 0), 24),
-    // 192.0.2.0/24 (TEST-NET-1 documentation, RFC 5737)
-    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 2, 0), 24),
-    // 192.88.99.0/24 (6to4 relay anycast, RFC 6890)
-    Ipv4Net::new_assert(Ipv4Addr::new(192, 88, 99, 0), 24),
-    // 192.168.0.0/16 (RFC 1918 private)
-    Ipv4Net::new_assert(Ipv4Addr::new(192, 168, 0, 0), 16),
-    // 198.18.0.0/15 (benchmarking, RFC 2544)
-    Ipv4Net::new_assert(Ipv4Addr::new(198, 18, 0, 0), 15),
-    // 198.51.100.0/24 (TEST-NET-2 documentation, RFC 5737)
-    Ipv4Net::new_assert(Ipv4Addr::new(198, 51, 100, 0), 24),
-    // 203.0.113.0/24 (TEST-NET-3 documentation, RFC 5737)
-    Ipv4Net::new_assert(Ipv4Addr::new(203, 0, 113, 0), 24),
-    // 224.0.0.0/4 (multicast)
-    Ipv4Net::new_assert(Ipv4Addr::new(224, 0, 0, 0), 4),
-    // 240.0.0.0/4 (reserved + limited broadcast 255.255.255.255)
-    Ipv4Net::new_assert(Ipv4Addr::new(240, 0, 0, 0), 4),
-];
-
-const DISALLOWED_IPV6_NETS: &[Ipv6Net] = &[
-    // ::/96 (deprecated IPv4-compatible, includes unspecified :: and loopback ::1)
-    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
-    // ::ffff:0:0:0/96 (IPv4-translated addresses, RFC 2765)
-    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
-    // 64:ff9b::/96 (NAT64 well-known prefix, RFC 6052)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
-    // 64:ff9b:1::/48 (NAT64 local-use prefix, RFC 8215)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0064, 0xff9b, 0x0001, 0, 0, 0, 0, 0), 48),
-    // 100::/64 (discard-only prefix, RFC 6666)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x0100, 0, 0, 0, 0, 0, 0, 0), 64),
-    // 2001::/32 (Teredo tunneling, RFC 4380)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
-    // 2001:2::/48 (benchmarking, RFC 5180)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x0002, 0, 0, 0, 0, 0, 0), 48),
-    // 2001:db8::/32 (documentation, RFC 3849)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0), 32),
-    // 2002::/16 (6to4 tunneling, RFC 3056)
-    Ipv6Net::new_assert(Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
-    // fc00::/7 (Unique Local)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
-    // fe80::/10 (Link-Local)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
-    // fec0::/10 (Deprecated Site-Local)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
-    // ff00::/8 (Multicast)
-    Ipv6Net::new_assert(Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
-];
-
-fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
-    DISALLOWED_IPV4_NETS.iter().any(|net| net.contains(&ip))
-}
-
-fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_disallowed_ipv4(v4);
-    }
-    DISALLOWED_IPV6_NETS.iter().any(|net| net.contains(&ip))
-}
-
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -1489,78 +1369,20 @@ mod tests {
         Ok(())
     }
 
-    #[rstest]
-    // Private / loopback / link-local IPv4
-    #[case::v4_loopback("127.0.0.1", true)]
-    #[case::v4_rfc1918_10("10.0.0.5", true)]
-    #[case::v4_rfc1918_172("172.16.0.1", true)]
-    #[case::v4_rfc1918_192("192.168.1.10", true)]
-    #[case::v4_link_local("169.254.169.254", true)]
-    // 100.64.0.0/10 boundaries (CGNAT / Tailscale)
-    #[case::v4_below_cgnat("100.63.255.255", false)]
-    #[case::v4_cgnat_start("100.64.0.0", true)]
-    #[case::v4_cgnat_mid("100.64.0.10", true)]
-    #[case::v4_cgnat_end("100.127.255.255", true)]
-    #[case::v4_above_cgnat("100.128.0.0", false)]
-    // RFC 6890 IPv4 special-purpose prefixes
-    #[case::v4_ietf_protocol("192.0.0.1", true)]
-    #[case::v4_6to4_relay("192.88.99.1", true)]
-    #[case::v4_benchmark("198.18.0.1", true)]
-    #[case::v4_reserved("240.0.0.1", true)]
-    // RFC 6890 IPv6 special-purpose prefixes
-    #[case::v6_loopback("::1", true)]
-    #[case::v6_ula("fc00::1", true)]
-    #[case::v6_link_local("fe80::1", true)]
-    #[case::v6_site_local("fec0::1", true)]
-    #[case::v6_mapped_loopback("::ffff:127.0.0.1", true)]
-    #[case::v6_v4compat_private("::10.0.0.1", true)]
-    #[case::v6_nat64_well_known("64:ff9b::127.0.0.1", true)]
-    #[case::v6_nat64_local("64:ff9b:1::1", true)]
-    #[case::v6_discard("100::1", true)]
-    #[case::v6_teredo("2001::1", true)]
-    #[case::v6_documentation("2001:db8::1", true)]
-    #[case::v6_6to4("2002:7f00:1::1", true)]
-    // Public IPs (e.g. Gmail / Fastmail / Google IPv6)
-    #[case::v4_public_gmail("142.250.185.109", false)]
-    #[case::v4_public_fastmail("66.111.4.130", false)]
-    #[case::v6_public_gmail("2607:f8b0:4005:80b::2005", false)]
-    #[case::v6_public_google_dns("2001:4860:4860::8888", false)]
-    fn ssrf_guard_ip_cases(#[case] ip: &str, #[case] disallowed: bool) -> anyhow::Result<()> {
-        let addr: IpAddr = ip.parse().context("valid IP literal")?;
-        assert_eq!(is_disallowed_ip(addr), disallowed);
-        Ok(())
-    }
-
     #[tokio::test]
-    async fn resolve_and_validate_imap_addr_respects_allowlist_and_omits_ip_in_error()
-    -> anyhow::Result<()> {
-        let Err(err) = resolve_and_validate_imap_addr("127.0.0.1", 993, &[]).await else {
-            anyhow::bail!("loopback should be denied when not allowlisted");
+    async fn connect_refuses_private_hosts() -> anyhow::Result<()> {
+        let cfg: ImapSourceConfig = serde_json::from_str(r#"{"host":"localhost"}"#)?;
+        let creds = ImapCredentials {
+            username: "alice".into(),
+            password: "test".into(),
         };
-        let msg = err.to_string();
-        assert!(
-            msg.contains("private/reserved address"),
-            "unexpected error: {msg}"
-        );
-        // Must not disclose resolved IP via raw addr.ip() formatting beyond the user-supplied host;
-        // verify with `localhost` (hostname, not IP literal) so any resolved IP leakage is caught.
-        let Err(localhost_err) = resolve_and_validate_imap_addr("localhost", 993, &[]).await else {
-            anyhow::bail!("localhost should be denied when not allowlisted");
+        let Err(err) = connect_and_login(&cfg, &creds, &[]).await else {
+            anyhow::bail!("localhost must be refused when not allowlisted");
         };
-        let localhost_msg = localhost_err.to_string();
         assert!(
-            !localhost_msg.contains("127.0.0.1"),
-            "leaked IPv4: {localhost_msg}"
+            err.to_string().contains("private/reserved address"),
+            "{err}"
         );
-        assert!(
-            !localhost_msg.contains("::1"),
-            "leaked IPv6: {localhost_msg}"
-        );
-
-        let allowed = resolve_and_validate_imap_addr("127.0.0.1", 1143, &["127.0.0.1".to_string()])
-            .await
-            .context("allowlisted private host should succeed")?;
-        assert_eq!(allowed, vec![SocketAddr::from(([127, 0, 0, 1], 1143))]);
         Ok(())
     }
 

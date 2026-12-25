@@ -1,34 +1,31 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use jiff_sqlx::ToSqlx;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
+use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_core::validated::{
     AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
     SpaceName, Tag,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::circles::{
     self as circles_domain, MoveDocumentSpaceParams, load_members_by_circle,
 };
+use myctx_store::documents::catalog::{load_catalog, load_expiring_soon, load_recent_documents};
+use myctx_store::documents::save::{
+    DocumentFields, SavedDocument, UpdateDocumentParams, UpsertDocumentParams, update_document,
+    upsert_document,
+};
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
-use myctx_store::{
-    MemberOrder, classify_file_storage, load_document_acl_rows, load_my_circles, load_whoami,
-    lock_active_document_for_share, require_vault_usage,
-};
+use myctx_store::files::{archive_file, restore_file};
+use myctx_store::{MemberOrder, classify_file_storage, load_my_circles, load_whoami};
 use rmcp::model::CallToolResult;
-use serde_json::json;
-use sqlx::Row;
-use sqlx::postgres::PgRow;
-use uuid::Uuid;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::documents::{
@@ -42,6 +39,7 @@ use crate::schema::documents::{
     SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput, SearchDocumentsInput,
     SearchDocumentsOutput, SearchHit, normalize_search_aliases, validate_body_offset,
 };
+use crate::schema::files::FileLinkInfo;
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
 use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, parse_uuid};
 
@@ -116,110 +114,53 @@ pub async fn orient(
                     })
                     .collect();
 
-                let cat_rows = sqlx::query(
-                    "SELECT space, tag, document_count, latest_update, next_expiry
-                     FROM context.catalog
-                     WHERE ($1::text IS NULL OR space = $1)
-                     ORDER BY space, document_count DESC, tag
-                     LIMIT $2",
-                )
-                .bind(space.as_deref())
-                .bind(i64::from(catalog_limit) + 1)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let catalog_truncated = cat_rows.len() > catalog_limit as usize;
-                let catalog: Vec<CatalogEntry> = cat_rows
+                let (catalog, catalog_truncated) =
+                    load_catalog(tx, space.as_deref(), catalog_limit).await?;
+                let catalog = catalog
                     .into_iter()
-                    .take(catalog_limit as usize)
                     .map(|r| CatalogEntry {
-                        space: r.get("space"),
-                        tag: r.get("tag"),
-                        document_count: r.get("document_count"),
-                        latest_update: r.opt_timestamp("latest_update"),
-                        next_expiry: r.opt_timestamp("next_expiry"),
+                        space: r.space,
+                        tag: r.tag,
+                        document_count: r.document_count,
+                        latest_update: r.latest_update,
+                        next_expiry: r.next_expiry,
                     })
                     .collect();
 
                 let recent_documents = if recent_limit > 0 {
-                    sqlx::query(
-                        "SELECT id, space, title, tags,
-                                context.document_key(id, space, external_key) AS external_key,
-                                ends_on, version, updated_at
-                         FROM context.active_documents
-                         WHERE (
-                           $1::text IS NULL
-                           OR space = $1
-                           OR EXISTS (
-                             SELECT 1 FROM context.document_circles ic
-                             WHERE ic.document_id = context.active_documents.id AND ic.circle = $1
-                           )
-                         )
-                         ORDER BY updated_at DESC
-                         LIMIT $2",
-                    )
-                    .bind(space.as_deref())
-                    .bind(i64::from(recent_limit))
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .into_iter()
-                    .map(|r| -> Result<RecentDocumentSummary, AppError> {
-                        Ok(RecentDocumentSummary {
-                            id: r.entity_uuid("id")?,
-                            space: r.get("space"),
-                            title: r.get("title"),
-                            tags: r.get("tags"),
-                            external_key: r.get("external_key"),
-                            ends_on: r.opt_timestamp("ends_on"),
-                            version: r.get("version"),
-                            updated_at: r.timestamp("updated_at"),
+                    load_recent_documents(tx, space.as_deref(), recent_limit)
+                        .await?
+                        .into_iter()
+                        .map(|r| RecentDocumentSummary {
+                            id: r.id,
+                            space: r.space,
+                            title: r.title,
+                            tags: r.tags,
+                            external_key: r.external_key,
+                            ends_on: r.ends_on,
+                            version: r.version,
+                            updated_at: r.updated_at,
                         })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
+                        .collect()
                 } else {
                     Vec::new()
                 };
 
-                let exp_rows = sqlx::query(
-                    "SELECT id, space, title, tags, starts_on, ends_on, days_left, updated_at
-                     FROM context.expiring_soon
-                     WHERE days_left <= $1
-                       AND (
-                         $2::text IS NULL
-                         OR space = $2
-                         OR EXISTS (
-                           SELECT 1 FROM context.document_circles ic
-                           WHERE ic.document_id = context.expiring_soon.id AND ic.circle = $2
-                         )
-                       )
-                     ORDER BY ends_on ASC
-                     LIMIT 11",
-                )
-                .bind(expiring_days)
-                .bind(space.as_deref())
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let expiring_has_more = exp_rows.len() > 10;
-                let expiring_soon: Vec<ExpiringDocumentSummary> = exp_rows
+                let (expiring_soon, expiring_has_more) =
+                    load_expiring_soon(tx, space.as_deref(), expiring_days).await?;
+                let expiring_soon = expiring_soon
                     .into_iter()
-                    .take(10)
-                    .map(|r| -> Result<ExpiringDocumentSummary, AppError> {
-                        Ok(ExpiringDocumentSummary {
-                            id: r.entity_uuid("id")?,
-                            space: r.get("space"),
-                            title: r.get("title"),
-                            tags: r.get("tags"),
-                            starts_on: r.opt_timestamp("starts_on"),
-                            ends_on: r.timestamp("ends_on"),
-                            days_left: r.get("days_left"),
-                            updated_at: r.timestamp("updated_at"),
-                        })
+                    .map(|r| ExpiringDocumentSummary {
+                        id: r.id,
+                        space: r.space,
+                        title: r.title,
+                        tags: r.tags,
+                        starts_on: r.starts_on,
+                        ends_on: r.ends_on,
+                        days_left: r.days_left,
+                        updated_at: r.updated_at,
                     })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .collect();
 
                 Ok(OrientOutput {
                     db_user,
@@ -593,37 +534,6 @@ pub async fn get_document(
 // 4. save_document
 // ============================================================================
 
-struct ValidatedSaveFields {
-    title: Option<DocumentTitle>,
-    starts_on: Option<Timestamp>,
-    ends_on: Option<Timestamp>,
-    external_key: Option<ExternalKey>,
-    tags: Option<Vec<String>>,
-    aliases: Option<Vec<String>>,
-}
-
-// The preceding save holds the row lock. Apply freshly supplied aliases after the
-// content trigger has invalidated stale ones, in the same user transaction.
-async fn save_search_aliases(
-    tx: &mut sqlx::PgConnection,
-    id: DocumentUuid,
-    aliases: Option<&[String]>,
-) -> Result<bool, AppError> {
-    let Some(aliases) = aliases else {
-        return Ok(false);
-    };
-    let result = sqlx::query(
-        "UPDATE context.documents SET search_aliases = $2
-         WHERE id = $1 AND search_aliases IS DISTINCT FROM $2",
-    )
-    .bind(id.as_uuid())
-    .bind(aliases)
-    .execute(tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    Ok(result.rows_affected() > 0)
-}
-
 pub async fn save_document(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -641,8 +551,9 @@ pub async fn save_document(
         ));
     }
 
-    let fields = ValidatedSaveFields {
-        title: input.title.take().map(DocumentTitle::try_new).transpose()?,
+    let title = input.title.take().map(DocumentTitle::try_new).transpose()?;
+    let fields = DocumentFields {
+        body: input.body.take(),
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
         external_key: input
@@ -664,81 +575,33 @@ pub async fn save_document(
     let ctx = rw_ctx(deps, auth, reason);
 
     if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
-        return update_existing_document(deps, &ctx, id, input, fields).await;
+        return update_existing_document(deps, &ctx, id, input, title, fields).await;
     }
 
-    create_or_upsert_document(deps, auth, &ctx, input, fields).await
+    create_or_upsert_document(deps, auth, &ctx, input, title, fields).await
 }
 
-// Match the embedding invalidation triggers using the rows actually written,
-// including the conflict branch of an import-key upsert.
-macro_rules! returning_saved_document {
-    ($statement:literal) => {
-        concat!(
-            $statement,
-            " RETURNING id, space, title, tags,
-                        context.document_key(id, space, external_key) AS external_key,
-                        starts_on, ends_on,
-                        version, created_at, updated_at, updated_by,
-                        old.id IS NULL AS created,
-                        old.version IS DISTINCT FROM new.version AS modified,
-                        (old.title, old.body) IS DISTINCT FROM (new.title, new.body) AS text_changed,
-                        ('no-embed' = ANY(old.tags)) IS TRUE AS was_excluded"
-        )
-    };
-}
-
-struct SavedRow {
-    row: PgRow,
-    external_key: Option<String>,
-    /// Search aliases and the caller's key change without a new document version.
-    changed: bool,
-}
-
-async fn set_document_key(
-    tx: &mut sqlx::PgConnection,
-    id: DocumentUuid,
-    key: Option<&str>,
-) -> Result<bool, AppError> {
-    sqlx::query_scalar("SELECT context.set_document_key($1, $2)")
-        .bind(id.as_uuid())
-        .bind(key)
-        .fetch_one(tx)
-        .await
-        .map_err(AppError::from_sqlx)
-}
-
-fn saved_document(deps: &ToolDeps, saved: SavedRow) -> Result<CallToolResult, AppError> {
-    let row = saved.row;
-    let tags: Vec<String> = row.get("tags");
-    if !tags.iter().any(|tag| tag == "no-embed") {
-        if row.get("was_excluded") {
-            deps.pools.wake_file_indexing();
-        } else if row.get("text_changed") {
-            deps.pools.wake_embeddings();
-        }
-    }
-    let changed = row.get::<bool, _>("modified") || saved.changed;
+fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
     json_success(&SaveDocumentOutput {
-        id: row.entity_uuid("id")?,
-        space: row.get("space"),
-        title: row.get("title"),
-        tags,
+        id: saved.id,
+        space: saved.space,
+        title: saved.title,
+        tags: saved.tags,
         external_key: saved.external_key,
-        starts_on: row.opt_timestamp("starts_on"),
-        ends_on: row.opt_timestamp("ends_on"),
-        version: row.get("version"),
-        outcome: if row.get("created") {
+        starts_on: saved.starts_on,
+        ends_on: saved.ends_on,
+        version: saved.version,
+        outcome: if saved.created {
             "created"
-        } else if changed {
+        } else if saved.changed {
             "updated"
         } else {
             "unchanged"
         },
-        changed,
-        created_at: row.timestamp("created_at"),
-        updated_at: row.timestamp("updated_at"),
-        updated_by: row.get("updated_by"),
+        changed: saved.changed,
+        created_at: saved.created_at,
+        updated_at: saved.updated_at,
+        updated_by: saved.updated_by,
     })
 }
 
@@ -747,7 +610,8 @@ async fn update_existing_document(
     ctx: &TxContext,
     id: DocumentUuid,
     input: SaveDocumentInput,
-    fields: ValidatedSaveFields,
+    title: Option<DocumentTitle>,
+    fields: DocumentFields,
 ) -> Result<CallToolResult, AppError> {
     if input.space.is_some() {
         return Err(AppError::tool(
@@ -789,9 +653,9 @@ async fn update_existing_document(
         ));
     }
 
-    let has_mutation = fields.title.is_some()
+    let has_mutation = title.is_some()
         || fields.aliases.is_some()
-        || input.body.is_some()
+        || fields.body.is_some()
         || fields.tags.is_some()
         || fields.starts_on.is_some()
         || fields.ends_on.is_some()
@@ -804,113 +668,23 @@ async fn update_existing_document(
         ));
     }
 
-    let body = input.body;
-    let ValidatedSaveFields {
-        title,
-        starts_on,
-        ends_on,
-        external_key,
-        tags,
-        aliases,
-    } = fields;
+    let saved = update_document(
+        &deps.pools,
+        ctx,
+        UpdateDocumentParams {
+            document_id: id,
+            expected_version,
+            title,
+            fields,
+            clear_starts_on,
+            clear_ends_on,
+            clear_external_key,
+        },
+    )
+    .await
+    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
 
-    let out = deps
-        .pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let updated = sqlx::query(returning_saved_document!(
-                    "UPDATE context.documents
-                     SET
-                       title        = COALESCE($3::text, title),
-                       body         = COALESCE($4::text, body),
-                       tags         = COALESCE($5::text[], tags),
-                       starts_on    = CASE WHEN $9::boolean  THEN NULL ELSE COALESCE($6::timestamptz, starts_on) END,
-                       ends_on      = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($7::timestamptz, ends_on) END,
-                       external_key = CASE WHEN $11::boolean THEN NULL ELSE COALESCE($8::text, external_key) END
-                     WHERE id = $1::uuid
-                       AND version = $2::integer
-                       AND archived_at IS NULL"
-                ))
-                .bind(id.as_uuid())
-                .bind(expected_version)
-                .bind(title.as_ref().map(DocumentTitle::as_str))
-                .bind(body.as_deref())
-                .bind(tags.as_deref())
-                .bind(starts_on.map(ToSqlx::to_sqlx))
-                .bind(ends_on.map(ToSqlx::to_sqlx))
-                .bind(external_key.as_ref().filter(|key| key.is_import()).map(ExternalKey::as_str))
-                .bind(clear_starts_on)
-                .bind(clear_ends_on)
-                .bind(clear_external_key)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if let Some(row) = updated {
-                    let mut changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
-                    let own_key = external_key.as_ref().filter(|key| !key.is_import());
-                    if clear_external_key || own_key.is_some() {
-                        changed |= set_document_key(tx, id, own_key.map(ExternalKey::as_str)).await?;
-                    }
-                    let external_key = if clear_external_key {
-                        None
-                    } else {
-                        external_key.map(ExternalKey::into_inner).or_else(|| row.get("external_key"))
-                    };
-                    return Ok(SavedRow { row, external_key, changed });
-                }
-
-                // Diagnostic lookup inside the same transaction
-                let diag = sqlx::query(
-                    "SELECT version, archived_at, updated_at, updated_by,
-                            context.my_document_access(id) AS my_access
-                     FROM context.documents
-                     WHERE id = $1::uuid",
-                )
-                .bind(id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match diag {
-                    None => Err(AppError::tool(McpErrorCode::NotFound, "Document not found.")),
-                    Some(r) => {
-                        let my_access: i16 = r.get("my_access");
-                        if my_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
-                                "You only have read access to this document and cannot edit it.",
-                            ));
-                        }
-                        let archived_at: Option<Timestamp> = r.opt_timestamp("archived_at");
-                        if archived_at.is_some() {
-                            return Err(AppError::tool(
-                                McpErrorCode::DocumentArchived,
-                                "Document is archived and cannot be edited directly.",
-                            ));
-                        }
-                        let current_version: i32 = r.get("version");
-                        let updated_by: String = r.get("updated_by");
-                        let updated_at: Timestamp = r.timestamp("updated_at");
-                        Err(AppError::tool_with_details(
-                            McpErrorCode::VersionConflict,
-                            format!(
-                                "Document was modified concurrently (expected v{expected_version}, current v{current_version}). Call `get_document` to reload before retrying."
-                            ),
-                            json!({
-                                "expected_version": expected_version,
-                                "current_version": current_version,
-                                "updated_by": updated_by,
-                                "updated_at": updated_at,
-                            }),
-                        ))
-                    }
-                }
-            })
-        })
-        .await?;
-
-    saved_document(deps, out)
+    saved_document(saved)
 }
 
 fn parse_create_circles(
@@ -965,116 +739,13 @@ fn parse_create_co_owners(
     Ok((supplied, out))
 }
 
-async fn apply_create_only_acls(
-    tx: &mut sqlx::PgConnection,
-    document_id: DocumentUuid,
-    create_co_owners: &[String],
-    create_circles: &[(String, CircleLinkAccess)],
-) -> Result<(), AppError> {
-    for co_owner in create_co_owners {
-        let co_owner_id: Option<Uuid> = sqlx::query_scalar("SELECT context.resolve_user_id($1)")
-            .bind(co_owner)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-        let Some(co_owner_id) = co_owner_id else {
-            return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
-                format!("Co-owner `{co_owner}` does not exist or is disabled."),
-            ));
-        };
-        sqlx::query(
-            "INSERT INTO context.document_members (document_id, user_id, role)
-             VALUES ($1::uuid, $2, 'owner')
-             ON CONFLICT (document_id, user_id) DO NOTHING",
-        )
-        .bind(document_id.as_uuid())
-        .bind(co_owner_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-    }
-
-    for (circle_name, access) in create_circles {
-        sqlx::query(
-            "INSERT INTO context.document_circles (document_id, circle, access)
-             VALUES ($1::uuid, $2, $3)
-             ON CONFLICT (document_id, circle) DO UPDATE
-               SET access = EXCLUDED.access
-               WHERE context.document_circles.access IS DISTINCT FROM EXCLUDED.access",
-        )
-        .bind(document_id.as_uuid())
-        .bind(circle_name)
-        .bind(access.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-    }
-    Ok(())
-}
-
-/// The document that the caller's own key names in this space, if there is one to update.
-async fn document_to_update(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    space: &str,
-    key: &ExternalKey,
-) -> Result<Option<DocumentUuid>, AppError> {
-    // Two first saves under one key must not create two documents, also from two members of a circle.
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(
-           hashtextextended(concat_ws('/', $1, $2), 7105))",
-    )
-    .bind(space)
-    .bind(key.as_str())
-    .execute(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    let found = sqlx::query(
-        "SELECT f.document_id, f.usable, d.title, d.version
-         FROM context.find_document_by_key($1, $2) f
-         JOIN context.documents d ON d.id = f.document_id
-         -- The caller's own key on a document they can no longer edit goes to a new document.
-         WHERE f.usable OR NOT EXISTS (
-           SELECT FROM context.document_keys k
-           WHERE k.document_id = f.document_id AND k.space = $1 AND k.key = $2 AND k.current)",
-    )
-    .bind(space)
-    .bind(key.as_str())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    let Some(found) = found else {
-        return Ok(None);
-    };
-    let id: DocumentUuid = found.entity_uuid("document_id")?;
-    if found.get("usable") {
-        return Ok(Some(id));
-    }
-    let title: String = found.get("title");
-    let version: i32 = found.get("version");
-    let (members, circles) = load_document_acl_rows(tx, id, MemberOrder::UsernameAsc).await?;
-    let members: Vec<String> = members.into_iter().map(|m| m.member).collect();
-    let circles: Vec<String> = circles.into_iter().map(|c| c.circle).collect();
-    Err(AppError::tool_with_details(
-        McpErrorCode::ExternalKeyConflict,
-        format!(
-            "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. If you can edit it and want to write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
-        ),
-        json!({
-            "document_id": id,
-            "title": title,
-            "version": version,
-            "readable_by": { "members": members, "circles": circles },
-        }),
-    ))
-}
-
 async fn create_or_upsert_document(
     deps: &ToolDeps,
     auth: &AuthUser,
     ctx: &TxContext,
     input: SaveDocumentInput,
-    fields: ValidatedSaveFields,
+    title: Option<DocumentTitle>,
+    fields: DocumentFields,
 ) -> Result<CallToolResult, AppError> {
     if input.expected_version.is_some() {
         return Err(AppError::tool(
@@ -1109,15 +780,6 @@ async fn create_or_upsert_document(
         )?;
     }
 
-    let body = input.body;
-    let ValidatedSaveFields {
-        title,
-        starts_on,
-        ends_on,
-        external_key,
-        tags,
-        aliases,
-    } = fields;
     let Some(title) = title else {
         return Err(AppError::tool(
             McpErrorCode::InvalidInput,
@@ -1125,86 +787,20 @@ async fn create_or_upsert_document(
         ));
     };
 
-    let out = deps
-        .pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let own_key = external_key.as_ref().filter(|key| !key.is_import());
-                if let Some(key) = own_key
-                    && let Some(id) = document_to_update(tx, &space, key).await?
-                {
-                    // A document that has just left the space must not receive this save.
-                    let row = sqlx::query(returning_saved_document!(
-                        "UPDATE context.documents
-                         SET
-                           title     = $3,
-                           body      = COALESCE($4, body),
-                           tags      = COALESCE($5, tags),
-                           starts_on = COALESCE($6, starts_on),
-                           ends_on   = COALESCE($7, ends_on)
-                         WHERE id = $1 AND space = $2 AND archived_at IS NULL"
-                    ))
-                    .bind(id.as_uuid())
-                    .bind(&space)
-                    .bind(title.as_str())
-                    .bind(&body)
-                    .bind(&tags)
-                    .bind(starts_on.map(ToSqlx::to_sqlx))
-                    .bind(ends_on.map(ToSqlx::to_sqlx))
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            McpErrorCode::ExternalKeyConflict,
-                            "The document under this external_key was moved or archived during the save. Retry.",
-                        )
-                    })?;
-                    let changed = save_search_aliases(tx, id, aliases.as_deref()).await?;
-                    let external_key = external_key.map(ExternalKey::into_inner);
-                    return Ok(SavedRow { row, external_key, changed });
-                }
+    let saved = upsert_document(
+        &deps.pools,
+        ctx,
+        UpsertDocumentParams {
+            space,
+            title,
+            fields,
+            co_owners: create_co_owners,
+            circles: create_circles,
+        },
+    )
+    .await?;
 
-                // NULL external keys never conflict with the partial unique index.
-                // An upsert keeps the fields the caller left out.
-                let row = sqlx::query(returning_saved_document!(
-                    "INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on, external_key)
-                     VALUES ($1, $2, COALESCE($3, ''), COALESCE($4, '{}'::text[]), $5, $6, $7)
-                     ON CONFLICT (space, external_key)
-                       WHERE external_key IS NOT NULL AND archived_at IS NULL
-                     DO UPDATE SET
-                       title     = EXCLUDED.title,
-                       body      = COALESCE($3, documents.body),
-                       tags      = COALESCE($4, documents.tags),
-                       starts_on = COALESCE($5, documents.starts_on),
-                       ends_on   = COALESCE($6, documents.ends_on)"
-                ))
-                .bind(&space)
-                .bind(title.as_str())
-                .bind(&body)
-                .bind(&tags)
-                .bind(starts_on.map(ToSqlx::to_sqlx))
-                .bind(ends_on.map(ToSqlx::to_sqlx))
-                .bind(external_key.as_ref().filter(|key| key.is_import()).map(ExternalKey::as_str))
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let document_id: DocumentUuid = row.entity_uuid("id")?;
-                let changed = save_search_aliases(tx, document_id, aliases.as_deref()).await?;
-                if let Some(key) = own_key {
-                    set_document_key(tx, document_id, Some(key.as_str())).await?;
-                }
-                if row.get("created") {
-                    apply_create_only_acls(tx, document_id, &create_co_owners, &create_circles).await?;
-                }
-                let external_key = external_key.map(ExternalKey::into_inner);
-                Ok(SavedRow { row, external_key, changed })
-            })
-        })
-        .await?;
-
-    saved_document(deps, out)
+    saved_document(saved)
 }
 
 // ============================================================================
@@ -1408,92 +1004,19 @@ async fn archive_document(
         }
         let opt_document_id = parse_opt_uuid::<DocumentUuid>(input.id.as_deref(), "id")?;
 
-        let out = deps
-            .pools
-            .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    require_vault_usage(
-                        tx,
-                        "Your account does not have vault access to archive files.",
-                    )
-                    .await?;
-
-                    let updated = sqlx::query(
-                        "UPDATE vault.files
-                         SET archived_at = now()
-                         WHERE id = $1::uuid
-                           AND ($2::uuid IS NULL OR document_id = $2::uuid)
-                           AND archived_at IS NULL
-                         RETURNING id, document_id, filename, archived_at",
-                    )
-                    .bind(file_id.as_uuid())
-                    .bind(opt_document_id.map(DocumentUuid::into_uuid))
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    if let Some(row) = updated {
-                        return Ok(ArchiveDocumentOutput {
-                            target: "file",
-                            id: ArchiveTargetId::File(row.entity_uuid("id")?),
-                            document_id: Some(row.entity_uuid("document_id")?),
-                            space: None,
-                            title: None,
-                            filename: Some(row.get("filename")),
-                            version: None,
-                            archived: true,
-                            changed: true,
-                            archived_at: row.timestamp("archived_at"),
-                        });
-                    }
-
-                    let existing = sqlx::query(
-                        "SELECT id, document_id, filename, archived_at,
-                                context.my_document_access(document_id) AS my_access
-                         FROM vault.files
-                         WHERE id = $1::uuid
-                           AND ($2::uuid IS NULL OR document_id = $2::uuid)",
-                    )
-                    .bind(file_id.as_uuid())
-                    .bind(opt_document_id.map(DocumentUuid::into_uuid))
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                    match existing {
-                        Some(row) => {
-                            let my_access: i16 = row.get("my_access");
-                            if my_access < 2 {
-                                return Err(AppError::tool(
-                                    McpErrorCode::WriteAccessDenied,
-                                    "You only have read access to this document and cannot archive its files.",
-                                ));
-                            }
-                            let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
-                            if let Some(ts) = archived_at {
-                                Ok(ArchiveDocumentOutput {
-                                    target: "file",
-                                    id: ArchiveTargetId::File(row.entity_uuid("id")?),
-                                    document_id: Some(row.entity_uuid("document_id")?),
-                                    space: None,
-                                    title: None,
-                                    filename: Some(row.get("filename")),
-                                    version: None,
-                                    archived: true,
-                                    changed: false,
-                                    archived_at: ts,
-                                })
-                            } else {
-                                Err(AppError::tool(McpErrorCode::NotFound, "File not found."))
-                            }
-                        }
-                        None => Err(AppError::tool(McpErrorCode::NotFound, "File not found.")),
-                    }
-                })
-            })
-            .await?;
-
-        return json_success(&out);
+        let file = archive_file(&deps.pools, &ctx, file_id, opt_document_id).await?;
+        return json_success(&ArchiveDocumentOutput {
+            target: "file",
+            id: ArchiveTargetId::File(file.id),
+            document_id: Some(file.document_id),
+            space: None,
+            title: None,
+            filename: Some(file.filename),
+            version: None,
+            archived: true,
+            changed: file.changed,
+            archived_at: file.archived_at,
+        });
     }
 
     // Document archive path (`id` + `expected_version` required)
@@ -1564,128 +1087,18 @@ async fn restore_document(
                 ));
             }
 
-            let out = deps
-                .pools
-                .with_user_tx(&ctx, move |tx| {
-                    Box::pin(async move {
-                        require_vault_usage(
-                            tx,
-                            "Your account does not have vault access to restore files.",
-                        )
-                        .await?;
-
-                        let can_update: bool = sqlx::query_scalar(
-                            "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE')",
-                        )
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                        if !can_update {
-                            return Err(AppError::tool(
-                                McpErrorCode::VaultAccessDenied,
-                                "Your account lacks required `vault.files` update privileges.",
-                            ));
-                        }
-
-                        // Plain SELECT first so read-only callers get WriteAccessDenied instead of NotFound.
-                        let existing = sqlx::query(
-                            "SELECT f.id, f.document_id, f.filename, f.archived_at,
-                                    (i.archived_at IS NOT NULL) AS document_archived,
-                                    context.my_document_access(f.document_id) AS my_access
-                             FROM vault.files f
-                             JOIN context.documents i ON i.id = f.document_id
-                             WHERE f.id = $1::uuid AND NOT f.superseded",
-                        )
-                        .bind(file_id.as_uuid())
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                        .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "File not found."))?;
-
-                        let my_access: i16 = existing.get("my_access");
-                        if my_access < 2 {
-                            return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
-                                "You only have read access to this document and cannot restore its files.",
-                            ));
-                        }
-                        let document_archived: bool = existing.get("document_archived");
-                        if document_archived {
-                            return Err(AppError::tool(
-                                McpErrorCode::DocumentArchived,
-                                "Cannot restore a file while its parent document is archived; restore the document first.",
-                            ));
-                        }
-
-                        let document_id: DocumentUuid = existing.entity_uuid("document_id")?;
-                        let filename: String = existing.get("filename");
-                        let file_archived_at: Option<Timestamp> = existing.opt_timestamp("archived_at");
-                        if file_archived_at.is_none() {
-                            return Ok(RestoreDocumentOutput {
-                                target: "file",
-                                id: ArchiveTargetId::File(file_id),
-                                document_id: Some(document_id),
-                                space: None,
-                                title: None,
-                                filename: Some(filename),
-                                version: None,
-                                archived: false,
-                                changed: false,
-                            });
-                        }
-
-                        // Lock parent document FOR SHARE (write access confirmed) to serialize against concurrent document archive.
-                        lock_active_document_for_share(
-                            tx,
-                            document_id,
-                            "Cannot restore a file while its parent document is archived; restore the document first.",
-                        )
-                        .await?;
-
-                        let updated = sqlx::query(
-                            "UPDATE vault.files
-                             SET archived_at = NULL
-                             WHERE id = $1::uuid
-                               AND archived_at IS NOT NULL AND NOT superseded
-                             RETURNING id, document_id, filename",
-                        )
-                        .bind(file_id.as_uuid())
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-
-                        match updated {
-                            Some(row) => Ok(RestoreDocumentOutput {
-                                target: "file",
-                                id: ArchiveTargetId::File(row.entity_uuid("id")?),
-                                document_id: Some(row.entity_uuid("document_id")?),
-                                space: None,
-                                title: None,
-                                filename: Some(row.get("filename")),
-                                version: None,
-                                archived: false,
-                                changed: true,
-                            }),
-                            None => Ok(RestoreDocumentOutput {
-                                target: "file",
-                                id: ArchiveTargetId::File(file_id),
-                                document_id: Some(document_id),
-                                space: None,
-                                title: None,
-                                filename: Some(filename),
-                                version: None,
-                                archived: false,
-                                changed: false,
-                            }),
-                        }
-                    })
-                })
-                .await?;
-
-            if out.changed {
-                deps.pools.wake_file_indexing();
-            }
-            json_success(&out)
+            let file = restore_file(&deps.pools, &ctx, file_id).await?;
+            json_success(&RestoreDocumentOutput {
+                target: "file",
+                id: ArchiveTargetId::File(file.id),
+                document_id: Some(file.document_id),
+                space: None,
+                title: None,
+                filename: Some(file.filename),
+                version: None,
+                archived: false,
+                changed: file.changed,
+            })
         }
         (Some(document_id), None) => {
             let expected_version = input.expected_version.ok_or_else(|| {

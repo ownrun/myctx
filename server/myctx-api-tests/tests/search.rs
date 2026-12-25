@@ -13,7 +13,7 @@ use myctx::store::embeddings::{model_identity, run_indexer};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
-use myctx_blobs::LocalFsBlobStore;
+use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_postgres_tests::enroll_embeddings;
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
 use rstest::rstest;
@@ -570,7 +570,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
     let extractor = Extractor::configured(true, true)?.context("text extractor")?;
-    let blobs = Arc::new(LocalFsBlobStore::open(env.blob_dir.clone())?);
+    let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     run_until(
         env,
         extractor.run(env.pools.clone(), blobs, stop.clone()),
@@ -985,7 +985,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     tx.commit().await?;
 
     let extractor = Extractor::configured(false, true)?.context("text extractor")?;
-    let blobs = LocalFsBlobStore::open(env.blob_dir.clone())?;
+    let blobs = LocalPlaintextBlobStore::open(env.blob_dir.clone())?;
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;
     while extractor
