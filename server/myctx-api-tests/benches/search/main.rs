@@ -18,7 +18,6 @@ use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
 use tokio::net::TcpListener;
-use tracing::{info, warn};
 use uuid::Uuid;
 
 use self::Client::*;
@@ -125,7 +124,7 @@ async fn main() -> Result<()> {
                 load(env, &model, args.docs).await?;
                 for case in cases {
                     let name = format!("{mode} / {:?} / {}", case.0, case.1);
-                    info!("Measuring {name}");
+                    tracing::info!("Measuring {name}");
                     let row = measure(env, mode, case, args.samples)
                         .await
                         .with_context(|| name.clone())?;
@@ -165,9 +164,10 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
             new[2]
         );
         if slower(old[0], new[0]) {
-            warn!(
+            tracing::warn!(
                 "::warning::Search {name} went from {:.1} to {:.1} ms",
-                old[0], new[0]
+                old[0],
+                new[0]
             );
         }
     });
