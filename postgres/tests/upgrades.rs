@@ -23,6 +23,7 @@ async fn migrator_and_revert() -> Result<()> {
         assert!(!temporary, "the migration left TEMPORARY to PUBLIC");
 
         eph_admin.execute(myctx::ROLES_SQL).await?;
+        cmd_migrate(&ctx_pool).await?;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
         cmd_search_languages(

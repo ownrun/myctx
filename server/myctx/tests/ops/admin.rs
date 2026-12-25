@@ -1,4 +1,5 @@
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use myctx::oauth::hash_token;
 use myctx::sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx::sources::{
@@ -122,6 +123,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
          VALUES ('shared_circle', $1, 'read', 'dave_old')",
     )
     .bind(dst_uid.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+
+    // Only `dave_old` is in this circle.
+    sqlx::query(
+        "INSERT INTO context.circles (name, description, created_by) VALUES ('old_circle', 'Test', 'dave_old')",
+    )
     .execute(&mut *tx)
     .await?;
 
@@ -320,7 +328,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     );
 
     let inspected = ownership_inspect(&ctx_pool, "dave_old").await?;
-    assert_eq!(inspected.owned_circles, vec!["shared_circle".to_string()]);
+    assert_eq!(inspected.owned_circles, ["old_circle", "shared_circle"]);
     assert!(!inspected.personal_documents.is_empty());
 
     let circle_audit_before: i64 = sqlx::query_scalar(
@@ -523,6 +531,19 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         "[M-1] merge --dry-run must report actual pending invites count"
     );
 
+    let started = async |user: UserId| -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+        Ok(sqlx::query_as(
+            "SELECT added_at, joined_at FROM context.document_members d
+             JOIN context.circle_members c ON c.user_id = d.user_id AND c.circle = 'old_circle'
+             WHERE d.document_id = $1 AND d.user_id = $2",
+        )
+        .bind(src_document_id)
+        .bind(user.as_uuid())
+        .fetch_one(&ctx_pool)
+        .await?)
+    };
+    let history_start = started(src_uid).await?;
+
     // Real merge succeeds, upgrades roles, preserves AAD decryptability, reparents identities, and retires `dave_old`!
     let merged = merge_users(
         &ctx_pool,
@@ -541,6 +562,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(merged.identities_reparented, 1);
     assert_eq!(merged.web_sessions_revoked, 1);
     assert_eq!(merged.invites_revoked, 1);
+    assert_eq!(
+        started(dst_uid).await?,
+        history_start,
+        "the merged account must keep the access dates, or older versions disappear"
+    );
 
     let moved_space: String =
         sqlx::query_scalar("SELECT space FROM context.documents WHERE id = $1")

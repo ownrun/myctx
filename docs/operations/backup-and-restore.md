@@ -57,6 +57,8 @@ For [image-only installations](../setup.md#database-bootstrap), keep the bootstr
 
 Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
 
+Always restore as `context`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
+
 <a name="restore-docker-compose"></a>
 
 ### 2.1 Docker Compose
@@ -77,12 +79,13 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
      docker compose exec -T postgres sh -eu -c '
        toc=$(mktemp)
        dump=$(mktemp)
-       trap "rm -f \"$toc\" \"$dump\"" EXIT
+       preload="ALTER ROLE context IN DATABASE context"
+       trap "rm -f \"\$toc\" \"\$dump\"; psql -Xq -U postgres -c \"\$preload RESET session_preload_libraries\"" EXIT
        cat > "$dump"
        pg_restore --list "$dump" | sed "/ COMMENT - EXTENSION /d" > "$toc"
-       PGOPTIONS="-c session_preload_libraries=pg_trgm" \
-         pg_restore --exit-on-error --single-transaction --no-owner --role=context \
-         --use-list="$toc" -U postgres -d context "$dump"
+       psql -Xq -v ON_ERROR_STOP=1 -U postgres -c "$preload SET session_preload_libraries = pg_trgm"
+       pg_restore --exit-on-error --single-transaction --no-owner \
+         --use-list="$toc" -U context -d context "$dump"
      ' < context.dump
    )
    ```
@@ -113,11 +116,12 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    ```bash
    (
      set -euo pipefail
-     toc=$(sudo -u postgres mktemp)
-     trap 'sudo -u postgres rm -f -- "$toc"' EXIT
-     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u postgres tee "$toc" >/dev/null
-     sudo -u postgres env PGOPTIONS='-c session_preload_libraries=pg_trgm' \
-       pg_restore --exit-on-error --single-transaction --no-owner --role=context \
+     toc=$(sudo -u context mktemp)
+     preload="ALTER ROLE context IN DATABASE context"
+     trap 'sudo -u context rm -f -- "$toc"; sudo -u postgres psql -Xq -c "$preload RESET session_preload_libraries"' EXIT
+     pg_restore --list context.dump | sed '/ COMMENT - EXTENSION /d' | sudo -u context tee "$toc" >/dev/null
+     sudo -u postgres psql -Xq -v ON_ERROR_STOP=1 -c "$preload SET session_preload_libraries = pg_trgm"
+     sudo -u context pg_restore --exit-on-error --single-transaction --no-owner \
        --use-list="$toc" -d context < context.dump
    )
    ```

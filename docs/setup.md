@@ -403,7 +403,7 @@ If you already have data, [back up and test the upgrade](operations/search.md#co
 Check that the query returns `vector` and the service passes its configuration checks.
 
 ```sh
-docker compose exec -T postgres psql -U postgres -d context -c "SELECT to_regtype('public.vector');"
+docker compose exec -T postgres psql -U context -d context -c "SELECT to_regtype('public.vector');"
 docker compose run --rm myctx doctor
 ```
 

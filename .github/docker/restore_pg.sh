@@ -11,9 +11,13 @@ pg=(docker exec -i "$container")
 "${pg[@]}" sh -eu -c '
   dump=$(mktemp)
   toc=$(mktemp)
-  trap "rm -f \"$dump\" \"$toc\"" EXIT
+  preload="ALTER ROLE context IN DATABASE \"$2\""
+  trap "rm -f \"\$dump\" \"\$toc\"; psql -Xq -U postgres -c \"\$preload RESET session_preload_libraries\"" EXIT
   pg_dump -U postgres -Fc -f "$dump" "$1"
   pg_restore --list "$dump" | sed "/ COMMENT - EXTENSION /d" > "$toc"
-  PGOPTIONS="-c session_preload_libraries=pg_trgm" pg_restore --exit-on-error \
-    --single-transaction --no-owner --role=context --use-list="$toc" -U postgres -d "$2" "$dump"
+  # Restore as the owner, so that code in the backup never runs as an administrator.
+  # Only an administrator can preload pg_trgm, which a function in the dump needs.
+  psql -Xq -v ON_ERROR_STOP=1 -U postgres -c "$preload SET session_preload_libraries = pg_trgm"
+  pg_restore --exit-on-error --single-transaction --no-owner --use-list="$toc" \
+    -U context -d "$2" "$dump"
 ' sh "$source_db" "$target_db"

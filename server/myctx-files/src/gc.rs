@@ -63,17 +63,17 @@ fn accumulate_store_gc_totals(
     }
 }
 
-/// Assert that the PostgreSQL connection runs as the table owner `context` (refusing RLS-filtered
-/// or proxy roles to prevent partial visibility and data loss during offline maintenance).
+/// Require a login as the table owner `context`. Row rules would hide files from another role,
+/// and an administrator would run code that `context` can replace.
 pub async fn assert_db_owner_context(pool: &PgPool) -> Result<()> {
-    let current_usr: String = sqlx::query_scalar("SELECT current_user::text")
+    // No functions, casts or operators: `context` could shadow them.
+    let (session, current): (String, String) = sqlx::query_as("SELECT session_user, current_user")
         .fetch_one(pool)
         .await
-        .context("failed querying PostgreSQL current_user")?;
-    if current_usr != "context" {
+        .context("failed querying the database login")?;
+    if session != "context" || current != "context" {
         anyhow::bail!(
-            "operation MUST run as DB table owner 'context' (connected as {current_usr:?}); \
-             refusing to run under an RLS-filtered or proxy role to prevent data loss"
+            "this command must log in as the database owner `context`, got login {session:?} with role {current:?}"
         );
     }
     Ok(())

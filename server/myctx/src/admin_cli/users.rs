@@ -1102,14 +1102,17 @@ async fn reconcile_merge_memberships(
     // Temporarily disable only the runtime before-write ACL guards on document_members and
     // circle_members inside this atomic owner transaction (keeping audit triggers and
     // `trg_circle_members_after_delete_detach` active) so owner merge works for disabled
-    // source accounts and accurately preserves earliest `from_version` / `added_at` / `joined_at`.
+    // source accounts. `version_history_start` would replace the copied `added_at` / `joined_at`
+    // with the current time and hide older versions.
     sqlx::query(
-        "ALTER TABLE context.document_members DISABLE TRIGGER trg_document_members_before_write",
+        "ALTER TABLE context.document_members DISABLE TRIGGER trg_document_members_before_write,
+                                             DISABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "ALTER TABLE context.circle_members DISABLE TRIGGER trg_circle_members_before_write",
+        "ALTER TABLE context.circle_members DISABLE TRIGGER trg_circle_members_before_write,
+                                           DISABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
     .await?;
@@ -1198,12 +1201,14 @@ async fn reconcile_merge_memberships(
         .await?;
 
     sqlx::query(
-        "ALTER TABLE context.circle_members ENABLE TRIGGER trg_circle_members_before_write",
+        "ALTER TABLE context.circle_members ENABLE TRIGGER trg_circle_members_before_write,
+                                           ENABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "ALTER TABLE context.document_members ENABLE TRIGGER trg_document_members_before_write",
+        "ALTER TABLE context.document_members ENABLE TRIGGER trg_document_members_before_write,
+                                             ENABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
     .await?;

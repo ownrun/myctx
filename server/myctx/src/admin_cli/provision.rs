@@ -99,8 +99,8 @@ async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result
         (None, false, None) if empty => {
             sqlx::raw_sql(ROLES_SQL).execute(&mut *tx).await?;
             sqlx::raw_sql(
-                "CREATE EXTENSION pg_trgm;
-                 CREATE EXTENSION unaccent;
+                "CREATE EXTENSION pg_trgm SCHEMA public;
+                 CREATE EXTENSION unaccent SCHEMA public;
                  ALTER DATABASE context OWNER TO context;
                  ALTER ROLE context SET search_path = public;
                  ALTER ROLE myctx_mcp NOLOGIN;
@@ -167,7 +167,9 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             .username(user)
             .password(pw)
     };
-    let mut admin = wait_for_postgres(&options("postgres", root), args.wait_for_db_secs).await?;
+    // `context` owns the database, so it must not decide which functions the administrator calls.
+    let admin_options = options("postgres", root).options([("search_path", "pg_catalog")]);
+    let mut admin = wait_for_postgres(&admin_options, args.wait_for_db_secs).await?;
     let pending = prepare(&mut admin, owner, runtime).await?;
     let runtime_options = options("myctx_mcp", runtime);
     if !pending {

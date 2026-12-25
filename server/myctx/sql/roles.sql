@@ -1,7 +1,10 @@
 -- Static 4-role cluster bootstrap for myctx (PostgreSQL 18).
 -- Run once per cluster as a role with CREATEROLE (e.g. postgres or managed PG admin)
 -- connected to the target database (default: context).
--- Recommended order: run this file BEFORE `myctx db migrate`.
+-- Run this file BEFORE `myctx db migrate`.
+
+-- `context` owns the database and must not decide which functions the administrator calls.
+SET search_path = pg_catalog;
 
 DO $$
 BEGIN
@@ -43,24 +46,6 @@ ALTER ROLE myctx_mcp SET statement_timeout = '10s';
 ALTER ROLE myctx_mcp SET lock_timeout = '2s';
 ALTER ROLE myctx_mcp SET idle_in_transaction_session_timeout = '30s';
 
--- Apply object grants immediately if migrations already ran and caller can execute grant_static_roles()
-DO $$
-DECLARE
-  v_fn_oid OID;
-BEGIN
-  SELECT p.oid INTO v_fn_oid
-  FROM pg_catalog.pg_proc p
-  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'context'
-    AND p.proname = 'grant_static_roles'
-    AND p.pronargs = 0;
-
-  IF v_fn_oid IS NOT NULL THEN
-    IF pg_catalog.has_schema_privilege('context', 'USAGE')
-       AND pg_catalog.has_function_privilege(v_fn_oid, 'EXECUTE') THEN
-      PERFORM context.grant_static_roles();
-    ELSE
-      RAISE NOTICE 'Run SELECT context.grant_static_roles(); as role context to apply object grants.';
-    END IF;
-  END IF;
-END $$;
+-- `myctx db migrate` applies the object grants as `context`. Never run code owned by
+-- `context` here, because this file runs as an administrator.
+RESET search_path;
