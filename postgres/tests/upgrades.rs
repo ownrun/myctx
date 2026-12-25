@@ -110,6 +110,7 @@ async fn migrator_and_revert() -> Result<()> {
         verify_page_words(&ctx_pool).await?;
         verify_document_keys(&ctx_pool).await?;
         verify_document_dates(&ctx_pool).await?;
+        verify_domain_text_constraints(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     })
@@ -590,6 +591,105 @@ async fn verify_document_dates(pool: &sqlx::PgPool) -> Result<()> {
         last.map(|ts| ts.to_jiff().as_second()),
         Some(jiff::Timestamp::MAX.as_second())
     );
+    Ok(())
+}
+
+// Legacy out-of-spec text rows are normalized without bumping document versions,
+// and new violations are refused after the upgrade.
+async fn verify_domain_text_constraints(pool: &sqlx::PgPool) -> Result<()> {
+    let before = RevertArgs {
+        database_url: None,
+        steps: None,
+        to: Some(20261226000001),
+        dry_run: false,
+        yes: true,
+    };
+    cmd_revert(pool, &before).await?;
+    pool.execute(
+        "INSERT INTO context.users(username) VALUES ('dom_mom');
+         INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
+         VALUES (context.resolve_user_id('dom_mom'),context.resolve_user_id('dom_mom')::text,'Mail','imap','{}','\\x01','012345678901');
+         ALTER TABLE context.documents DISABLE TRIGGER USER;
+         INSERT INTO context.documents(space,title,tags,external_key,created_by,updated_by) VALUES
+           (repeat('d',64), E'  Legacy\\nTitle  ', ARRAY['Café','  TAG  ',E'bad\\ttag',repeat('x',70),''],
+            'email:' || repeat('a',32) || ':' || repeat('k',180) || E'\\n', 'dom_mom', 'dom_mom'),
+           ('dom_mom', E'\\x01\\t\\n', (SELECT array_agg('t' || g) FROM generate_series(1,55) g), NULL, 'dom_mom', 'dom_mom');
+         ALTER TABLE context.documents ENABLE TRIGGER USER;
+         INSERT INTO context.document_keys(document_id,user_id,space,key,current)
+         SELECT id, context.resolve_user_id('dom_mom'), 'dom_mom', E'user\\nkey-' || repeat('u',210), true
+         FROM context.documents WHERE space = 'dom_mom';
+         ALTER TABLE vault.files DISABLE TRIGGER USER;
+         INSERT INTO vault.files(document_id,filename,mime_type,external_uri,checksum,created_by)
+         SELECT id, E'  bad\\nfile.pdf  ', 'application/pdf', 'blob:sha256/' || repeat('b',64), repeat('b',64), 'dom_mom'
+         FROM context.documents WHERE space = 'dom_mom';
+         ALTER TABLE vault.files ENABLE TRIGGER USER;
+         INSERT INTO mcp.blob_uploads(
+           user_id,actor,document_id,store_name,store_id,blob_id,s3_key,upload_mode,encryption_mode,
+           chunks_per_part,gen_id,gen_commitment,encrypted_dek,filename,total_size_bytes,
+           part_size_bytes,total_parts,expires_at
+         )
+         SELECT context.resolve_user_id('dom_mom'),'test',id,'primary',uuidv7(),uuidv7(),'blobs/dom',
+           'proxied','encrypted',5,1,repeat('c',64),decode(repeat('00',72),'hex'),E'  up\\tload.pdf  ',
+           1024,5242880,1,now()+interval '1 hour'
+         FROM context.documents WHERE space = 'dom_mom';
+         INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid)
+         SELECT id, ' INBOX ', 1, 5 FROM ingest.sources WHERE owner_user_id = context.resolve_user_id('dom_mom')
+         UNION ALL
+         SELECT id, 'INBOX', 1, 10 FROM ingest.sources WHERE owner_user_id = context.resolve_user_id('dom_mom');",
+    )
+    .await?;
+    cmd_migrate(pool).await?;
+
+    let (space_len, title, tag_count, ext_len, version): (i32, String, i32, i32, i32) =
+        sqlx::query_as(
+            "SELECT char_length(space), title, cardinality(tags), char_length(external_key), version
+             FROM context.documents WHERE space = repeat('d', 63)",
+        )
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(space_len, 63);
+    assert_eq!(title, "Legacy Title");
+    assert_eq!(tag_count, 4);
+    assert_eq!(ext_len, 200);
+    assert_eq!(version, 1);
+
+    let (fallback_title, capped_tags): (String, i32) = sqlx::query_as(
+        "SELECT title, cardinality(tags) FROM context.documents WHERE space = 'dom_mom'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(fallback_title, "Untitled");
+    assert_eq!(capped_tags, 50);
+
+    let cleaned_key: String = sqlx::query_scalar(
+        "SELECT key FROM context.document_keys WHERE user_id = context.resolve_user_id('dom_mom')",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(cleaned_key.chars().count(), 200);
+    assert!(cleaned_key.starts_with("user key-"));
+
+    let cleaned_file: String = sqlx::query_scalar(
+        "SELECT f.filename FROM vault.files f JOIN context.documents d ON d.id = f.document_id WHERE d.space = 'dom_mom'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(cleaned_file, "bad file.pdf");
+
+    let cleaned_upload: String = sqlx::query_scalar(
+        "SELECT filename FROM mcp.blob_uploads WHERE user_id = context.resolve_user_id('dom_mom')",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(cleaned_upload, "up load.pdf");
+
+    let cursor_uid: i64 = sqlx::query_scalar(
+        "SELECT last_uid FROM ingest.imap_cursors c JOIN ingest.sources s ON s.id = c.source_id
+         WHERE s.owner_user_id = context.resolve_user_id('dom_mom') AND c.folder = 'INBOX'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(cursor_uid, 10);
     Ok(())
 }
 
