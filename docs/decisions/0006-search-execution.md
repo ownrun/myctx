@@ -94,7 +94,7 @@ open the file.
 | Filename | Normalized substring, even before extraction | Name alone |
 | Ordinary file description | Normalized substring | None |
 | Extracted text or OCR | First page with every word, as written or by its stem | Each passage separately, without the filename |
-| Top-level secret field name | Normalized substring | Key alone |
+| Top-level secret field name | Normalized substring, or every word in the document title and the name together, with at least one in the name. A quoted phrase must be inside the name. | Key alone |
 | Secret field value | Never | Never |
 
 #### 2.1.1 Query syntax and filters
@@ -471,6 +471,11 @@ RLS.
   and reconcile duplicate documents themselves.
 - **One vector for a file and its name** could let protected text change
   the ranking of a name that an agent may discover.
+- **A second, smaller model for secret field names** did not help. On 240
+  synthetic queries over 254 names, the right field came first for 36% with
+  BGE-M3 and 30% to 38% with four small models. Many documents share a name
+  such as `pin`. Adding the document title gave 82% with BGE-M3 and 71% to
+  79% with the small ones, mostly on queries that name the document.
 - **A fixed preview on save** misses hits deep in the body. Selecting
   only the first matching block can also hide a better match later in
   the same document.

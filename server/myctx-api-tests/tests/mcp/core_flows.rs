@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx::types::parse_blob_sha256_uri;
@@ -420,6 +422,26 @@ pub async fn tools_and_rls(
             json!({"passport_number":"RAW-SECRET-999994821","mrz_line1":"P<USAALICE<<<"}),
         )
         .await?;
+    // The names of the current fields come with the document while secrets are enabled.
+    let get = json!({"id":document_id});
+    let shown = env.tool_ok(alice_jwt, "get_document", get.clone()).await?;
+    assert_eq!(shown["secret_fields"], json!(["mrz_line1", key]));
+    assert!(!shown.to_string().contains("RAW-SECRET"));
+    let old = env
+        .tool_ok(
+            alice_jwt,
+            "get_document",
+            json!({"id":document_id,"version":1}),
+        )
+        .await?;
+    assert!(old.get("secret_fields").is_none());
+    let mut config = (*env.config).clone();
+    config.server.allow_secrets = false;
+    let hidden = env
+        .tool_on_replica(Arc::new(config), alice_jwt, "get_document", get)
+        .await?;
+    assert_eq!(hidden["has_secret"], true);
+    assert!(hidden.get("secret_fields").is_none());
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
     for _ in 0..2 {

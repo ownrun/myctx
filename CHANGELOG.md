@@ -22,6 +22,8 @@ Duration settings in `config.toml` now take duration strings (friendly form such
 
 The server now starts only if the database has exactly the migrations of its version. Otherwise it names the first one that is missing, failed or changed, or the newest one that it does not know. Run `myctx db migrate` before you start a new version.
 
+Secret fields are easier to find. A search for `password wifi` or `home wifi password` now finds the field `wifi_password` in the note **Home**. When secrets are enabled, `get_document` lists the names of a document's secret fields in `secret_fields`, so an assistant no longer has to guess the name for `get_secret`.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

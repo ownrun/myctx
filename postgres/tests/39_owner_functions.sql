@@ -86,6 +86,7 @@ INSERT INTO allowed VALUES
   ('context.reserve_embedding_bytes(bigint,uuid)'),
   ('context.reset_embedding_queue()'),
   ('context.revoke_my_sessions()'),
+  ('context.secret_field_names(uuid)'),
   ('context.secret_file_names(uuid)'),
   ('context.set_document_key(uuid,text)'),
   ('context.spend_file_link(uuid,uuid,bytea)'),

@@ -419,7 +419,7 @@ Do not put sensitive information in names.
 
 `server.allow_secrets` is off by default. Only the server checks it.
 
-- **It controls:** showing and changing fields, approvals, secret downloads by assistants, finding secret names in the main search, reading text out of secret files for search, forgetting unused assistants, and showing owners who read the secrets.
+- **It controls:** showing and changing fields, approvals, secret downloads by assistants, listing secret names to assistants, finding them in the main search, reading text out of secret files for search, forgetting unused assistants, and showing owners who read the secrets.
 - **It does not control:** opening secret files in the console and finding them by name on the Files page. The console hides the controls to upload or protect a secret file, but its API still accepts both.
 
 Secret values are stored readable in the database and its backups. So is text extracted from files, including secret ones. Files are encrypted only in [encrypted blob stores](operations/storage.md).

@@ -624,9 +624,13 @@ max_initial_messages = 25
     }
 
     pub fn mcp_router(&self) -> Result<Router> {
-        let oauth = Arc::new(OAuthState::new(self.config.clone(), self.pools.clone())?);
+        self.mcp_router_with(self.config.clone())
+    }
+
+    fn mcp_router_with(&self, config: Arc<Config>) -> Result<Router> {
+        let oauth = Arc::new(OAuthState::new(config.clone(), self.pools.clone())?);
         let mcp = myctx_mcp::streamable_http_service(
-            self.config.clone(),
+            config,
             self.pools.clone(),
             Arc::new(LocalFsBlobStore::open(self.blob_dir.clone())?),
             None,
@@ -641,9 +645,20 @@ max_initial_messages = 25
         Ok(app)
     }
 
-    // Independent auth cache and MCP service backed by the same deployment.
     pub async fn retry_on_replica(&self, jwt: &str, arguments: Value) -> Result<Value> {
-        let app = self.mcp_router()?;
+        self.tool_on_replica(self.config.clone(), jwt, "get_secret", arguments)
+            .await
+    }
+
+    // Independent auth cache and MCP service backed by the same deployment.
+    pub async fn tool_on_replica(
+        &self,
+        config: Arc<Config>,
+        jwt: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value> {
+        let app = self.mcp_router_with(config)?;
         let request = http::Request::post("/mcp")
             .header(header::HOST, self.config.server.public_host()?)
             .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
@@ -652,7 +667,7 @@ max_initial_messages = 25
             .body(body::Body::from(
                 json!({
                     "jsonrpc":"2.0","id":1,"method":"tools/call",
-                    "params":{"name":"get_secret","arguments":arguments}
+                    "params":{"name":name,"arguments":arguments}
                 })
                 .to_string(),
             ))?;

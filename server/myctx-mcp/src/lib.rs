@@ -335,7 +335,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_secret",
-        description = "Read one secret on explicit request. Use id and either key or file_id from search_documents.matches or get_document.secret_files. Never ask for the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same target and request_id. For files POST once to download_url privately, never share the link. Stop on denied or rate_limited. Reads are audited.",
+        description = "Read one secret on explicit request. Use id and either key or file_id from search_documents.matches or get_document. Never ask for the value. If pending, show approval_url and ask the user to review it and reply here. Keep request_id private. Never poll. After approval, retry once with the same target and request_id. For files POST once to download_url privately, never share the link. Stop on denied or rate_limited. Reads are audited.",
         annotations(
             title = "Get Vault Secret",
             read_only_hint = false,
