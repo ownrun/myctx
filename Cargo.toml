@@ -26,7 +26,7 @@ resolver = "3"
 
 [workspace.metadata.dylint]
 libraries = [
-  { git = "https://github.com/ownrun/rust-lints", rev = "502e0204d7fbedb95bda23d3c48ed514c985b061", pattern = "lints/*" },
+  { git = "https://github.com/ownrun/rust-lints", rev = "3b0a813dd07a1599840c3618bb86c31d733dbd86", pattern = "lints/*" },
 ]
 
 [workspace.package]
@@ -126,6 +126,7 @@ zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
 redundant_lifetimes = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
 unsafe_code = "forbid"
 unused_extern_crates = "warn"
 unused_lifetimes = "warn"
