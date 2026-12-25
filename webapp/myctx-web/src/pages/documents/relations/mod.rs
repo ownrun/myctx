@@ -357,9 +357,8 @@ pub fn RelationsPanel(
         pending_unlink.get().map(|p| ConfirmDialogSpec {
             title: format!("Remove link to \"{}\"?", p.title),
             body: format!(
-                "Remove the \"{}\" link to \"{}\"? The linked document itself will not be deleted.",
-                relation_label(&p.relation),
-                p.title
+                "Removes the \"{}\" link. The document is not deleted.",
+                relation_label(&p.relation)
             ),
             confirm_label: "Remove Link".to_string(),
             danger: true,
@@ -454,11 +453,11 @@ pub fn RelationsPanel(
                                                         error=search_error
                                                         disabled=busy
                                                         show_dropdown=show_picker_dropdown
-                                                        placeholder="Search documents to link..."
+                                                        placeholder="Search documents..."
                                                         aria_label="Search documents to link"
                                                         listbox_label="Matching documents"
                                                         loading_label="Searching..."
-                                                        empty_label="No matching documents found."
+                                                        empty_label="No matches."
                                                         on_input=Callback::new(move |val: String| {
                                                             set_picker_query.set(val.clone());
                                                             schedule_doc_search(val);
@@ -498,7 +497,7 @@ pub fn RelationsPanel(
                                             />
                                             <input
                                                 type="text"
-                                                placeholder="Optional note..."
+                                                placeholder="Note (optional)"
                                                 aria-label="Link note (optional)"
                                                 maxlength="300"
                                                 class="link-note-input"
@@ -543,7 +542,7 @@ pub fn RelationsPanel(
                                 {if resp.links.is_empty() {
                                     view! {
                                         <Show when=move || !link_form_open.get()>
-                                            <div class="flush-empty">"No linked documents yet."</div>
+                                            <div class="flush-empty">"No links."</div>
                                         </Show>
                                     }.into_any()
                                 } else {

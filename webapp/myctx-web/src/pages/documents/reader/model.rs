@@ -154,8 +154,7 @@ pub fn source_prefix_from_external_key(key: &str) -> Option<SourcePrefix> {
 pub fn format_save_conflict_message(err: &ApiClientError) -> String {
     if err.status == 409 {
         if err.code.as_deref() == Some("item_archived") {
-            return "This document was archived and cannot be edited. Reload to view its current status."
-                .to_string();
+            return "Document was archived. Reload to view.".to_string();
         }
         if let Some(details) = err
             .details
@@ -182,16 +181,12 @@ pub fn format_save_conflict_message(err: &ApiClientError) -> String {
             {
                 parts.push(format_relative_past(Some(at), at));
             }
-            return format!(
-                "{}. Copy any changes you want to keep, then reload the latest version.",
-                parts.join(" ")
-            );
+            return format!("{}. Copy your changes, then reload.", parts.join(" "));
         }
         if !err.message.trim().is_empty() {
             return err.message.clone();
         }
-        return "This document was modified elsewhere. Reload the latest version before saving."
-            .to_string();
+        return "Modified elsewhere. Reload before saving.".to_string();
     }
     err.message.clone()
 }

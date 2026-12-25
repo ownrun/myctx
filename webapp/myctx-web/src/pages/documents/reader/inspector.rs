@@ -332,13 +332,14 @@ pub(super) fn ReaderInspector(
                                 (None, None) => None,
                             };
                             let exp_info: Option<(String, &'static str)> = match doc.days_left {
-                                Some(d) if d < 0 => Some(("Expired".to_string(), "exp-cue exp-cue-danger")),
-                                Some(0) => Some(("Expires today".to_string(), "exp-cue exp-cue-warn")),
-                                Some(d) if d <= 30 => Some((format!("Expires in {d}d"), "exp-cue exp-cue-warn")),
-                                Some(d) if d <= 90 => Some((format!("Expires in {d}d"), "exp-cue")),
+                                Some(d) if d > 30 && d <= 90 => Some((format!("Expires in {d}d"), "exp-cue")),
                                 _ => None,
                             };
-                            let exp_key = if exp_info.is_some() { "Expires" } else { "Dates" };
+                            let exp_key = if doc.ends_on.is_some() && doc.days_left.is_some_and(|d| d <= 90) {
+                                "Expires"
+                            } else {
+                                "Dates"
+                            };
                             let initials: Vec<String> = doc
                                 .members
                                 .iter()
@@ -611,7 +612,7 @@ pub(super) fn ReaderInspector(
                                             let chips = inspector.inspector_shared_agents.get();
                                             (!chips.is_empty()).then(|| view! {
                                                 <div class="shared-fields">
-                                                    <span>"Your agents with access"</span>
+                                                    <span>"Agent access"</span>
                                                     {chips
                                                         .into_iter()
                                                         .map(|(fid, k, ag)| {

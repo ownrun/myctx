@@ -381,7 +381,7 @@ pub fn HistoryPanel(
                     <div class="reader-doc-sheet">
                         {move || match versions_res.get() {
                             None => view! {
-                                <LoadingBox message="Loading version history..." />
+                                <LoadingBox message="Loading history..." />
                             }.into_any(),
                             Some(Err(err)) => view! {
                                 <FlashError
@@ -398,23 +398,23 @@ pub fn HistoryPanel(
                                         {hidden_earlier.then(|| view! {
                                             <div class="history-inline-notice">
                                                 <Icon name=IconName::Lock size=IconSize::Sm />
-                                                <span>"Earlier revisions before this item was shared with you are hidden by access policy."</span>
+                                                <span>"Earlier revisions before sharing are hidden."</span>
                                             </div>
                                         })}
                                         {if is_empty_list {
                                             view! {
                                                 <p class="hint">
-                                                    {format!("This document is at v{current_version}. No earlier revisions are visible.")}
+                                                    {format!("At v{current_version}. No earlier revisions.")}
                                                 </p>
                                             }.into_any()
                                         } else {
                                             view! {
                         <Show
                             when=move || !loading_ver.get()
-                            fallback=|| view! { <LoadingBox message="Loading revision..." /> }
+                            fallback=|| view! { <LoadingBox message="Loading..." /> }
                         >
                             {move || match selected_detail.get() {
-                                None => view! { <p class="hint">"Select a revision from the panel on the right."</p> }.into_any(),
+                                None => view! { <p class="hint">"Select a revision."</p> }.into_any(),
                                 Some(Err(err)) => view! {
                                     <FlashError
                                         message=err.message
@@ -483,14 +483,14 @@ pub fn HistoryPanel(
                                         match base {
                                             BaseVersionState::Failed { version: pv, message } => view! {
                                                 <FlashError
-                                                    message=format!("Could not load base revision v{pv} for diff: {message}. Switch to Version view to inspect v{}.", detail.version)
+                                                    message=format!("Could not load v{pv}: {message}")
                                                     on_retry=Callback::new(move |()| set_retry_tick.update(|n| *n += 1))
                                                 />
                                             }.into_any(),
                                             BaseVersionState::HiddenEarlier => view! {
                                                 <div class="history-inline-notice">
                                                     <Icon name=IconName::Lock size=IconSize::Sm />
-                                                    <span>{format!("Earlier revisions before v{} are hidden, so no diff is available. Switch to Version view to inspect v{}.", detail.version, detail.version)}</span>
+                                                    <span>{format!("Revisions before v{} are hidden. Switch to Version view.", detail.version)}</span>
                                                 </div>
                                             }.into_any(),
                                             BaseVersionState::Initial | BaseVersionState::Loaded(_) => {
@@ -671,7 +671,7 @@ pub fn HistoryPanel(
 
                     <div class="history-rail-list" role="list" aria-label="Document revisions">
                         {move || match versions_res.get() {
-                            None => view! { <div class="history-rail-empty">"Loading revisions..."</div> }.into_any(),
+                            None => view! { <div class="history-rail-empty">"Loading..."</div> }.into_any(),
                             Some(Err(err)) => view! {
                                 <div class="history-rail-empty">
                                     <span>{err.message}</span>

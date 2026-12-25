@@ -191,17 +191,15 @@ pub(super) fn PaperlessSourceEditor(
             </Show>
 
             <div class="paperless-editor">
-                <div class="settings-d2-pane-head">
-                    <div class="settings-d2-pane-copy">
-                        <h1>
-                            {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
-                        </h1>
-                        <p class="settings-d2-pane-sub">
-                            "Browse OCR documents from your Paperless-ngx instance and import selected documents with zero-copy "
-                            <code>"paperless:doc/<id>"</code>" references."
-                        </p>
+                <Show when=move || !is_desktop_rail()>
+                    <div class="settings-d2-pane-head">
+                        <div class="settings-d2-pane-copy">
+                            <h1>
+                                {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Add Paperless-ngx".to_string())}
+                            </h1>
+                        </div>
                     </div>
-                </div>
+                </Show>
 
                 {move || validation_error.get().or_else(|| server_error.get()).map(|err| view! {
                     <FlashError message=err extra_class="paperless-editor-flash" />
@@ -211,7 +209,7 @@ pub(super) fn PaperlessSourceEditor(
                     <div class="flash paperless-editor-flash" role="status">
                         <span class="flash-content">
                             <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
-                            <span>"Pre-filled by your AI agent - review settings and enter your API token to save."</span>
+                            <span>"Pre-filled by your AI agent. Enter your API token to save."</span>
                         </span>
                         <button
                             type="button"
@@ -276,9 +274,7 @@ pub(super) fn PaperlessSourceEditor(
                             prop:value=move || api_token.get()
                             on:input=move |ev| set_api_token.set(event_target_value(&ev))
                         />
-                        <p class="hint">
-                            "Encrypted with AES-256-GCM and never readable by AI agents."
-                        </p>
+                        <p class="hint">"Encrypted; hidden from AI agents."</p>
                     </div>
 
                     <div class="paperless-field-grid">
@@ -293,20 +289,18 @@ pub(super) fn PaperlessSourceEditor(
                                 prop:value=move || default_tags.get()
                                 on:input=move |ev| set_default_tags.set(event_target_value(&ev))
                             />
-                            <p class="hint">"Added to every document imported from this connector."</p>
                         </div>
                         <div class="field">
-                            <label for="pl-include-tags">"Include Paperless tags (optional)"</label>
+                            <label for="pl-include-tags">"Include tags (optional)"</label>
                             <input
                                 id="pl-include-tags"
                                 type="text"
                                 maxlength="200"
-                                placeholder="Leave blank to show all documents"
+                                placeholder="All documents"
                                 disabled=is_busy
                                 prop:value=move || include_tags.get()
                                 on:input=move |ev| set_include_tags.set(event_target_value(&ev))
                             />
-                            <p class="hint">"Only show documents matching at least one tag."</p>
                         </div>
                     </div>
 
@@ -320,7 +314,7 @@ pub(super) fn PaperlessSourceEditor(
                         let active = parse_csv_list(&include_tags.get(), true);
                         view! {
                             <div class="paperless-discovered-tags">
-                                <span class="hint">"Tap discovered tags to filter:"</span>
+                                <span class="hint">"Discovered tags:"</span>
                                 <div class="tag-pill-row">
                                     {tags.into_iter().take(24).map(|tag| {
                                         let lower = tag.to_ascii_lowercase();
@@ -348,20 +342,20 @@ pub(super) fn PaperlessSourceEditor(
                         <div class="flush-list" role="radiogroup" aria-label="Default attachment storage">
                             <FlushRadioRow
                                 selected=Signal::derive(move || !save_pdf.get())
-                                subtitle="Keep the PDF in Paperless. Search its text in myctx with file access."
+                                subtitle="Keep PDF in Paperless."
                                 disabled=is_busy
                                 on_select=Callback::new(move |()| set_save_pdf.set(false))
                             >
-                                "Reference only ("<code>"paperless:doc/<id>"</code>")"
+                                "Reference only"
                             </FlushRadioRow>
 
                             <FlushRadioRow
                                 selected=save_pdf
-                                subtitle="Downloads and stores an encrypted copy of the PDF (up to 25 MB) inside myctx vault."
+                                subtitle="Store an encrypted copy (up to 25 MB)."
                                 disabled=is_busy
                                 on_select=Callback::new(move |()| set_save_pdf.set(true))
                             >
-                                "Also save PDF copy to vault"
+                                "Save PDF copy"
                             </FlushRadioRow>
                         </div>
                     </section>
@@ -402,7 +396,6 @@ pub(super) fn PaperlessSourceEditor(
                                 <div class="flush-row">
                                     <div class="row-main">
                                         <span class="row-title">"Test connection"</span>
-                                        <span class="row-sub">"Verify API token and discover Paperless-ngx tags."</span>
                                     </div>
                                     <button
                                         type="button"
@@ -419,13 +412,9 @@ pub(super) fn PaperlessSourceEditor(
                                 <div class="flush-row">
                                     <div class="row-main">
                                         <span class="row-title">{if is_enabled { "Pause connector" } else { "Resume connector" }}</span>
-                                        <span class="row-sub">
-                                            {if is_enabled {
-                                                "Hide this connector from Feed without deleting its credentials."
-                                            } else {
-                                                "Re-enable this connector in Feed."
-                                            }}
-                                        </span>
+                                        {is_enabled.then(|| view! {
+                                            <span class="row-sub">"Hide from Feed."</span>
+                                        })}
                                     </div>
                                     <button
                                         type="button"
@@ -448,9 +437,7 @@ pub(super) fn PaperlessSourceEditor(
                                 <div class="flush-row">
                                     <div class="row-main">
                                         <span class="row-title">"Delete connector"</span>
-                                        <span class="row-sub">
-                                            "Removes saved credentials. Already-imported documents stay in your spaces."
-                                        </span>
+                                        <span class="row-sub">"Removes credentials; imported documents stay."</span>
                                     </div>
                                     <button
                                         type="button"

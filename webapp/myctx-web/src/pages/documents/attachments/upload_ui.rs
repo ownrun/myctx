@@ -113,9 +113,9 @@ pub(super) fn UploadHeaderSection(
                 <Icon name=IconName::Upload size=IconSize::Sm />
                 <span>
                     {move || if drag_over.get() {
-                        "Drop file to review and attach"
+                        "Drop to attach"
                     } else {
-                        "Drop a file here or click to attach"
+                        "Drop a file here"
                     }}
                 </span>
                 {max_upload_label.clone().map(|lbl| view! {
@@ -152,9 +152,9 @@ pub(super) fn UploadStagingAndProgress(
                                     </strong>
                                     <div class="muted u-mt-4">
                                         {move || if upload.choice_secret.get() {
-                                            "This file stays secret. Agents will need fresh approval."
+                                            "Stays secret. Agents need fresh approval."
                                         } else {
-                                            "This file stays ordinary. Agents with file access can download it without asking."
+                                            "Not secret. Agents with file access can download."
                                         }}
                                     </div>
                                 </div>
@@ -176,7 +176,7 @@ pub(super) fn UploadStagingAndProgress(
                                     <div class="u-flex u-gap-10 u-items-center u-flex-wrap u-mt-8">
                                         <input
                                             type="text"
-                                            placeholder="Optional file description..."
+                                            placeholder="Description (optional)"
                                             aria-label="File description (optional)"
                                             class="u-min-w-240"
                                             disabled=is_resuming

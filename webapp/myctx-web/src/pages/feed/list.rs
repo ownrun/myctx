@@ -57,7 +57,7 @@ pub(super) fn FeedListPane(
 
             <Show
                 when=move || !(state.loading.get() && state.visible_messages.with(Vec::is_empty))
-                fallback=|| view! { <LoadingBox message="Loading live mailboxes..." /> }
+                fallback=|| view! { <LoadingBox message="Loading feed..." /> }
             >
                 <Show
                     when=move || !state.visible_messages.with(Vec::is_empty)
@@ -89,7 +89,7 @@ pub(super) fn FeedListPane(
                                             disabled=move || state.loading_more.get()
                                             on:click=move |_| state.fetch_feed(false, true)
                                         >
-                                            {move || if state.loading_more.get() { "Loading older messages..." } else { "Load older messages" }}
+                                            {move || if state.loading_more.get() { "Loading..." } else { "Load more" }}
                                         </button>
                                     </div>
                                 })}
@@ -137,7 +137,7 @@ pub(super) fn FeedListPane(
                                         disabled=move || state.loading_more.get()
                                         on:click=move |_| state.fetch_feed(false, true)
                                     >
-                                        {move || if state.loading_more.get() { "Loading older messages..." } else { "Load older messages" }}
+                                        {move || if state.loading_more.get() { "Loading..." } else { "Load more" }}
                                     </button>
                                 </div>
                             })}
@@ -183,64 +183,26 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 .map(|s| s.name)
                 .collect();
             let has_auto = !active_auto_sources.is_empty();
-            let (heading, body) = if !search_q.is_empty() {
-                (
-                    "No matching emails".to_string(),
-                    format!("No live headers matched \"{search_q}\"."),
-                )
+            let (heading, body): (&str, Option<String>) = if !search_q.is_empty() {
+                ("No matches", None)
             } else if att_only {
-                (
-                    "No emails with attachments".to_string(),
-                    "Clear the attachments filter to see all messages.".to_string(),
-                )
+                ("No items with attachments", None)
             } else {
                 match cur_status {
                     FeedStatusFilter::New => {
                         if has_auto && imported_count > 0 {
                             let names = active_auto_sources.join(", ");
-                            let noun = if imported_count == 1 {
-                                "email was"
-                            } else {
-                                "emails were"
-                            };
-                            let verb = if active_auto_sources.len() == 1 {
-                                "uses"
-                            } else {
-                                "use"
-                            };
                             (
-                                "Auto-imported to Documents".to_string(),
-                                format!(
-                                    "{imported_count} recent {noun} auto-imported ({names} {verb} Auto-import). Switch to Triage in Feed to review new emails first."
-                                ),
-                            )
-                        } else if imported_count > 0 {
-                            (
-                                "All caught up".to_string(),
-                                format!(
-                                    "No unreviewed emails left ({imported_count} already imported)."
-                                ),
+                                "Auto-imported",
+                                Some(format!("{imported_count} auto-imported from {names}.")),
                             )
                         } else {
-                            (
-                                "All caught up".to_string(),
-                                "No new messages waiting for review.".to_string(),
-                            )
+                            ("All caught up", None)
                         }
                     }
-                    FeedStatusFilter::Imported => (
-                        "No imported emails in this window".to_string(),
-                        "Messages you import appear in both your spaces and this view.".to_string(),
-                    ),
-                    FeedStatusFilter::Dismissed => (
-                        "No skipped emails".to_string(),
-                        "Messages you skip stay out of New and can be restored anytime."
-                            .to_string(),
-                    ),
-                    FeedStatusFilter::All => (
-                        "No recent messages".to_string(),
-                        "Try refreshing or selecting another mailbox.".to_string(),
-                    ),
+                    FeedStatusFilter::Imported => ("No imported items", None),
+                    FeedStatusFilter::Dismissed => ("No skipped emails", None),
+                    FeedStatusFilter::All => ("No recent items", None),
                 }
             };
             let show_clear = !search_q.is_empty() || menus.has_removable_chips.get();
@@ -248,7 +210,7 @@ fn FeedEmptyState(state: FeedState, menus: FeedToolbarMenus) -> impl IntoView {
                 <div class=wrap_cls>
                     <div class="flush-empty-copy">
                         <strong>{heading}</strong>
-                        <p>{body}</p>
+                        {body.map(|text| view! { <p>{text}</p> })}
                     </div>
                     {if show_clear {
                         view! {

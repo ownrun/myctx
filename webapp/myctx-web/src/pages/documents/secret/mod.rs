@@ -507,7 +507,7 @@ pub fn SecretPanel(
         confirm_restore_ver.get().map(|ver| ConfirmDialogSpec {
             title: format!("Restore secret from v{ver}?"),
             body: format!(
-                "This copies v{ver} into a new secret version and preserves history. Agents will need fresh approval for fields that change."
+                "Creates a new version from v{ver}. Changed fields require fresh agent approval."
             ),
             confirm_label: format!("Restore v{ver}"),
             danger: false,
@@ -521,9 +521,8 @@ pub fn SecretPanel(
             {move || highlight_secret_key.get().map(|key| view! {
                 <div class="banner banner-warn u-mb-10" role="status">
                     <span>
-                        "Matched secret field: "
+                        "Matched field: "
                         <code class="mono">{key}</code>
-                        " (use Reveal secret below to inspect encrypted values)."
                     </span>
                 </div>
             })}
@@ -538,16 +537,10 @@ pub fn SecretPanel(
                     <section class="flush-vault-section" aria-label="Edit vault secret">
                         <div class="vault-revealed-head">
                             <span class="vault-bar-title">
-                                {move || if has_existing {
-                                    let latest_v = versions
-                                        .get()
-                                        .and_then(Result::ok)
-                                        .and_then(|v| v.latest_version)
-                                        .or_else(|| doc.get().secret_version)
-                                        .unwrap_or(0);
-                                    format!("Edit vault secret (saving creates v{})", latest_v + 1)
+                                {if has_existing {
+                                    "Edit vault secret"
                                 } else {
-                                    "Add vault secret".to_string()
+                                    "Add vault secret"
                                 }}
                             </span>
                         </div>
@@ -668,7 +661,7 @@ pub fn SecretPanel(
                             <input
                                 type="text"
                                 maxlength="500"
-                                placeholder="Reason for audit log (optional)..."
+                                placeholder="Reason (optional)"
                                 aria-label="Audit reason (optional)"
                                 class="vault-edit-reason"
                                 disabled=move || busy.get()
@@ -679,9 +672,9 @@ pub fn SecretPanel(
                             <div class="vault-edit-footer">
                                 <span class="hint">
                                     {if has_existing {
-                                        "Changing or deleting a field clears its agent approvals."
+                                        "Edited or removed fields clear agent approvals."
                                     } else {
-                                        "Audit history records field names only."
+                                        "Audit logs field names only."
                                     }}
                                 </span>
                                 <div class="vault-bar-actions">
@@ -716,12 +709,9 @@ pub fn SecretPanel(
             } else if doc.get().secret_version.is_none() {
                 let can_manage = doc.get().can_manage_secret;
                 view! {
-                    <section class="flush-empty-action" aria-label="No vault secret attached">
+                    <section class="flush-empty-action" aria-label="No vault secret">
                         <div class="flush-empty-copy">
-                            <span class="row-title">"No vault secret attached"</span>
-                            <p class="hint">
-                                "Keep raw passport numbers, SSNs, policy IDs, or lockbox PINs out of Markdown prose and inside the audited vault."
-                            </p>
+                            <span class="row-title">"No vault secret"</span>
                         </div>
                         {can_manage.then(|| view! {
                             <button
@@ -799,7 +789,7 @@ pub fn SecretPanel(
                         </div>
 
                         {if fields.is_empty() {
-                            view! { <div class="flush-empty">"Secret payload is empty."</div> }.into_any()
+                            view! { <div class="flush-empty">"No fields."</div> }.into_any()
                         } else {
                             view! {
                                 <div class="vault-kv-list">
@@ -815,7 +805,7 @@ pub fn SecretPanel(
                                                     <code>{k}</code>
                                                     {(!sec.is_historical && !granted_to.is_empty()).then(|| {
                                                         let label = if granted_to.len() == 1 {
-                                                            format!("Your agent: {}", granted_to[0])
+                                                            format!("Agent: {}", granted_to[0])
                                                         } else {
                                                             format!("{} of your agents", granted_to.len())
                                                         };
@@ -858,9 +848,9 @@ pub fn SecretPanel(
                                     <span class="vault-bar-title">"Vault secret locked"</span>
                                     <span class="vault-bar-sub tabular">
                                         {if can_reveal {
-                                            format!("v{ver} \u{00B7} Revealing logs an audited read")
+                                            format!("v{ver} \u{00B7} Audited read")
                                         } else {
-                                            format!("v{ver} \u{00B7} Vault reveal is unavailable for this account or server")
+                                            format!("v{ver} \u{00B7} Reveal unavailable")
                                         }}
                                     </span>
                                 </div>
@@ -873,7 +863,7 @@ pub fn SecretPanel(
                                         disabled=move || busy.get()
                                         on:click=move |_| do_reveal(None, false)
                                     >
-                                        {move || if busy.get() { "Revealing..." } else { "Reveal secret" }}
+                                        {move || if busy.get() { "Revealing..." } else { "Reveal" }}
                                     </button>
                                 })}
                                 {(can_manage && can_reveal).then(|| view! {
@@ -897,7 +887,7 @@ pub fn SecretPanel(
                 let map = shared_agents_map.get();
                 ((!viewing_latest || editing.get()) && !map.is_empty()).then(|| view! {
                     <div class="shared-fields">
-                        <span>"Your agents with access"</span>
+                        <span>"Agent access"</span>
                         {map.into_iter().map(|(field, agents)| {
                             let label = if agents.len() == 1 {
                                 format!("{field} \u{00B7} {}", agents[0])
@@ -995,7 +985,7 @@ pub fn SecretPanel(
                                 }.into_any()
                             }
                             _ => view! {
-                                <div class="flush-empty">"No historical secret versions visible."</div>
+                                <div class="flush-empty">"No previous versions."</div>
                             }.into_any(),
                         }}
                     </section>

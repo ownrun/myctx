@@ -517,7 +517,7 @@ pub fn AccessPanel(
             PendingAccessAction::ConfirmMoveSpace { space } => ConfirmDialogSpec {
                 title: format!("Move secret document to \"{}\"?", space.as_str()),
                 body: format!(
-                    "This document contains a vault secret. Moving it to \"{}\" will allow members of that space to reveal the secret.",
+                    "Members of \"{}\" will be able to reveal this document's vault secret.",
                     space.as_str()
                 ),
                 confirm_label: "Move & share secret".to_string(),
@@ -533,14 +533,12 @@ pub fn AccessPanel(
                         title: format!("Add {} as joint owner?", member.as_str()),
                         body: if has_secret {
                             format!(
-                                "Joint owners cannot be removed or demoted by another owner, and {} will gain full access to this document's vault secret.",
+                                "Joint owners cannot be removed by another owner, and {} can reveal the vault secret.",
                                 member.as_str()
                             )
                         } else {
-                            format!(
-                                "Joint owners have full control over this document and cannot be removed or demoted by another owner. Add {} as owner?",
-                                member.as_str()
-                            )
+                            "Joint owners have full control and cannot be removed by another owner."
+                                .to_string()
                         },
                         confirm_label: "Add owner".to_string(),
                         danger: true,
@@ -549,7 +547,7 @@ pub fn AccessPanel(
                     ConfirmDialogSpec {
                         title: format!("Share secret document with {}?", member.as_str()),
                         body: format!(
-                            "This document contains a vault secret. Granting {} {} access will allow them to reveal the secret.",
+                            "Granting {} {} access allows them to reveal the vault secret.",
                             member.as_str(),
                             role.as_str()
                         ),
@@ -561,7 +559,7 @@ pub fn AccessPanel(
             PendingAccessAction::ConfirmLinkCircle { circle, access } => ConfirmDialogSpec {
                 title: format!("Share secret document with \"{}\"?", circle.as_str()),
                 body: format!(
-                    "This document contains a vault secret. Linking \"{}\" with {} access will allow circle members to reveal the secret.",
+                    "Linking \"{}\" ({}) allows circle members to reveal the vault secret.",
                     circle.as_str(),
                     access.as_str()
                 ),
@@ -577,7 +575,7 @@ pub fn AccessPanel(
                     ConfirmDialogSpec {
                         title: "Step down as owner?".to_string(),
                         body: format!(
-                            "Change your own role to \"{}\"? You will no longer be able to manage sharing or archive this document.",
+                            "Switch your role to \"{}\"? You will no longer manage sharing or archiving.",
                             new_role.as_str()
                         ),
                         confirm_label: "Step down".to_string(),
@@ -586,9 +584,8 @@ pub fn AccessPanel(
                 } else {
                     ConfirmDialogSpec {
                         title: format!("Make {member} an owner?"),
-                        body: format!(
-                            "Owners have full control to share, move, archive, and manage secrets on this document. Promote {member} to owner?"
-                        ),
+                        body: "Owners can share, move, archive, and manage secrets on this document."
+                            .to_string(),
                         confirm_label: "Make owner".to_string(),
                         danger: true,
                     }
@@ -601,23 +598,21 @@ pub fn AccessPanel(
                     format!("Remove {member}'s direct access?")
                 },
                 body: if is_self {
-                    "You will lose direct access to this document (any linked circle access may still apply).".to_string()
+                    "You will lose direct access (linked circle access still applies).".to_string()
                 } else {
-                    format!("{member} will lose direct access to this document.")
+                    format!("{member} will lose direct access.")
                 },
                 confirm_label: if is_self {
-                    "Leave Document".to_string()
+                    "Leave".to_string()
                 } else {
-                    "Remove Access".to_string()
+                    "Remove".to_string()
                 },
                 danger: true,
             },
             PendingAccessAction::UnlinkCircle { circle } => ConfirmDialogSpec {
                 title: format!("Unlink circle \"{circle}\"?"),
-                body: format!(
-                    "Members who only had access through \"{circle}\" will lose access to this document."
-                ),
-                confirm_label: "Unlink Circle".to_string(),
+                body: format!("Members with access only via \"{circle}\" will lose access."),
+                confirm_label: "Unlink".to_string(),
                 danger: true,
             },
         })
@@ -671,13 +666,13 @@ pub fn AccessPanel(
         Signal::derive(move || {
             vec![
                 DropdownOption::new("read", "read")
-                    .hint("Read-only access")
+                    .hint("Read only")
                     .checked(cur == "read"),
                 DropdownOption::new("write", "write")
-                    .hint("Can edit content & files")
+                    .hint("Edit content & files")
                     .checked(cur == "write"),
                 DropdownOption::new("owner", "owner")
-                    .hint("Full control & sharing")
+                    .hint("Full control")
                     .checked(cur == "owner"),
             ]
         })
@@ -686,13 +681,13 @@ pub fn AccessPanel(
         let cur = member_role.get();
         vec![
             DropdownOption::new("read", "read")
-                .hint("Read-only access")
+                .hint("Read only")
                 .checked(cur == "read"),
             DropdownOption::new("write", "write")
-                .hint("Can edit content & files")
+                .hint("Edit content & files")
                 .checked(cur == "write"),
             DropdownOption::new("owner", "owner")
-                .hint("Full control & sharing")
+                .hint("Full control")
                 .checked(cur == "owner"),
         ]
     });
@@ -700,10 +695,10 @@ pub fn AccessPanel(
         let cur = circle_access.get();
         vec![
             DropdownOption::new("read", "read")
-                .hint("Cap circle members to read-only")
+                .hint("Read-only cap")
                 .checked(cur == "read"),
             DropdownOption::new("write", "write")
-                .hint("Allow up to write (per circle role)")
+                .hint("Up to write")
                 .checked(cur == "write"),
         ]
     });
@@ -743,7 +738,7 @@ pub fn AccessPanel(
 
             <Show when=move || is_archived.get()>
                 <p class="flush-note">
-                    "This document is archived. Restore it before moving spaces or changing access."
+                    "Restore document to change access."
                 </p>
             </Show>
 
@@ -767,7 +762,7 @@ pub fn AccessPanel(
                                 <span class="row-title"><code>{move || doc.get().space}</code></span>
                             </div>
                             <div class="access-space-desc">
-                                "Controls where this document lives. Moving to a shared circle redacts pre-share drafts."
+                                "Moving to a shared circle hides earlier drafts."
                             </div>
                         </div>
 
@@ -808,7 +803,7 @@ pub fn AccessPanel(
                     <span class="section-head-state">
                         {move || {
                             if merged_people.get().len() <= 1 && doc.get().circles.is_empty() {
-                                "Private \u{00B7} Only you"
+                                "Private"
                             } else {
                                 "Shared"
                             }
@@ -823,7 +818,7 @@ pub fn AccessPanel(
                         let owners = owner_count.get();
                         let people = merged_people.get();
                         if people.is_empty() {
-                            return view! { <div class="flush-empty">"No people listed."</div> }.into_any();
+                            return view! { <div class="flush-empty">"No people."</div> }.into_any();
                         }
                         people.into_iter().map(|p| {
                             let uname = p.username.clone();
@@ -932,7 +927,7 @@ pub fn AccessPanel(
                         <span class="access-exposure-icon" aria-hidden="true">
                             <Icon name=IconName::Lock size=IconSize::Sm />
                         </span>
-                        <span>"Everyone above can open secret fields and files on this document."</span>
+                        <span>"People above can access secrets and secret files."</span>
                     </div>
                 </Show>
 
@@ -1004,7 +999,7 @@ pub fn AccessPanel(
                 {move || {
                     let d = doc.get();
                     if d.circles.is_empty() {
-                        return view! { <div class="flush-empty">"Not shared with any circle."</div> }.into_any();
+                        return view! { <div class="flush-empty">"No circles."</div> }.into_any();
                     }
                     let doc_id = d.id;
                     let doc_space = d.space;
@@ -1015,7 +1010,6 @@ pub fn AccessPanel(
                                 let cname_acc = c.circle.clone();
                                 let cname_rm = c.circle.clone();
                                 let cur_acc = c.access.clone();
-                                let cur_acc_display = c.access.clone();
                                 let is_home = c.circle == doc_space;
                                 let row_key = format!("circle:{}", c.circle);
                                 let row_key_rm = row_key.clone();
@@ -1024,10 +1018,10 @@ pub fn AccessPanel(
                                     move || {
                                         vec![
                                             DropdownOption::new("read", "read")
-                                                .hint("Cap circle members to read-only")
+                                                .hint("Read-only cap")
                                                 .checked(ca == "read"),
                                             DropdownOption::new("write", "write")
-                                                .hint("Allow up to write (per circle role)")
+                                                .hint("Up to write")
                                                 .checked(ca == "write"),
                                         ]
                                     }
@@ -1041,9 +1035,6 @@ pub fn AccessPanel(
                                                 {is_home.then(|| view! {
                                                     <span class="micro-label">"Home circle"</span>
                                                 })}
-                                            </div>
-                                            <div class="row-sub">
-                                                {format!("Members inherit up to {cur_acc_display} access (capped by their circle role).")}
                                             </div>
                                         </div>
                                         <div class="member-row-controls">

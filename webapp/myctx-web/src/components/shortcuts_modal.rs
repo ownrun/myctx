@@ -13,31 +13,31 @@ struct ShortcutRow {
 const SHORTCUTS: &[ShortcutRow] = &[
     ShortcutRow {
         keys: &["\u{2318}K"],
-        desc: "Global search & jump",
+        desc: "Search",
     },
     ShortcutRow {
         keys: &["/"],
-        desc: "Filter current table by keyword",
+        desc: "Filter list",
     },
     ShortcutRow {
         keys: &["["],
-        desc: "Toggle navigation sidebar",
+        desc: "Toggle sidebar",
     },
     ShortcutRow {
         keys: &["]"],
-        desc: "Toggle document details inspector",
+        desc: "Toggle inspector",
     },
     ShortcutRow {
         keys: &["e"],
-        desc: "Edit current document",
+        desc: "Edit document",
     },
     ShortcutRow {
         keys: &["1", "2", "3", "4"],
-        desc: "Switch Document / History / Links / Files",
+        desc: "Document / History / Links / Files",
     },
     ShortcutRow {
         keys: &["j", "k"],
-        desc: "Next / previous item in Feed",
+        desc: "Next / previous in Feed",
     },
     ShortcutRow {
         keys: &["i", "s", "u"],
@@ -49,11 +49,11 @@ const SHORTCUTS: &[ShortcutRow] = &[
     },
     ShortcutRow {
         keys: &["Esc"],
-        desc: "Close modal or return",
+        desc: "Close / back",
     },
     ShortcutRow {
         keys: &["?"],
-        desc: "Toggle keyboard shortcuts",
+        desc: "Shortcuts",
     },
 ];
 

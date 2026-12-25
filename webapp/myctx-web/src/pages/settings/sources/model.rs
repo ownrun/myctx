@@ -251,16 +251,10 @@ impl ImapPreset {
 
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::Gmail => {
-                "Gmail requires a 16-character App Password (Google Account -> Security -> App passwords)."
-            }
-            Self::Fastmail => {
-                "Create an IMAP App Password in Fastmail Settings -> Privacy & Security -> Third-party apps."
-            }
-            Self::Icloud => {
-                "Generate an App-Specific Password at account.apple.com -> Sign-In and Security."
-            }
-            Self::Custom => "Use your IMAP password or an app-specific password if 2FA is enabled.",
+            Self::Gmail => "Use a 16-character Google App Password.",
+            Self::Fastmail => "Use a Fastmail IMAP App Password.",
+            Self::Icloud => "Use an Apple App-Specific Password.",
+            Self::Custom => "IMAP or app-specific password.",
         }
     }
 }

@@ -277,7 +277,7 @@ pub(super) fn FilesMobileFilterbar(
                 </div>
                 <InlineFilterInput
                     value=filter_input
-                    placeholder=Signal::stored("Filter files or indexed text...".to_string())
+                    placeholder=Signal::stored("Filter...".to_string())
                     aria_label=Signal::stored("Search files".to_string())
                     wrap_class="collection-search-wrap collection-keyword-row"
                     clear_label=Signal::stored("Clear file search".to_string())
@@ -297,14 +297,11 @@ pub(super) fn FilesIntroRow(
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
     view! {
-        <div class="files-intro-row">
-            <p class="files-subnote">
-                "Attachments across your documents. Files marked secret need your approval before an agent can download them."
-            </p>
-            <Show when=move || is_desktop_rail.get()>
+        <Show when=move || is_desktop_rail.get()>
+            <div class="files-intro-row">
                 <InlineFilterInput
                     value=filter_input
-                    placeholder=Signal::stored("Filter files or text...".to_string())
+                    placeholder=Signal::stored("Filter...".to_string())
                     aria_label=Signal::stored("Search files".to_string())
                     wrap_class="collection-search-wrap files-inline-filter"
                     clear_label=Signal::stored("Clear file search".to_string())
@@ -312,8 +309,8 @@ pub(super) fn FilesIntroRow(
                     on_input=on_inline_input
                     on_clear=on_clear_inline
                 />
-            </Show>
-        </div>
+            </div>
+        </Show>
     }
 }
 

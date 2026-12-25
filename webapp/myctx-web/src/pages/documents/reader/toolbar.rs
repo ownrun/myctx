@@ -558,9 +558,9 @@ pub(super) fn ReaderTopbarAndConfirm(
                         <span class="reader-confirm-label">
                             {move || {
                                 if doc_state.get().and_then(Result::ok).is_some_and(|d| d.archived_at.is_some()) {
-                                    "Restore this document to active items?"
+                                    "Restore document?"
                                 } else {
-                                    "Archive this document?"
+                                    "Archive document?"
                                 }
                             }}
                         </span>
@@ -568,7 +568,7 @@ pub(super) fn ReaderTopbarAndConfirm(
                             type="text"
                             class="reader-confirm-reason"
                             maxlength="500"
-                            placeholder="Optional reason..."
+                            placeholder="Reason (optional)"
                             aria-label="Audit reason (optional)"
                             disabled=move || lifecycle_busy.get()
                             prop:value=move || archive_reason.get()
@@ -605,9 +605,9 @@ pub(super) fn ReaderTopbarAndConfirm(
                                     if lifecycle_busy.get() {
                                         if arch { "Restoring..." } else { "Archiving..." }
                                     } else if arch {
-                                        "Confirm restore"
+                                        "Restore"
                                     } else {
-                                        "Confirm archive"
+                                        "Archive"
                                     }
                                 }}
                             </button>

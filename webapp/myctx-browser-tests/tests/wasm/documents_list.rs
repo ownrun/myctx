@@ -446,10 +446,8 @@ async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("1 document expiring within 30 days")
-        .wait_for()
-        .await?;
-    page.get_by_text("Showing 2 of 2").wait_for().await?;
+    page.get_by_text("1 expiring in 30d").wait_for().await?;
+    page.get_by_text("2 documents").wait_for().await?;
     // Checkboxes are hidden until Select mode is enabled.
     assert_eq!(
         page.locator(r#".doc-table input[type="checkbox"]"#)
@@ -519,7 +517,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("Showing 2 of 2").wait_for().await?;
+    page.get_by_text("2 documents").wait_for().await?;
 
     // Enter Select mode: only the owner row gets a checkbox; bulk archive requires confirmation and sends reason.
     page.get_by_role("button", Some(NameMatch::exact("Select")))
@@ -540,7 +538,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     page.get_by_role("checkbox", Some(NameMatch::contains("Select Owned Policy")))
         .check()
         .await?;
-    page.get_by_role("button", Some(NameMatch::regex("Archive selected")))
+    page.get_by_role("button", Some(NameMatch::exact("Archive (1)")))
         .click()
         .await?;
     let recorded_before = bulk_payloads.lock().await.len();
@@ -548,7 +546,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     page.get_by_label("Bulk archive reason (optional)")
         .fill("Expired policy")
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Confirm archive (1)")))
+    page.get_by_role("button", Some(NameMatch::exact("Archive (1)")))
         .click()
         .await?;
     page.get_by_text(NameMatch::regex("Archived 1 document"))
@@ -579,11 +577,9 @@ async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<(
         .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text(NameMatch::exact(
-        "Connect your AI assistant and ask it to save a note.",
-    ))
-    .wait_for()
-    .await?;
+    page.get_by_text(NameMatch::exact("Connect an MCP client."))
+        .wait_for()
+        .await?;
     assert_eq!(
         page.get_by_role("button", Some(NameMatch::contains("Connect a source")))
             .count()

@@ -245,7 +245,7 @@ pub(super) fn InlineSecretSection(
                                 let all_fields = fields_store.get_value();
                                 if all_fields.is_empty() {
                                     return view! {
-                                        <div class="vault-v2-empty">"Secret payload is empty."</div>
+                                        <div class="vault-v2-empty">"No fields."</div>
                                     }
                                     .into_any();
                                 }
@@ -287,7 +287,7 @@ pub(super) fn InlineSecretSection(
                                                                     .collect();
                                                                 matched.first().cloned().map(|(first_fid, first_ag)| {
                                                                     let text = if matched.len() == 1 {
-                                                                        format!("Your agent: {first_ag}")
+                                                                        format!("Agent: {first_ag}")
                                                                     } else {
                                                                         format!("{} of your agents", matched.len())
                                                                     };
@@ -424,9 +424,9 @@ pub(super) fn InlineSecretSection(
                                     })}
                                     <span class="vault-bar-v2-sub">
                                         {if can_reveal {
-                                            " \u{00B7} Read audited"
+                                            " \u{00B7} Audited"
                                         } else {
-                                            " \u{00B7} Reveal unavailable"
+                                            " \u{00B7} Unavailable"
                                         }}
                                     </span>
                                 </span>

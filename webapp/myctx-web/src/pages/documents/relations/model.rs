@@ -2,26 +2,10 @@ use myctx_wire::content::RelatedDocumentView;
 use uuid::Uuid;
 
 pub(super) const RELATION_OPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "related_to",
-        "related to",
-        "General association between documents",
-    ),
-    (
-        "part_of",
-        "part of",
-        "This document belongs to a parent dossier or trip",
-    ),
-    (
-        "evidence_for",
-        "evidence for",
-        "Supports a claim, application, or filing",
-    ),
-    (
-        "supersedes",
-        "supersedes",
-        "Replaces an older physical or legal document",
-    ),
+    ("related_to", "related to", "General link"),
+    ("part_of", "part of", "Belongs to a parent"),
+    ("evidence_for", "evidence for", "Supports a claim or filing"),
+    ("supersedes", "supersedes", "Replaces an older document"),
 ];
 
 pub(super) fn relation_label(raw: &str) -> String {

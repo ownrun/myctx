@@ -333,7 +333,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
     page.get_by_label("Audit reason (optional)")
         .fill("Replaced router")
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Confirm archive")))
+    page.get_by_role("button", Some(NameMatch::exact("Archive")))
         .click()
         .await?;
     page.get_by_text("Document archived.").wait_for().await?;
@@ -596,7 +596,7 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex("was archived and cannot be edited"))
+    page.get_by_text(NameMatch::regex("Document was archived"))
         .wait_for()
         .await?;
     assert_eq!(

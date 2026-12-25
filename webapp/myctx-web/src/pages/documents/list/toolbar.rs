@@ -336,7 +336,7 @@ pub(super) fn build_toolbar_menus(
 
     let filter_placeholder = Signal::derive(move || match route.space.get() {
         Some(sp) => format!("Filter in {}...", sp.as_str()),
-        None => "Search documents, files and secrets...".to_string(),
+        None => "Filter documents...".to_string(),
     });
 
     ListToolbarMenus {
@@ -738,17 +738,11 @@ pub(super) fn ExpiryNoticeBanner(
                             let exp = expired_count.get();
                             let soon = expiring_soon_30_count.get();
                             if exp > 0 && soon > 0 {
-                                format!("{exp} expired \u{00B7} {soon} expiring within 30 days")
+                                format!("{exp} expired, {soon} expiring in 30d")
                             } else if exp > 0 {
-                                if exp == 1 {
-                                    "1 document expired".to_string()
-                                } else {
-                                    format!("{exp} documents expired")
-                                }
-                            } else if soon == 1 {
-                                "1 document expiring within 30 days".to_string()
+                                format!("{exp} expired")
                             } else {
-                                format!("{soon} documents expiring within 30 days")
+                                format!("{soon} expiring in 30d")
                             }
                         }}
                     </span>

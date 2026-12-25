@@ -11,7 +11,7 @@ use myctx_http_client::upload::{
     is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
     is_terminal_upload_http_status, list_stored_sessions_for_document, load_stored_sessions,
     remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
-    save_stored_session, should_use_chunked_multipart, slice_part_range,
+    save_stored_session, slice_part_range,
 };
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{ShortDescription, UploadFilename};
@@ -214,7 +214,7 @@ impl UploadController {
                 || saved.last_modified != last_modified
             {
                 let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                    "Selected file '{}' ({}) does not match unfinished upload '{}' ({}). Choose the exact original file to resume, or dismiss the unfinished upload first.",
+                    "'{}' ({}) does not match '{}' ({}). Select the original file or dismiss.",
                     filename,
                     format_bytes(size_bytes),
                     saved.filename,
@@ -332,7 +332,7 @@ impl UploadController {
         }
         self.set_upload_state.update(|s| {
             s.phase = UploadPhase::Paused;
-            s.status_note = Some("Upload paused. Click Resume to continue.".to_string());
+            s.status_note = Some("Paused.".to_string());
         });
     }
 
@@ -472,10 +472,8 @@ impl UploadController {
             s.uploaded_bytes = 0;
             s.next_part_number = 1;
             s.error_text = None;
-            s.status_note = Some(
-                "Uploading file... Cancelling an in-flight upload may not roll back an already-committed server write."
-                    .to_string(),
-            );
+            s.status_note =
+                Some("Uploading... Cancelling may not undo a committed write.".to_string());
         });
 
         let document_id = self.document_id;
@@ -520,10 +518,9 @@ impl UploadController {
                         let _ = on_auth_err.try_run(err);
                         return;
                     }
-                    let note = err.ambiguous.then(|| {
-                        "Upload completion could not be confirmed. Reload attachments before retrying to avoid duplicates."
-                            .to_string()
-                    });
+                    let note = err
+                        .ambiguous
+                        .then(|| "Could not confirm upload. Reload before retrying.".to_string());
                     let _ = set_upload_state.try_update(|s| {
                         s.phase = UploadPhase::Error;
                         s.error_text = Some(err.message);
@@ -544,9 +541,6 @@ impl UploadController {
             return;
         };
         let Some(current_uid) = self.user_id_store.try_get_value() else {
-            return;
-        };
-        let Some(caps) = self.uploads_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = self.alive.token() else {
@@ -609,7 +603,6 @@ impl UploadController {
                 });
             };
 
-            let is_chunked = should_use_chunked_multipart(Some(&caps), meta.size_bytes);
             let identity = meta.identity(&current_uid, document_id);
             let mut session = resolve_resumable_session(
                 manual_resume_session,
@@ -683,7 +676,7 @@ impl UploadController {
                                 let _ = set_upload_state.try_update(|s| {
                                     s.active_session = Some(existing);
                                 });
-                                enter_paused("Upload paused. Click Resume to continue.", None);
+                                enter_paused("Paused.", None);
                             }
                             run.finish();
                             return;
@@ -758,7 +751,7 @@ impl UploadController {
                 // Respect any Pause/Cancel requested while status check was in flight.
                 match run.take_deferred_init_action() {
                     PendingInitAction::Pause => {
-                        enter_paused("Upload paused. Click Resume to continue.", None);
+                        enter_paused("Paused.", None);
                         run.finish();
                         return;
                     }
@@ -797,11 +790,7 @@ impl UploadController {
                 Some(s) => s,
                 None => {
                     let _ = set_upload_state.try_update(|s| {
-                        s.status_note = Some(if is_chunked {
-                            "Initializing resumable multipart upload...".to_string()
-                        } else {
-                            "Starting encrypted upload...".to_string()
-                        });
+                        s.status_note = Some("Starting upload...".to_string());
                     });
                     let filename = match UploadFilename::try_new(&meta.filename) {
                         Ok(name) => name,
@@ -915,7 +904,7 @@ impl UploadController {
                             if deferred == PendingInitAction::Pause
                                 || run.abort_reason() == Some(UploadAbortReason::Pause)
                             {
-                                enter_paused("Upload paused. Click Resume to continue.", None);
+                                enter_paused("Paused.", None);
                                 run.finish();
                                 return;
                             }
@@ -962,7 +951,7 @@ impl UploadController {
             };
 
             if run.abort_reason() == Some(UploadAbortReason::Pause) {
-                enter_paused("Upload paused. Click Resume to continue.", None);
+                enter_paused("Paused.", None);
                 run.finish();
                 return;
             }
@@ -979,7 +968,7 @@ impl UploadController {
                     return;
                 }
                 if run.abort_reason() == Some(UploadAbortReason::Pause) {
-                    enter_paused("Upload paused. Click Resume to continue.", None);
+                    enter_paused("Paused.", None);
                     run.finish();
                     return;
                 }
@@ -1003,7 +992,7 @@ impl UploadController {
                         return;
                     }
                     if run.abort_reason() == Some(UploadAbortReason::Pause) {
-                        enter_paused("Upload paused. Click Resume to continue.", None);
+                        enter_paused("Paused.", None);
                         run.finish();
                         return;
                     }
@@ -1034,7 +1023,7 @@ impl UploadController {
                                 if run.abort_reason() == Some(UploadAbortReason::Pause)
                                     && run.is_current()
                                 {
-                                    enter_paused("Upload paused. Click Resume to continue.", None);
+                                    enter_paused("Paused.", None);
                                 }
                                 run.finish();
                                 return;
@@ -1104,10 +1093,7 @@ impl UploadController {
                                     if run.abort_reason() == Some(UploadAbortReason::Pause)
                                         && run.is_current()
                                     {
-                                        enter_paused(
-                                            "Upload paused. Click Resume to continue.",
-                                            None,
-                                        );
+                                        enter_paused("Paused.", None);
                                     }
                                     run.finish();
                                     return;
@@ -1136,10 +1122,7 @@ impl UploadController {
                                             if run.abort_reason() == Some(UploadAbortReason::Pause)
                                                 && run.is_current()
                                             {
-                                                enter_paused(
-                                                    "Upload paused. Click Resume to continue.",
-                                                    None,
-                                                );
+                                                enter_paused("Paused.", None);
                                             }
                                             run.finish();
                                             return;
@@ -1176,10 +1159,7 @@ impl UploadController {
                                 continue;
                             }
 
-                            enter_paused(
-                                "Paused after error. Click Resume to retry.",
-                                Some(err.message),
-                            );
+                            enter_paused("Paused after error.", Some(err.message));
                             run.finish();
                             return;
                         }
@@ -1189,7 +1169,7 @@ impl UploadController {
 
             let _ = set_upload_state.try_update(|s| {
                 s.phase = UploadPhase::Completing;
-                s.status_note = Some("Finalizing encrypted attachment...".to_string());
+                s.status_note = Some("Finalizing...".to_string());
             });
 
             let mut complete_attempt: u32 = 0;
@@ -1199,7 +1179,7 @@ impl UploadController {
                     return;
                 }
                 if run.abort_reason() == Some(UploadAbortReason::Pause) {
-                    enter_paused("Upload paused. Click Resume to finish.", None);
+                    enter_paused("Paused.", None);
                     run.finish();
                     return;
                 }
@@ -1231,7 +1211,7 @@ impl UploadController {
                             if run.abort_reason() == Some(UploadAbortReason::Pause)
                                 && run.is_current()
                             {
-                                enter_paused("Upload paused. Click Resume to finish.", None);
+                                enter_paused("Paused.", None);
                             }
                             run.finish();
                             return;
@@ -1262,7 +1242,7 @@ impl UploadController {
                                 if run.abort_reason() == Some(UploadAbortReason::Pause)
                                     && run.is_current()
                                 {
-                                    enter_paused("Upload paused. Click Resume to finish.", None);
+                                    enter_paused("Paused.", None);
                                 }
                                 run.finish();
                                 return;
@@ -1281,10 +1261,7 @@ impl UploadController {
                             return;
                         }
 
-                        enter_paused(
-                            "Finalization interrupted. Click Resume to retry completion.",
-                            Some(err.message),
-                        );
+                        enter_paused("Finalization interrupted.", Some(err.message));
                         run.finish();
                         return;
                     }

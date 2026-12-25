@@ -323,7 +323,8 @@ async fn settings_agents_tab_uses_canonical_permalink_and_keeps_circle_and_direc
     let _routes = setup_agent_limits_routes(&page).await?;
 
     page.goto(&env.url("/?tab=agents")).await?;
-    page.get_by_role("heading", Some(NameMatch::exact("Agents")))
+    page.locator(".canvas-topbar")
+        .get_by_text(NameMatch::exact("Agents"))
         .wait_for()
         .await?;
     page.get_by_role("link", Some(NameMatch::contains("Research Bot")))
@@ -497,7 +498,8 @@ async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_di
 
     // Switch while Connected Bot's browse GET is STILL stalled to disconnected Offline Bot:
     // `Edit access` on Offline Bot must NOT stay stranded disabled!
-    page.get_by_role("link", Some(NameMatch::contains("All agents")))
+    page.locator(".canvas-topbar")
+        .get_by_role("link", Some(NameMatch::exact("Agents")))
         .click()
         .await?;
     page.get_by_role("link", Some(NameMatch::contains("Offline Bot")))
@@ -617,7 +619,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     )
     .await?;
 
-    // Read-only 3-column capability summary + connected sources notice.
+    // Read-only capability summary includes Sources when sources:read is active.
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
     page.get_by_text(NameMatch::exact("Read and edit"))
@@ -626,7 +628,8 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     page.get_by_text(NameMatch::exact("1 approved"))
         .wait_for()
         .await?;
-    page.get_by_text("Connected sources can be read.")
+    page.locator(".agents .summary")
+        .get_by_text(NameMatch::contains("Sources"))
         .wait_for()
         .await?;
 

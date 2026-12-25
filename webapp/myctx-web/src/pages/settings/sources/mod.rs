@@ -489,9 +489,6 @@ pub fn SourcesSettingsView(
                         <div class="settings-d2-pane-head connectors-pane-head">
                             <div class="settings-d2-pane-copy">
                                 <h1>"Connectors"</h1>
-                                <p class="settings-d2-pane-sub">
-                                    "Recurring external sources for selective import into your spaces."
-                                </p>
                             </div>
                             <div class="section-head-actions">
                                 <button
@@ -515,23 +512,8 @@ pub fn SourcesSettingsView(
                                 return view! {
                                     <div class="flush-empty-action">
                                         <div class="flush-empty-copy">
-                                            <strong>"No connectors configured yet"</strong>
-                                            <p>
-                                                "Connect an email mailbox or Paperless-ngx server to browse and selectively import documents into your spaces."
-                                            </p>
+                                            <strong>"No connectors yet"</strong>
                                         </div>
-                                        <button
-                                            type="button"
-                                            class="btn btn-primary btn-sm"
-                                            on:click=move |_| {
-                                                set_pending_draft.set(None);
-                                                set_add_kind.set(None);
-                                                let _ = on_select_route.try_run(SettingsRoute::sources(Some(SourceRouteTarget::New)));
-                                            }
-                                        >
-                                            <Icon name=IconName::Plus size=IconSize::Sm />
-                                            <span>"Add connector"</span>
-                                        </button>
                                     </div>
                                 }.into_any();
                             }
@@ -694,14 +676,13 @@ pub fn SourcesSettingsView(
                             </div>
                         </Show>
                         <section class="section-block" aria-label="Choose connector type">
-                            <div class="settings-d2-pane-head">
-                                <div class="settings-d2-pane-copy">
-                                    <h1>"Add connector"</h1>
-                                    <p class="settings-d2-pane-sub">
-                                        "Choose a recurring external source for selective import into your spaces."
-                                    </p>
+                            <Show when=move || !is_desktop_rail()>
+                                <div class="settings-d2-pane-head">
+                                    <div class="settings-d2-pane-copy">
+                                        <h1>"Add connector"</h1>
+                                    </div>
                                 </div>
-                            </div>
+                            </Show>
                             <div class="flush-list">
                                 <button
                                     type="button"
@@ -714,9 +695,7 @@ pub fn SourcesSettingsView(
                                         </span>
                                         <span class="row-main">
                                             <span class="row-title">"Email (IMAP)"</span>
-                                            <span class="row-sub">
-                                                "Triage mailboxes and import selected messages + attachments"
-                                            </span>
+                                            <span class="row-sub">"Import messages and attachments"</span>
                                         </span>
                                     </span>
                                     <span class="row-cue" aria-hidden="true">
@@ -735,9 +714,7 @@ pub fn SourcesSettingsView(
                                         </span>
                                         <span class="row-main">
                                             <span class="row-title">"Paperless-ngx"</span>
-                                            <span class="row-sub">
-                                                "Browse OCR documents and import with zero-copy "<code>"paperless:doc/<id>"</code>" references"
-                                            </span>
+                                            <span class="row-sub">"Browse and import Paperless-ngx documents"</span>
                                         </span>
                                     </span>
                                     <span class="row-cue" aria-hidden="true">
@@ -886,7 +863,7 @@ pub fn SourcesSettingsView(
                 ActiveEditorView::MissingEdit(_) => view! {
                     <div class="surface-box surface-pad">
                         <h2 class="u-mt-0">"Connector not found"</h2>
-                        <p class="muted">"This connector no longer exists or belongs to another account."</p>
+                        <p class="muted">"Deleted or belongs to another account."</p>
                         <button
                             type="button"
                             class="btn btn-sm"
@@ -904,7 +881,7 @@ pub fn SourcesSettingsView(
                 let del_id = src.id;
                 let spec = ConfirmDialogSpec {
                     title: format!("Delete \"{}\"?", src.name),
-                    body: "This removes the connector and its saved credentials. Already-imported documents stay in your spaces.".to_string(),
+                    body: "Removes credentials. Imported documents are kept.".to_string(),
                     confirm_label: "Delete connector".to_string(),
                     danger: true,
                 };

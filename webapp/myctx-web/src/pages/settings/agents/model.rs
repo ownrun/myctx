@@ -258,14 +258,3 @@ pub(super) fn format_document_access(
         "No access".to_string()
     }
 }
-
-pub(super) fn format_agent_locale_date(raw: &str) -> String {
-    let ms = js_sys::Date::parse(raw);
-    if !ms.is_finite() {
-        return "-".to_string();
-    }
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
-    date.to_locale_string("default", &js_sys::Object::new())
-        .as_string()
-        .unwrap_or_else(|| raw.to_string())
-}

@@ -147,13 +147,6 @@ pub fn can_upload_private_file(
     can_access_vault && uploads.is_some_and(|u| u.single_shot_enabled)
 }
 
-pub fn should_use_chunked_multipart(
-    uploads: Option<&UploadCapabilitiesView>,
-    file_size: u64,
-) -> bool {
-    uploads.is_some_and(|caps| caps.multipart_enabled && file_size > caps.upload_cutoff_bytes)
-}
-
 pub fn is_retryable_http_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 502 | 503 | 504)
 }
@@ -486,22 +479,12 @@ mod tests {
         assert!(can_upload_attachment(true, true, Some(&multipart_only)));
         assert!(!can_upload_private_file(true, Some(&multipart_only)));
 
-        assert!(!should_use_chunked_multipart(Some(&both), 5 * 1024 * 1024));
-        assert!(should_use_chunked_multipart(
-            Some(&both),
-            5 * 1024 * 1024 + 1
-        ));
-
         let single_only = sample_caps(false, true);
         assert_eq!(
             resolve_attachment_upload_mode(Some(&single_only)),
             AttachmentUploadMode::SingleShot
         );
         assert!(can_upload_private_file(true, Some(&single_only)));
-        assert!(!should_use_chunked_multipart(
-            Some(&single_only),
-            20 * 1024 * 1024
-        ));
     }
 
     #[test]

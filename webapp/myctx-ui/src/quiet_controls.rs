@@ -118,11 +118,12 @@ pub fn SecretFileOption(
 #[component]
 pub fn FlushRadioRow(
     #[prop(into)] selected: Signal<bool>,
-    #[prop(into)] subtitle: String,
+    #[prop(optional, into)] subtitle: Option<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     on_select: Callback<()>,
     children: Children,
 ) -> impl IntoView {
+    let subtitle = subtitle.filter(|s| !s.is_empty());
     view! {
         <button
             type="button"
@@ -142,7 +143,7 @@ pub fn FlushRadioRow(
                 ></span>
                 <span class="row-main">
                     <span class="row-title">{children()}</span>
-                    <span class="row-sub">{subtitle}</span>
+                    {subtitle.map(|sub| view! { <span class="row-sub">{sub}</span> })}
                 </span>
             </span>
         </button>
