@@ -393,9 +393,6 @@ pub fn AccountSettingsView(
             <div class="settings-d2-pane-head">
                 <div class="settings-d2-pane-copy">
                     <h1>"Account"</h1>
-                    <p class="settings-d2-pane-sub">
-                        "Profile, appearance, MCP endpoint, and active sessions."
-                    </p>
                 </div>
             </div>
 
@@ -478,7 +475,6 @@ pub fn AccountSettingsView(
                     <div class="list-row theme-setting-row">
                         <div class="row-main">
                             <div class="row-title">"Theme"</div>
-                            <div class="row-sub">"Choose dark, light, or follow your system setting."</div>
                         </div>
                         <div class="theme-segment" role="radiogroup" aria-label="Color theme">
                             {ThemeMode::VARIANTS.iter().copied().map(|mode| {
@@ -691,7 +687,7 @@ pub fn AccountSettingsView(
                                                                         open_confirm(PendingAccountConfirm {
                                                                             spec: ConfirmDialogSpec {
                                                                                 title: format!("Unlink {label_confirm}?"),
-                                                                                body: "You will no longer be able to sign in with this identity unless you link it again. Requires fresh authentication.".to_string(),
+                                                                                body: "You won't be able to sign in with this identity until re-linked.".to_string(),
                                                                                 confirm_label: "Unlink".to_string(),
                                                                                 danger: true,
                                                                             },
@@ -734,7 +730,7 @@ pub fn AccountSettingsView(
                                                     open_confirm(PendingAccountConfirm {
                                                         spec: ConfirmDialogSpec {
                                                             title: "Sign out all browser sessions?".to_string(),
-                                                            body: "Every active browser session for your account, including this one, will be signed out immediately. You may be asked to re-verify your sign-in first.".to_string(),
+                                                            body: "Signs out every browser session, including this one.".to_string(),
                                                             confirm_label: "Sign out all".to_string(),
                                                             danger: true,
                                                         },
@@ -799,7 +795,7 @@ pub fn AccountSettingsView(
                                                                         open_confirm(PendingAccountConfirm {
                                                                             spec: ConfirmDialogSpec {
                                                                                 title: "Sign out this browser session?".to_string(),
-                                                                                body: "You will be signed out of this browser and need to sign in again.".to_string(),
+                                                                                body: "You will need to sign in again.".to_string(),
                                                                                 confirm_label: "Sign out".to_string(),
                                                                                 danger: true,
                                                                             },
@@ -812,7 +808,7 @@ pub fn AccountSettingsView(
                                                                         open_confirm(PendingAccountConfirm {
                                                                             spec: ConfirmDialogSpec {
                                                                                 title: format!("Sign out {ua_confirm}?"),
-                                                                                body: "This browser session will be signed out immediately.".to_string(),
+                                                                                body: "Ends this session immediately.".to_string(),
                                                                                 confirm_label: "Sign out".to_string(),
                                                                                 danger: true,
                                                                             },
@@ -888,7 +884,7 @@ pub fn AccountSettingsView(
                                                 view! {
                                                     <div class="empty-row">
                                                         {if total_audit == 0 {
-                                                            "No security activity recorded yet."
+                                                            "No recent activity."
                                                         } else {
                                                             "No activity matches this filter."
                                                         }}

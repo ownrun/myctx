@@ -15,26 +15,10 @@ use super::state::FeedState;
 use crate::routes::{ConsoleRoute, FlashMessage};
 
 const FEED_LINK_RELATIONS: &[(&str, &str, &str)] = &[
-    (
-        "evidence_for",
-        "Evidence for",
-        "Supports a claim, application, or filing",
-    ),
-    (
-        "part_of",
-        "Part of",
-        "This document belongs to a parent dossier or trip",
-    ),
-    (
-        "related_to",
-        "Related to",
-        "General association between documents",
-    ),
-    (
-        "supersedes",
-        "Supersedes",
-        "Replaces an older physical or legal document",
-    ),
+    ("evidence_for", "Evidence for", "Supports a claim or filing"),
+    ("part_of", "Part of", "Belongs to a parent"),
+    ("related_to", "Related to", "General link"),
+    ("supersedes", "Supersedes", "Replaces an older document"),
 ];
 
 fn feed_relation_label(raw: &str) -> String {
@@ -118,7 +102,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                 </div>
             </div>
             <div class="field">
-                <label>"Link to existing document (optional)"</label>
+                <label>"Link to document"</label>
                 {move || match state.link_target_id.get() {
                     Some(lid) => {
                         let label = state
@@ -163,7 +147,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                         type="text"
                                         class="link-note-input"
                                         aria-label="Link note"
-                                        placeholder="Optional link note..."
+                                        placeholder="Link note..."
                                         disabled=move || state.mutating.get()
                                         prop:value=move || state.link_note.get()
                                         on:input=move |ev| state.set_link_note.set(event_target_value(&ev))
@@ -316,7 +300,7 @@ pub(super) fn PaperlessPreviewBody(
         </div>
         <article class="reader-prose feed-reader-prose">
             {if pl.content.trim().is_empty() {
-                view! { <p class="hint">"No OCR text extracted for this document."</p> }.into_any()
+                view! { <p class="hint">"No OCR text."</p> }.into_any()
             } else {
                 view! { <div class="feed-paperless-ocr">{pl.content.clone()}</div> }.into_any()
             }}
@@ -324,7 +308,7 @@ pub(super) fn PaperlessPreviewBody(
                 let shown_chars = pl.content.chars().count();
                 view! {
                     <p class="hint tabular">
-                        {format!("Showing {shown_chars} of {} characters in preview.", pl.content_total_chars)}
+                        {format!("Preview: {shown_chars} of {} chars.", pl.content_total_chars)}
                     </p>
                 }
             })}
@@ -335,7 +319,6 @@ pub(super) fn PaperlessPreviewBody(
                 <div class="flush-list" role="radiogroup" aria-label="Paperless PDF storage">
                     <FlushRadioRow
                         selected=Signal::derive(move || !state.paperless_save_pdf.get())
-                        subtitle="Zero-copy link to Paperless-ngx without duplicating PDF bytes."
                         disabled=state.mutating
                         on_select=Callback::new(move |()| state.set_paperless_save_pdf.set(false))
                     >
@@ -343,7 +326,6 @@ pub(super) fn PaperlessPreviewBody(
                     </FlushRadioRow>
                     <FlushRadioRow
                         selected=state.paperless_save_pdf
-                        subtitle="Downloads and stores an inline copy of the PDF inside myctx vault."
                         disabled=state.mutating
                         on_select=Callback::new(move |()| state.set_paperless_save_pdf.set(true))
                     >
@@ -502,7 +484,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                     </div>
                                                     <article class="reader-prose feed-thread-prose">
                                                         {if body_empty {
-                                                            view! { <p class="hint">"This message has no text body."</p> }.into_any()
+                                                            view! { <p class="hint">"No text body."</p> }.into_any()
                                                         } else {
                                                             view! {
                                                                 <MarkdownBodyView
@@ -520,7 +502,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                             .into_any()
                                                         }}
                                                         {body_trunc.then(|| view! {
-                                                            <p class="hint tabular">{format!("Showing {body_chars} of {body_total} characters in preview.")}</p>
+                                                            <p class="hint tabular">{format!("Preview: {body_chars} of {body_total} chars.")}</p>
                                                         })}
                                                     </article>
                                                     {(!atts.is_empty()).then(|| view! {
@@ -676,7 +658,7 @@ pub(super) fn SingleEmailPreviewBody(
             />
             {prev.body_truncated.then(|| view! {
                 <p class="hint tabular">
-                    {format!("Preview truncated (total {} chars). Full body is saved on import.", prev.body_total_chars)}
+                    {format!("Truncated ({} chars total); full body imports.", prev.body_total_chars)}
                 </p>
             })}
         </article>
@@ -741,7 +723,7 @@ pub(super) fn SingleEmailPreviewBody(
                                             <span class="row-title feed-attach-name">{fname}</span>
                                             <span class="row-sub">
                                                 {move || if !importable {
-                                                    "Skipped (unsupported type or exceeds size limit)".to_string()
+                                                    "Unsupported or too large".to_string()
                                                 } else if is_inline {
                                                     if state.selected_attachments.get().contains(&idx) {
                                                         format!("{mime} (inline image)")

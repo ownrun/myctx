@@ -270,9 +270,7 @@ async fn settings_secrets_approval_deep_link_shows_nested_details_allows_once_an
     page.get_by_role("button", Some(NameMatch::contains("Allow once")))
         .click()
         .await?;
-    page.get_by_text("Approved. Go back to the chat and retry the request.")
-        .wait_for()
-        .await?;
+    page.get_by_text("Approved.").wait_for().await?;
     let recorded_posts = routes.post_checks.lock().await.clone();
     assert_eq!(recorded_posts, vec![("POST".to_string(), true)]);
     let recorded_body = routes.posted_body.lock().await.clone();
@@ -286,9 +284,7 @@ async fn settings_secrets_approval_deep_link_shows_nested_details_allows_once_an
 
     // Advance clock past `short_expiry`: focused one-time grant expires reactively!
     page.clock().run_for(5_000).await?;
-    page.get_by_text("This request or approval expired.")
-        .wait_for()
-        .await?;
+    page.get_by_text("Request expired").wait_for().await?;
 
     page.close().await
 }
@@ -549,11 +545,9 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
     page.get_by_role("button", Some(NameMatch::exact("Always allow")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::contains(
-        "Return to your agent and reply to continue.",
-    ))
-    .wait_for()
-    .await?;
+    page.get_by_text(NameMatch::contains("Return to your agent to continue."))
+        .wait_for()
+        .await?;
 
     // 3. Topbar breadcrumb navigates back to Secret access directory.
     page.locator(".canvas-topbar")
@@ -577,7 +571,7 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
         .await?;
     page.locator(".empty-state")
         .get_by_text(NameMatch::contains(
-            "This request expired, was already handled or belongs to another account.",
+            "Expired, handled, or belongs to another account.",
         ))
         .wait_for()
         .await?;

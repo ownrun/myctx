@@ -1394,11 +1394,6 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
     page.get_by_text(NameMatch::exact("No skipped emails"))
         .wait_for()
         .await?;
-    page.get_by_text(NameMatch::exact(
-        "Messages you skip stay out of New and can be restored anytime.",
-    ))
-    .wait_for()
-    .await?;
     assert_eq!(
         page.get_by_role("button", Some(NameMatch::exact("Select")))
             .count()

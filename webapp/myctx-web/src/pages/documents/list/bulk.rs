@@ -225,9 +225,9 @@ pub(super) fn BulkActionBar(
                                 {move || {
                                     let n = bulk.selected.get().len();
                                     if n == 1 {
-                                        "Archive 1 selected document?".to_string()
+                                        "Archive 1 document?".to_string()
                                     } else {
-                                        format!("Archive {n} selected documents?")
+                                        format!("Archive {n} documents?")
                                     }
                                 }}
                             </span>
@@ -235,7 +235,7 @@ pub(super) fn BulkActionBar(
                                 type="text"
                                 class="bulk-reason-input"
                                 maxlength="500"
-                                placeholder="Optional reason..."
+                                placeholder="Reason (optional)"
                                 aria-label="Bulk archive reason (optional)"
                                 disabled=move || bulk.bulk_busy.get()
                                 prop:value=move || bulk.bulk_reason.get()
@@ -259,7 +259,7 @@ pub(super) fn BulkActionBar(
                                         if bulk.bulk_busy.get() {
                                             "Archiving...".to_string()
                                         } else {
-                                            format!("Confirm archive ({})", bulk.selected.get().len())
+                                            format!("Archive ({})", bulk.selected.get().len())
                                         }
                                     }}
                                 </button>
@@ -299,7 +299,7 @@ pub(super) fn BulkActionBar(
                                 on:click=move |_| bulk.set_confirming_bulk.set(true)
                             >
                                 <Icon name=IconName::Archive size=IconSize::Sm />
-                                <span>{move || format!("Archive selected ({})", bulk.selected.get().len())}</span>
+                                <span>{move || format!("Archive ({})", bulk.selected.get().len())}</span>
                             </button>
                             <button
                                 type="button"

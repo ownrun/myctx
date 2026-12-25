@@ -611,7 +611,7 @@ pub(super) fn ReaderInspector(
                                             let chips = inspector.inspector_shared_agents.get();
                                             (!chips.is_empty()).then(|| view! {
                                                 <div class="shared-fields">
-                                                    <span>"Your agents with access"</span>
+                                                    <span>"Agent access"</span>
                                                     {chips
                                                         .into_iter()
                                                         .map(|(fid, k, ag)| {

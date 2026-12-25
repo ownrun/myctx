@@ -723,7 +723,7 @@ pub fn DocumentsView(
 
                 <Show
                     when=move || !loading.get() || !items.get().is_empty()
-                    fallback=|| view! { <LoadingBox message="Loading documents..." /> }
+                    fallback=|| view! { <LoadingBox message="Loading..." /> }
                 >
                     <Show
                         when=move || !items.get().is_empty()
@@ -731,56 +731,55 @@ pub fn DocumentsView(
                             if error.get().is_some() {
                                 return view! { <span class="u-hidden"></span> }.into_any();
                             }
-                            let filtered = has_any_filter();
-                            view! {
-                                <EmptyState
-                                    scene=if filtered { MascotScene::Search } else { MascotScene::Empty }
-                                    title=if filtered { "No matching documents" } else { "No documents saved yet" }
-                                    description=if filtered {
-                                        "Try a different search or clear your filters."
-                                    } else if sources_enabled {
-                                        "Connect a source or ask your AI assistant to save a note."
-                                    } else {
-                                        "Connect your AI assistant and ask it to save a note."
-                                    }
-                                >
-                                    {if filtered {
-                                        view! {
-                                            <button
-                                                type="button"
-                                                class="btn"
-                                                on:click=move |_| clear_all_filters()
-                                            >
-                                                "Clear all"
-                                            </button>
+                            if has_any_filter() {
+                                view! {
+                                    <EmptyState
+                                        scene=MascotScene::Search
+                                        title="No matching documents"
+                                    >
+                                        <button
+                                            type="button"
+                                            class="btn"
+                                            on:click=move |_| clear_all_filters()
+                                        >
+                                            "Clear all"
+                                        </button>
+                                    </EmptyState>
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <EmptyState
+                                        scene=MascotScene::Empty
+                                        title="No documents saved yet"
+                                        description=if sources_enabled {
+                                            "Connect a source or MCP client."
+                                        } else {
+                                            "Connect an MCP client."
                                         }
-                                        .into_any()
-                                    } else {
-                                        view! {
-                                            <div class="quick-starts">
-                                                {sources_enabled.then(|| view! {
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-primary"
-                                                        on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::sources(None)), false)
-                                                    >
-                                                        "Connect a source"
-                                                    </button>
-                                                })}
+                                    >
+                                        <div class="quick-starts">
+                                            {sources_enabled.then(|| view! {
                                                 <button
                                                     type="button"
-                                                    class=if sources_enabled { "btn" } else { "btn btn-primary" }
-                                                    on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::account()), false)
+                                                    class="btn btn-primary"
+                                                    on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::sources(None)), false)
                                                 >
-                                                    "MCP setup"
+                                                    "Connect a source"
                                                 </button>
-                                            </div>
-                                        }
-                                        .into_any()
-                                    }}
-                                </EmptyState>
+                                            })}
+                                            <button
+                                                type="button"
+                                                class=if sources_enabled { "btn" } else { "btn btn-primary" }
+                                                on:click=move |_| emit_route(ConsoleRoute::Settings(SettingsRoute::account()), false)
+                                            >
+                                                "MCP setup"
+                                            </button>
+                                        </div>
+                                    </EmptyState>
+                                }
+                                .into_any()
                             }
-                            .into_any()
                         }
                     >
                         <DocumentTable

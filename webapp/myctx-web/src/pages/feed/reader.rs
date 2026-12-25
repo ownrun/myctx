@@ -35,9 +35,9 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                         <div class="feed-split-preview-empty">
                             <p class="hint">
                                 {if state.loading.get() {
-                                    "Loading live mailboxes..."
+                                    "Loading..."
                                 } else {
-                                    "Select an email from the list to read and import."
+                                    "Select an item to preview."
                                 }}
                             </p>
                         </div>
@@ -325,7 +325,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                     <div class="flush-inline-note u-mb-10">
                                         <span>
                                             {format!(
-                                                "Thread has {total_chain_msgs} messages; Import chain submits the first {MAX_THREAD_IMPORT_MESSAGES}."
+                                                "Imports the first {MAX_THREAD_IMPORT_MESSAGES} of {total_chain_msgs} messages."
                                             )}
                                         </span>
                                     </div>

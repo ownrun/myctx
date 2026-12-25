@@ -608,8 +608,8 @@ pub(super) fn FeedTopbar(
                                 type="button"
                                 class="rail-icon-btn"
                                 disabled=move || state.loading.get() || state.refreshing.get()
-                                aria-label="Refresh live mailboxes"
-                                title="Refresh mailboxes (r)"
+                                aria-label="Refresh feed"
+                                title="Refresh (r)"
                                 on:click=move |_| state.fetch_feed(true, false)
                             >
                                 <Icon name=IconName::Refresh size=IconSize::Sm />
@@ -700,7 +700,7 @@ pub(super) fn FeedMobileFilterbar(
                             type="button"
                             class="rail-icon-btn"
                             disabled=move || state.loading.get() || state.refreshing.get()
-                            aria-label="Refresh mailboxes"
+                            aria-label="Refresh feed"
                             on:click=move |_| state.fetch_feed(true, false)
                         >
                             <Icon name=IconName::Refresh size=IconSize::Sm />

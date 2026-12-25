@@ -247,7 +247,7 @@ pub(super) fn ReaderReadContent(
 
         <article class="reader-prose">
             {move || if display_body.get().trim().is_empty() {
-                view! { <p class="hint">"This item has no body text."</p> }.into_any()
+                view! { <p class="hint">"No content."</p> }.into_any()
             } else {
                 view! {
                     <MarkdownBodyView
@@ -269,7 +269,6 @@ pub(super) fn ReaderReadContent(
             }}
             <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.body_truncated)>
                 <div class="reader-more">
-                    <span class="hint tabular">"Showing first part of a long document"</span>
                     <button
                         type="button"
                         class="btn"
@@ -306,7 +305,7 @@ pub(super) fn ReaderReadContent(
                             });
                         }
                     >
-                        {move || if loading_full.get() { "Loading..." } else { "Load more content" }}
+                        {move || if loading_full.get() { "Loading..." } else { "Load full document" }}
                     </button>
                 </div>
             </Show>

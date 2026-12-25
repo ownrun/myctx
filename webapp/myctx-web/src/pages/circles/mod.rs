@@ -349,7 +349,7 @@ pub fn CirclesView(
                             spec: ConfirmDialogSpec {
                                 title: format!("Share secrets with {typed_member}?"),
                                 body: format!(
-                                    "\"{typed_circle}\" holds a document with a vault secret. Adding {typed_member} will allow them to reveal it."
+                                    "\"{typed_circle}\" contains a secret. {typed_member} will be able to reveal it."
                                 ),
                                 confirm_label: "Invite & share secrets".to_string(),
                                 danger: true,
@@ -609,7 +609,7 @@ pub fn CirclesView(
                         PendingConfirm {
                             spec: ConfirmDialogSpec {
                                 title: format!("Restore \"{typed_circle}\" and its secrets?"),
-                                body: "This circle holds a document with a vault secret. Restoring the circle will allow its members to reveal it again.".to_string(),
+                                body: "This circle contains a secret. Members will be able to reveal it again.".to_string(),
                                 confirm_label: "Restore & share secrets".to_string(),
                                 danger: true,
                             },
@@ -868,9 +868,7 @@ pub fn CirclesView(
         let member = match Username::try_new(raw_member.trim().to_ascii_lowercase()) {
             Ok(u) => u.into_inner(),
             Err(_) => {
-                set_member_error.set(Some(
-                    "Select or enter a valid username to invite.".to_string(),
-                ));
+                set_member_error.set(Some("Enter a valid username.".to_string()));
                 return;
             }
         };
@@ -886,7 +884,7 @@ pub fn CirclesView(
             open_confirm(PendingConfirm {
                 spec: ConfirmDialogSpec {
                     title: format!("Make {member} a co-owner of \"{cname}\"?"),
-                    body: "Co-owners have full control over circle membership and settings. Under the Iron Ownership Rule, another owner cannot be demoted or removed - only self-deassigned.".to_string(),
+                    body: "Owners have full control and can only step down themselves.".to_string(),
                     confirm_label: "Add as Owner".to_string(),
                     danger: true,
                 },
@@ -956,7 +954,7 @@ pub fn CirclesView(
                                     prop:value=move || create_name.get()
                                     on:input=move |ev| set_create_name.set(event_target_value(&ev))
                                 />
-                                <span class="hint">"Lowercase letters, digits, hyphens, or underscores."</span>
+                                <span class="hint">"Lowercase letters, numbers, - or _"</span>
                             </div>
 
                             <div class="field">
@@ -964,7 +962,7 @@ pub fn CirclesView(
                                 <input
                                     id="new-circle-desc"
                                     type="text"
-                                    placeholder="What belongs in this shared space?"
+                                    placeholder="Optional description"
                                     maxlength="300"
                                     disabled=move || creating.get()
                                     prop:value=move || create_desc.get()
@@ -977,7 +975,7 @@ pub fn CirclesView(
                             <div class="row-main">
                                 <div class="row-title">"Joint ownership"</div>
                                 <div class="row-sub">
-                                    "Every circle owner automatically co-owns new documents added here."
+                                    "Circle owners co-own new documents."
                                 </div>
                             </div>
                             <ToggleSwitch
@@ -989,7 +987,6 @@ pub fn CirclesView(
                         </div>
 
                         <div class="circles-form-footer">
-                            <span class="hint">"You will be created as the first owner."</span>
                             <div class="circles-form-actions">
                                 <button
                                     type="button"
@@ -1096,8 +1093,7 @@ pub fn CirclesView(
                                             let show_archived_btn = !coordinator.include_archived.get();
                                             view! {
                                                 <EmptyState
-                                                    title=format!("Circle \"{name}\" is not visible in the current list.")
-                                                    description="It may be archived, removed, or unavailable to this account."
+                                                    title=format!("Circle \"{name}\" not found")
                                                 >
                                                     <div class="quick-starts">
                                                         {show_archived_btn.then(|| view! {
@@ -1205,7 +1201,7 @@ pub fn CirclesView(
                                         <input
                                             id="circle-desc-input"
                                             type="text"
-                                            placeholder="Short description of this shared space"
+                                            placeholder="Optional description"
                                             maxlength="300"
                                             disabled=move || !can_edit_settings.get() || is_circle_busy.get()
                                             prop:value=move || {
@@ -1228,7 +1224,7 @@ pub fn CirclesView(
                                     <div class="row-main">
                                         <div class="row-title">"Joint ownership"</div>
                                         <div class="row-sub">
-                                            "Every circle owner automatically co-owns new documents added here."
+                                            "Circle owners co-own new documents."
                                         </div>
                                     </div>
                                     <ToggleSwitch
@@ -1312,7 +1308,7 @@ pub fn CirclesView(
                                                             <span class="micro-label">"You"</span>
                                                         })}
                                                     </div>
-                                                    <div class="row-sub">{subtitle}</div>
+                                                    {subtitle.map(|sub| view! { <div class="row-sub">{sub}</div> })}
                                                 </div>
 
                                                 <div class="member-row-controls">
@@ -1346,7 +1342,7 @@ pub fn CirclesView(
                                                                                     title: format!(
                                                                                         "Promote {member_for_role} to owner of \"{cname_role}\"?"
                                                                                     ),
-                                                                                    body: "Once promoted, owners cannot be demoted or removed by another owner - they can only step down themselves.".to_string(),
+                                                                                    body: "Owners have full control and can only step down themselves.".to_string(),
                                                                                     confirm_label: "Promote to Owner".to_string(),
                                                                                     danger: true,
                                                                                 },
@@ -1390,7 +1386,7 @@ pub fn CirclesView(
                                                                                     "Step down from owner of \"{cname_step}\"?"
                                                                                 ),
                                                                                 body: format!(
-                                                                                    "Your role will change from owner to {next_role}. You will no longer be able to manage members or archive this circle unless another owner promotes you again."
+                                                                                    "Your role becomes {next_role}. Another owner must promote you to regain control."
                                                                                 ),
                                                                                 confirm_label: format!("Change to {next_role}"),
                                                                                 danger: true,
@@ -1424,7 +1420,7 @@ pub fn CirclesView(
                                                                                 "Remove {member_for_remove} from \"{cname_remove}\"?"
                                                                             ),
                                                                             body: format!(
-                                                                                "{member_for_remove} will immediately lose access to documents shared exclusively through \"{cname_remove}\"."
+                                                                                "{member_for_remove} loses access to documents shared only in \"{cname_remove}\"."
                                                                             ),
                                                                             confirm_label: "Remove Member".to_string(),
                                                                             danger: true,
@@ -1550,7 +1546,6 @@ pub fn CirclesView(
                             <SectionHead title="Danger zone" />
                             <div class="surface-box danger-box">
                                 {move || (!is_archived.get()).then(|| {
-                                    let cname_text = target_store.get_value();
                                     let cname_action = target_store.get_value();
                                     let self_user = current_user_store.try_get_value().unwrap_or_default();
                                     view! {
@@ -1559,11 +1554,9 @@ pub fn CirclesView(
                                                 <div class="row-title">"Leave circle"</div>
                                                 <div class="row-sub">
                                                     {move || if cannot_leave.get() {
-                                                        "Promote another member to owner before leaving this circle.".to_string()
+                                                        "Add another owner before leaving."
                                                     } else {
-                                                        format!(
-                                                            "Step down from {cname_text}. Sole-owned documents return to your personal space."
-                                                        )
+                                                        "Sole-owned documents return to your personal space."
                                                     }}
                                                 </div>
                                             </div>
@@ -1577,7 +1570,7 @@ pub fn CirclesView(
                                                         spec: ConfirmDialogSpec {
                                                             title: format!("Leave circle \"{cname_action}\"?"),
                                                             body: format!(
-                                                                "You will lose access to documents shared exclusively through \"{cname_action}\". Any documents left without an owner in this circle will be detached from it."
+                                                                "You lose access to documents shared only in \"{cname_action}\". Sole-owned documents return to your personal space."
                                                             ),
                                                             confirm_label: "Leave Circle".to_string(),
                                                             danger: true,
@@ -1608,9 +1601,9 @@ pub fn CirclesView(
                                                 </div>
                                                 <div class="row-sub">
                                                     {if archived {
-                                                        "Make this circle active again for browsing and new shares."
+                                                        "Restore access and sharing."
                                                     } else {
-                                                        "Hide from active spaces and block new shares. Restorable anytime."
+                                                        "Hide and block new shares. Restorable anytime."
                                                     }}
                                                 </div>
                                             </div>
@@ -1635,7 +1628,7 @@ pub fn CirclesView(
                                                             open_confirm(PendingConfirm {
                                                                 spec: ConfirmDialogSpec {
                                                                     title: format!("Archive circle \"{cname_archive}\"?"),
-                                                                    body: "Archiving hides this circle from active spaces and blocks new shares into it. Existing owners can restore it anytime.".to_string(),
+                                                                    body: "Hides this circle and blocks new shares. Owners can restore it anytime.".to_string(),
                                                                     confirm_label: "Archive Circle".to_string(),
                                                                     danger: true,
                                                                 },
@@ -1677,9 +1670,6 @@ pub fn CirclesView(
                     <div class="settings-d2-pane-head circles-pane-head">
                         <div class="settings-d2-pane-copy">
                             <h1>"Circles"</h1>
-                            <p class="settings-d2-pane-sub">
-                                "Shared spaces with joint ownership and role-based access."
-                            </p>
                         </div>
                         <div class="section-head-actions">
                             <button
@@ -1707,19 +1697,7 @@ pub fn CirclesView(
                             <EmptyState
                                 title="No shared circles yet"
                                 scene=MascotScene::Shared
-                            >
-                                <p>
-                                    "Create a circle (for example "<code>"family"</code>" or "<code>"home"</code>") to share documents with joint ownership and role-based access."
-                                </p>
-                                <button
-                                    type="button"
-                                    class="btn btn-primary"
-                                    on:click=move |_| navigate_target(Some(CircleRouteTarget::New))
-                                >
-                                    <Icon name=IconName::Plus size=IconSize::Sm />
-                                    <span>"Create your first circle"</span>
-                                </button>
-                            </EmptyState>
+                            />
                         }.into_any(),
                         _ => view! {
                             <div class="surface-box" aria-label="Shared circles">

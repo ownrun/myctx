@@ -36,11 +36,6 @@ pub(super) fn FilesTable(
                         <EmptyState
                             scene=if filtered { MascotScene::Search } else { MascotScene::Empty }
                             title=if filtered { "No matching files" } else { "No files attached yet" }
-                            description=if filtered {
-                                "Try a different search or clear your filters."
-                            } else {
-                                "Files attached to documents you can access will appear here."
-                            }
                         >
                             {filtered.then(|| view! {
                                 <button
@@ -220,9 +215,9 @@ pub(super) fn FilesTable(
                             if loading.get() || loading_more.get() {
                                 "Updating...".to_string()
                             } else if n == 1 {
-                                "1 file shown".to_string()
+                                "1 file".to_string()
                             } else {
-                                format!("{n} files shown")
+                                format!("{n} files")
                             }
                         }}
                     </span>

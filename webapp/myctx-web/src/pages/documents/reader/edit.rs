@@ -509,7 +509,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
             let backup_restore = backup;
             Some(view! {
                 <div class="banner banner-warn u-mb-12" role="status">
-                    <span>"An unsaved draft from this browser session is available."</span>
+                    <span>"Unsaved draft available."</span>
                     <div class="pill-group">
                         <button
                             type="button"
@@ -773,12 +773,14 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
 #[component]
 pub(super) fn DiscardConflictModal(edit: EditorController) -> impl IntoView {
     let discard_conflict_spec = Signal::derive(move || {
-        edit.confirm_discard_conflict.get().then(|| ConfirmDialogSpec {
-            title: "Discard unsaved changes?".to_string(),
-            body: "Reloading the latest server version will replace your unsaved draft. Copy your draft first if you want to keep it.".to_string(),
-            confirm_label: "Discard & reload".to_string(),
-            danger: true,
-        })
+        edit.confirm_discard_conflict
+            .get()
+            .then(|| ConfirmDialogSpec {
+                title: "Discard unsaved changes?".to_string(),
+                body: "Reloading replaces your unsaved draft.".to_string(),
+                confirm_label: "Discard & reload".to_string(),
+                danger: true,
+            })
     });
 
     view! {

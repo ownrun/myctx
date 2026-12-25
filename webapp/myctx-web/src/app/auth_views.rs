@@ -43,7 +43,7 @@ pub(super) fn FlashBanner(state: AppState) -> impl IntoView {
 pub(super) fn AuthLoadingShell() -> impl IntoView {
     view! {
         <div class="auth-shell">
-            <LoadingBox message="Loading myctx..." />
+            <LoadingBox message="Loading..." />
         </div>
     }
 }
@@ -117,7 +117,6 @@ pub(super) fn SignedOutShell(state: AppState, fallback_name: String) -> impl Int
                 </div>
                 <section class="auth-card">
                     <h1>"Sign in"</h1>
-                    <p>"You'll be redirected to your identity provider."</p>
                     <FlashBanner state=state />
                     {move || {
                         let providers = state.auth_providers.get();

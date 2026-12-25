@@ -292,9 +292,7 @@ pub fn SecretApprovalsView(
                         | ApprovalAction::RevokeAgent
                         | ApprovalAction::RevokeConnection
                         | ApprovalAction::RevokeField => "Secret access revoked.",
-                        ApprovalAction::Once | ApprovalAction::Always => {
-                            "Approved. Go back to the chat and retry the request."
-                        }
+                        ApprovalAction::Once | ApprovalAction::Always => "Approved.",
                     };
                     let _ = on_flash.try_run(FlashMessage::ok(msg));
                     if alive_tok.load(Ordering::Acquire) {
@@ -500,31 +498,21 @@ pub fn SecretApprovalsView(
                 class:embedded=is_embedded
                 aria-label="Secret approvals"
             >
-                <Show when=move || {
-                    !is_embedded
-                        && (!is_desktop_rail() || (!is_focused() && route.get().field.is_none()))
-                }>
+                <Show when=move || !is_embedded && !is_desktop_rail()>
                     <header>
                         <div class="heading-copy">
                             <h1>"Secret access"</h1>
-                            {move || (!is_focused() && route.get().field.is_none()).then(|| view! {
-                                <p class="subtitle">
-                                    "Approve or revoke agent access to document secret fields and secret files. Manage secret values inside each document."
-                                </p>
-                            })}
                         </div>
-                        <Show when=move || !is_desktop_rail()>
-                            <button
-                                type="button"
-                                class="icon-btn"
-                                aria-label="Refresh"
-                                title="Refresh"
-                                disabled=move || loading.get() || busy.get()
-                                on:click=move |_| trigger_refresh()
-                            >
-                                <Icon name=IconName::Refresh size=IconSize::Md />
-                            </button>
-                        </Show>
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label="Refresh"
+                            title="Refresh"
+                            disabled=move || loading.get() || busy.get()
+                            on:click=move |_| trigger_refresh()
+                        >
+                            <Icon name=IconName::Refresh size=IconSize::Md />
+                        </button>
                     </header>
                 </Show>
 
@@ -578,18 +566,8 @@ pub fn SecretApprovalsView(
                     {
                         let Some(row) = all_rows.iter().find(|r| r.id == focus_id).cloned() else {
                             let is_expired_now = expired_focus_id.get() == Some(focus_id);
-                            let empty_title = if is_expired_now {
-                                "Request expired"
-                            } else {
-                                "Request unavailable"
-                            };
-                            let expired_msg = if is_expired_now {
-                                "This request or approval expired."
-                            } else {
-                                "This request expired, was already handled or belongs to another account."
-                            };
-                            return view! {
-                                <EmptyState title=empty_title description=expired_msg>
+                            let all_secrets_link = move || {
+                                view! {
                                     <a
                                         class="btn btn-sm"
                                         href="/?tab=secrets"
@@ -603,8 +581,26 @@ pub fn SecretApprovalsView(
                                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
                                         " All secrets"
                                     </a>
-                                </EmptyState>
-                            }.into_any();
+                                }
+                            };
+                            return if is_expired_now {
+                                view! {
+                                    <EmptyState title="Request expired">
+                                        {all_secrets_link()}
+                                    </EmptyState>
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <EmptyState
+                                        title="Request unavailable"
+                                        description="Expired, handled, or belongs to another account."
+                                    >
+                                        {all_secrets_link()}
+                                    </EmptyState>
+                                }
+                                .into_any()
+                            };
                         };
 
                         let pending_read = row.decision.is_pending();
@@ -749,7 +745,7 @@ pub fn SecretApprovalsView(
                                     {if !row.available {
                                         view! {
                                             <div class="banner banner-warn" role="alert">
-                                                "This secret is missing, changed or inaccessible."
+                                                "Secret unavailable."
                                             </div>
                                         }.into_any()
                                     } else if pending_read && is_file {
@@ -774,7 +770,7 @@ pub fn SecretApprovalsView(
                                             <span class="approval-next-icon" aria-hidden="true">
                                                 <Icon name=IconName::Check size=IconSize::Sm />
                                             </span>
-                                            <span>"Return to your agent and reply to continue."</span>
+                                            <span>"Return to your agent to continue."</span>
                                         </p>
                                     })}
 
@@ -851,7 +847,7 @@ pub fn SecretApprovalsView(
                                             })}
                                             {(pending_read && row.available && !row.can_remember).then(|| view! {
                                                 <div class="approval-detail-note">
-                                                    "Only one read is available because the provider did not identify a unique OAuth client."
+                                                    "One-time only: provider did not identify a unique client."
                                                 </div>
                                             })}
                                             {row.reported_name.clone().filter(|s| !s.trim().is_empty()).map(|rep| view! {
@@ -891,27 +887,16 @@ pub fn SecretApprovalsView(
                                                     </time>
                                                 </span>
                                             </div>
-                                            {if pending_read && row.available && row.can_remember {
-                                                view! {
+                                            {((pending_read && row.available && row.can_remember)
+                                                || row.decision == ApprovalDecision::Always)
+                                                .then(|| view! {
                                                     <div class="approval-detail-note">
                                                         {format!(
-                                                            "Always allow applies to this agent on all devices using this account until revoked, {} changes or you lose document access.",
+                                                            "Applies across your devices until revoked or {} changes.",
                                                             if is_file { "this file" } else { "this field" }
                                                         )}
                                                     </div>
-                                                }.into_any()
-                                            } else if row.decision == ApprovalDecision::Always {
-                                                view! {
-                                                    <div class="approval-detail-note">
-                                                        {format!(
-                                                            "Applies on all devices using this account until revoked, {} changes or you lose document access.",
-                                                            if is_file { "this file" } else { "this field" }
-                                                        )}
-                                                    </div>
-                                                }.into_any()
-                                            } else {
-                                                ().into_any()
-                                            }}
+                                                })}
                                             {has_same_token_siblings.then(|| view! {
                                                 <div class="approval-detail-link-row">
                                                     <a
@@ -1017,7 +1002,7 @@ pub fn SecretApprovalsView(
                                             >
                                                 "All approvals for this agent"
                                             </a>
-                                            <p>"Showing requests from the same token. Remembered approvals apply across devices on this account."</p>
+                                            <p>"Filtered to one token."</p>
                                         </>
                                     }
                                 })}
@@ -1083,7 +1068,7 @@ pub fn SecretApprovalsView(
                                                     }.into_any()
                                                 }
                                                 None => view! {
-                                                    <EmptyState title="None of your agents have access to this secret.">
+                                                    <EmptyState title="No agents have access.">
                                                         <a
                                                             class="btn btn-sm"
                                                             href="/?tab=secrets"
@@ -1136,7 +1121,7 @@ pub fn SecretApprovalsView(
                                     <>
                                         <Show when=move || { is_embedded || active_count > 1 || has_pending || !search.get().is_empty() }>
                                             <div class="section-block approval-grants-head">
-                                                <SectionHead title=if is_embedded { "Approved secrets" } else { "Your agents with access" }>
+                                                <SectionHead title=if is_embedded { "Approved secrets" } else { "Agents with access" }>
                                                     <div class="section-head-actions approval-grants-actions">
                                                         <Show when=move || { active_count > 1 || !search.get().is_empty() }>
                                                             {
@@ -1403,7 +1388,7 @@ pub fn SecretApprovalsView(
                             })}
 
                             <div class="section-block">
-                                <SectionHead title="Secrets shared with your agents">
+                                <SectionHead title="Approved secrets">
                                     <Show when=move || has_groups || !search.get().is_empty()>
                                         <div class="section-head-actions">
                                             <InlineFilterInput
@@ -1435,14 +1420,14 @@ pub fn SecretApprovalsView(
                                             }.into_any()
                                         } else if !busy.get() && loaded.get() && load_error.get().is_none() {
                                             view! {
-                                                <EmptyState title="None of your agents have approved access to a secret." />
+                                                <EmptyState title="No approved secrets" />
                                             }.into_any()
                                         } else {
                                             ().into_any()
                                         }
                                     }
                                 >
-                                <table class="directory" aria-label="Secrets shared with your agents">
+                                <table class="directory" aria-label="Approved secrets">
                                     <thead>
                                         <tr>
                                             <th>"Secret"</th>

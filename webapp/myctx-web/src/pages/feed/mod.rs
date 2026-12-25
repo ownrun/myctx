@@ -70,10 +70,7 @@ pub fn FeedView(
                     <div class="collection-canvas">
                         <div class="flush-empty-action">
                             <div class="flush-empty-copy">
-                                <strong>"No email mailboxes connected"</strong>
-                                <p>
-                                    "Connect Gmail, Fastmail, iCloud, or custom IMAP in Connectors to browse and selectively import messages into your spaces."
-                                </p>
+                                <strong>"No connectors"</strong>
                             </div>
                             <button
                                 type="button"

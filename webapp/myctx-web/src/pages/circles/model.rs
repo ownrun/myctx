@@ -278,28 +278,16 @@ pub(super) fn format_circle_summary(circle: &CircleView) -> String {
     }
 }
 
-pub(super) fn member_subtitle(member: &CircleMemberView, current_user: &str) -> String {
-    match member.role.as_str() {
-        "owner" => {
-            if member.member == current_user {
-                "Circle owner \u{00B7} Can invite members and archive circle".to_string()
-            } else {
-                format!(
-                    "Co-owner \u{00B7} Only {} can step down from ownership",
-                    member.member
-                )
-            }
-        }
-        "write" => "Can edit documents and upload files in this circle".to_string(),
-        _ => "Read-only access to documents in this circle".to_string(),
-    }
+pub(super) fn member_subtitle(member: &CircleMemberView, current_user: &str) -> Option<String> {
+    (member.role == "owner" && member.member != current_user)
+        .then(|| format!("Only {} can step down", member.member))
 }
 
 pub(super) fn circle_role_options(current: &str) -> Vec<DropdownOption> {
     [
-        ("read", "Read-only access to shared documents"),
-        ("write", "Can edit documents and upload files"),
-        ("owner", "Full control including members & settings"),
+        ("read", "View only"),
+        ("write", "Edit and upload"),
+        ("owner", "Manage members & settings"),
     ]
     .into_iter()
     .map(|(val, hint)| {
@@ -312,17 +300,9 @@ pub(super) fn circle_role_options(current: &str) -> Vec<DropdownOption> {
 
 pub(super) fn self_step_down_options() -> Vec<DropdownOption> {
     [
-        ("owner", "owner", "Keep full control as circle owner"),
-        (
-            "write",
-            "write (step down)",
-            "Step down from owner to write",
-        ),
-        (
-            "read",
-            "read (step down)",
-            "Step down from owner to read-only",
-        ),
+        ("owner", "owner", "Stay owner"),
+        ("write", "write (step down)", "Edit and upload"),
+        ("read", "read (step down)", "View only"),
     ]
     .into_iter()
     .map(|(val, label, hint)| {

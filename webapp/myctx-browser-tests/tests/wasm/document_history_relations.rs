@@ -305,9 +305,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     page.get_by_role("button", Some(NameMatch::exact("Remove Link")))
         .click()
         .await?;
-    page.get_by_text("No linked documents yet.")
-        .wait_for()
-        .await?;
+    page.get_by_text("No links.").wait_for().await?;
     assert_eq!(deleted_links.load(Ordering::Acquire), 1);
 
     page.close().await

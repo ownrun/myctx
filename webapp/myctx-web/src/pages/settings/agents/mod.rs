@@ -654,7 +654,7 @@ pub fn AgentsSettingsView(
         set_confirm_forget.set(Some(PendingForget {
             spec: ConfirmDialogSpec {
                 title: format!("Forget {label}?"),
-                body: "This releases the saved name. Audit history stays available.".to_string(),
+                body: "Releases the saved name. Audit history is kept.".to_string(),
                 confirm_label: "Forget".to_string(),
                 danger: true,
             },
@@ -813,32 +813,29 @@ pub fn AgentsSettingsView(
             </Show>
 
             <section class="agents">
-                <header>
-                    {move || if selected_agent_id.get().is_some() {
-                        view! {
-                            <a
-                                href="/?tab=agents"
-                                on:click=move |ev: ev::MouseEvent| {
-                                    if !myctx_ui::consume_spa_click(&ev) {
-                                        return;
+                <Show when=move || !is_desktop_rail()>
+                    <header>
+                        {move || if selected_agent_id.get().is_some() {
+                            view! {
+                                <a
+                                    href="/?tab=agents"
+                                    on:click=move |ev: ev::MouseEvent| {
+                                        if !myctx_ui::consume_spa_click(&ev) {
+                                            return;
+                                        }
+                                        let _ = on_select_route.try_run(SettingsRoute::agents(None));
                                     }
-                                    let _ = on_select_route.try_run(SettingsRoute::agents(None));
-                                }
-                            >
-                                "All agents"
-                            </a>
-                        }.into_any()
-                    } else {
-                        view! {
-                            <div class="heading-copy">
-                                <h1>"Agents"</h1>
-                                <p class="subtitle">
-                                    "Control which documents, ordinary files, and circles each connected AI assistant can access."
-                                </p>
-                            </div>
-                        }.into_any()
-                    }}
-                    <Show when=move || !is_desktop_rail()>
+                                >
+                                    "All agents"
+                                </a>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <div class="heading-copy">
+                                    <h1>"Agents"</h1>
+                                </div>
+                            }.into_any()
+                        }}
                         <button
                             type="button"
                             class="icon-btn"
@@ -849,8 +846,8 @@ pub fn AgentsSettingsView(
                         >
                             <Icon name=IconName::Refresh size=IconSize::Sm />
                         </button>
-                    </Show>
-                </header>
+                    </header>
+                </Show>
 
                 {move || load_error.get().map(|err| view! {
                     <FlashError
@@ -936,10 +933,7 @@ pub fn AgentsSettingsView(
                                 view! { <LoadingBox message="Loading access..." /> }.into_any()
                             } else {
                                 view! {
-                                    <EmptyState
-                                        title="This agent is unavailable."
-                                        description="It may have disconnected or belong to another account."
-                                    />
+                                    <EmptyState title="Agent unavailable" />
                                 }.into_any()
                             };
                         };
@@ -1016,22 +1010,17 @@ pub fn AgentsSettingsView(
                                 }
                             });
                         let scope_summary_text = if empty_selection {
-                            "No documents or circles selected. This agent cannot access your documents."
-                                .to_string()
+                            "No documents selected.".to_string()
                         } else if agent.selected {
                             if agent.circles.is_empty() {
                                 "Selected documents only.".to_string()
                             } else {
                                 let cnames: Vec<&str> =
                                     agent.circles.iter().map(CircleName::as_str).collect();
-                                format!(
-                                    "Selected documents only. Included through {}.",
-                                    cnames.join(", ")
-                                )
+                                format!("Selected documents and {}.", cnames.join(", "))
                             }
                         } else {
-                            "All documents you can access, subject to your role on each one."
-                                .to_string()
+                            "All accessible documents.".to_string()
                         };
                         let reset_default_name = fallback_approval
                             .as_ref()
@@ -1174,11 +1163,11 @@ pub fn AgentsSettingsView(
 
                                 {move || if is_external_as {
                                     view! {
-                                        <p>"These limits apply to all unidentified apps on this account."</p>
+                                        <p>"Applies to all unidentified apps."</p>
                                     }.into_any()
                                 } else if editing.get() {
                                     view! {
-                                        <p>"Changes apply to this agent on all devices using this account."</p>
+                                        <p>"Applies across all your devices."</p>
                                     }.into_any()
                                 } else {
                                     ().into_any()
@@ -1188,9 +1177,7 @@ pub fn AgentsSettingsView(
                                     <summary>"Sign-in and permissions"</summary>
                                     <p>{format!("{} / {}", agent.issuer, agent.client)}</p>
                                     <p title=seen_raw>
-                                        {format!(
-                                            "Last seen {seen_rel}. Permissions reflect tokens seen here until their expiry. Signing out or revoking a token can end access sooner."
-                                        )}
+                                        {format!("Last seen {seen_rel}. Based on active tokens until expiry.")}
                                     </p>
                                     {agent
                                         .tokens
@@ -1226,17 +1213,15 @@ pub fn AgentsSettingsView(
                                                 <label class="u-contents">
                                                     <FlushRadioRow
                                                         selected=Signal::derive(move || !edit_selected_only.get())
-                                                        subtitle="Subject to your role on each document."
                                                         disabled=saving
                                                         on_select=Callback::new(move |()| set_edit_selected_only.set(false))
                                                     >
-                                                        "All documents I can access"
+                                                        "All documents you can access"
                                                     </FlushRadioRow>
                                                 </label>
                                                 <label class="u-contents">
                                                     <FlushRadioRow
                                                         selected=edit_selected_only
-                                                        subtitle="Restrict this agent to specific circles and documents."
                                                         disabled=saving
                                                         on_select=Callback::new(move |()| set_edit_selected_only.set(true))
                                                     >
@@ -1248,7 +1233,7 @@ pub fn AgentsSettingsView(
                                             {move || edit_selected_only.get().then(|| {
                                                 view! {
                                                     <>
-                                                        <p>"Includes future documents in these circles. The agent cannot create documents, change sharing or use external sources."</p>
+                                                        <p>"Includes future circle documents. Cannot create, share, or use connectors."</p>
                                                         <div class="row">
                                                             {available_circles.clone().into_iter().map(|cname| {
                                                                 let c_check = cname.clone();
@@ -1288,7 +1273,7 @@ pub fn AgentsSettingsView(
                                                                 }
                                                             }}
                                                         </p>
-                                                        <p>"Saving removes secret approvals and requests for excluded documents."</p>
+                                                        <p>"Excluded documents lose existing secret approvals."</p>
                                                     </>
                                                 }
                                             })}
@@ -1304,7 +1289,7 @@ pub fn AgentsSettingsView(
                                                 />
                                                 <span>"Allow ordinary files"</span>
                                             </label>
-                                            <small>"Secret files and fields still require your approval."</small>
+                                            <small>"Secrets still require approval."</small>
 
                                             <div class="row actions">
                                                 <button
@@ -1359,7 +1344,7 @@ pub fn AgentsSettingsView(
                                                             <strong>"Disconnected"</strong>
                                                             {format!(" \u{00B7} Last seen {seen_r}")}
                                                         </p>
-                                                        <p>"Saved limits and approvals apply when this agent reconnects."</p>
+                                                        <p>"Limits apply on reconnect."</p>
                                                     </>
                                                 }.into_any()
                                             } else {
@@ -1960,10 +1945,7 @@ pub fn AgentsSettingsView(
                                 }.into_any()
                             } else if !loading.get() && load_error.get().is_none() {
                                 view! {
-                                    <EmptyState
-                                        title="No connected agents yet"
-                                        description="Connected agents appear here after their first request."
-                                    />
+                                    <EmptyState title="No agents yet" />
                                 }.into_any()
                             } else {
                                 ().into_any()

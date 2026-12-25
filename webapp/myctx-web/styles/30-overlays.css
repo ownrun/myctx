@@ -148,17 +148,6 @@
 
 .palette-when { font-size: 11.5px; color: var(--subtle); white-space: nowrap; }
 
-.palette-footer {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 8px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--list-bg);
-  font-size: 11.5px;
-  color: var(--subtle);
-}
-
 .feed-canvas-pane { min-height: 100dvh; }
 
 /* Unified On-Demand File Preview Modal */

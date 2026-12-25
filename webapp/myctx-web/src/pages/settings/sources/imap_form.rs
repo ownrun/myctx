@@ -236,7 +236,6 @@ pub(super) fn ImapSourceEditor(
     let orig_host_store = StoredValue::new_local(orig_host);
     let max_initial_bound = defaults.max_initial_messages.max(init_max_initial).max(1);
     let default_max_initial = defaults.max_initial_messages;
-    let default_poll_secs = defaults.poll_interval_secs;
     let password_input_ref = NodeRef::<leptos::html::Input>::new();
     let is_busy = move || saving.get() || busy.get().is_some();
 
@@ -382,10 +381,9 @@ pub(super) fn ImapSourceEditor(
         let cur = tls_mode.get();
         vec![
             DropdownOption::new("implicit", "Implicit TLS (993)")
-                .hint("Encrypted from connection start (recommended)")
+                .hint("Recommended")
                 .checked(cur == ImapTlsModeWire::Implicit),
             DropdownOption::new("starttls", "STARTTLS (143)")
-                .hint("Upgrades connection to TLS after greeting")
                 .checked(cur == ImapTlsModeWire::StartTls),
         ]
     });
@@ -393,15 +391,13 @@ pub(super) fn ImapSourceEditor(
         let cur = sync_mode.get();
         vec![
             DropdownOption::new("manual", "Triage in Feed (recommended)")
-                .hint("Browse live emails in Feed and import only what you choose. Nothing is saved automatically.")
+                .hint("Review in Feed before importing.")
                 .checked(cur == SyncModeWire::Manual),
             DropdownOption::new("auto", "Auto-import to Documents")
-                .hint("Saves every new email in the folders above directly into Documents (skips Feed review).")
+                .hint("Save new emails directly to Documents.")
                 .checked(cur == SyncModeWire::Auto),
         ]
     });
-    let target_space_header = target_space.clone();
-    let target_space_note = target_space;
 
     view! {
         <>
@@ -426,91 +422,85 @@ pub(super) fn ImapSourceEditor(
             </Show>
 
             <div class="editor-view">
-                <div class="page-header editor-header">
-                    <div>
-                        <div class="editor-title-row">
-                            <h1>
-                                {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Connect email".to_string())}
-                            </h1>
-                            <span class="micro-label">"IMAP"</span>
-                        </div>
-                        {move || match live_source.get() {
-                            Some(src) => view! {
+                <Show when=move || is_edit || !is_desktop_rail()>
+                    <div class="page-header editor-header">
+                        <div>
+                            <div class="editor-title-row">
+                                <h1>
+                                    {move || live_source.get().map(|s| s.name).unwrap_or_else(|| "Connect email".to_string())}
+                                </h1>
+                                <span class="micro-label">"IMAP"</span>
+                            </div>
+                            {move || live_source.get().map(|src| view! {
                                 <p class="page-subtitle">
                                     <code>{src.username}</code>
                                     {format!(" \u{00B7} {}", if src.enabled { "Active" } else { "Paused" })}
                                 </p>
-                            }.into_any(),
-                            None => view! {
-                                <p class="page-subtitle">
-                                    "Connect a read-only mailbox for on-demand search and selective import into "
-                                    <code>{target_space_header.clone()}</code>"."
-                                </p>
-                            }.into_any(),
-                        }}
-                    </div>
+                            })}
+                        </div>
 
-                    {move || live_source.get().map(|src| {
-                        let src_sync = src.clone();
-                        let src_test = src.clone();
-                        let src_toggle = src.clone();
-                        let is_auto = src.sync_mode == SyncModeWire::Auto;
-                        let is_enabled = src.enabled;
-                        view! {
-                            <div class="editor-actions">
-                                {is_auto.then(|| view! {
+                        {move || live_source.get().map(|src| {
+                            let src_sync = src.clone();
+                            let src_test = src.clone();
+                            let src_toggle = src.clone();
+                            let is_auto = src.sync_mode == SyncModeWire::Auto;
+                            let is_enabled = src.enabled;
+                            view! {
+                                <div class="editor-actions">
+                                    {is_auto.then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            disabled=is_busy
+                                            on:click=move |_| {
+                                                let _ = on_sync.try_run(src_sync.clone());
+                                            }
+                                        >
+                                            <Icon name=IconName::Sync size=IconSize::Sm />
+                                            <span>{move || if busy.get() == Some(BusyAction::Sync) { "Syncing..." } else { "Sync now" }}</span>
+                                        </button>
+                                    })}
                                     <button
                                         type="button"
                                         class="btn btn-sm"
                                         disabled=is_busy
                                         on:click=move |_| {
-                                            let _ = on_sync.try_run(src_sync.clone());
+                                            let _ = on_test.try_run(src_test.clone());
                                         }
                                     >
-                                        <Icon name=IconName::Sync size=IconSize::Sm />
-                                        <span>{move || if busy.get() == Some(BusyAction::Sync) { "Syncing..." } else { "Sync now" }}</span>
+                                        <Icon name=IconName::Test size=IconSize::Sm />
+                                        <span>{move || if busy.get() == Some(BusyAction::Test) { "Testing..." } else { "Test connection" }}</span>
                                     </button>
-                                })}
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    disabled=is_busy
-                                    on:click=move |_| {
-                                        let _ = on_test.try_run(src_test.clone());
-                                    }
-                                >
-                                    <Icon name=IconName::Test size=IconSize::Sm />
-                                    <span>{move || if busy.get() == Some(BusyAction::Test) { "Testing..." } else { "Test connection" }}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    disabled=is_busy
-                                    on:click=move |_| {
-                                        let _ = on_toggle.try_run(src_toggle.clone());
-                                    }
-                                >
-                                    <Icon name=if is_enabled { IconName::Pause } else { IconName::Play } size=IconSize::Sm />
-                                    <span>
-                                        {move || if busy.get() == Some(BusyAction::Toggle) {
-                                            "Updating..."
-                                        } else if is_enabled {
-                                            "Pause"
-                                        } else {
-                                            "Resume"
-                                        }}
-                                    </span>
-                                </button>
-                            </div>
-                        }
-                    })}
-                </div>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        disabled=is_busy
+                                        on:click=move |_| {
+                                            let _ = on_toggle.try_run(src_toggle.clone());
+                                        }
+                                    >
+                                        <Icon name=if is_enabled { IconName::Pause } else { IconName::Play } size=IconSize::Sm />
+                                        <span>
+                                            {move || if busy.get() == Some(BusyAction::Toggle) {
+                                                "Updating..."
+                                            } else if is_enabled {
+                                                "Pause"
+                                            } else {
+                                                "Resume"
+                                            }}
+                                        </span>
+                                    </button>
+                                </div>
+                            }
+                        })}
+                    </div>
+                </Show>
 
                 {move || show_draft_banner.get().then(|| view! {
                     <div class="flash" role="status">
                         <span class="flash-content">
                             <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
-                            <span>"Pre-filled by your AI agent - review settings and enter your password to save."</span>
+                            <span>"Pre-filled by your AI agent. Enter your password to save."</span>
                         </span>
                         <button
                             type="button"
@@ -731,8 +721,8 @@ pub(super) fn ImapSourceEditor(
                         <p class="security-note">
                             <span class="security-note-icon"><Icon name=IconName::Lock size=IconSize::Sm /></span>
                             <span>
-                                "Encrypted with AES-256-GCM and never readable by AI agents. Syncs read-only (IMAP "
-                                <code>"EXAMINE"</code>") into "<code>{target_space_note}</code>"."
+                                "Encrypted; hidden from AI agents. Read-only sync into "
+                                <code>{target_space}</code>"."
                             </span>
                         </p>
                     </section>
@@ -753,7 +743,7 @@ pub(super) fn ImapSourceEditor(
                                     let noisy = noisy_selected_folders(&folders_csv.get());
                                     (sync_mode.get() == SyncModeWire::Auto && !noisy.is_empty()).then(|| view! {
                                         <span class="hint hint-warn">
-                                            {format!("Auto-import is enabled with noisy folders ({}) - every message in them will be saved directly to Documents.", noisy.join(", "))}
+                                            {format!("Auto-import saves every message from {}.", noisy.join(", "))}
                                         </span>
                                     })
                                 }}
@@ -779,7 +769,7 @@ pub(super) fn ImapSourceEditor(
                             view! {
                                 <div class="discovered-box">
                                     <span class="hint">
-                                        {format!("Discovered folders ({}) - click to toggle:", folders.len())}
+                                        {format!("Folders ({}):", folders.len())}
                                     </span>
                                     {if folders.is_empty() {
                                         view! { <span class="hint">"No selectable IMAP folders returned."</span> }.into_any()
@@ -812,10 +802,7 @@ pub(super) fn ImapSourceEditor(
                         <div class="rules-section">
                             <div class="rules-head">
                                 <div class="rules-head-copy">
-                                    <span class="rules-title">"Auto-tagging & filter rules"</span>
-                                    <span class="hint">
-                                        "Optional - automatically tag or filter emails by sender or subject."
-                                    </span>
+                                    <span class="rules-title">"Tag & filter rules"</span>
                                 </div>
                                 <button
                                     type="button"
@@ -947,13 +934,13 @@ pub(super) fn ImapSourceEditor(
                                 <label class="check-label">
                                     <QuietCheckbox
                                         checked=only_matching
-                                        aria_label="Only import emails matching rules above"
+                                        aria_label="Only import matching emails"
                                         disabled=Signal::derive(is_busy)
                                         on_toggle=Callback::new(move |()| {
                                             set_only_matching.update(|v| *v = !*v);
                                         })
                                     />
-                                    <span>"Only import emails matching rules above"</span>
+                                    <span>"Only import matching emails"</span>
                                 </label>
                             </Show>
                         </div>
@@ -1004,29 +991,18 @@ pub(super) fn ImapSourceEditor(
                                         })
                                     />
                                     {move || {
-                                        let noisy = noisy_selected_folders(&folders_csv.get());
                                         if sync_mode.get() == SyncModeWire::Manual {
-                                            view! {
-                                                <span class="hint">
-                                                    "Browse live emails in Feed and import only what you choose. Nothing is saved automatically."
-                                                </span>
-                                            }.into_any()
-                                        } else if !noisy.is_empty() {
-                                            view! {
-                                                <span class="hint hint-warn">
-                                                    {format!("Auto-import is enabled with noisy folders ({}) - every message in them will be saved directly to Documents.", noisy.join(", "))}
-                                                </span>
-                                            }.into_any()
+                                            ().into_any()
                                         } else if only_matching.get() {
                                             view! {
                                                 <span class="hint">
-                                                    {format!("Saves rule-matching emails directly into Documents (skips Feed -> New). Polls every {}s.", poll_interval_raw.get())}
+                                                    {format!("Imports matching emails every {}s.", poll_interval_raw.get())}
                                                 </span>
                                             }.into_any()
                                         } else {
                                             view! {
                                                 <span class="hint">
-                                                    {format!("Saves every new email in the folders above directly into Documents (skips Feed -> New). Polls every {}s.", poll_interval_raw.get())}
+                                                    {format!("Imports all new emails every {}s.", poll_interval_raw.get())}
                                                 </span>
                                             }.into_any()
                                         }
@@ -1037,24 +1013,24 @@ pub(super) fn ImapSourceEditor(
                                     <label class="check-label">
                                         <QuietCheckbox
                                             checked=save_attachments
-                                            aria_label="Save PDF & image attachments to vault.files"
+                                            aria_label="Save PDF & image attachments"
                                             disabled=Signal::derive(is_busy)
                                             on_toggle=Callback::new(move |()| {
                                                 set_save_attachments.update(|v| *v = !*v);
                                             })
                                         />
-                                        <span>"Save PDF & image attachments to vault.files"</span>
+                                        <span>"Save PDF & image attachments"</span>
                                     </label>
                                     <label class="check-label">
                                         <QuietCheckbox
                                             checked=enabled
-                                            aria_label="Enabled (allow on-demand AI search & syncing)"
+                                            aria_label="Enabled"
                                             disabled=Signal::derive(is_busy)
                                             on_toggle=Callback::new(move |()| {
                                                 set_enabled.update(|v| *v = !*v);
                                             })
                                         />
-                                        <span>"Enabled (allow on-demand AI search & syncing)"</span>
+                                        <span>"Enabled"</span>
                                     </label>
                                 </div>
 
@@ -1070,7 +1046,7 @@ pub(super) fn ImapSourceEditor(
                                             prop:value=move || max_initial_raw.get()
                                             on:input=move |ev| set_max_initial_raw.set(event_target_value(&ev))
                                         />
-                                        <span class="hint">{format!("Max {default_max_initial} messages per folder.")}</span>
+                                        <span class="hint">{format!("Max {default_max_initial}/folder")}</span>
                                     </div>
                                     <div class="field">
                                         <label for="src-poll">"Poll interval (seconds)"</label>
@@ -1083,7 +1059,6 @@ pub(super) fn ImapSourceEditor(
                                             prop:value=move || poll_interval_raw.get()
                                             on:input=move |ev| set_poll_interval_raw.set(event_target_value(&ev))
                                         />
-                                        <span class="hint">{format!("Default {default_poll_secs}s.")}</span>
                                     </div>
                                 </div>
                             </div>
@@ -1119,9 +1094,9 @@ pub(super) fn ImapSourceEditor(
                     view! {
                         <section class="surface-box danger-card">
                             <div class="danger-zone-copy">
-                                <span class="danger-zone-title">"Danger zone"</span>
+                                <span class="danger-zone-title">"Delete connector"</span>
                                 <span class="hint">
-                                    "Stop syncing and permanently remove encrypted credentials for this connector."
+                                    "Removes credentials; imported documents stay."
                                 </span>
                             </div>
                             <button

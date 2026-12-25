@@ -34,7 +34,7 @@ pub enum PaletteSection {
 impl PaletteSection {
     pub const fn heading(self) -> &'static str {
         match self {
-            Self::Recent => "Recent documents",
+            Self::Recent => "Recent",
             Self::Results => "Results",
             Self::Jump => "Jump to",
             Self::Action => "Search",
@@ -230,7 +230,7 @@ fn build_nav_targets(
 
     targets.push(NavTarget {
         key: "nav:account".to_string(),
-        label: "Settings: Account".to_string(),
+        label: "Account".to_string(),
         keywords: "settings account profile sso identity identities sessions mcp oauth endpoint activity audit logout sign out theme".to_string(),
         badge: None,
         route: ConsoleRoute::Settings(SettingsRoute::account()),
@@ -239,7 +239,7 @@ fn build_nav_targets(
     if sources_enabled {
         targets.push(NavTarget {
             key: "nav:sources".to_string(),
-            label: "Settings: Connectors".to_string(),
+            label: "Connectors".to_string(),
             keywords: "settings connectors sources imap email paperless sync mailboxes accounts"
                 .to_string(),
             badge: None,
@@ -249,7 +249,7 @@ fn build_nav_targets(
 
     targets.push(NavTarget {
         key: "nav:circles".to_string(),
-        label: "Settings: Circles".to_string(),
+        label: "Circles".to_string(),
         keywords: "settings circles sharing groups members access permissions joint".to_string(),
         badge: None,
         route: ConsoleRoute::Circles { circle: None },
@@ -710,7 +710,7 @@ pub fn CommandPalette(
                         aria-controls=LISTBOX_ID
                         aria-activedescendant=move || active_descendant.get()
                         class="palette-input"
-                        placeholder="Search documents, files and secrets..."
+                        placeholder="Search or jump..."
                         aria-label="Search all spaces or jump to view"
                         autocomplete="off"
                         spellcheck="false"
@@ -1032,12 +1032,6 @@ pub fn CommandPalette(
                         }
                     })
                     .collect_view()}
-                </div>
-
-                <div class="palette-footer">
-                    <span class="palette-hint">"\u{2191}\u{2193} navigate"</span>
-                    <span class="palette-hint">"\u{21B5} open"</span>
-                    <span class="palette-hint">"Esc close"</span>
                 </div>
         </ModalShell>
     }

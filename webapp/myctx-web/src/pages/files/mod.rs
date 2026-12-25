@@ -344,7 +344,6 @@ pub fn FilesView(
                         <EmptyState
                             scene=MascotScene::Empty
                             title="Vault access required"
-                            description="Vault access is required to view attachments."
                         />
                     }
                 >

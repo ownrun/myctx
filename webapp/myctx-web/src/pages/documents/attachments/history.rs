@@ -233,14 +233,14 @@ pub(super) fn FileHistoryAndModals(
             if was_secret {
                 ConfirmDialogSpec {
                     title: format!("Remove secret protection from {fname}?"),
-                    body: "Agents with file access will be able to read and download this file without asking for approval.".to_string(),
+                    body: "Agents with file access can download without approval.".to_string(),
                     confirm_label: "Unprotect file".to_string(),
                     danger: true,
                 }
             } else {
                 ConfirmDialogSpec {
                     title: format!("Mark {fname} as secret?"),
-                    body: "Agents will require explicit per-file approval before reading or downloading this file.".to_string(),
+                    body: "Agents will need explicit approval to read or download.".to_string(),
                     confirm_label: "Make secret".to_string(),
                     danger: false,
                 }
@@ -254,9 +254,7 @@ pub(super) fn FileHistoryAndModals(
             .get()
             .map(|(_, _, rev, fname)| ConfirmDialogSpec {
                 title: format!("Restore {fname} to rev {rev}?"),
-                body: format!(
-                    "This creates a new revision matching rev {rev} while preserving prior versions in history."
-                ),
+                body: format!("Creates a new revision from rev {rev}. Prior versions are kept."),
                 confirm_label: format!("Restore rev {rev}"),
                 danger: false,
             })
@@ -283,7 +281,7 @@ pub(super) fn FileHistoryAndModals(
         {move || history.open_history_file.get().map(|root_fid| view! {
             <div class="subpanel">
                 <div class="sheet-header u-mb-8">
-                    <strong>"File revision history"</strong>
+                    <strong>"Revisions"</strong>
                     <button
                         type="button"
                         class="btn btn-sm"
@@ -316,7 +314,7 @@ pub(super) fn FileHistoryAndModals(
                         }
                         .into_any()
                     }
-                    2 => view! { <p class="muted">"No previous revisions recorded."</p> }.into_any(),
+                    2 => view! { <p class="muted">"No previous revisions."</p> }.into_any(),
                     _ => view! {
                         <div>
                             <div class="table-card">

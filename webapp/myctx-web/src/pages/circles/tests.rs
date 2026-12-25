@@ -305,19 +305,16 @@ fn formats_member_subtitles_and_role_dropdown_options() {
 
     assert_eq!(
         member_subtitle(&make_member("alice", "owner"), "alice"),
-        "Circle owner \u{00B7} Can invite members and archive circle"
+        None
     );
     assert_eq!(
-        member_subtitle(&make_member("bob", "owner"), "alice"),
-        "Co-owner \u{00B7} Only bob can step down from ownership"
+        member_subtitle(&make_member("bob", "owner"), "alice").as_deref(),
+        Some("Only bob can step down")
     );
-    assert_eq!(
-        member_subtitle(&make_member("lee", "write"), "alice"),
-        "Can edit documents and upload files in this circle"
-    );
+    assert_eq!(member_subtitle(&make_member("lee", "write"), "alice"), None);
     assert_eq!(
         member_subtitle(&make_member("harvey", "read"), "alice"),
-        "Read-only access to documents in this circle"
+        None
     );
 
     let write_opts = circle_role_options("write");

@@ -417,14 +417,8 @@ pub(super) fn FilesUploadPicker(
 
                     {move || match state.pending_meta.get() {
                         None => {
-                            let sub_text = if state.max_blob_bytes == 0 {
-                                "Encrypt and store as a private file or attach to a document.".to_string()
-                            } else {
-                                format!(
-                                    "Encrypt and store as a private file or attach to a document (up to {}).",
-                                    format_bytes(state.max_blob_bytes)
-                                )
-                            };
+                            let sub_text = (state.max_blob_bytes > 0)
+                                .then(|| format!("Up to {}", format_bytes(state.max_blob_bytes)));
                             view! {
                                 <button
                                     type="button"
@@ -441,7 +435,9 @@ pub(super) fn FilesUploadPicker(
                                     </span>
                                     <span class="dropzone-copy">
                                         <strong>"Drop a file here or click to select"</strong>
-                                        <span class="dropzone-sub">{sub_text}</span>
+                                        {sub_text.map(|text| view! {
+                                            <span class="dropzone-sub">{text}</span>
+                                        })}
                                     </span>
                                 </button>
                             }.into_any()
@@ -533,14 +529,10 @@ pub(super) fn FilesUploadPicker(
                                                         type="text"
                                                         required=true
                                                         disabled=move || state.uploading.get()
-                                                        aria-describedby="private-note"
                                                         prop:value=move || state.pending_filename.get()
                                                         on:input=move |ev| state.set_pending_filename.set(event_target_value(&ev))
                                                     />
                                                 </label>
-                                                <p id="private-note" class="dest-note">
-                                                    "Only you have access. The filename becomes the document title."
-                                                </p>
                                                 <Show when=move || !valid_name()>
                                                     <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
                                                 </Show>
@@ -584,7 +576,7 @@ pub(super) fn FilesUploadPicker(
                                                 <div class="destination">
                                                     <div class="destination-copy">
                                                         <strong>{title}</strong>
-                                                        <small>{format!("{sp} \u{00B7} People with access to this document can open this file.")}</small>
+                                                        <small>{sp}</small>
                                                     </div>
                                                     <button
                                                         type="button"
@@ -637,7 +629,7 @@ pub(super) fn FilesUploadPicker(
                                                     options=attach_doc_options
                                                     loading=state.attach_doc_loading
                                                     disabled=state.uploading
-                                                    placeholder="Search documents to attach to..."
+                                                    placeholder="Search documents..."
                                                     aria_label="Find a document"
                                                     listbox_label="Documents to attach to"
                                                     loading_label="Loading documents..."

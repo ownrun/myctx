@@ -132,20 +132,15 @@ pub(super) fn AttachmentsTable(
             fallback=move || view! {
                 <div class="files-empty-drop">
                     <Icon name=IconName::Paperclip size=IconSize::Md />
-                    <p class="files-empty-title">"No attached files yet"</p>
-                    <p class="files-empty-sub">
-                        {move || if upload.can_upload() {
-                            match max_upload_store.get_value().as_deref() {
-                                Some(lbl) => format!(
-                                    "Drop a file here or choose one to encrypt and attach (up to {lbl})."
-                                ),
-                                None => "Drop a file here or choose one to encrypt and attach."
-                                    .to_string(),
-                            }
-                        } else {
-                            "This document has no attached files.".to_string()
-                        }}
-                    </p>
+                    <p class="files-empty-title">"No files"</p>
+                    <Show when=move || upload.can_upload()>
+                        <p class="files-empty-sub">
+                            {move || match max_upload_store.get_value().as_deref() {
+                                Some(lbl) => format!("Drop a file here (up to {lbl})"),
+                                None => "Drop a file here".to_string(),
+                            }}
+                        </p>
+                    </Show>
                     <Show when=move || upload.can_upload()>
                         <button
                             type="button"
@@ -169,7 +164,7 @@ pub(super) fn AttachmentsTable(
                 when=move || !filtered_files.with(Vec::is_empty)
                 fallback=move || view! {
                     <div class="flush-empty">
-                        <span>"No files match the current filter. "</span>
+                        <span>"No matching files. "</span>
                         <button
                             type="button"
                             class="inline-link"
@@ -178,7 +173,7 @@ pub(super) fn AttachmentsTable(
                                 set_file_kind_filter.set("all");
                             }
                         >
-                            "Reset filter"
+                            "Reset"
                         </button>
                     </div>
                 }

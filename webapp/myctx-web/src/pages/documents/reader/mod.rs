@@ -635,7 +635,7 @@ pub fn DocumentReaderView(
                         ev.prevent_default();
                         if open_panel(DocPanel::Files) {
                             let _ = on_flash_cb.try_run(FlashMessage::ok(
-                                "Drop your file in the Attachments panel to upload.",
+                                "Drop file here to upload.",
                             ));
                         }
                     }
@@ -646,7 +646,7 @@ pub fn DocumentReaderView(
                         <div class="reader-canvas">
                             <div class="reader-measure">
                                 <div class="reader-doc-sheet reader-doc-sheet-loading" role="status">
-                                    <span class="hint">"Loading document..."</span>
+                                    <span class="hint">"Loading..."</span>
                                 </div>
                             </div>
                         </div>
@@ -724,7 +724,7 @@ pub fn DocumentReaderView(
                                         <div class="reader-archived-banner" role="status">
                                             <span class="reader-archived-copy">
                                                 <Icon name=IconName::Archive size=IconSize::Sm />
-                                                <span>"This document is archived."</span>
+                                                <span>"Archived"</span>
                                             </span>
                                             <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.my_access == "owner")>
                                                 <button
