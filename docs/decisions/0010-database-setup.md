@@ -1,6 +1,6 @@
 # Set up the database once, then leave the administrator out
 
-**Proposed**
+**Accepted.** `roles.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. The rest is not built
 
 ## 1. Context
 

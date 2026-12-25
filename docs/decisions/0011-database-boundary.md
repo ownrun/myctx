@@ -1,6 +1,6 @@
 # Keep access rules in PostgreSQL, move the rest out
 
-**Proposed**
+**Accepted.** Not built
 
 ## 1. Context
 
@@ -23,19 +23,34 @@ Should the rules leave the database as well?
 ## 2. Decision
 
 - **PostgreSQL decides who can read or change a record.** One set of rules covers
-  the console, MCP and background jobs. Rust may check early to give a clearer
-  error.
+  the console, MCP and background jobs.
+- **Each kind of data has one place that decides access.** A check anywhere else
+  may only refuse earlier, for example to give a clearer error. It never allows
+  more.
+- **A missing assistant is refused.** Each transaction says whether it acts for
+  the console, an assistant or background work. PostgreSQL refuses an assistant
+  without its ID. Today a missing ID means that no limits apply.
 - **New logic goes in Rust.** A function with owner rights needs one of these
   reasons: a policy depends on it, it protects ownership or sharing, it writes
   the audit log, or it must see something the caller may not. A test keeps the
   list of allowed functions.
 - **Existing functions are removed or lose owner rights** where they add no
   protection. Others move only when their feature changes anyway.
-- **Rules cover every table with personal data**, including mail and Paperless
-  sources, which rely on filters in Rust today.
+- **Rules cover records and mail and Paperless sources.** Sources rely on
+  filters in Rust today. Sessions, sign-ins, linked identities, invites, links
+  and uploads in progress stay with the server, because it uses them before it
+  knows the person or without one.
 - **Secret values are encrypted before they reach PostgreSQL**, with a key kept
   outside it, as connector passwords already are. Field names stay readable, so
   search and approvals keep working.
+  - The key grants no access. Rust decrypts only what PostgreSQL returned under
+    its rules or for an approval.
+  - Each value is bound to its document and field, so a copy elsewhere cannot be
+    decrypted.
+  - Saving keeps the encrypted text of unchanged fields as it was. PostgreSQL
+    compares it to decide which approvals end. If Rust encrypted every field
+    again, all approvals on the document would end and people would have to
+    approve again.
 
 ## 3. Alternatives
 

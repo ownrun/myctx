@@ -660,4 +660,4 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Background work | Leaving secret files and names out of semantic search unless `allow_secrets` is on and the provider is local. That a mail sync saves only to the owner's own space |
 | Links and uploads | How long a download token lasts, and that it comes in a header. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
 
-The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) says which agreed changes are built. [Decision 0011](decisions/0011-database-boundary.md) proposes which of these rules should move into PostgreSQL.
+The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) says which agreed changes are built. [Decision 0011](decisions/0011-database-boundary.md) says which of these rules will move into PostgreSQL.
