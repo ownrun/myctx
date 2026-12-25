@@ -111,15 +111,8 @@ jobs:
           python3 one-click-deploy/templates/render.py --check
           python3 -B -m unittest discover -s one-click-deploy/tests
 
-      - name: Reject typical AI characters
-        # Blocks dashes, smart quotes, arrows, emoji, odd spaces and invisible characters. Letters of any language pass.
-        # git grep exits 1 when nothing matches. Any other code is a match or an error.
-        env:
-          LC_ALL: C.UTF-8
-        run: |
-          code=0
-          git grep -nIP '[\p{Pd}\x{2018}-\x{201F}\p{So}\p{Sm}\p{Z}\p{C}\x{00B7}\x{2022}\x{2026}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{E0100}-\x{E01EF}](?<![\x20-\x7E\t\r])' || code=$?
-          test "$code" -eq 1
+      - name: Reject AI punctuation and invisible characters
+        uses: ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 # v0.2.0
 
       - name: Check documentation headings and offline links
         run: |
