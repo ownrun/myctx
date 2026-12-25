@@ -684,7 +684,7 @@ pub fn SecretApprovalsView(
                                                 " can read "
                                             }}
                                             {if pending_read {
-                                                view! { <code class="approval-key-chip"><bdi>{key_label}</bdi></code> }.into_any()
+                                                view! { <code class="approval-key-inline"><bdi>{key_label}</bdi></code> }.into_any()
                                             } else {
                                                 view! {
                                                     <a
@@ -699,7 +699,7 @@ pub fn SecretApprovalsView(
                                                             ));
                                                         }
                                                     >
-                                                        <code class="approval-key-chip"><bdi>{key_label}</bdi></code>
+                                                        <code class="approval-key-inline"><bdi>{key_label}</bdi></code>
                                                     </a>
                                                 }.into_any()
                                             }}
@@ -797,7 +797,7 @@ pub fn SecretApprovalsView(
                                                     })}
                                                     <button
                                                         type="button"
-                                                        class="btn btn-ghost"
+                                                        class="btn btn-ghost approval-deny-btn"
                                                         disabled=move || busy.get()
                                                         on:click=move |_| decide(row_id, ApprovalAction::Deny)
                                                     >
@@ -809,7 +809,7 @@ pub fn SecretApprovalsView(
                                             view! {
                                                 <button
                                                     type="button"
-                                                    class="btn btn-sm btn-danger"
+                                                    class="btn btn-danger"
                                                     disabled=move || busy.get()
                                                     on:click=move |_| decide(row_id, ApprovalAction::Revoke)
                                                 >
@@ -818,28 +818,6 @@ pub fn SecretApprovalsView(
                                             }.into_any()
                                         }}
                                     </div>
-
-                                    {if pending_read && row.available && row.can_remember {
-                                        view! {
-                                            <small class="scope-note">
-                                                {format!(
-                                                    "Always allow applies to this agent on all devices using this account. It ends if you revoke it, {} changes or you lose document access.",
-                                                    if is_file { "this file" } else { "this field" }
-                                                )}
-                                            </small>
-                                        }.into_any()
-                                    } else if row.decision == ApprovalDecision::Always {
-                                        view! {
-                                            <small class="scope-note">
-                                                {format!(
-                                                    "Applies on all devices using this account until revoked, {} changes or you lose document access.",
-                                                    if is_file { "this file" } else { "this field" }
-                                                )}
-                                            </small>
-                                        }.into_any()
-                                    } else {
-                                        ().into_any()
-                                    }}
 
                                     <details class="approval-details">
                                         <summary>
@@ -904,6 +882,27 @@ pub fn SecretApprovalsView(
                                                     </time>
                                                 </span>
                                             </div>
+                                            {if pending_read && row.available && row.can_remember {
+                                                view! {
+                                                    <div class="approval-detail-note">
+                                                        {format!(
+                                                            "Always allow applies to this agent on all devices using this account until revoked, {} changes or you lose document access.",
+                                                            if is_file { "this file" } else { "this field" }
+                                                        )}
+                                                    </div>
+                                                }.into_any()
+                                            } else if row.decision == ApprovalDecision::Always {
+                                                view! {
+                                                    <div class="approval-detail-note">
+                                                        {format!(
+                                                            "Applies on all devices using this account until revoked, {} changes or you lose document access.",
+                                                            if is_file { "this file" } else { "this field" }
+                                                        )}
+                                                    </div>
+                                                }.into_any()
+                                            } else {
+                                                ().into_any()
+                                            }}
                                             {has_same_token_siblings.then(|| view! {
                                                 <div class="approval-detail-link-row">
                                                     <a

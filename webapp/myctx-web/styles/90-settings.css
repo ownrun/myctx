@@ -675,6 +675,11 @@
   font-weight: 600;
   color: var(--fg);
 }
+.approvals .approval-key-inline {
+  font-size: 0.96em;
+  font-weight: 600;
+  color: var(--fg);
+}
 .approvals .approval-key-chip {
   display: inline-block;
   padding: 1px 6px;
@@ -714,16 +719,14 @@
   color: var(--diff-add-fg);
 }
 .approvals .approval-review-card .actions {
-  margin-top: 0;
+  margin-top: 2px;
   gap: 8px;
 }
-.approvals .scope-note {
-  display: block;
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
+.approvals .approval-deny-btn {
+  margin-left: auto;
   color: var(--muted);
 }
+.approvals .approval-deny-btn:hover { color: var(--fg); }
 .approvals .approval-details {
   border-top: 1px solid var(--border);
   padding-top: 12px;
@@ -749,18 +752,14 @@
   transform: rotate(90deg);
 }
 .approvals .approval-detail-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-}
-.approvals .approval-detail-row {
   display: grid;
-  grid-template-columns: minmax(7.5rem, auto) minmax(0, 1fr);
-  gap: 4px 12px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 20px;
   align-items: baseline;
+  margin-top: 12px;
   font-size: 12.5px;
 }
+.approvals .approval-detail-row { display: contents; }
 .approvals .approval-detail-key {
   color: var(--muted);
   font-weight: 500;
@@ -776,13 +775,15 @@
   color: var(--fg);
 }
 .approvals .approval-detail-note {
+  grid-column: 1 / -1;
   font-size: 12px;
   color: var(--muted);
   line-height: 1.45;
+  padding-top: 4px;
 }
 .approvals .approval-detail-link-row {
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+  grid-column: 1 / -1;
+  padding-top: 4px;
   font-size: 12.5px;
 }
 .approvals small { color: var(--muted); font-size: 0.8rem; }
@@ -836,7 +837,9 @@
   .paperless-form-footer .btn { width: 100%; }
   .approvals .actions button,
   .approvals .actions .btn { width: 100%; }
-  .approvals .approval-detail-row { grid-template-columns: 1fr; gap: 2px; }
+  .approvals .approval-deny-btn { margin-left: 0; }
+  .approvals .approval-detail-grid { grid-template-columns: 1fr; gap: 10px; }
+  .approvals .approval-detail-row { display: flex; flex-direction: column; gap: 2px; }
 }
 @container (max-width: 630px) {
   .approvals .approval-filter-wrap { width: 100%; flex: 1 1 100%; }
