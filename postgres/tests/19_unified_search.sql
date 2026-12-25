@@ -44,7 +44,7 @@ BEGIN
     ('wifi password','wifi_password'),('password wifi','wifi_password'),('"wifi password"','wifi_password'),
     ('home wifi password','wifi_password'),('password home','wifi_password'),('home router','router'),
     ('code other','wifi_code'),('home "wifi password"','wifi_password'),
-    ('Passwords for HOME','wifi_password'),('what is the home wifi password','wifi_password'),
+    ('"home" password','wifi_password'),('Passwords for HOME','wifi_password'),('what is the home wifi password','wifi_password'),
     -- The title alone, a word found nowhere, a phrase across the border or no words at all.
     ('home',NULL),('home code',NULL),('home wifi missing',NULL),('"home wifi"',NULL),
     ('"home wifi" password',NULL),('""',NULL),('"" !',NULL),
@@ -59,9 +59,10 @@ BEGIN
       JOIN context.documents i ON i.id=w.doc_id) IS DISTINCT FROM '{Home,Moving}' THEN
     RAISE EXCEPTION 'a note that mentions the words came before the field';
   END IF;
-  INSERT INTO context.documents(space,title) VALUES('search_author','Shed') RETURNING id INTO shed;
+  INSERT INTO context.documents(space,title) VALUES('search_author','Garden shed') RETURNING id INTO shed;
   INSERT INTO vault.secrets(document_id,data) VALUES(shed,'{"code_for_the_door":"hiddenvalue","is_active":true}');
   SELECT string_agg(q,', ') INTO wrong FROM (VALUES
+    ('"garden shed" door','code_for_the_door'),('"shed code" door',NULL),('"shed garden" door',NULL),
     ('the shed',NULL),('what is the shed',NULL),('what is the shed door','code_for_the_door')
   ) c(q,label) WHERE label IS DISTINCT FROM
     (SELECT string_agg(t.label,',') FROM pg_temp.search_targets(q,true,1) t WHERE kind='secret_field');
@@ -70,9 +71,9 @@ BEGIN
   INSERT INTO vault.secrets(document_id,data)
     SELECT id,'{"pin":"hiddenvalue"}' FROM context.documents WHERE title LIKE 'Lock %';
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0);
-  PERFORM FROM pg_temp.search_targets('zebra',true,1);
-  splits := pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure)-splits;
-  IF splits<>6 THEN RAISE EXCEPTION 'split % names into words, expected each of the 6 once',splits; END IF;
+  IF (SELECT count(*) FROM pg_temp.search_targets('pin for lock',true,1)) <> 20 THEN RAISE EXCEPTION 'missing shared field name'; END IF;
+  splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0)-splits;
+  IF splits<>0 THEN RAISE EXCEPTION 'a search split % stored names or titles into words',splits; END IF;
   UPDATE vault.files SET is_secret=true WHERE id=pdf;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   IF EXISTS (SELECT FROM pg_temp.search_targets('indexword',true,1)) THEN

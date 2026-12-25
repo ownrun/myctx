@@ -1,4 +1,86 @@
 -- A field also matches when its document's title supplies some of the words.
+-- Prepare both when they are saved, so a search splits only its own query.
+
+-- A title ends with a blank that no query contains. When a name is appended, a
+-- quoted phrase must then be whole in either of them and cannot run across.
+ALTER TABLE context.title_terms ADD COLUMN terms tsvector NOT NULL DEFAULT '';
+CREATE OR REPLACE FUNCTION context.update_title_terms() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    INSERT INTO context.title_terms(document_id,normalized,terms)
+    VALUES (NEW.id,context.search_norm(NEW.title),context.page_vector(NEW.title)||$t$' ':1$t$)
+    ON CONFLICT (document_id) DO UPDATE SET normalized=excluded.normalized,terms=excluded.terms;
+    RETURN NULL;
+END;
+$$;
+
+-- Only search reads this table, as its owner. No policy lets anyone else in.
+-- Names can be too long for an index entry, so only the document is indexed.
+CREATE TABLE vault.field_terms (
+    document_id uuid NOT NULL,
+    name text NOT NULL,
+    normalized text NOT NULL,
+    terms tsvector NOT NULL
+);
+ALTER TABLE vault.field_terms ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION vault.update_field_terms() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    DELETE FROM vault.field_terms WHERE document_id=NEW.document_id AND NOT (NEW.data ? name);
+    INSERT INTO vault.field_terms(document_id,name,normalized,terms)
+        SELECT NEW.document_id,k,context.search_norm(k),context.page_vector(k)
+        FROM jsonb_object_keys(NEW.data) k
+        WHERE NOT EXISTS (SELECT FROM vault.field_terms WHERE document_id=NEW.document_id AND name=k);
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER update_field_terms AFTER INSERT OR UPDATE OF data ON vault.secrets
+    FOR EACH ROW EXECUTE FUNCTION vault.update_field_terms();
+
+UPDATE context.title_terms t SET terms=context.page_vector(d.title)||$t$' ':1$t$
+    FROM context.documents d WHERE d.id=t.document_id;
+INSERT INTO vault.field_terms(document_id,name,normalized,terms)
+    SELECT document_id,k,context.search_norm(k),context.page_vector(k)
+    FROM vault.secrets CROSS JOIN LATERAL jsonb_object_keys(data) k;
+-- After the bulk insert, so that it does not queue a check for every row.
+ALTER TABLE vault.field_terms ADD FOREIGN KEY (document_id) REFERENCES vault.secrets(document_id) ON DELETE CASCADE;
+CREATE INDEX field_terms_document ON vault.field_terms(document_id);
+
+CREATE OR REPLACE FUNCTION context.search_set_languages(p_languages regconfig[])
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'context', 'pg_temp'
+AS $function$
+DECLARE
+  v_documents BIGINT;
+BEGIN
+  IF p_languages IS NULL
+     OR cardinality(p_languages) > 8
+     OR EXISTS (SELECT 1 FROM unnest(p_languages) AS c WHERE c IS NULL OR c::OID = 'simple'::REGCONFIG::OID)
+     OR cardinality(p_languages) <> (SELECT count(DISTINCT c::OID) FROM unnest(p_languages) AS c) THEN
+    RAISE EXCEPTION 'search languages must be at most 8 distinct text search configurations other than simple'
+      USING ERRCODE = '22023';
+  END IF;
+
+  -- A save that is in progress would keep the words of the old languages.
+  LOCK TABLE context.documents, vault.file_pages, vault.secrets IN SHARE ROW EXCLUSIVE MODE;
+  UPDATE context.search_settings SET languages = p_languages;
+
+  -- Rewrites search_tsv only: trg_documents_before_write sees no meaningful change (version,
+  -- updated_at and the audit log stay untouched) and trg_documents_search_vocab_update refills the
+  -- vocabulary.
+  TRUNCATE context.search_vocab;
+  UPDATE context.documents SET search_tsv = context.search_vector(title, tags || search_aliases, body);
+  GET DIAGNOSTICS v_documents = ROW_COUNT;
+  UPDATE vault.file_pages SET terms = context.page_vector(body);
+  UPDATE vault.field_terms SET terms = context.page_vector(name);
+  UPDATE context.title_terms t SET terms = context.page_vector(d.title) || $t$' ':1$t$
+    FROM context.documents d WHERE d.id = t.document_id;
+  RETURN v_documents;
+END;
+$function$;
+
 CREATE OR REPLACE FUNCTION context._protected_in_scope(needle text, query tsquery, ver integer, docs uuid[])
  RETURNS TABLE(doc uuid, kind text, file_id uuid, label text, page integer, excerpt text)
  LANGUAGE sql
@@ -6,33 +88,27 @@ CREATE OR REPLACE FUNCTION context._protected_in_scope(needle text, query tsquer
  SET search_path TO 'pg_catalog', 'pg_temp'
 AS $function$
   WITH visible AS MATERIALIZED (
-    SELECT i.id,i.title FROM context.documents i WHERE i.archived_at IS NULL
+    SELECT i.id FROM context.documents i WHERE i.archived_at IS NULL
       AND i.id IN (SELECT unnest(docs))
   ), protected AS MATERIALIZED (
     SELECT f.document_id,f.id,f.filename,n.filename AS normalized,f.checksum,
       context.search_target_kind(f.document_id,f.id,f.filename,1)='secret_file' AS can_search
     FROM vault.files f JOIN vault.file_terms n ON n.file_id=f.id JOIN visible d ON d.id=f.document_id
     WHERE f.is_secret AND f.archived_at IS NULL
-  ), fields AS MATERIALIZED (
-    SELECT d.id,d.title,k AS name FROM visible d JOIN vault.secrets s ON s.document_id=d.id
-    CROSS JOIN LATERAL jsonb_object_keys(s.data) AS k
-  ), names AS MATERIALIZED (
-    -- Many documents share a name. Split each one into words once.
-    SELECT name,strpos(context.search_norm(name),needle)>0 AS literal,context.page_vector(name) AS terms
-    FROM (SELECT DISTINCT name FROM fields) n
   ), configs AS (
     SELECT 'simple'::regconfig AS cfg UNION SELECT unnest(languages) FROM context.search_settings
   ), asked AS MATERIALIZED (
     -- The name must supply a word that no language ignores.
-    SELECT array_agg(l.lexeme) AS words FROM unnest(string_to_array(needle,' ')) w CROSS JOIN configs
+    SELECT string_agg(quote_literal(l.lexeme),' | ')::tsquery AS any_word
+    FROM unnest(string_to_array(needle,' ')) w CROSS JOIN configs
     CROSS JOIN LATERAL unnest(to_tsvector(cfg,w)) l
     WHERE NOT EXISTS (SELECT FROM configs c WHERE to_tsvector(c.cfg,w)=''::tsvector)
   )
-  SELECT f.id,'secret_field'::text,NULL::uuid,f.name,NULL::integer,NULL::text
-  FROM fields f JOIN names n USING (name)
-  WHERE n.literal OR (tsvector_to_array(n.terms) && (SELECT words FROM asked)
-    -- Without the title's word positions a quoted phrase cannot run from it into the name.
-    AND (strip(context.page_vector(f.title))||n.terms) @@ query)
+  SELECT d.id,'secret_field'::text,NULL::uuid,n.name,NULL::integer,NULL::text
+  FROM visible d JOIN vault.field_terms n ON n.document_id=d.id
+  JOIN context.title_terms t ON t.document_id=d.id
+  WHERE strpos(n.normalized,needle)>0
+     OR (n.terms @@ (SELECT any_word FROM asked) AND (t.terms||n.terms) @@ query)
   UNION ALL
   SELECT f.document_id,'secret_file',f.id,f.filename,hit.page,NULL::text
   FROM protected f LEFT JOIN LATERAL (
@@ -64,5 +140,6 @@ BEGIN
   END IF;
 END;
 $$;
-REVOKE ALL ON FUNCTION context.grant_static_roles(), context.secret_field_names(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION context.grant_static_roles(), context.secret_field_names(uuid),
+  vault.update_field_terms() FROM PUBLIC;
 SELECT context.grant_static_roles();

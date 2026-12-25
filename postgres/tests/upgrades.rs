@@ -286,7 +286,10 @@ async fn verify_document_rename(pool: &sqlx::PgPool, admin: &sqlx::PgPool) -> Re
          JOIN vault.secrets s USING (document_id)
          JOIN context.document_embeddings e USING (document_id)
          JOIN context.document_members m USING (document_id)
+         JOIN vault.field_terms n USING (document_id)
+         JOIN context.title_terms t USING (document_id)
          WHERE v.document_id=$1 AND v.version=1 AND v.body='item_id' AND v.title='Before'
+           AND n.name='item_id' AND (t.terms||n.terms) @@ 'before & item & id'::tsquery
            AND f.id=$2 AND f.filename='item.txt' AND s.data->>'item_id'='kept'
            AND m.user_id=context.acting_user_id() AND m.role='owner' AND e.model='compatible/v1/2/test')",
     )

@@ -131,6 +131,7 @@ INSERT INTO allowed VALUES
   ('vault.secret_reads(uuid,text)'),
   ('vault.set_agent_access(text,bigint,boolean,boolean,uuid[],text[])'),
   ('vault.sync_attachment_protection()'),
+  ('vault.update_field_terms()'),
   ('vault.update_file_terms()');
 
 -- No reason found. Drop the owner rights or the function when its feature changes.

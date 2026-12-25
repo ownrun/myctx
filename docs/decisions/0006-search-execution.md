@@ -94,7 +94,7 @@ open the file.
 | Filename | Normalized substring, even before extraction | Name alone |
 | Ordinary file description | Normalized substring | None |
 | Extracted text or OCR | First page with every word, as written or by its stem | Each passage separately, without the filename |
-| Top-level secret field name | Normalized substring, or every word in the document title and the name together, with at least one in the name that is not a filler word. A quoted phrase of several words must be inside the name. | Key alone |
+| Top-level secret field name | Normalized substring, or every word in the document title and the name together, with at least one in the name that is not a filler word. A quoted phrase must be whole in the title or in the name. | Key alone |
 | Secret field value | Never | Never |
 
 #### 2.1.1 Query syntax and filters
@@ -111,12 +111,12 @@ open the file.
 Keyword search normalizes accents and uses the configured languages to
 match word stems. A document can also carry aliases, such as a translation
 of its title, that make it searchable even with embeddings disabled.
-PostgreSQL stores normalized titles, title words, filenames and file
-descriptions when the source is written. It normalizes the incoming
+PostgreSQL stores normalized titles, title words, filenames, file
+descriptions and the words of secret field names when the source is written. It normalizes the incoming
 query at read time. Access to derived terms follows the live source
 permissions. Protected file descriptions stay out of keyword matches.
 Changing the normalization rules requires rebuilding the document
-search index, the page words and the stored name and description terms so
+search index, the page words and the stored title, name and description terms so
 existing records continue to match new queries.
 
 Space and tag filters can narrow both keyword and semantic search.

@@ -312,6 +312,47 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
     .await
 }
 
+// Text saved during a language change must be split for the new languages.
+#[tokio::test]
+async fn a_save_waits_for_a_language_change() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        for save in [
+            "INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')",
+            "INSERT INTO vault.secrets (document_id, data)
+             SELECT id, '{\"door_codes\":\"1\"}' FROM context.documents",
+        ] {
+            db.admin
+                .execute("SELECT context.search_set_languages('{}')")
+                .await?;
+            let mut change = db.admin.begin().await?;
+            change
+                .execute("SELECT context.search_set_languages('{english}')")
+                .await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+            let (changed, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(commit_once_blocked(&db.admin, change), tx.execute(save))
+            })
+            .await
+            .context("the save never waited for the language change")?;
+            changed?;
+            saved?;
+            tx.commit().await?;
+        }
+        let stemmed: (bool, bool, bool) = sqlx::query_as(
+            "SELECT d.search_tsv @@ 'shed', t.terms @@ 'shed', n.terms @@ 'code'
+             FROM context.documents d JOIN context.title_terms t ON t.document_id = d.id
+             JOIN vault.field_terms n ON n.document_id = d.id",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!(stemmed, (true, true, true));
+        Ok(())
+    })
+    .await
+}
+
 async fn apply(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute(sqlx::AssertSqlSafe(m.sql.as_ref())).await?;
