@@ -128,10 +128,7 @@ async fn transactional_sql() -> Result<()> {
     .await
 }
 
-async fn commit_once_blocked(
-    admin: &sqlx::PgPool,
-    tx: sqlx::Transaction<'_, sqlx::Postgres>,
-) -> sqlx::Result<()> {
+async fn until_blocked(admin: &sqlx::PgPool) -> sqlx::Result<()> {
     while !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM pg_stat_activity
          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
@@ -139,6 +136,14 @@ async fn commit_once_blocked(
     .fetch_one(admin)
     .await?
     {}
+    Ok(())
+}
+
+async fn commit_once_blocked(
+    admin: &sqlx::PgPool,
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+) -> sqlx::Result<()> {
+    until_blocked(admin).await?;
     tx.commit().await
 }
 
@@ -318,10 +323,17 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
-        for save in [
-            "INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')",
-            "INSERT INTO vault.secrets (document_id, data)
-             SELECT id, '{\"door_codes\":\"1\"}' FROM context.documents",
+        for (save, stemmed) in [
+            (
+                "INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')",
+                "SELECT d.search_tsv @@ 'shed' AND t.terms @@ 'shed'
+                 FROM context.documents d JOIN context.title_terms t ON t.document_id = d.id",
+            ),
+            (
+                "INSERT INTO vault.secrets (document_id, data)
+                 SELECT id, '{\"door_codes\":\"1\"}' FROM context.documents",
+                "SELECT terms @@ 'code' FROM vault.field_terms",
+            ),
         ] {
             db.admin
                 .execute("SELECT context.search_set_languages('{}')")
@@ -339,15 +351,57 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
             changed?;
             saved?;
             tx.commit().await?;
+            assert!(
+                sqlx::query_scalar::<_, bool>(stemmed)
+                    .fetch_one(&db.admin)
+                    .await?,
+                "{save}"
+            );
         }
-        let stemmed: (bool, bool, bool) = sqlx::query_as(
-            "SELECT d.search_tsv @@ 'shed', t.terms @@ 'shed', n.terms @@ 'code'
-             FROM context.documents d JOIN context.title_terms t ON t.document_id = d.id
-             JOIN vault.field_terms n ON n.document_id = d.id",
-        )
-        .fetch_one(&db.admin)
-        .await?;
-        assert_eq!(stemmed, (true, true, true));
+        Ok(())
+    })
+    .await
+}
+
+// Saving a secret locks its document first. A language change must wait for that lock
+// before it takes its own, or the two deadlock.
+#[tokio::test]
+async fn a_language_change_waits_for_an_open_save() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        tx.execute("INSERT INTO context.documents (space, title) VALUES ('ana', 'Sheds')")
+            .await?;
+        tx.commit().await?;
+
+        let mut save = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        save.execute("SELECT FROM context.documents FOR SHARE")
+            .await?;
+        let (saved, changed) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    save.execute(
+                        "INSERT INTO vault.secrets (document_id, data)
+                         SELECT id, '{\"door_codes\":\"1\"}' FROM context.documents",
+                    )
+                    .await?;
+                    save.commit().await
+                },
+                db.admin
+                    .execute("SELECT context.search_set_languages('{english}')")
+            )
+        })
+        .await
+        .context("the language change never waited for the save")?;
+        saved?;
+        changed?;
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT terms @@ 'code' FROM vault.field_terms")
+                .fetch_one(&db.admin)
+                .await?
+        );
         Ok(())
     })
     .await

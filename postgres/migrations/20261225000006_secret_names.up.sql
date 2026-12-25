@@ -63,8 +63,9 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  -- A save that is in progress would keep the words of the old languages.
-  LOCK TABLE context.documents, vault.file_pages, vault.secrets IN SHARE ROW EXCLUSIVE MODE;
+  -- A save that is in progress would keep the words of the old languages. EXCLUSIVE also waits
+  -- for one that has only locked its document, which would deadlock with the updates below.
+  LOCK TABLE context.documents, vault.file_pages, vault.secrets IN EXCLUSIVE MODE;
   UPDATE context.search_settings SET languages = p_languages;
 
   -- Rewrites search_tsv only: trg_documents_before_write sees no meaningful change (version,
