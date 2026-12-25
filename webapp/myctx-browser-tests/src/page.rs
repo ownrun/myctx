@@ -777,6 +777,21 @@ impl Page {
         }
     }
 
+    pub async fn mouse_move(&self, x: f64, y: f64) -> Result<()> {
+        self.cdp_send(
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+                "button": "none",
+                "clickCount": 0,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn mouse_click(&self, x: f64, y: f64) -> Result<()> {
         futures_util::stream::iter(["mouseMoved", "mousePressed", "mouseReleased"])
             .map(Ok::<_, anyhow::Error>)
