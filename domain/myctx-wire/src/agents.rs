@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 use myctx_types::{AclRole, AgentId, CircleName, ConnectionId, SecretFieldId};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
@@ -38,7 +39,7 @@ impl ApprovalDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenView {
-    pub until: String,
+    pub until: Timestamp,
     pub scopes: Vec<String>,
 }
 
@@ -48,7 +49,7 @@ pub struct AgentView {
     pub name: String,
     pub client: String,
     pub issuer: String,
-    pub seen: String,
+    pub seen: Timestamp,
     pub revision: i64,
     pub selected: bool,
     pub files: bool,
@@ -138,9 +139,9 @@ pub struct SecretApprovalView {
     pub field_id: SecretFieldId,
     pub can_remember: bool,
     pub decision: ApprovalDecision,
-    pub requested_at: String,
-    pub granted_at: Option<String>,
-    pub expires_at: Option<String>,
+    pub requested_at: Timestamp,
+    pub granted_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
     pub available: bool,
     #[serde(default)]
     pub nested: Option<bool>,

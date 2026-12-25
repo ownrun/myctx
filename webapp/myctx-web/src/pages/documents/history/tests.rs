@@ -1,3 +1,4 @@
+use myctx_wire::Timestamp;
 use myctx_wire::content::ContentVersionSummary;
 
 use super::model::{
@@ -7,7 +8,7 @@ use super::model::{
 fn ver_row(version: i32) -> ContentVersionSummary {
     ContentVersionSummary {
         version,
-        changed_at: "2026-01-01T00:00:00Z".to_string(),
+        changed_at: Timestamp::UNIX_EPOCH,
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: None,

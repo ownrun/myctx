@@ -4,7 +4,6 @@
 )]
 
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::format_ts;
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_core::validated::{
     AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
@@ -51,7 +50,7 @@ fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
         folder: m.folder,
         from: m.from,
         subject: m.subject,
-        date: m.date.map(format_ts),
+        date: m.date,
         has_attachments: m.has_attachments,
         external_key: m.external_key,
         import_status: m.import_status.as_str(),
@@ -62,7 +61,7 @@ fn map_thread_member(m: EmailThreadMember) -> EmailSearchThreadMember {
 }
 
 fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
-    let date = h.date.map(format_ts);
+    let date = h.date;
     match h.kind {
         SourceKind::Imap => SourceSearchHit {
             source_id: h.source_id,
@@ -236,7 +235,7 @@ pub async fn search_sources(
                     import_status: h.import_status.as_str(),
                     existing_document_id: h.existing_document_id,
                     existing_space: h.existing_space,
-                    date: h.date.map(format_ts),
+                    date: h.date,
                     folder: Some(outcome.folder.clone()),
                     uidvalidity: Some(outcome.uidvalidity),
                     uid: Some(h.uid),
@@ -428,7 +427,7 @@ pub async fn get_source_document(
                 from: Some(outcome.from),
                 to: outcome.to,
                 subject: Some(outcome.subject),
-                date: outcome.date.map(format_ts),
+                date: outcome.date,
                 message_id: outcome.message_id,
                 attachments: Some(attachments),
                 paperless_document_id: None,
@@ -488,7 +487,7 @@ pub async fn get_source_document(
                 correspondent: outcome.correspondent,
                 document_type: outcome.document_type,
                 tags: Some(outcome.tags),
-                created: outcome.created.map(format_ts),
+                created: outcome.created,
                 archive_serial_number: outcome.archive_serial_number,
                 original_file_name: outcome.original_file_name,
                 external_uri: Some(outcome.external_uri),
@@ -883,7 +882,7 @@ async fn manage_source_setup_link(
     json_success(&ManageSourceSetupLinkOutput {
         action: input.action.as_str(),
         url: format!("{base}/?draft={token}"),
-        expires_at: format_ts(expires_at),
+        expires_at,
         mode,
         instructions: format!(
             "Share this link with the user. It expires in 15 minutes, is single-use, and is bound to their account. They will sign in with their Passkey, review the pre-filled settings, and enter their {secret_label} directly in the browser."

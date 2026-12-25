@@ -3,7 +3,7 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{SourceName, SourceNameError};
-use myctx_ui::format_relative_past;
+use myctx_ui::format_relative_past_ts;
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
@@ -31,11 +31,8 @@ pub(super) fn format_source_subtitle(src: &SourceView) -> String {
         if !src.enabled {
             return format!("{host} \u{00B7} Paused");
         }
-        if let Some(ts) = src.last_sync_at.as_deref() {
-            return format!(
-                "{host} \u{00B7} Synced {}",
-                format_relative_past(Some(ts), "never")
-            );
+        if let Some(ts) = src.last_sync_at {
+            return format!("{host} \u{00B7} Synced {}", format_relative_past_ts(ts));
         }
         let mode = if src.save_pdf == Some(true) {
             "PDF copy"
@@ -69,8 +66,7 @@ pub(super) fn format_source_subtitle(src: &SourceView) -> String {
     } else if src.sync_mode == SyncModeWire::Auto {
         let sync = src
             .last_sync_at
-            .as_deref()
-            .map(|ts| format!("Synced {}", format_relative_past(Some(ts), "never")))
+            .map(|ts| format!("Synced {}", format_relative_past_ts(ts)))
             .unwrap_or_else(|| "Auto-import pending".to_string());
         parts.push(sync);
     } else {

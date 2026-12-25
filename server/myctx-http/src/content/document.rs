@@ -9,14 +9,13 @@ use axum::routing::get;
 use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::format_ts;
 use myctx_core::types::AclRole;
 use myctx_core::validated::{DocumentTitle, Tag};
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
-use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination, format_opt_ts};
+use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination};
 use uuid::Uuid;
 
 use super::dto::{
@@ -116,13 +115,13 @@ async fn render_detail(
         next_body_offset,
         tags: raw.tags,
         external_key: raw.external_key,
-        starts_on: format_opt_ts(raw.starts_on),
-        ends_on: format_opt_ts(raw.ends_on),
+        starts_on: raw.starts_on,
+        ends_on: raw.ends_on,
         days_left: raw.days_left,
         version: raw.version,
-        created_at: format_ts(raw.created_at),
-        updated_at: format_ts(raw.updated_at),
-        archived_at: format_opt_ts(raw.archived_at),
+        created_at: raw.created_at,
+        updated_at: raw.updated_at,
+        archived_at: raw.archived_at,
         has_secret,
         secret_version: raw.secret_version,
         can_reveal_secret,

@@ -1,3 +1,4 @@
+use myctx_wire::Timestamp;
 use myctx_wire::circles::{AclRole, CircleAccess, CircleMemberView, CircleView};
 use myctx_wire::content::ContentDocumentDetailResponse;
 use myctx_wire::{DocumentCircleView, DocumentMemberView};
@@ -24,8 +25,8 @@ fn sample_doc(
         ends_on: None,
         days_left: None,
         version: 2,
-        created_at: "2026-01-01T00:00:00Z".to_string(),
-        updated_at: "2026-01-02T00:00:00Z".to_string(),
+        created_at: Timestamp::UNIX_EPOCH,
+        updated_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
         has_secret: false,
         secret_version: None,
@@ -46,13 +47,13 @@ fn sample_circle(name: &str, members: Vec<(&str, AclRole)>) -> CircleView {
         my_role: AclRole::Owner,
         document_count: 1,
         archived_at: None,
-        created_at: "2026-01-01T00:00:00Z".to_string(),
+        created_at: Timestamp::UNIX_EPOCH,
         members: members
             .into_iter()
             .map(|(m, role)| CircleMemberView {
                 member: m.to_string(),
                 role,
-                joined_at: "2026-01-01T00:00:00Z".to_string(),
+                joined_at: Timestamp::UNIX_EPOCH,
             })
             .collect(),
     }

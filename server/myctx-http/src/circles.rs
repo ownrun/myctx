@@ -7,14 +7,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::format_ts;
 use myctx_core::validated::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_oauth::WebSessionUser;
+use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
-use myctx_store::{MemberOrder, format_opt_ts};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
@@ -89,11 +88,11 @@ fn circle_view(c: CircleDetail) -> CircleView {
             .map(|m| CircleMemberView {
                 member: m.member,
                 role: m.role,
-                joined_at: format_ts(m.joined_at),
+                joined_at: m.joined_at,
             })
             .collect(),
-        created_at: format_ts(c.created_at),
-        archived_at: format_opt_ts(c.archived_at),
+        created_at: c.created_at,
+        archived_at: c.archived_at,
     }
 }
 
@@ -838,7 +837,7 @@ async fn put_api_move_document_space(
             document_id: moved.document_id,
             space: moved.to_space,
             version: moved.version,
-            updated_at: format_ts(moved.updated_at),
+            updated_at: moved.updated_at,
             my_access: moved.my_access,
             members: moved
                 .members

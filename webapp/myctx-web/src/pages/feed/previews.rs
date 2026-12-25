@@ -2,9 +2,10 @@ use leptos::prelude::*;
 use myctx_ui::{
     DocPickerOption, DocumentSearchPicker, DropdownAlign, DropdownMenu, DropdownOption,
     DropdownSize, DropdownVariant, FlashError, FlushRadioRow, Icon, IconName, IconSize,
-    MarkdownBodyView, QuietCheckbox, SectionHead, format_bytes, format_email_date,
-    format_relative_past,
+    MarkdownBodyView, QuietCheckbox, SectionHead, format_bytes, format_email_date_ts,
+    format_relative_past_ts, format_ts_iso,
 };
+use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
 };
@@ -231,19 +232,14 @@ pub(super) fn PaperlessPreviewBody(
     state: FeedState,
     pl: PaperlessPreviewOutcomeView,
     hit_source_name: String,
-    hit_date_fallback: Option<String>,
+    hit_date_fallback: Option<Timestamp>,
     is_already_saved: bool,
 ) -> impl IntoView {
     let pl_tags = pl.tags;
     let pl_created_label = pl
         .created
-        .as_deref()
-        .map(format_email_date)
-        .or_else(|| {
-            hit_date_fallback
-                .as_deref()
-                .map(|d| format_relative_past(Some(d), "Unknown"))
-        })
+        .map(format_email_date_ts)
+        .or_else(|| hit_date_fallback.map(format_relative_past_ts))
         .unwrap_or_else(|| "Unknown".to_string());
     let pl_source = if pl.source_name.trim().is_empty() {
         hit_source_name
@@ -379,8 +375,8 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                         EmailImportStatusWire::Archived => Some("Archived"),
                         EmailImportStatusWire::New => None,
                     };
-                    let m_date_title = member.date.clone().unwrap_or_default();
-                    let m_date = format_thread_member_date(member.date.as_deref());
+                    let m_date_title = member.date.map(format_ts_iso).unwrap_or_default();
+                    let m_date = format_thread_member_date(member.date);
                     let m_aria_label = format!("Message {} of {total_members}", m_idx + 1);
                     view! {
                         <section
@@ -460,7 +456,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                             let env_from = prev.from.clone();
                                             let env_to = prev.to.clone().unwrap_or_default();
                                             let env_cc = prev.cc.clone().unwrap_or_default();
-                                            let env_date = prev.date.as_deref().map(format_email_date).unwrap_or_default();
+                                            let env_date = prev.date.map(format_email_date_ts).unwrap_or_default();
                                             let body_empty = prev.body.trim().is_empty();
                                             let body_chars = prev.body.chars().count();
                                             let body_trunc = prev.body_truncated;
@@ -577,16 +573,15 @@ pub(super) fn SingleEmailPreviewBody(
     state: FeedState,
     prev: GetEmailOutcomeView,
     hit_source_name: String,
-    hit_date_fallback: Option<String>,
+    hit_date_fallback: Option<Timestamp>,
     is_already_saved: bool,
 ) -> impl IntoView {
     let has_details =
         !prev.folder.is_empty() || prev.reply_to.is_some() || prev.message_id.is_some();
     let date_display = prev
         .date
-        .as_deref()
-        .or(hit_date_fallback.as_deref())
-        .map(format_email_date)
+        .or(hit_date_fallback)
+        .map(format_email_date_ts)
         .unwrap_or_else(|| "Unknown".to_string());
     let total_atts = prev.attachments.len();
 

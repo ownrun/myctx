@@ -32,12 +32,24 @@ pub const AGENT_1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef01234
 pub const AGENT_2: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 pub const FIELD_1: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 pub const CONN_1: &str = "6666666666666666666666666666666666666666666666666666666666666666";
-pub const DEFAULT_TIMESTAMP: &str = "2026-12-20T12:00:00Z";
+pub const DEFAULT_TIMESTAMP: Timestamp = Timestamp::constant(1_797_768_000, 0);
+
+/// Construct a UTC [`Timestamp`] for deterministic test fixtures.
+pub fn utc_ts(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
+    jiff::tz::Offset::UTC
+        .to_timestamp(jiff::civil::date(year, month, day).at(hour, minute, second, 0))
+        .unwrap_or(DEFAULT_TIMESTAMP)
+}
+
+/// Return a [`Timestamp`] `secs_ahead` seconds from now (rounded to whole seconds).
+pub fn future_expiry(secs_ahead: u64) -> Timestamp {
+    let delta = SignedDuration::from_secs(i64::try_from(secs_ahead).unwrap_or(i64::MAX));
+    Timestamp::from_second((Timestamp::now() + delta).as_second()).unwrap_or(DEFAULT_TIMESTAMP)
+}
 
 /// Format an RFC-3339 UTC timestamp `secs_ahead` seconds from now.
 pub fn future_expiry_iso(secs_ahead: u64) -> String {
-    let delta = SignedDuration::from_secs(i64::try_from(secs_ahead).unwrap_or(i64::MAX));
-    (Timestamp::now() + delta)
+    future_expiry(secs_ahead)
         .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
 }
@@ -169,8 +181,8 @@ pub fn auth_info_response(current_session_id: Uuid) -> Result<AuthInfoResponse> 
         mcp_url: "https://ctx.example.com/mcp".to_string(),
         external_as_issuer: "https://auth.example.com".to_string(),
         current_session_id,
-        authenticated_at: "2026-12-20T10:00:00Z".to_string(),
-        fresh_auth_until: "2026-12-20T10:15:00Z".to_string(),
+        authenticated_at: Timestamp::constant(1_797_760_800, 0),
+        fresh_auth_until: Timestamp::constant(1_797_761_700, 0),
         sessions: Vec::new(),
         identities: Vec::new(),
         audit_log: Vec::new(),
@@ -219,7 +231,7 @@ pub fn space_summary(space: impl Into<String>, document_count: i64) -> SpaceSumm
     SpaceSummary {
         space: space.into(),
         document_count,
-        latest_updated_at: Some(DEFAULT_TIMESTAMP.to_string()),
+        latest_updated_at: Some(DEFAULT_TIMESTAMP),
     }
 }
 
@@ -258,7 +270,7 @@ pub fn document_summary(
         ends_on: None,
         days_left: None,
         version: 1,
-        updated_at: DEFAULT_TIMESTAMP.to_string(),
+        updated_at: DEFAULT_TIMESTAMP,
         archived_at: None,
         file_count: 0,
         has_secret: false,
@@ -292,8 +304,8 @@ pub fn document_detail(
         ends_on: None,
         days_left: None,
         version: 1,
-        created_at: DEFAULT_TIMESTAMP.to_string(),
-        updated_at: DEFAULT_TIMESTAMP.to_string(),
+        created_at: DEFAULT_TIMESTAMP,
+        updated_at: DEFAULT_TIMESTAMP,
         archived_at: None,
         has_secret: false,
         secret_version: None,
@@ -322,7 +334,7 @@ pub fn content_file_view(
         size_bytes: Some(1024),
         downloadable: true,
         preview_kind: None,
-        created_at: DEFAULT_TIMESTAMP.to_string(),
+        created_at: DEFAULT_TIMESTAMP,
     }
 }
 
@@ -418,7 +430,7 @@ pub fn secret_approval_view(
     let agent_1 = AgentId::try_new(AGENT_1).context("build fixture AgentId")?;
     let conn_1 = ConnectionId::try_new(CONN_1).context("build fixture ConnectionId")?;
     let field_1 = SecretFieldId::try_new(FIELD_1).context("build fixture SecretFieldId")?;
-    let granted_at = (!decision.is_pending()).then(|| "2026-12-20T12:01:00Z".to_string());
+    let granted_at = (!decision.is_pending()).then_some(Timestamp::constant(1_797_768_060, 0));
     Ok(SecretApprovalView {
         id,
         document_id,
@@ -437,7 +449,7 @@ pub fn secret_approval_view(
         field_id: field_1,
         can_remember: true,
         decision,
-        requested_at: DEFAULT_TIMESTAMP.to_string(),
+        requested_at: DEFAULT_TIMESTAMP,
         granted_at,
         expires_at: None,
         available: true,
@@ -457,7 +469,7 @@ pub fn circle_member_view(member: impl Into<String>, role: AclRole) -> CircleMem
     CircleMemberView {
         member: member.into(),
         role,
-        joined_at: "2026-12-20T00:00:00Z".to_string(),
+        joined_at: Timestamp::constant(1_797_724_800, 0),
     }
 }
 
@@ -473,7 +485,7 @@ pub fn circle_view(
         my_role: AclRole::Owner,
         document_count: 1,
         members,
-        created_at: "2026-12-20T00:00:00Z".to_string(),
+        created_at: Timestamp::constant(1_797_724_800, 0),
         archived_at: None,
     }
 }
@@ -513,7 +525,7 @@ pub fn secret_reveal_response(
         latest_version: version,
         is_historical: false,
         updated_by: "alice".to_string(),
-        updated_at: DEFAULT_TIMESTAMP.to_string(),
+        updated_at: DEFAULT_TIMESTAMP,
         data,
     }
 }
@@ -527,13 +539,13 @@ pub fn household_vault_doc(
     f1.size_bytes = Some(23);
     f1.description = "First note".to_string();
     f1.preview_kind = Some("text".to_string());
-    f1.created_at = "2026-12-20T10:00:00Z".to_string();
+    f1.created_at = Timestamp::constant(1_797_760_800, 0);
 
     let mut f2 = content_file_view(file2, "two.txt", "text/plain");
     f2.size_bytes = Some(24);
     f2.description = "Second note".to_string();
     f2.preview_kind = Some("text".to_string());
-    f2.created_at = "2026-12-20T10:01:00Z".to_string();
+    f2.created_at = Timestamp::constant(1_797_760_860, 0);
 
     let mut doc = document_detail(
         doc_id,
@@ -542,8 +554,8 @@ pub fn household_vault_doc(
         "Household notes",
     );
     doc.version = 2;
-    doc.created_at = "2026-12-19T10:00:00Z".to_string();
-    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+    doc.created_at = Timestamp::constant(1_797_674_400, 0);
+    doc.updated_at = Timestamp::constant(1_797_760_800, 0);
     doc.has_secret = true;
     doc.secret_version = Some(2);
     doc.can_reveal_secret = true;

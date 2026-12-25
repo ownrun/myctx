@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     ALICE_USER_UUID, api_error, api_error_with_code, auth_info_response, auth_provider_view,
     auth_providers_response, empty_documents_response, empty_overview, fresh_auth_required_error,
-    future_expiry_iso, signed_in_me, signed_in_secrets_me,
+    signed_in_me, signed_in_secrets_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_wire::OkResponse;
@@ -91,10 +91,10 @@ fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Vec<WebSess
             provider_id: "dex".to_string(),
             issuer: "https://idp.example.com".to_string(),
             user_agent: "Chrome Desktop".to_string(),
-            created_at: "2026-12-20T00:00:00Z".to_string(),
-            last_seen_at: "2026-12-20T12:00:00Z".to_string(),
-            idle_expires_at: "2026-12-21T12:00:00Z".to_string(),
-            absolute_expires_at: "2026-12-27T00:00:00Z".to_string(),
+            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
+            last_seen_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
+            idle_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 12, 0, 0),
+            absolute_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 27, 0, 0, 0),
             is_current: true,
         },
         WebSessionView {
@@ -102,10 +102,10 @@ fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Vec<WebSess
             provider_id: "dex".to_string(),
             issuer: "https://idp.example.com".to_string(),
             user_agent: "Mobile Browser".to_string(),
-            created_at: "2026-12-19T00:00:00Z".to_string(),
-            last_seen_at: "2026-12-20T10:00:00Z".to_string(),
-            idle_expires_at: "2026-12-21T10:00:00Z".to_string(),
-            absolute_expires_at: "2026-12-26T00:00:00Z".to_string(),
+            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 0, 0, 0),
+            last_seen_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0),
+            idle_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 10, 0, 0),
+            absolute_expires_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 26, 0, 0, 0),
             is_current: false,
         },
     ]
@@ -128,8 +128,8 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
     let mut base_auth = auth_info_response(CURRENT_SESSION_ID)?;
     base_auth.mcp_url = "https://myctx.example.com/mcp".to_string();
     base_auth.external_as_issuer = "https://idp.example.com".to_string();
-    base_auth.authenticated_at = "2026-12-20T00:00:00Z".to_string();
-    base_auth.fresh_auth_until = "2026-12-20T13:00:00Z".to_string();
+    base_auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    base_auth.fresh_auth_until = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 13, 0, 0);
     base_auth.identities = vec![
         UserIdentityView {
             id: "id-1".to_string(),
@@ -138,8 +138,8 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
             subject: "sub-alice".to_string(),
             email: "alice@example.com".to_string(),
             email_verified: true,
-            created_at: "2026-12-01T00:00:00Z".to_string(),
-            last_login_at: Some("2026-12-20T00:00:00Z".to_string()),
+            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 1, 0, 0, 0),
+            last_login_at: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0)),
         },
         UserIdentityView {
             id: "id-2".to_string(),
@@ -148,14 +148,14 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
             subject: "sub-alice-2".to_string(),
             email: "alice+backup@example.com".to_string(),
             email_verified: true,
-            created_at: "2026-12-02T00:00:00Z".to_string(),
+            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 2, 0, 0, 0),
             last_login_at: None,
         },
     ];
     base_auth.audit_log = vec![
         AuthAuditEntryView {
             id: 42,
-            occurred_at: "2026-12-20T12:00:00Z".to_string(),
+            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
             action: "login".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("dex".to_string()),
@@ -164,7 +164,7 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
         },
         AuthAuditEntryView {
             id: 43,
-            occurred_at: "2026-12-20T12:05:00Z".to_string(),
+            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 5, 0),
             action: "identity_linked".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("backup".to_string()),
@@ -428,12 +428,12 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
     let mut auth = auth_info_response(CURRENT_SESSION_ID)?;
     auth.mcp_url = "https://myctx.example.com/mcp".to_string();
     auth.external_as_issuer = "https://idp.example.com".to_string();
-    auth.authenticated_at = "2026-12-20T00:00:00Z".to_string();
-    auth.fresh_auth_until = future_expiry_iso(3_600);
+    auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    auth.fresh_auth_until = myctx_browser_tests::fixtures::future_expiry(3_600);
     auth.audit_log = vec![
         AuthAuditEntryView {
             id: 1,
-            occurred_at: "2026-12-20T12:00:00Z".to_string(),
+            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
             action: "invite.redeemed".to_string(),
             actor: "alice".to_string(),
             provider_id: None,
@@ -442,7 +442,7 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
         },
         AuthAuditEntryView {
             id: 2,
-            occurred_at: "2026-12-20T11:00:00Z".to_string(),
+            occurred_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 11, 0, 0),
             action: "user.provisioned".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("dex".to_string()),

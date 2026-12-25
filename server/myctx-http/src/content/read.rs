@@ -5,15 +5,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
-use myctx_core::format_ts;
 use myctx_core::types::AclRole;
 use myctx_store::documents::{
     DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
     relations,
 };
-use myctx_store::{
-    FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination, format_opt_ts,
-};
+use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination};
 use uuid::Uuid;
 
 use super::dto::{
@@ -93,12 +90,12 @@ fn document_list_row_to_summary(
         snippet_segments,
         tags: row.tags,
         external_key: row.external_key,
-        starts_on: format_opt_ts(row.starts_on),
-        ends_on: format_opt_ts(row.ends_on),
+        starts_on: row.starts_on,
+        ends_on: row.ends_on,
         days_left: row.days_left,
         version: row.version,
-        updated_at: format_ts(row.updated_at),
-        archived_at: format_opt_ts(row.archived_at),
+        updated_at: row.updated_at,
+        archived_at: row.archived_at,
         file_count: counts.file_counts.get(&row.id).copied().unwrap_or(0),
         has_secret: counts.secret_ids.contains(&row.id),
         my_access: row.my_access.unwrap_or(AclRole::Read),
@@ -302,7 +299,7 @@ async fn get_api_content_document_version(
         &ContentVersionDetailResponse {
             document_id,
             version: ver.version,
-            changed_at: format_ts(ver.changed_at),
+            changed_at: ver.changed_at,
             changed_by: ver.changed_by,
             actor_app: ver.actor_app,
             change_reason: ver.change_reason,
@@ -315,9 +312,9 @@ async fn get_api_content_document_version(
             body_truncated,
             next_body_offset,
             tags: ver.tags,
-            starts_on: format_opt_ts(ver.starts_on),
-            ends_on: format_opt_ts(ver.ends_on),
-            archived_at: format_opt_ts(ver.archived_at),
+            starts_on: ver.starts_on,
+            ends_on: ver.ends_on,
+            archived_at: ver.archived_at,
         },
     ))
 }

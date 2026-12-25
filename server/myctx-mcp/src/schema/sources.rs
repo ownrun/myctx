@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_sources::sync::ImportThreadMessageInput;
@@ -39,7 +40,7 @@ pub struct EmailSearchThreadMember {
     pub from: String,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date: Option<String>,
+    pub date: Option<Timestamp>,
     pub has_attachments: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
@@ -64,7 +65,7 @@ pub struct SourceSearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date: Option<String>,
+    pub date: Option<Timestamp>,
     // IMAP fields
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -196,7 +197,7 @@ pub struct GetSourceDocumentOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub date: Option<String>,
+    pub date: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,7 +214,7 @@ pub struct GetSourceDocumentOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub created: Option<String>,
+    pub created: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_serial_number: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,7 +314,7 @@ pub struct ManageSourceInput {
 pub struct ManageSourceSetupLinkOutput {
     pub action: &'static str,
     pub url: String,
-    pub expires_at: String,
+    pub expires_at: Timestamp,
     pub mode: &'static str,
     pub instructions: String,
 }

@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{OidcProviderId, UserId, Username};
 use serde::{Deserialize, Serialize};
@@ -23,10 +24,10 @@ pub struct WebSessionView {
     pub provider_id: String,
     pub issuer: String,
     pub user_agent: String,
-    pub created_at: String,
-    pub last_seen_at: String,
-    pub idle_expires_at: String,
-    pub absolute_expires_at: String,
+    pub created_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub idle_expires_at: Timestamp,
+    pub absolute_expires_at: Timestamp,
     pub is_current: bool,
 }
 
@@ -38,14 +39,14 @@ pub struct UserIdentityView {
     pub subject: String,
     pub email: String,
     pub email_verified: bool,
-    pub created_at: String,
-    pub last_login_at: Option<String>,
+    pub created_at: Timestamp,
+    pub last_login_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthAuditEntryView {
     pub id: i64,
-    pub occurred_at: String,
+    pub occurred_at: Timestamp,
     pub action: String,
     pub actor: String,
     pub provider_id: Option<String>,
@@ -61,8 +62,8 @@ pub struct AuthInfoResponse {
     pub mcp_url: String,
     pub external_as_issuer: String,
     pub current_session_id: Uuid,
-    pub authenticated_at: String,
-    pub fresh_auth_until: String,
+    pub authenticated_at: Timestamp,
+    pub fresh_auth_until: Timestamp,
     pub sessions: Vec<WebSessionView>,
     pub identities: Vec<UserIdentityView>,
     pub audit_log: Vec<AuthAuditEntryView>,

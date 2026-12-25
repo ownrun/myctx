@@ -1,11 +1,10 @@
 //! Version list metadata. Historical bodies are read separately.
+use jiff::Timestamp;
 use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
-
-use crate::{format_opt_ts, format_ts};
 
 #[derive(Debug, Serialize)]
 pub struct DocumentHistory {
@@ -18,7 +17,7 @@ pub struct DocumentHistory {
 #[derive(Debug, Serialize)]
 pub struct VersionSummary {
     pub version: i32,
-    pub changed_at: String,
+    pub changed_at: Timestamp,
     pub changed_by: String,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
@@ -26,9 +25,9 @@ pub struct VersionSummary {
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
-    pub archived_at: Option<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub archived_at: Option<Timestamp>,
     pub body_chars: i32,
 }
 
@@ -81,7 +80,7 @@ pub async fn list(
         .into_iter()
         .map(|r| VersionSummary {
             version: r.get("version"),
-            changed_at: format_ts(r.timestamp("changed_at")),
+            changed_at: r.timestamp("changed_at"),
             changed_by: r.get("changed_by"),
             actor_app: r.get("actor_app"),
             change_reason: r.get("change_reason"),
@@ -89,9 +88,9 @@ pub async fn list(
             space: r.get("space"),
             title: r.get("title"),
             tags: r.get("tags"),
-            starts_on: format_opt_ts(r.opt_timestamp("starts_on")),
-            ends_on: format_opt_ts(r.opt_timestamp("ends_on")),
-            archived_at: format_opt_ts(r.opt_timestamp("archived_at")),
+            starts_on: r.opt_timestamp("starts_on"),
+            ends_on: r.opt_timestamp("ends_on"),
+            archived_at: r.opt_timestamp("archived_at"),
             body_chars: r.get("body_chars"),
         })
         .collect();

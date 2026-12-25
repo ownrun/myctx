@@ -8,7 +8,6 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::format_ts;
 use myctx_core::types::{AclRole, CircleAccess, FileStorageKind, is_managed_blob_uri};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -187,10 +186,6 @@ impl VersionedMutationError {
             Self::Other(err) => err,
         }
     }
-}
-
-pub fn format_opt_ts(dt: Option<Timestamp>) -> Option<String> {
-    dt.map(format_ts)
 }
 
 pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> FileStorageKind {

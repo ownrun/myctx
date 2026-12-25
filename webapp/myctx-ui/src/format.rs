@@ -1,3 +1,5 @@
+use myctx_wire::Timestamp;
+
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -105,6 +107,52 @@ pub fn format_relative_future_from_ms(ts_ms: f64, now_ms: f64, iso: &str) -> Str
     format!("in {}d", diff_sec / 86_400)
 }
 
+/// Canonical UTC RFC 3339 string without fractional seconds (`2026-12-20T12:00:00Z`).
+pub fn format_ts_iso(ts: Timestamp) -> String {
+    format!("{ts:.0}")
+}
+
+/// Format a typed timestamp as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
+pub fn format_short_date_ts(ts: Timestamp, current_year: Option<i32>) -> String {
+    format_short_date_with_year(&format_ts_iso(ts), current_year)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_relative_past_ts(ts: Timestamp) -> String {
+    let iso = format_ts_iso(ts);
+    let now = js_sys::Date::new_0();
+    let now_ms = now.get_time();
+    let current_year = i32::try_from(now.get_full_year()).ok();
+    format_relative_past_from_ms(ts.as_millisecond() as f64, now_ms, &iso, current_year)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_relative_past_ts(ts: Timestamp) -> String {
+    format_short_date_ts(ts, None)
+}
+
+pub fn format_opt_relative_past_ts(ts: Option<Timestamp>, empty_label: &str) -> String {
+    match ts {
+        Some(ts) => format_relative_past_ts(ts),
+        None => empty_label.to_string(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn format_relative_future_ts(ts: Timestamp) -> String {
+    let iso = format_ts_iso(ts);
+    format_relative_future_from_ms(ts.as_millisecond() as f64, js_sys::Date::now(), &iso)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn format_relative_future_ts(ts: Timestamp) -> String {
+    format_ts_iso(ts)
+}
+
+pub fn format_email_date_ts(ts: Timestamp) -> String {
+    format_email_date(&format_ts_iso(ts))
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn format_relative_past(iso: Option<&str>, empty_label: &str) -> String {
     let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -126,21 +174,6 @@ pub fn format_relative_past(iso: Option<&str>, empty_label: &str) -> String {
         return empty_label.to_string();
     };
     format_short_date_with_year(raw, None)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn format_relative_future(iso: &str) -> String {
-    let raw = iso.trim();
-    let ts_ms = js_sys::Date::parse(raw);
-    if ts_ms.is_nan() {
-        return raw.to_string();
-    }
-    format_relative_future_from_ms(ts_ms, js_sys::Date::now(), raw)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn format_relative_future(iso: &str) -> String {
-    iso.trim().to_string()
 }
 
 /// Format an email timestamp (`Date` header or ISO-8601 string) cleanly for display,

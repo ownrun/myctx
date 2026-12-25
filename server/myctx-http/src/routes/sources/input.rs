@@ -1,4 +1,3 @@
-use jiff::civil::Date;
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
@@ -60,23 +59,6 @@ fn validate_email_search_term(
     Ok(Some(trimmed.to_string()))
 }
 
-fn parse_opt_iso_date(raw: Option<&str>, field_name: &str) -> Result<Option<Date>, AppError> {
-    let Some(s) = raw else {
-        return Ok(None);
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    Date::strptime("%Y-%m-%d", trimmed)
-        .map(Some)
-        .map_err(|_not_a_date| {
-            AppError::BadRequest(format!(
-                "Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."
-            ))
-        })
-}
-
 pub fn parse_email_search_payload(
     payload: &EmailSearchPayload,
 ) -> Result<ImapSearchRequest, AppError> {
@@ -86,8 +68,8 @@ pub fn parse_email_search_payload(
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let from = validate_email_search_term(payload.from.as_deref(), "from")?;
     let subject = validate_email_search_term(payload.subject.as_deref(), "subject")?;
-    let since = parse_opt_iso_date(payload.since.as_deref(), "since")?;
-    let before = parse_opt_iso_date(payload.before.as_deref(), "before")?;
+    let since = payload.since;
+    let before = payload.before;
     if let (Some(s), Some(b)) = (since, before)
         && s >= b
     {
@@ -124,7 +106,7 @@ pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedR
     };
     let folder = ImapFolder::try_optional(payload.folder.as_deref())?.map(ImapFolder::into_inner);
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
-    let before = parse_opt_iso_date(payload.before.as_deref(), "before")?;
+    let before = payload.before;
     let limit = payload
         .limit
         .unwrap_or(DEFAULT_EMAIL_FEED_LIMIT)

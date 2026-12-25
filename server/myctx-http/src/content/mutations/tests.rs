@@ -89,7 +89,7 @@ fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::err
         latest_version: 1,
         is_historical: false,
         updated_by: "alice".to_string(),
-        updated_at: "2026-12-14T00:00:00Z".to_string(),
+        updated_at: "2026-12-14T00:00:00Z".parse()?,
         data: serde_json::json!({"ssn": "123-45-6789"}),
     };
     let dbg = format!("{sample:?}");

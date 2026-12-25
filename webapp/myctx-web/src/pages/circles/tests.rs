@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use myctx_wire::Timestamp;
 use myctx_wire::circles::{AclRole, CircleMemberView, CircleView, CirclesListResponse};
 
 use super::*;
@@ -16,10 +17,10 @@ fn sample_circle_named(name: &str, members: &[(&str, AclRole)], auto_co_own: boo
             .map(|(u, r)| CircleMemberView {
                 member: (*u).to_string(),
                 role: *r,
-                joined_at: "2026-12-20T00:00:00Z".to_string(),
+                joined_at: Timestamp::UNIX_EPOCH,
             })
             .collect(),
-        created_at: "2026-12-20T00:00:00Z".to_string(),
+        created_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
     }
 }
@@ -170,7 +171,7 @@ fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() {
     assert!(list[0].auto_co_own);
 
     // Archiving removes the circle when archived items are hidden, keeps it when shown.
-    updated.archived_at = Some("2026-12-20T01:00:00Z".to_string());
+    updated.archived_at = Some(Timestamp::UNIX_EPOCH);
     upsert_circle_in_list(&mut list, updated.clone(), false);
     assert!(list.is_empty());
     upsert_circle_in_list(&mut list, updated, true);
@@ -297,7 +298,7 @@ fn hydration_key_changes_when_editability_changes() {
     assert_ne!(owner_key, write_key);
 
     c.my_role = AclRole::Owner;
-    c.archived_at = Some("2026-12-20T02:00:00Z".to_string());
+    c.archived_at = Some(Timestamp::UNIX_EPOCH);
     let archived_key = hydration_key_for_circle(&c);
     assert_ne!(owner_key, archived_key);
 }
@@ -307,7 +308,7 @@ fn formats_member_subtitles_and_role_dropdown_options() {
     let make_member = |member: &str, role: AclRole| CircleMemberView {
         member: member.to_string(),
         role,
-        joined_at: "2026-12-20T00:00:00Z".to_string(),
+        joined_at: Timestamp::UNIX_EPOCH,
     };
 
     assert_eq!(

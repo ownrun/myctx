@@ -56,17 +56,17 @@ async fn setup_owned_and_readonly_documents(
         let mut owned = document_summary(owned_id, "alice", "Owned Policy");
         owned.snippet = "Coverage overview text".to_string();
         owned.tags = vec!["home".to_string(), "insurance".to_string()];
-        owned.ends_on = Some("2026-12-31".to_string());
+        owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
         owned.days_left = Some(11);
         owned.version = 3;
-        owned.updated_at = "2026-12-20T10:00:00Z".to_string();
+        owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
         owned.my_access = myctx_types::AclRole::Owner;
 
         let mut read_only = document_summary(read_only_id, "family", "Shared Read-Only Note");
         read_only.snippet = "Read only notes".to_string();
         read_only.tags = vec!["home".to_string()];
         read_only.version = 1;
-        read_only.updated_at = "2026-12-19T10:00:00Z".to_string();
+        read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
         read_only.my_access = myctx_types::AclRole::Read;
 
         let mut resp = empty_documents_response();
@@ -102,7 +102,7 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
 
             let mut doc = document_summary(doc_id, "alice", "Repo Review Notes");
             doc.snippet = "Review summary".to_string();
-            doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+            doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             if has_q {
                 doc.score = Some(0.9);
                 doc.match_type = Some("keyword".to_string());
@@ -197,7 +197,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 
             let mut doc = document_summary(doc_id, "alice", "Recovered Search Hit");
             doc.snippet = "Matched text".to_string();
-            doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+            doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             doc.score = Some(1.0);
             doc.match_type = Some("keyword".to_string());
 
@@ -293,7 +293,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 
             let mut doc = document_summary(doc_id, "alice", "Initial Cached Row");
             doc.snippet = "Row body".to_string();
-            doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+            doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
             let mut resp = empty_documents_response();
             resp.documents = vec![doc];
@@ -378,7 +378,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
                 let mut doc = document_summary(doc_id, "alice", "Global Email Hit");
                 doc.snippet = "From connector".to_string();
                 doc.external_key = Some("email:1".to_string());
-                doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+                doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 doc.score = Some(0.95);
                 doc.match_type = Some("keyword".to_string());
 

@@ -5,7 +5,6 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::format_ts;
 use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
 use myctx_core::validated::{
     AuthScope, DocumentTitle, ExternalKey, McpAuditReason, SpaceName, Tag,
@@ -261,7 +260,7 @@ pub async fn orient(
                     sync_mode: src.config.sync_mode().as_str().to_string(),
                     enabled: src.enabled,
                     imported_count,
-                    last_sync_at: src.last_sync_at.map(format_ts),
+                    last_sync_at: src.last_sync_at,
                     last_error: src.last_error,
                 }
             })

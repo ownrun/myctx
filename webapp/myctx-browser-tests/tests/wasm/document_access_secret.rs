@@ -46,8 +46,8 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
                 let mut tail = document_detail(doc_id, "alice", "Vault Truncated Doc", " + tail");
                 tail.body_total_chars = 19;
                 tail.body_offset = 12;
-                tail.created_at = "2026-12-20T00:00:00Z".to_string();
-                tail.updated_at = "2026-12-20T00:00:00Z".to_string();
+                tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+                tail.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 tail.has_secret = true;
                 tail.secret_version = Some(1);
                 tail.can_reveal_secret = true;
@@ -59,8 +59,8 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
             head.body_total_chars = 19;
             head.body_truncated = true;
             head.next_body_offset = Some(12);
-            head.created_at = "2026-12-20T00:00:00Z".to_string();
-            head.updated_at = "2026-12-20T00:00:00Z".to_string();
+            head.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            head.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.has_secret = true;
             head.secret_version = Some(1);
             head.can_reveal_secret = true;
@@ -270,7 +270,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
                     document_id: doc_id,
                     version: 3,
                     updated_by: "alice".to_string(),
-                    updated_at: "2026-12-20T11:00:00Z".to_string(),
+                    updated_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 11, 0, 0),
                 })
             }
         },
@@ -285,12 +285,12 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
             versions: vec![
                 SecretVersionSummary {
                     version: 2,
-                    changed_at: "2026-12-20T10:00:00Z".to_string(),
+                    changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0),
                     changed_by: "alice".to_string(),
                 },
                 SecretVersionSummary {
                     version: 1,
-                    changed_at: "2026-12-19T10:00:00Z".to_string(),
+                    changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0),
                     changed_by: "alice".to_string(),
                 },
             ],
@@ -431,7 +431,9 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
                         vec![SecretVersionSummary {
                             version: 1,
                             changed_by: "alice".to_string(),
-                            changed_at: "2026-12-20T12:00:00Z".to_string(),
+                            changed_at: myctx_browser_tests::fixtures::utc_ts(
+                                2026, 12, 20, 12, 0, 0,
+                            ),
                         }]
                     } else {
                         Vec::new()
@@ -470,7 +472,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
                         document_id: doc_id,
                         version: 1,
                         updated_by: "alice".to_string(),
-                        updated_at: "2026-12-20T12:00:00Z".to_string(),
+                        updated_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
                     });
                 }
                 RouteAction::Continue

@@ -335,8 +335,7 @@ impl AppState {
                         .filter(|a| {
                             a.decision == ApprovalDecision::Pending
                                 && a.expires_at
-                                    .as_deref()
-                                    .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                                    .is_none_or(|ts| ts.as_millisecond() as f64 > now)
                         })
                         .count();
                     let _ = self.set_secret_pending_count.try_set(count);

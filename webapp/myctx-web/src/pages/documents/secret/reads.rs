@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, FlashError, LoadingBox, SectionHead, format_relative_past};
+use myctx_ui::{
+    AliveGuard, FlashError, LoadingBox, SectionHead, format_relative_past_ts, format_ts_iso,
+};
 use myctx_wire::content::{SecretReadTarget, SecretReadView, SecretReader};
 use uuid::Uuid;
 
@@ -53,8 +55,8 @@ pub(super) fn SecretReads(
                 Some(Ok(rows)) => view! {
                     <div class="flush-list">
                         {rows.into_iter().map(|row| {
-                            let when = row.read_at.to_string();
-                            let ago = format_relative_past(Some(&when), &when);
+                            let when = format_ts_iso(row.read_at);
+                            let ago = format_relative_past_ts(row.read_at);
                             let (through, agent) = match row.reader {
                                 SecretReader::Console => ("Console", String::new()),
                                 SecretReader::Agent(name) => ("Agent: ", name.into_inner()),

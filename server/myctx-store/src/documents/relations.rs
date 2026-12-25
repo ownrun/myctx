@@ -1,6 +1,7 @@
 //! Explicit document links and ranked, deduplicated related documents.
 use std::collections::HashSet;
 
+use jiff::Timestamp;
 use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
 use serde::Serialize;
@@ -8,10 +9,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::load_document_links_by_dir;
-use crate::{
-    DocumentCircleRow, DocumentMemberRow, MemberOrder, format_opt_ts, format_ts,
-    load_document_acl_rows,
-};
+use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
 #[derive(Debug, Serialize)]
 pub struct DocumentRelations {
@@ -27,7 +25,7 @@ pub struct DocumentLink {
     pub relation: String,
     pub note: String,
     pub created_by: String,
-    pub created_at: String,
+    pub created_at: Timestamp,
     pub document: LinkTarget,
 }
 
@@ -38,8 +36,8 @@ pub struct LinkTarget {
     pub title: String,
     pub external_key: Option<String>,
     pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,8 +54,8 @@ pub struct RelatedDocument {
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
     pub relation_kind: &'static str,
     pub direction: Option<&'static str>,
     pub shared_tags: Vec<String>,
@@ -107,15 +105,15 @@ pub async fn load(
             relation: l.relation,
             note: l.note,
             created_by: l.created_by,
-            created_at: format_ts(l.created_at),
+            created_at: l.created_at,
             document: LinkTarget {
                 id: l.document_id,
                 space: l.space,
                 title: l.title,
                 external_key: l.external_key,
                 version: l.version,
-                updated_at: format_ts(l.updated_at),
-                archived_at: format_opt_ts(l.archived_at),
+                updated_at: l.updated_at,
+                archived_at: l.archived_at,
             },
         })
         .collect();
@@ -142,8 +140,8 @@ pub async fn load(
                     tags: r.get("tags"),
                     external_key: r.get("external_key"),
                     version: r.get("version"),
-                    updated_at: format_ts(r.timestamp("updated_at")),
-                    archived_at: format_opt_ts(r.opt_timestamp("archived_at")),
+                    updated_at: r.timestamp("updated_at"),
+                    archived_at: r.opt_timestamp("archived_at"),
                     relation_kind,
                     direction,
                     shared_tags: if has_shared_tags {

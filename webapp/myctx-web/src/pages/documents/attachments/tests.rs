@@ -1,4 +1,5 @@
 use myctx_http_client::upload::{PendingInitAction, UploadPhase};
+use myctx_wire::Timestamp;
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
 
@@ -25,7 +26,7 @@ fn sample_file(
         size_bytes: Some(1024),
         downloadable: true,
         preview_kind: preview_kind.map(str::to_string),
-        created_at: "2026-01-01T00:00:00Z".to_string(),
+        created_at: Timestamp::UNIX_EPOCH,
     }
 }
 

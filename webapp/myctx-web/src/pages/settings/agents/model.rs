@@ -78,7 +78,7 @@ pub(super) fn is_agent_connected_from_exp_ms(
 
 pub(super) fn is_agent_connected(agent: &AgentView, now_ms: f64) -> bool {
     is_agent_connected_from_exp_ms(
-        agent.tokens.iter().map(|t| js_sys::Date::parse(&t.until)),
+        agent.tokens.iter().map(|t| t.until.as_millisecond() as f64),
         now_ms,
     )
 }
@@ -102,7 +102,7 @@ pub(super) fn active_agent_scopes(agent: &AgentView, now_ms: f64) -> HashSet<Str
         agent
             .tokens
             .iter()
-            .map(|t| (js_sys::Date::parse(&t.until), t.scopes.as_slice())),
+            .map(|t| (t.until.as_millisecond() as f64, t.scopes.as_slice())),
         now_ms,
     )
 }

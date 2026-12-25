@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use myctx_http_client::build_file_download_url;
 use myctx_ui::{
     Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,
-    format_file_type_label, format_relative_past, middle_truncate_filename,
+    format_file_type_label, format_relative_past_ts, format_ts_iso, middle_truncate_filename,
 };
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
@@ -256,8 +256,8 @@ fn AttachmentRow(
     let size = file
         .size_bytes
         .map_or_else(|| type_label.clone(), format_bytes);
-    let added_rel = format_relative_past(Some(&file.created_at), &file.created_at);
-    let added_iso = file.created_at.clone();
+    let added_rel = format_relative_past_ts(file.created_at);
+    let added_iso = format_ts_iso(file.created_at);
     let dl_url = build_file_download_url(fid, false, None);
     let dl_url_row_click = dl_url.clone();
     let preview_file = file.clone();

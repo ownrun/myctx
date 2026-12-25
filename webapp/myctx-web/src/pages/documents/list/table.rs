@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use myctx_ui::{
-    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past,
+    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past_ts,
+    format_ts_iso,
 };
 use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
 use uuid::Uuid;
@@ -225,8 +226,8 @@ fn DocumentRow(
     let is_email = doc.is_email_document();
     let file_count = doc.file_count;
     let days_left = doc.days_left;
-    let updated_rel = format_relative_past(Some(&doc.updated_at), &doc.updated_at);
-    let updated_iso = doc.updated_at.clone();
+    let updated_rel = format_relative_past_ts(doc.updated_at);
+    let updated_iso = format_ts_iso(doc.updated_at);
     let parsed_hits = doc.matches.unwrap_or_default();
     let has_parsed_hits = !parsed_hits.is_empty();
     let hit_total = parsed_hits.len();

@@ -72,7 +72,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                         external_uri: None,
                         replaced_file_id: None,
                         created_by: "alice".to_string(),
-                        created_at: "2026-12-22T00:00:00Z".to_string(),
+                        created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
                     },
                 );
             }
@@ -87,7 +87,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 file.size_bytes = Some(245_760);
                 file.description = "Signed renewal".to_string();
                 file.preview_kind = Some("pdf".to_string());
-                file.created_at = "2026-12-20T00:00:00Z".to_string();
+                file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
                 let mut entry = file_list_entry(file, doc_id, "Home insurance 2026", "household");
                 entry.page = Some(1);
@@ -100,7 +100,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     .await?;
 
     let mut doc = document_summary(doc_id, "household", "Home insurance 2026");
-    doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.file_count = 1;
     let mut docs_resp = empty_documents_response();
     docs_resp.documents = vec![doc];
@@ -223,13 +223,13 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                     Uuid::parse_str("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee").unwrap_or(file_id);
                 let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
                 seed.preview_kind = Some("pdf".to_string());
-                seed.created_at = "2026-12-20T00:00:00Z".to_string();
+                seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 resp.files
                     .push(file_list_entry(seed, doc_id, "Notes Doc", "alice"));
             } else if q.as_deref() == Some("invoice") {
                 let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
                 file.preview_kind = Some("pdf".to_string());
-                file.created_at = "2026-12-20T00:00:00Z".to_string();
+                file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 resp.files
                     .push(file_list_entry(file, doc_id, "Invoice Doc", "alice"));
             }

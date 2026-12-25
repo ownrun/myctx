@@ -12,7 +12,7 @@ use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_
 use myctx_ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
     DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
-    LoadingBox, MarkdownBodyView, format_relative_past,
+    LoadingBox, MarkdownBodyView, format_relative_past_ts, format_ts_iso,
 };
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use uuid::Uuid;
@@ -271,7 +271,7 @@ pub fn HistoryPanel(
                         } else {
                             ""
                         };
-                        let when = format_relative_past(Some(&v.changed_at), "");
+                        let when = format_relative_past_ts(v.changed_at);
                         DropdownOption::new(
                             v.version.to_string(),
                             format!("v{}{suffix}", v.version),
@@ -298,7 +298,7 @@ pub fn HistoryPanel(
                         } else {
                             ""
                         };
-                        let when = format_relative_past(Some(&v.changed_at), "");
+                        let when = format_relative_past_ts(v.changed_at);
                         DropdownOption::new(
                             v.version.to_string(),
                             format!("v{}{suffix}", v.version),
@@ -425,7 +425,8 @@ pub fn HistoryPanel(
                                 Some(Ok(detail)) => {
                                     let base = base_state.get();
                                     let mode = view_mode.get();
-                                    let when_label = format_relative_past(Some(&detail.changed_at), &detail.changed_at);
+                                    let when_label = format_relative_past_ts(detail.changed_at);
+                                    let changed_iso = format_ts_iso(detail.changed_at);
                                     let is_cur = detail.version == current_version;
                                     if mode == HistoryMode::Snapshot {
                                         let body_is_empty = detail.body.trim().is_empty();
@@ -438,7 +439,7 @@ pub fn HistoryPanel(
                                                         <strong>{format!("v{}", detail.version)}</strong>
                                                         {is_cur.then(|| view! { <span class="history-rev-badge">"Current"</span> })}
                                                         <span aria-hidden="true">"\u{00B7}"</span>
-                                                        <span title=detail.changed_at.clone()>
+                                                        <span title=changed_iso>
                                                             {format!("{when_label} by {}", detail.changed_by)}
                                                         </span>
                                                         {detail.change_reason.as_ref().map(|r| view! {
@@ -503,22 +504,28 @@ pub fn HistoryPanel(
                                                 let added = diff.added;
                                                 let removed = diff.removed;
                                                 let meta_changes = prev.as_ref().map(|p| {
+                                                    let p_starts = p.starts_on.map(format_ts_iso);
+                                                    let p_ends = p.ends_on.map(format_ts_iso);
+                                                    let p_archived = p.archived_at.map(format_ts_iso);
+                                                    let d_starts = detail.starts_on.map(format_ts_iso);
+                                                    let d_ends = detail.ends_on.map(format_ts_iso);
+                                                    let d_archived = detail.archived_at.map(format_ts_iso);
                                                     compute_metadata_changes(
                                                         &VersionMetaSnapshot {
                                                             title: &p.title,
                                                             space: &p.space,
                                                             tags: &p.tags,
-                                                            starts_on: p.starts_on.as_deref(),
-                                                            ends_on: p.ends_on.as_deref(),
-                                                            archived_at: p.archived_at.as_deref(),
+                                                            starts_on: p_starts.as_deref(),
+                                                            ends_on: p_ends.as_deref(),
+                                                            archived_at: p_archived.as_deref(),
                                                         },
                                                         &VersionMetaSnapshot {
                                                             title: &detail.title,
                                                             space: &detail.space,
                                                             tags: &detail.tags,
-                                                            starts_on: detail.starts_on.as_deref(),
-                                                            ends_on: detail.ends_on.as_deref(),
-                                                            archived_at: detail.archived_at.as_deref(),
+                                                            starts_on: d_starts.as_deref(),
+                                                            ends_on: d_ends.as_deref(),
+                                                            archived_at: d_archived.as_deref(),
                                                         },
                                                     )
                                                 }).unwrap_or_default();
@@ -693,7 +700,8 @@ pub fn HistoryPanel(
                                         let vnum = ver.version;
                                         let prev_vnum = version_nums.get(r_idx + 1).copied();
                                         let is_current = vnum == current_version;
-                                        let when = format_relative_past(Some(&ver.changed_at), &ver.changed_at);
+                                        let when = format_relative_past_ts(ver.changed_at);
+                                        let changed_iso = format_ts_iso(ver.changed_at);
                                         let reason = ver.change_reason;
                                         let body_chars = ver.body_chars;
                                         let is_selected = move || {
@@ -731,7 +739,7 @@ pub fn HistoryPanel(
                                                                 <span class="history-rev-badge">"Base"</span>
                                                             </Show>
                                                         </span>
-                                                        <span class="history-rev-when tabular" title=ver.changed_at>{when}</span>
+                                                        <span class="history-rev-when tabular" title=changed_iso>{when}</span>
                                                     </span>
                                                     <span class="history-rev-meta">
                                                         <span>{ver.changed_by}</span>

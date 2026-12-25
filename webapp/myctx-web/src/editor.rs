@@ -579,6 +579,7 @@ fn same_tag_set(a: &[String], b: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+    use myctx_wire::Timestamp;
     use uuid::Uuid;
 
     use super::*;
@@ -599,8 +600,8 @@ mod tests {
             ends_on: None,
             days_left: None,
             version,
-            created_at: "2026-01-01T00:00:00Z".to_string(),
-            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
             has_secret: false,
             secret_version: None,

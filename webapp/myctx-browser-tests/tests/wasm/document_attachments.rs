@@ -37,14 +37,14 @@ fn make_file(idx: usize) -> Result<ContentFileView> {
     file.is_secret = idx == 1;
     file.preview_kind = Some(if is_pdf { "pdf" } else { "image" }.to_string());
     file.revision = if idx == 1 { 2 } else { 1 };
-    file.created_at = "2026-12-20T10:00:00Z".to_string();
+    file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
     Ok(file)
 }
 
 fn receipts_doc(doc_id: Uuid, files: Vec<ContentFileView>) -> ContentDocumentDetailResponse {
     let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle");
-    doc.created_at = "2026-12-20T00:00:00Z".to_string();
-    doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.members = vec![owner_member("alice")];
     doc.files = files;
     doc
@@ -95,7 +95,8 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                         content_file_view(file_id, "delayed-note.txt", "text/plain");
                     file_meta.size_bytes = Some(12);
                     file_meta.preview_kind = Some("text".to_string());
-                    file_meta.created_at = "2026-12-20T10:00:00Z".to_string();
+                    file_meta.created_at =
+                        myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                     *uploaded_file_route.lock().await = Some(file_meta);
                     return RouteAction::json_status(
                         201,
@@ -112,7 +113,9 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                             external_uri: None,
                             replaced_file_id: None,
                             created_by: "alice".to_string(),
-                            created_at: "2026-12-20T10:00:00Z".to_string(),
+                            created_at: myctx_browser_tests::fixtures::utc_ts(
+                                2026, 12, 20, 10, 0, 0,
+                            ),
                         },
                     );
                 }
@@ -126,8 +129,8 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                     .into_iter()
                     .collect();
                 let mut doc = document_detail(doc_id, "alice", "Delayed Upload Doc", "Body text");
-                doc.created_at = "2026-12-20T10:00:00Z".to_string();
-                doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+                doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                 doc.files = current_files;
                 return RouteAction::json(doc);
             }
@@ -349,7 +352,7 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
                 v1_entry.id = rev1_id;
                 v1_entry.revision = 1;
                 v1_entry.size_bytes = Some(9000);
-                v1_entry.created_at = "2026-12-19T10:00:00Z".to_string();
+                v1_entry.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
 
                 return RouteAction::json(FileVersionsResponse {
                     more: false,
@@ -493,7 +496,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     total_parts: 2,
                     chunks_per_part: 1,
                     next_part_number: 1,
-                    expires_at: "2099-01-01T00:00:00Z".to_string(),
+                    expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
                 });
             }
             if path.starts_with(&format!(
@@ -543,7 +546,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                 let mut added = content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
                 added.size_bytes = Some(10);
                 added.preview_kind = Some("text".to_string());
-                added.created_at = "2026-12-23T00:00:00Z".to_string();
+                added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
                 files_doc_route.lock().await.push(added);
                 return RouteAction::json(UploadedFileView {
                     file_id: uploaded_file_id,
@@ -558,7 +561,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     external_uri: None,
                     replaced_file_id: None,
                     created_by: "alice".to_string(),
-                    created_at: "2026-12-23T00:00:00Z".to_string(),
+                    created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0),
                 });
             }
             RouteAction::Continue

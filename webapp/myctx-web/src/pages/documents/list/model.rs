@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
+use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
 use uuid::Uuid;
 
@@ -61,7 +62,7 @@ pub(super) fn build_doc_table_entries_with(
     sort: &str,
     is_search: bool,
     result_gen: u64,
-    date_label: impl Fn(&str) -> &'static str,
+    date_label: impl Fn(Timestamp) -> &'static str,
 ) -> Vec<DocTableEntry> {
     let search_gen = if is_search { result_gen } else { 0 };
     let group_by_date = matches!(sort, "updated" | "created");
@@ -88,7 +89,7 @@ pub(super) fn build_doc_table_entries_with(
         let key = if group_by_expiry {
             expiry_group_label(doc.days_left)
         } else {
-            date_label(&doc.updated_at)
+            date_label(doc.updated_at)
         };
         buckets.entry(key).or_default().push(doc);
     });
@@ -116,8 +117,8 @@ pub(super) fn build_doc_table_entries(
     result_gen: u64,
     now_ms: f64,
 ) -> Vec<DocTableEntry> {
-    build_doc_table_entries_with(items, sort, is_search, result_gen, |iso| {
-        date_group_label(iso, now_ms)
+    build_doc_table_entries_with(items, sort, is_search, result_gen, |ts| {
+        date_group_label(ts, now_ms)
     })
 }
 
@@ -140,11 +141,8 @@ pub(super) fn date_group_label_from_ms(ts_ms: f64, today_start_ms: f64) -> &'sta
     }
 }
 
-pub(super) fn date_group_label(iso: &str, now_ms: f64) -> &'static str {
-    let ts = js_sys::Date::parse(iso);
-    if !ts.is_finite() {
-        return "Earlier";
-    }
+pub(super) fn date_group_label(ts: Timestamp, now_ms: f64) -> &'static str {
+    let ts_ms = ts.as_millisecond() as f64;
     let now_date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(now_ms));
     let today_start = js_sys::Date::new_with_year_month_day(
         now_date.get_full_year(),
@@ -152,7 +150,7 @@ pub(super) fn date_group_label(iso: &str, now_ms: f64) -> &'static str {
         now_date.get_date() as i32,
     )
     .get_time();
-    date_group_label_from_ms(ts, today_start)
+    date_group_label_from_ms(ts_ms, today_start)
 }
 
 pub(super) fn expiry_group_label(days_left: Option<i32>) -> &'static str {
