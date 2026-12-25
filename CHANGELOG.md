@@ -24,6 +24,8 @@ The server now starts only if the database has exactly the migrations of its ver
 
 Mail and Paperless sources and sign-in endpoints now also refuse four newer or rarely used reserved IPv6 ranges: `2001::/23`, `3fff::/20`, `5f00::/16` and `100:0:0:1::/64`. `sources.allowed_private_hosts` accepts IPv6 addresses with or without brackets for both source types.
 
+The server now also refuses to start when it holds only some of the table permissions it needs. Before, one of them was enough to pass the check, and saving or signing in could fail later.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

@@ -65,7 +65,8 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         "mcp.blob_upload_parts",
     ] {
         let ok: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_table_privilege(current_user, $1, 'SELECT, INSERT, UPDATE, DELETE')",
+            "SELECT bool_and(pg_catalog.has_table_privilege(current_user, $1, p))
+             FROM pg_catalog.unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p",
         )
         .bind(tbl)
         .fetch_one(pools.main_pool())
@@ -111,7 +112,8 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
     {
         let privs = sqlx::query(
             "SELECT
-               pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'SELECT, INSERT') AS can_si,
+               pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'SELECT')
+                 AND pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'INSERT') AS can_si,
                pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'UPDATE') AS can_update,
                pg_catalog.has_table_privilege(current_user, 'mcp.auth_audit_log', 'DELETE') AS can_delete",
         )
@@ -379,6 +381,8 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
     Ok(enabled_users)
 }
 
+/// Whether the role holds every privilege in `priv_spec`. PostgreSQL itself accepts a
+/// comma-separated list, but answers true if any one of them is granted.
 async fn role_has_table_priv_oid(
     pools: &DbPools,
     role_name: &str,
@@ -387,7 +391,8 @@ async fn role_has_table_priv_oid(
     priv_spec: &str,
 ) -> Result<bool> {
     let res: Option<bool> = sqlx::query_scalar(
-        "SELECT pg_catalog.has_table_privilege(r.oid, c.oid, $4)
+        "SELECT (SELECT bool_and(pg_catalog.has_table_privilege(r.oid, c.oid, p))
+                 FROM pg_catalog.string_to_table($4, ', ') p)
          FROM pg_catalog.pg_roles r
          JOIN pg_catalog.pg_namespace n ON n.nspname = $2
          JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = $3
