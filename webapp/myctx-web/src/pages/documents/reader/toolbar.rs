@@ -102,7 +102,7 @@ pub(super) fn ReaderTopbarAndConfirm(
         let Some(Ok(doc)) = doc_state.get_untracked() else {
             return;
         };
-        if doc.my_access != "owner" {
+        if !doc.my_access.is_owner() {
             let _ = on_flash.try_run(FlashMessage::err(
                 "Only document owners can archive or restore.",
             ));
@@ -370,7 +370,7 @@ pub(super) fn ReaderTopbarAndConfirm(
                             doc_state
                                 .get()
                                 .and_then(Result::ok)
-                                .is_some_and(|d| d.my_access == "owner")
+                                .is_some_and(|d| d.my_access.is_owner())
                         }>
                             <button
                                 type="button"

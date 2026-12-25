@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
 use myctx_core::audit::list_user_auth_audit_log;
-use myctx_core::config::{Config, ProviderRegistrationMode};
+use myctx_core::config::Config;
 use myctx_core::format_ts;
 use myctx_core::types::{AuthAuditRow, OidcIdentityRecord, WebSessionRecord};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
@@ -108,14 +108,6 @@ fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
         provider_id: r.provider_id,
         session_id: r.session_id,
         details: r.details,
-    }
-}
-
-fn registration_mode_str(mode: ProviderRegistrationMode) -> &'static str {
-    match mode {
-        ProviderRegistrationMode::InviteOnly => "invite_only",
-        ProviderRegistrationMode::Group => "group",
-        ProviderRegistrationMode::Anyone => "anyone",
     }
 }
 
@@ -229,7 +221,7 @@ async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Respo
         .map(|p| AuthProviderView {
             id: p.id.clone(),
             display_name: p.display_name.clone(),
-            registration: registration_mode_str(p.registration).to_string(),
+            registration: p.registration,
         })
         .collect();
     api_json(StatusCode::OK, &AuthProvidersResponse { providers })

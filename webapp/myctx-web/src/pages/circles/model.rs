@@ -236,7 +236,7 @@ pub(super) fn member_controls(
     is_archived: bool,
     owner_count: usize,
     is_self: bool,
-    target_role: &str,
+    target_role: myctx_wire::circles::AclRole,
 ) -> MemberControls {
     if !is_selected_owner || is_archived {
         return MemberControls {
@@ -245,7 +245,7 @@ pub(super) fn member_controls(
             can_remove: false,
         };
     }
-    let is_target_owner = target_role == "owner";
+    let is_target_owner = target_role.is_owner();
     MemberControls {
         can_change_role_to_any: !is_target_owner,
         can_self_step_down: is_target_owner && is_self && owner_count > 1,
@@ -279,19 +279,22 @@ pub(super) fn format_circle_summary(circle: &CircleView) -> String {
 }
 
 pub(super) fn member_subtitle(member: &CircleMemberView, current_user: &str) -> Option<String> {
-    (member.role == "owner" && member.member != current_user)
+    (member.role.is_owner() && member.member != current_user)
         .then(|| format!("Only {} can step down", member.member))
 }
 
-pub(super) fn circle_role_options(current: &str) -> Vec<DropdownOption> {
+pub(super) fn circle_role_options(current: myctx_wire::circles::AclRole) -> Vec<DropdownOption> {
     [
-        ("read", "View only"),
-        ("write", "Edit and upload"),
-        ("owner", "Manage members & settings"),
+        (myctx_wire::circles::AclRole::Read, "View only"),
+        (myctx_wire::circles::AclRole::Write, "Edit and upload"),
+        (
+            myctx_wire::circles::AclRole::Owner,
+            "Manage members & settings",
+        ),
     ]
     .into_iter()
     .map(|(val, hint)| {
-        DropdownOption::new(val, val)
+        DropdownOption::new(val.as_str(), val.as_str())
             .hint(hint)
             .checked(current == val)
     })
@@ -403,7 +406,7 @@ pub(super) fn reconcile_invitee_selection(
 }
 
 pub(super) fn hydration_key_for_circle(c: &CircleView) -> String {
-    let can_edit = c.my_role == "owner" && c.archived_at.is_none();
+    let can_edit = c.my_role.is_owner() && c.archived_at.is_none();
     format!(
         "{}:{}:{}:{}",
         c.name,

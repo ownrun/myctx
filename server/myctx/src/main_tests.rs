@@ -940,7 +940,7 @@ fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<
         grace_period_secs: 86400,
         stores: vec![StoreGcReport {
             store: StoreName::parse_strict("local_enc")?,
-            store_type: "local_encrypted".to_string(),
+            store_type: myctx_core::types::StoreKind::LocalEncrypted,
             dry_run: false,
             scanned: 2,
             referenced: 2,

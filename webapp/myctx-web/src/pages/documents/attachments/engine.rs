@@ -626,7 +626,7 @@ impl UploadController {
                             run.finish();
                             return;
                         }
-                        if st.status == "published" {
+                        if st.status == myctx_wire::content::MultipartUploadStatus::Published {
                             run.finish();
                             remove_stored_session(existing.upload_id);
                             let _ = active_file_handle.try_set_value(None);
@@ -639,8 +639,10 @@ impl UploadController {
                             return;
                         }
                         if matches!(
-                            st.status.as_str(),
-                            "open" | "completing" | "object_committed"
+                            st.status,
+                            myctx_wire::content::MultipartUploadStatus::Open
+                                | myctx_wire::content::MultipartUploadStatus::Completing
+                                | myctx_wire::content::MultipartUploadStatus::ObjectCommitted
                         ) {
                             existing.part_size_bytes = st.part_size_bytes;
                             existing.total_parts = st.total_parts;

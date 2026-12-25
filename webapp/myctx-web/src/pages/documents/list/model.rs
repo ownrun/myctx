@@ -122,7 +122,7 @@ pub(super) fn build_doc_table_entries(
 }
 
 pub(super) fn is_archivable_row(doc: &ContentDocumentSummary) -> bool {
-    doc.archived_at.is_none() && doc.my_access == "owner"
+    doc.archived_at.is_none() && doc.my_access.is_owner()
 }
 
 pub(super) fn date_group_label_from_ms(ts_ms: f64, today_start_ms: f64) -> &'static str {

@@ -209,7 +209,14 @@ async fn setup_paperless_clinic_routes(
 
     let mut overview = empty_overview();
     overview.allowed_spaces = vec!["alice".to_string(), "household".to_string()];
-    overview.circles = vec![circle_summary("household", "owner", true, "", 2, 0)];
+    overview.circles = vec![circle_summary(
+        "household",
+        myctx_types::AclRole::Owner,
+        true,
+        "",
+        2,
+        0,
+    )];
     page.route_json("**/api/content/overview*", overview)
         .await?;
 

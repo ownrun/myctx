@@ -93,11 +93,9 @@ fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, QueryE
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    match s.to_ascii_lowercase().as_str() {
-        "email" => Ok(Some(OriginFilter::Email)),
-        "note" => Ok(Some(OriginFilter::Note)),
-        _ => Err(QueryError::Origin),
-    }
+    OriginFilter::parse_case_insensitive(s)
+        .map(Some)
+        .ok_or(QueryError::Origin)
 }
 
 fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, QueryError> {

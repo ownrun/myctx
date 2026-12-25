@@ -18,7 +18,7 @@ fn single_owner_family_circles(description: &str) -> CirclesListResponse {
     response.circles = vec![circle_view(
         "family",
         description,
-        vec![circle_member_view("alice", "owner")],
+        vec![circle_member_view("alice", myctx_types::AclRole::Owner)],
     )];
     response.known_users = vec!["alice".to_string(), "bob".to_string()];
     response
@@ -89,8 +89,8 @@ async fn circles_renders_free_text_invite_input_when_all_known_users_are_members
         "family",
         "Home docs",
         vec![
-            circle_member_view("alice", "owner"),
-            circle_member_view("bob", "write"),
+            circle_member_view("alice", myctx_types::AclRole::Owner),
+            circle_member_view("bob", myctx_types::AclRole::Write),
         ],
     );
     family.auto_co_own = true;
@@ -251,7 +251,7 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                 let mut created = circle_view(
                     payload.name.as_str(),
                     description,
-                    vec![circle_member_view("alice", "owner")],
+                    vec![circle_member_view("alice", myctx_types::AclRole::Owner)],
                 );
                 created.auto_co_own = payload.auto_co_own.unwrap_or(false);
                 created.document_count = 0;
@@ -286,7 +286,9 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
             if req.method == "POST" && path == "/api/circles/cabin/members" {
                 let mut guard = circles_route.lock().await;
                 if let Some(circle) = guard.iter_mut().find(|c| c.name == "cabin") {
-                    circle.members.push(circle_member_view("bob", "write"));
+                    circle
+                        .members
+                        .push(circle_member_view("bob", myctx_types::AclRole::Write));
                     return RouteAction::json_status(
                         201,
                         CircleEnvelope {

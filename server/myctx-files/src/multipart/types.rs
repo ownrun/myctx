@@ -11,6 +11,7 @@ use myctx_core::types::{
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
 use myctx_core::validated::{BlobId, EffectiveScopes, StoreId, StoreName, UserId, Username};
+use myctx_types::MultipartUploadStatus;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
@@ -217,7 +218,7 @@ pub struct MultipartStatusResponse {
     pub document_id: Uuid,
     pub store_name: String,
     pub filename: String,
-    pub status: String,
+    pub status: MultipartUploadStatus,
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
     pub total_parts: u32,
@@ -382,7 +383,7 @@ pub struct SessionAccessRow {
     pub user_id: Uuid,
     pub document_id: Uuid,
     pub capability_token_hash: Option<Vec<u8>>,
-    pub status: String,
+    pub status: MultipartUploadStatus,
     pub is_expired: bool,
 }
 
@@ -427,7 +428,7 @@ pub struct UploadSessionRow {
     pub sha256_checkpoint: Option<Vec<u8>>,
     pub computed_sha256: Option<String>,
     pub expected_sha256: Option<String>,
-    pub status: String,
+    pub status: MultipartUploadStatus,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub expires_at: Timestamp,
@@ -531,8 +532,18 @@ pub enum FooterReconcileOutcome {
     Transient(String),
 }
 
-pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> UploadSessionRow {
-    UploadSessionRow {
+pub fn parse_upload_status(raw: &str) -> Result<MultipartUploadStatus, AppError> {
+    raw.parse::<MultipartUploadStatus>().map_err(|err| {
+        AppError::Internal(anyhow::anyhow!(
+            "unexpected multipart upload status in mcp.blob_uploads: {err}"
+        ))
+    })
+}
+
+pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, AppError> {
+    let raw_status: String = row.get("status");
+    let status = parse_upload_status(&raw_status)?;
+    Ok(UploadSessionRow {
         id: row.get("id"),
         file_id: row.get("file_id"),
         user_id: row.get("user_id"),
@@ -564,14 +575,14 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> UploadSessionRow {
         sha256_checkpoint: row.get("sha256_checkpoint"),
         computed_sha256: row.get("computed_sha256"),
         expected_sha256: row.get("expected_sha256"),
-        status: row.get("status"),
+        status,
         created_at: row.timestamp("created_at"),
         updated_at: row.timestamp("updated_at"),
         expires_at: row.timestamp("expires_at"),
         is_expired: row.get("is_expired"),
         lease_active: row.get("lease_active"),
         is_stale_15m: row.get("is_stale_15m"),
-    }
+    })
 }
 
 pub async fn acquire_upload_advisory_lock(

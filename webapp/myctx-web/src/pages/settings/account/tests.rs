@@ -1,4 +1,4 @@
-use myctx_wire::auth::UserIdentityView;
+use myctx_wire::auth::{ProviderRegistrationMode, UserIdentityView};
 
 use super::*;
 
@@ -17,12 +17,12 @@ fn resolves_provider_display_names_user_agents_and_short_subjects() -> anyhow::R
         AuthProviderView {
             id: OidcProviderId::try_new("dex")?,
             display_name: "  Demo IDP  ".to_string(),
-            registration: "open".to_string(),
+            registration: ProviderRegistrationMode::Anyone,
         },
         AuthProviderView {
             id: OidcProviderId::try_new("blank")?,
             display_name: "   ".to_string(),
-            registration: "open".to_string(),
+            registration: ProviderRegistrationMode::Anyone,
         },
     ];
 
@@ -105,12 +105,12 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
         AuthProviderView {
             id: OidcProviderId::try_new("dex")?,
             display_name: "Demo".to_string(),
-            registration: "open".to_string(),
+            registration: ProviderRegistrationMode::Anyone,
         },
         AuthProviderView {
             id: OidcProviderId::try_new("github")?,
             display_name: "GitHub".to_string(),
-            registration: "open".to_string(),
+            registration: ProviderRegistrationMode::Anyone,
         },
     ];
     let identities = vec![UserIdentityView {

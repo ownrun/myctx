@@ -1,21 +1,21 @@
 use std::collections::HashMap;
 
-use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse};
+use myctx_wire::circles::{AclRole, CircleMemberView, CircleView, CirclesListResponse};
 
 use super::*;
 
-fn sample_circle_named(name: &str, members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
+fn sample_circle_named(name: &str, members: &[(&str, AclRole)], auto_co_own: bool) -> CircleView {
     CircleView {
         name: name.to_string(),
         description: "Shared household docs".to_string(),
         auto_co_own,
-        my_role: "owner".to_string(),
+        my_role: AclRole::Owner,
         document_count: 3,
         members: members
             .iter()
             .map(|(u, r)| CircleMemberView {
                 member: (*u).to_string(),
-                role: (*r).to_string(),
+                role: *r,
                 joined_at: "2026-12-20T00:00:00Z".to_string(),
             })
             .collect(),
@@ -24,7 +24,7 @@ fn sample_circle_named(name: &str, members: &[(&str, &str)], auto_co_own: bool) 
     }
 }
 
-fn sample_circle(members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
+fn sample_circle(members: &[(&str, AclRole)], auto_co_own: bool) -> CircleView {
     sample_circle_named("family", members, auto_co_own)
 }
 
@@ -32,7 +32,7 @@ fn sample_circle(members: &[(&str, &str)], auto_co_own: bool) -> CircleView {
 fn enforces_iron_ownership_rule_and_last_owner_guards() {
     // Sole owner cannot demote self or remove self via member row.
     assert_eq!(
-        member_controls(true, false, 1, true, "owner"),
+        member_controls(true, false, 1, true, AclRole::Owner),
         MemberControls {
             can_change_role_to_any: false,
             can_self_step_down: false,
@@ -41,7 +41,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
     );
     // Co-owner can self-step-down when another owner exists, but cannot demote or remove other owner.
     assert_eq!(
-        member_controls(true, false, 2, true, "owner"),
+        member_controls(true, false, 2, true, AclRole::Owner),
         MemberControls {
             can_change_role_to_any: false,
             can_self_step_down: true,
@@ -49,7 +49,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
         }
     );
     assert_eq!(
-        member_controls(true, false, 2, false, "owner"),
+        member_controls(true, false, 2, false, AclRole::Owner),
         MemberControls {
             can_change_role_to_any: false,
             can_self_step_down: false,
@@ -58,7 +58,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
     );
     // Owner can change role or remove non-owner members, unless archived.
     assert_eq!(
-        member_controls(true, false, 1, false, "write"),
+        member_controls(true, false, 1, false, AclRole::Write),
         MemberControls {
             can_change_role_to_any: true,
             can_self_step_down: false,
@@ -66,7 +66,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
         }
     );
     assert_eq!(
-        member_controls(true, true, 1, false, "write"),
+        member_controls(true, true, 1, false, AclRole::Write),
         MemberControls {
             can_change_role_to_any: false,
             can_self_step_down: false,
@@ -75,7 +75,7 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
     );
     // Non-owner has no member management controls.
     assert_eq!(
-        member_controls(false, false, 2, false, "read"),
+        member_controls(false, false, 2, false, AclRole::Read),
         MemberControls {
             can_change_role_to_any: false,
             can_self_step_down: false,
@@ -88,10 +88,10 @@ fn enforces_iron_ownership_rule_and_last_owner_guards() {
 fn formats_summary_filters_invitees_and_validates_create_inputs() -> anyhow::Result<()> {
     let c = sample_circle(
         &[
-            ("alice", "owner"),
-            ("bob", "write"),
-            ("lee", "read"),
-            ("harvey", "read"),
+            ("alice", AclRole::Owner),
+            ("bob", AclRole::Write),
+            ("lee", AclRole::Read),
+            ("harvey", AclRole::Read),
         ],
         true,
     );
@@ -157,13 +157,13 @@ fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() {
     let mut slot = None;
     upsert_or_seed_circle_list(
         &mut slot,
-        sample_circle(&[("alice", "owner")], false),
+        sample_circle(&[("alice", AclRole::Owner)], false),
         false,
     );
     assert_eq!(slot.as_ref().map(|r| r.circles.len()), Some(1));
 
     let mut list = slot.map(|r| r.circles).unwrap_or_default();
-    let mut updated = sample_circle(&[("alice", "owner"), ("bob", "write")], true);
+    let mut updated = sample_circle(&[("alice", AclRole::Owner), ("bob", AclRole::Write)], true);
     upsert_circle_in_list(&mut list, updated.clone(), false);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 2);
@@ -212,13 +212,16 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
     assert!(state.finish_success("family", 1));
     let local_after_mutation = CirclesListResponse {
         circles: vec![sample_circle(
-            &[("alice", "owner"), ("bob", "write")],
+            &[("alice", AclRole::Owner), ("bob", AclRole::Write)],
             false,
         )],
         known_users: vec!["alice".to_string(), "bob".to_string()],
     };
     let stale_fetched = CirclesListResponse {
-        circles: vec![sample_circle(&[("alice", "owner"), ("bob", "read")], false)],
+        circles: vec![sample_circle(
+            &[("alice", AclRole::Owner), ("bob", AclRole::Read)],
+            false,
+        )],
         known_users: vec!["alice".to_string(), "bob".to_string()],
     };
     let merged = state.reconcile_fetched_list(
@@ -226,14 +229,18 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
         stale_fetched,
         Some(&local_after_mutation),
     );
-    assert_eq!(merged.circles[0].members[1].role, "write");
+    assert_eq!(merged.circles[0].members[1].role, AclRole::Write);
 
     // A definitive error on cabin unlocks cabin without preventing a concurrent GET from updating it.
     let pre_error_get_epochs = HashMap::new();
     state.finish_definitive_error("cabin", 1);
     assert!(!state.is_locked("cabin"));
     let fresh_cabin = CirclesListResponse {
-        circles: vec![sample_circle_named("cabin", &[("alice", "owner")], true)],
+        circles: vec![sample_circle_named(
+            "cabin",
+            &[("alice", AclRole::Owner)],
+            true,
+        )],
         known_users: vec!["alice".to_string()],
     };
     let merged_cabin = state.reconcile_fetched_list(&pre_error_get_epochs, fresh_cabin, None);
@@ -263,7 +270,7 @@ fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
 
     let authoritative = CirclesListResponse {
         circles: vec![sample_circle(
-            &[("alice", "owner"), ("bob", "owner")],
+            &[("alice", AclRole::Owner), ("bob", AclRole::Owner)],
             false,
         )],
         known_users: vec!["alice".to_string(), "bob".to_string()],
@@ -277,19 +284,19 @@ fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() {
     let merged = state.reconcile_fetched_list(&post_failure_epochs, authoritative, None);
     assert!(!state.is_locked("family"));
     assert!(state.reconciling_note("family").is_none());
-    assert_eq!(merged.circles[0].members[1].role, "owner");
+    assert_eq!(merged.circles[0].members[1].role, AclRole::Owner);
 }
 
 #[test]
 fn hydration_key_changes_when_editability_changes() {
-    let mut c = sample_circle(&[("alice", "owner"), ("bob", "owner")], false);
+    let mut c = sample_circle(&[("alice", AclRole::Owner), ("bob", AclRole::Owner)], false);
     let owner_key = hydration_key_for_circle(&c);
 
-    c.my_role = "write".to_string();
+    c.my_role = AclRole::Write;
     let write_key = hydration_key_for_circle(&c);
     assert_ne!(owner_key, write_key);
 
-    c.my_role = "owner".to_string();
+    c.my_role = AclRole::Owner;
     c.archived_at = Some("2026-12-20T02:00:00Z".to_string());
     let archived_key = hydration_key_for_circle(&c);
     assert_ne!(owner_key, archived_key);
@@ -297,27 +304,30 @@ fn hydration_key_changes_when_editability_changes() {
 
 #[test]
 fn formats_member_subtitles_and_role_dropdown_options() {
-    let make_member = |member: &str, role: &str| CircleMemberView {
+    let make_member = |member: &str, role: AclRole| CircleMemberView {
         member: member.to_string(),
-        role: role.to_string(),
+        role,
         joined_at: "2026-12-20T00:00:00Z".to_string(),
     };
 
     assert_eq!(
-        member_subtitle(&make_member("alice", "owner"), "alice"),
+        member_subtitle(&make_member("alice", AclRole::Owner), "alice"),
         None
     );
     assert_eq!(
-        member_subtitle(&make_member("bob", "owner"), "alice").as_deref(),
+        member_subtitle(&make_member("bob", AclRole::Owner), "alice").as_deref(),
         Some("Only bob can step down")
     );
-    assert_eq!(member_subtitle(&make_member("lee", "write"), "alice"), None);
     assert_eq!(
-        member_subtitle(&make_member("harvey", "read"), "alice"),
+        member_subtitle(&make_member("lee", AclRole::Write), "alice"),
+        None
+    );
+    assert_eq!(
+        member_subtitle(&make_member("harvey", AclRole::Read), "alice"),
         None
     );
 
-    let write_opts = circle_role_options("write");
+    let write_opts = circle_role_options(AclRole::Write);
     assert_eq!(
         write_opts
             .iter()
@@ -330,8 +340,8 @@ fn formats_member_subtitles_and_role_dropdown_options() {
         ]
     );
     assert!(write_opts.iter().all(|o| o.hint.is_some()));
-    assert!(circle_role_options("owner")[2].checked);
-    assert!(circle_role_options("unknown").iter().all(|o| !o.checked));
+    assert!(circle_role_options(AclRole::Owner)[2].checked);
+    assert!(circle_role_options(AclRole::Read)[0].checked);
 
     let step_down = self_step_down_options();
     assert_eq!(

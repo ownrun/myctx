@@ -1,7 +1,7 @@
 use std::fmt;
 
 use jiff::Timestamp;
-pub use myctx_types::FileStorageKind;
+pub use myctx_types::{AclRole, FileStorageKind, MultipartUploadStatus};
 use myctx_types::{
     AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, UploadFilename, Username,
 };
@@ -118,7 +118,7 @@ pub struct ContentOverviewResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircleSummary {
     pub circle: String,
-    pub role: String,
+    pub role: AclRole,
     pub auto_co_own: bool,
     pub description: String,
     pub member_count: i64,
@@ -249,7 +249,7 @@ pub struct ContentDocumentSummary {
     pub archived_at: Option<String>,
     pub file_count: i64,
     pub has_secret: bool,
-    pub my_access: String,
+    pub my_access: AclRole,
     pub score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matches: Option<serde_json::Value>,
@@ -297,7 +297,7 @@ pub struct ContentDocumentDetailResponse {
     pub secret_version: Option<i32>,
     pub can_reveal_secret: bool,
     pub can_manage_secret: bool,
-    pub my_access: String,
+    pub my_access: AclRole,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,
     pub files: Vec<ContentFileView>,
@@ -792,7 +792,7 @@ pub struct MultipartStatusResponse {
     pub document_id: Uuid,
     pub store_name: String,
     pub filename: String,
-    pub status: String,
+    pub status: MultipartUploadStatus,
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
     pub total_parts: u32,

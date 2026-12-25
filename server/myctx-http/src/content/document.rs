@@ -10,14 +10,13 @@ use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::format_ts;
+use myctx_core::types::AclRole;
 use myctx_core::validated::{DocumentTitle, Tag};
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
-use myctx_store::{
-    MemberOrder, RawFileRow, access_level_str, compute_body_pagination, format_opt_ts,
-};
+use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination, format_opt_ts};
 use uuid::Uuid;
 
 use super::dto::{
@@ -102,7 +101,7 @@ async fn render_detail(
         raw.secret_privileges.can_select_secrets,
         raw.secret_privileges.can_write_secrets,
         raw.secret_version.is_some(),
-        raw.my_access_level,
+        raw.my_access,
         raw.archived_at.is_some(),
     );
 
@@ -128,7 +127,7 @@ async fn render_detail(
         secret_version: raw.secret_version,
         can_reveal_secret,
         can_manage_secret,
-        my_access: access_level_str(raw.my_access_level).to_string(),
+        my_access: raw.my_access,
         members: raw.members.into_iter().map(document_member_view).collect(),
         circles: raw.circles.into_iter().map(document_circle_view).collect(),
         files,
@@ -141,7 +140,7 @@ fn compute_secret_capabilities(
     can_select_secrets: bool,
     can_write_secrets: bool,
     has_secret: bool,
-    my_access: i16,
+    my_access: AclRole,
     is_archived: bool,
 ) -> (bool, bool) {
     let can_reveal_secret = allow_secrets && can_access_vault && can_select_secrets && has_secret;
@@ -149,7 +148,7 @@ fn compute_secret_capabilities(
         && can_access_vault
         && can_select_secrets
         && can_write_secrets
-        && my_access >= 2
+        && my_access.can_write()
         && !is_archived;
     (can_reveal_secret, can_manage_secret)
 }

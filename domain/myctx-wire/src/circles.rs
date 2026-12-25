@@ -1,74 +1,9 @@
+pub use myctx_types::{AclRole, CircleAccess};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
-use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
 
 use crate::{DocumentCircleView, DocumentMemberView};
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
-pub enum AclRole {
-    Read,
-    Write,
-    Owner,
-}
-
-impl AclRole {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    pub fn parse_case_insensitive(raw: &str) -> Option<Self> {
-        raw.trim().parse().ok()
-    }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
-pub enum CircleAccess {
-    Read,
-    Write,
-}
-
-impl CircleAccess {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    pub fn parse_case_insensitive(raw: &str) -> Option<Self> {
-        raw.trim().parse().ok()
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CirclesListQuery {
@@ -90,7 +25,7 @@ pub struct CircleEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircleMemberView {
     pub member: String,
-    pub role: String,
+    pub role: AclRole,
     pub joined_at: String,
 }
 
@@ -99,7 +34,7 @@ pub struct CircleView {
     pub name: String,
     pub description: String,
     pub auto_co_own: bool,
-    pub my_role: String,
+    pub my_role: AclRole,
     pub document_count: i64,
     pub members: Vec<CircleMemberView>,
     pub created_at: String,
@@ -206,7 +141,7 @@ pub struct SetCircleAccessRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentAclMutationResponse {
     pub document_id: Uuid,
-    pub my_access: Option<String>,
+    pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,
     pub has_secret: bool,
@@ -228,7 +163,7 @@ pub struct MoveDocumentSpaceResponse {
     pub space: String,
     pub version: i32,
     pub updated_at: String,
-    pub my_access: Option<String>,
+    pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,
     pub has_secret: bool,

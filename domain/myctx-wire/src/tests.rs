@@ -504,10 +504,9 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
 
     use crate::sources::{ImportEmailStatusWire, SourceKindWire};
 
-    fn assert_lockstep<T>() -> Result<(), Box<dyn std::error::Error>>
+    fn assert_lockstep_variants<T>(variants: &[T]) -> Result<(), Box<dyn std::error::Error>>
     where
-        T: VariantArray
-            + Copy
+        T: Copy
             + Eq
             + Debug
             + Display
@@ -518,7 +517,7 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
             + DeserializeOwned,
         <T as FromStr>::Err: std::error::Error + 'static,
     {
-        T::VARIANTS.iter().try_for_each(|&variant| {
+        variants.iter().try_for_each(|&variant| {
             let as_ref_str = variant.as_ref();
             let into_static: &'static str = variant.into();
             assert_eq!(as_ref_str, into_static);
@@ -535,13 +534,34 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
         })
     }
 
+    fn assert_lockstep<T>() -> Result<(), Box<dyn std::error::Error>>
+    where
+        T: VariantArray
+            + Copy
+            + Eq
+            + Debug
+            + Display
+            + AsRef<str>
+            + Into<&'static str>
+            + FromStr
+            + Serialize
+            + DeserializeOwned,
+        <T as FromStr>::Err: std::error::Error + 'static,
+    {
+        assert_lockstep_variants(T::VARIANTS)
+    }
+
     assert_lockstep::<SourceKindWire>()?;
     assert_lockstep::<ImapTlsModeWire>()?;
     assert_lockstep::<SyncModeWire>()?;
     assert_lockstep::<EmailImportStatusWire>()?;
     assert_lockstep::<ImportEmailStatusWire>()?;
-    assert_lockstep::<AclRole>()?;
-    assert_lockstep::<CircleAccess>()?;
+    assert_lockstep_variants(AclRole::VARIANTS)?;
+    assert_lockstep_variants(CircleAccess::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::MultipartUploadStatus::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::ProviderRegistrationMode::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::StoreKind::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::OriginFilter::VARIANTS)?;
     assert_lockstep::<ApprovalAction>()?;
     assert_lockstep::<ApprovalDecision>()?;
     Ok(())
@@ -568,7 +588,7 @@ fn search_match_parses_file_secret_file_and_secret_field_hits() -> TestResult {
         archived_at: None,
         file_count: 1,
         has_secret: true,
-        my_access: "owner".to_string(),
+        my_access: AclRole::Owner,
         score: Some(0.92),
         matches: Some(serde_json::json!([
             { "kind": "secret_field", "key": "policy_pin" },
@@ -594,5 +614,147 @@ fn search_match_parses_file_secret_file_and_secret_field_hits() -> TestResult {
     assert_eq!(hits[1].file_id(), Some(file_id));
     assert_eq!(hits[2].label(), "File: policy.pdf");
     assert_eq!(hits[2].excerpt(), Some("Coverage until 2027"));
+    Ok(())
+}
+
+#[test]
+fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResult {
+    use crate::auth::{AuthProviderView, ProviderRegistrationMode};
+    use crate::content::{MultipartStatusResponse, MultipartUploadStatus};
+    use crate::sources::{SourceKindWire, SourceView};
+    use crate::{DocumentCircleView, DocumentMemberView};
+
+    let member: DocumentMemberView = serde_json::from_value(serde_json::json!({
+        "member": "alice",
+        "role": "owner",
+        "from_version": 1
+    }))?;
+    assert_eq!(member.role, AclRole::Owner);
+    assert!(
+        serde_json::from_value::<DocumentMemberView>(serde_json::json!({
+            "member": "alice",
+            "role": "admin",
+            "from_version": 1
+        }))
+        .is_err()
+    );
+
+    let circle: DocumentCircleView = serde_json::from_value(serde_json::json!({
+        "circle": "family",
+        "access": "write",
+        "from_version": 1
+    }))?;
+    assert_eq!(circle.access, CircleAccess::Write);
+    assert!(
+        serde_json::from_value::<DocumentCircleView>(serde_json::json!({
+            "circle": "family",
+            "access": "owner",
+            "from_version": 1
+        }))
+        .is_err()
+    );
+
+    let provider: AuthProviderView = serde_json::from_value(serde_json::json!({
+        "id": "dex",
+        "display_name": "Demo",
+        "registration": "invite_only"
+    }))?;
+    assert_eq!(provider.registration, ProviderRegistrationMode::InviteOnly);
+    assert!(
+        serde_json::from_value::<AuthProviderView>(serde_json::json!({
+            "id": "dex",
+            "display_name": "Demo",
+            "registration": "open"
+        }))
+        .is_err()
+    );
+
+    let id = Uuid::now_v7();
+    let status: MultipartStatusResponse = serde_json::from_value(serde_json::json!({
+        "upload_id": id,
+        "file_id": id,
+        "document_id": id,
+        "store_name": "r2",
+        "filename": "scan.pdf",
+        "status": "object_committed",
+        "total_size_bytes": 100,
+        "part_size_bytes": 100,
+        "total_parts": 1,
+        "next_part_number": 2,
+        "uploaded_bytes": 100,
+        "in_flight_part": null,
+        "complete_ready": false,
+        "created_at": "2026-12-20T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z",
+        "expires_at": "2026-12-21T00:00:00Z"
+    }))?;
+    assert_eq!(status.status, MultipartUploadStatus::ObjectCommitted);
+    assert!(
+        serde_json::from_value::<MultipartStatusResponse>(serde_json::json!({
+            "upload_id": id,
+            "file_id": id,
+            "document_id": id,
+            "store_name": "r2",
+            "filename": "scan.pdf",
+            "status": "cancelled",
+            "total_size_bytes": 100,
+            "part_size_bytes": 100,
+            "total_parts": 1,
+            "next_part_number": 1,
+            "uploaded_bytes": 0,
+            "in_flight_part": null,
+            "complete_ready": false,
+            "created_at": "2026-12-20T00:00:00Z",
+            "updated_at": "2026-12-20T00:00:00Z",
+            "expires_at": "2026-12-21T00:00:00Z"
+        }))
+        .is_err()
+    );
+
+    let src: SourceView = serde_json::from_value(serde_json::json!({
+        "id": id,
+        "kind": "paperless",
+        "name": "Archive",
+        "host": "",
+        "port": 0,
+        "tls_mode": "implicit",
+        "username": "",
+        "folders": [],
+        "default_tags": [],
+        "sender_rules_text": "",
+        "only_matching_rules": false,
+        "save_attachments": true,
+        "max_initial_messages": 50,
+        "poll_interval_secs": 300,
+        "sync_mode": "manual",
+        "enabled": true,
+        "last_sync_count": 0,
+        "consecutive_errors": 0
+    }))?;
+    assert_eq!(src.kind, SourceKindWire::Paperless);
+    assert!(src.is_paperless());
+    assert!(
+        serde_json::from_value::<SourceView>(serde_json::json!({
+            "id": id,
+            "kind": "dropbox",
+            "name": "Archive",
+            "host": "",
+            "port": 0,
+            "tls_mode": "implicit",
+            "username": "",
+            "folders": [],
+            "default_tags": [],
+            "sender_rules_text": "",
+            "only_matching_rules": false,
+            "save_attachments": true,
+            "max_initial_messages": 50,
+            "poll_interval_secs": 300,
+            "sync_mode": "manual",
+            "enabled": true,
+            "last_sync_count": 0,
+            "consecutive_errors": 0
+        }))
+        .is_err()
+    );
     Ok(())
 }

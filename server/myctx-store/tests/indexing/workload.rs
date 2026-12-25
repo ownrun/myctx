@@ -425,7 +425,7 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     let after = checks(&mut tx).await?;
     tx.rollback().await?;
     hits.iter().enumerate().for_each(|(pos, hit)| {
-        assert!(hit.my_access_level >= 1);
+        assert!(hit.my_access.is_some());
         if !(3..5).contains(&pos) {
             assert!(hit.matches.is_none());
             return;

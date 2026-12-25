@@ -5,7 +5,7 @@ use super::*;
 fn sample_source(id: Uuid, kind: SourceKindWire) -> SourceView {
     SourceView {
         id,
-        kind: kind.as_str().to_string(),
+        kind,
         name: "Existing".to_string(),
         host: "imap.example.com".to_string(),
         port: 993,

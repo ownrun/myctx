@@ -81,7 +81,7 @@ fn circle_view(c: CircleDetail) -> CircleView {
         name: c.name,
         description: c.description,
         auto_co_own: c.auto_co_own,
-        my_role: c.my_role.unwrap_or_default(),
+        my_role: c.my_role.unwrap_or(AclRole::Read),
         document_count: c.document_count.unwrap_or(0),
         members: c
             .members
@@ -515,7 +515,7 @@ async fn post_api_invite_circle_member(
     let name = normalize_circle_name(&raw_name)?;
     let req = InviteCircleMemberRequest::try_from(raw)?;
     let member = req.member.into_inner();
-    let role = req.role.as_str();
+    let role = req.role;
     let reason = validate_reason(
         req.reason.as_deref(),
         "Invited circle member from web console",
@@ -552,7 +552,7 @@ async fn put_api_set_circle_member_role(
     let name = normalize_circle_name(&raw_name)?;
     let member = normalize_member_role(&raw_member)?;
     let req = SetRoleRequest::try_from(raw)?;
-    let new_role = req.role.as_str();
+    let new_role = req.role;
     let reason = validate_reason(
         req.reason.as_deref(),
         "Updated circle member role from web console",
@@ -632,7 +632,7 @@ async fn post_api_add_document_member(
     let document_id = parse_document_id(&raw_id)?;
     let req = AddDocumentMemberRequest::try_from(parse_json(payload)?)?;
     let member = req.member.into_inner();
-    let role = req.role.as_str();
+    let role = req.role;
     let reason = validate_reason(req.reason.as_deref(), "Shared document from web console")?;
     let tx_ctx = state.write_tx(session.user_id, reason);
     let acl = circles_domain::add_document_member(
@@ -661,7 +661,7 @@ async fn put_api_set_document_member_role(
     let raw = parse_json(payload)?;
     let member = normalize_member_role(&raw_member)?;
     let req = SetRoleRequest::try_from(raw)?;
-    let new_role = req.role.as_str();
+    let new_role = req.role;
     let reason = validate_reason(
         req.reason.as_deref(),
         "Updated document member role from web console",
@@ -725,7 +725,7 @@ async fn post_api_link_document_circle(
     let document_id = parse_document_id(&raw_id)?;
     let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
     let circle = req.circle.into_inner();
-    let access = req.access.unwrap_or(CircleAccess::Write).as_str();
+    let access = req.access.unwrap_or(CircleAccess::Write);
     let reason = validate_reason(
         req.reason.as_deref(),
         "Linked document to circle from web console",
@@ -758,7 +758,7 @@ async fn put_api_set_document_circle_access(
     let raw = parse_json(payload)?;
     let circle = normalize_circle_name(&raw_circle)?;
     let req = SetCircleAccessRequest::try_from(raw)?;
-    let access = req.access.as_str();
+    let access = req.access;
     let reason = validate_reason(
         req.reason.as_deref(),
         "Updated document circle access from web console",

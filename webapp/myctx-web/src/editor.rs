@@ -606,7 +606,7 @@ mod tests {
             secret_version: None,
             can_reveal_secret: false,
             can_manage_secret: false,
-            my_access: "owner".to_string(),
+            my_access: myctx_wire::content::AclRole::Owner,
             members: Vec::new(),
             circles: Vec::new(),
             files: Vec::new(),

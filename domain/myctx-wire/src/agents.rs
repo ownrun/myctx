@@ -1,4 +1,4 @@
-use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId};
+use myctx_types::{AclRole, AgentId, CircleName, ConnectionId, SecretFieldId};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 use uuid::Uuid;
@@ -65,7 +65,7 @@ pub struct AgentDocumentView {
     pub id: Uuid,
     pub title: String,
     pub space: String,
-    pub role: String,
+    pub role: AclRole,
     pub archived: bool,
     pub has_secret: bool,
     #[serde(default)]

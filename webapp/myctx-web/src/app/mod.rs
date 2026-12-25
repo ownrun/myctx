@@ -217,7 +217,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             .sources
             .get()
             .iter()
-            .any(|s| s.kind != SourceKindWire::Imap.as_str())
+            .any(|s| s.kind != SourceKindWire::Imap)
     });
 
     let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());

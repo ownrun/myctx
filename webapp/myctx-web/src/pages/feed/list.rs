@@ -33,7 +33,7 @@ pub(super) fn FeedListPane(
             .sources
             .get()
             .iter()
-            .any(|s| s.kind.eq_ignore_ascii_case("paperless"))
+            .any(myctx_wire::sources::SourceView::is_paperless)
     });
 
     view! {

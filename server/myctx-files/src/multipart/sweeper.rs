@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use myctx_core::error::AppError;
 use myctx_core::validated::StoreName;
+use myctx_types::MultipartUploadStatus;
 use sqlx::Row as _;
 use uuid::Uuid;
 
@@ -106,7 +107,7 @@ impl FileTransfers {
         .map_err(AppError::from_sqlx)?;
 
         for row in &completing_rows {
-            let session = parse_session_row(row);
+            let session = parse_session_row(row)?;
             self.reconcile_single_completing_session(&session, stats)
                 .await;
         }
@@ -288,7 +289,7 @@ impl FileTransfers {
         .map_err(AppError::from_sqlx)?;
 
         for row in &committed_rows {
-            let session = parse_session_row(row);
+            let session = parse_session_row(row)?;
             let external_uri = session.external_uri();
             let reconcile_res: Result<(), sqlx::Error> = async {
                 let mut tx = self.pools.main_pool().begin().await?;
@@ -316,7 +317,9 @@ impl FileTransfers {
                 };
                 let cur_status: String = locked.get("status");
                 let cur_expired: bool = locked.get("is_expired");
-                if cur_status != "object_committed" {
+                if cur_status.parse::<MultipartUploadStatus>().ok()
+                    != Some(MultipartUploadStatus::ObjectCommitted)
+                {
                     tx.commit().await?;
                     return Ok(());
                 }
@@ -390,7 +393,7 @@ impl FileTransfers {
         .map_err(AppError::from_sqlx)?;
 
         for row in &abort_rows {
-            let session = parse_session_row(row);
+            let session = parse_session_row(row)?;
             self.cleanup_single_abort_requested_session(&session, stats)
                 .await;
         }
@@ -457,7 +460,11 @@ impl FileTransfers {
                 .bind(session.id)
                 .fetch_optional(&mut *tx)
                 .await?;
-                if cur_status.as_deref() != Some("abort_requested") {
+                if cur_status
+                    .as_deref()
+                    .and_then(|s| s.parse::<MultipartUploadStatus>().ok())
+                    != Some(MultipartUploadStatus::AbortRequested)
+                {
                     tx.commit().await?;
                     return Ok(None);
                 }

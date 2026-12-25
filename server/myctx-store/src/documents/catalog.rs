@@ -46,20 +46,7 @@ pub struct TagSummary {
     pub document_count: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OriginFilter {
-    Email,
-    Note,
-}
-
-impl OriginFilter {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Email => "email",
-            Self::Note => "note",
-        }
-    }
-}
+pub use myctx_core::types::OriginFilter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListingParams {
@@ -233,7 +220,7 @@ async fn load_related_tags(
     include_archived: bool,
     space: Option<&str>,
     tags: Option<&[String]>,
-    origin: Option<&str>,
+    origin: Option<OriginFilter>,
     source_prefix: Option<&str>,
 ) -> Result<Vec<TagSummary>, AppError> {
     let sql = if expiring_days.is_some() {
@@ -308,7 +295,7 @@ async fn load_related_tags(
     let rows = q
         .bind(space)
         .bind(tags)
-        .bind(origin)
+        .bind(origin.map(OriginFilter::as_str))
         .bind(source_prefix)
         .bind(RELATED_TAGS_SLICE_LIMIT)
         .bind(RELATED_TAGS_LIMIT)
@@ -402,7 +389,7 @@ pub async fn list(
         .limit
         .checked_add(1)
         .ok_or_else(|| AppError::BadRequest("Invalid document limit.".into()))?;
-    let origin = params.origin.map(OriginFilter::as_str);
+    let origin = params.origin;
     let tags = (!params.tags.is_empty()).then_some(params.tags);
     if let Some(query) = params.query {
         let sort = params.sort.unwrap_or(SortOrder::Relevance);

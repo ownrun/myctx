@@ -458,7 +458,7 @@ pub struct SourceDefaultsView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceView {
     pub id: Uuid,
-    pub kind: String,
+    pub kind: SourceKindWire,
     pub name: String,
     pub host: String,
     pub port: u16,
@@ -488,16 +488,12 @@ pub struct SourceView {
 }
 
 impl SourceView {
-    pub fn source_kind(&self) -> SourceKindWire {
-        if self.kind.eq_ignore_ascii_case("paperless") {
-            SourceKindWire::Paperless
-        } else {
-            SourceKindWire::Imap
-        }
+    pub const fn source_kind(&self) -> SourceKindWire {
+        self.kind
     }
 
     pub fn is_paperless(&self) -> bool {
-        self.source_kind() == SourceKindWire::Paperless
+        self.kind == SourceKindWire::Paperless
     }
 }
 

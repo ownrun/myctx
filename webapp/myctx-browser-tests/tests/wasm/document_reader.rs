@@ -893,12 +893,12 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
                 let mut current = members_route.lock().await;
                 current.push(DocumentMemberView {
                     member: "demo_dad".to_string(),
-                    role: "read".to_string(),
+                    role: myctx_types::AclRole::Read,
                     from_version: 1,
                 });
                 RouteAction::json(DocumentAclMutationResponse {
                     document_id: doc_id,
-                    my_access: Some("owner".to_string()),
+                    my_access: Some(myctx_types::AclRole::Owner),
                     members: current.clone(),
                     circles: Vec::new(),
                     has_secret: true,

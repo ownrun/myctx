@@ -60,14 +60,14 @@ async fn setup_owned_and_readonly_documents(
         owned.days_left = Some(11);
         owned.version = 3;
         owned.updated_at = "2026-12-20T10:00:00Z".to_string();
-        owned.my_access = "owner".to_string();
+        owned.my_access = myctx_types::AclRole::Owner;
 
         let mut read_only = document_summary(read_only_id, "family", "Shared Read-Only Note");
         read_only.snippet = "Read only notes".to_string();
         read_only.tags = vec!["home".to_string()];
         read_only.version = 1;
         read_only.updated_at = "2026-12-19T10:00:00Z".to_string();
-        read_only.my_access = "read".to_string();
+        read_only.my_access = myctx_types::AclRole::Read;
 
         let mut resp = empty_documents_response();
         resp.sort = sort;

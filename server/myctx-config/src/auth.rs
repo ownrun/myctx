@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
+pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::validated::{
     AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, is_loopback_url,
 };
@@ -28,21 +29,6 @@ pub enum ClientAuthMethod {
     ClientSecretBasic,
     /// Confidential client authenticating via form body (`client_secret_env` required).
     ClientSecretPost,
-}
-
-/// Explicit provider-level registration policy for unknown OIDC / external-AS identities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderRegistrationMode {
-    /// Reject unknown identities unless linked via an explicit invite or CLI binding (default).
-    #[default]
-    InviteOnly,
-    /// Require live group membership (`groups_claim` intersecting `allowed_groups`) on every login
-    /// and `/mcp` call, and JIT auto-provision unknown eligible identities as flat peer users.
-    Group,
-    /// Allow any authenticated user from this provider to JIT auto-provision as a flat peer user.
-    /// Rejected at startup for well-known public consumer issuers.
-    Anyone,
 }
 
 /// OIDC identity provider configuration (from `[auth.provider]` or `[[auth.providers]]`).

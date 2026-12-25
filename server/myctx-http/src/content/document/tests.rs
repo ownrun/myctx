@@ -9,18 +9,18 @@ use crate::http::api_json;
 use crate::http::assert_no_store_headers;
 
 #[rstest]
-#[case::disabled_server((false, true, true, true), true, 3, false, (false, false))]
-#[case::no_vault_usage((true, false, true, true), true, 3, false, (false, false))]
-#[case::no_select_priv((true, true, false, true), true, 3, false, (false, false))]
-#[case::no_write_priv((true, true, true, false), true, 3, false, (true, false))]
-#[case::no_secret_writable((true, true, true, true), false, 2, false, (false, true))]
-#[case::read_only_member((true, true, true, true), true, 1, false, (true, false))]
-#[case::archived_owner((true, true, true, true), true, 3, true, (true, false))]
-#[case::active_owner_with_secret((true, true, true, true), true, 3, false, (true, true))]
+#[case::disabled_server((false, true, true, true), true, AclRole::Owner, false, (false, false))]
+#[case::no_vault_usage((true, false, true, true), true, AclRole::Owner, false, (false, false))]
+#[case::no_select_priv((true, true, false, true), true, AclRole::Owner, false, (false, false))]
+#[case::no_write_priv((true, true, true, false), true, AclRole::Owner, false, (true, false))]
+#[case::no_secret_writable((true, true, true, true), false, AclRole::Write, false, (false, true))]
+#[case::read_only_member((true, true, true, true), true, AclRole::Read, false, (true, false))]
+#[case::archived_owner((true, true, true, true), true, AclRole::Owner, true, (true, false))]
+#[case::active_owner_with_secret((true, true, true, true), true, AclRole::Owner, false, (true, true))]
 fn compute_secret_capabilities_cases(
     #[case] flags: (bool, bool, bool, bool),
     #[case] has_secret: bool,
-    #[case] my_access: i16,
+    #[case] my_access: AclRole,
     #[case] is_archived: bool,
     #[case] expected: (bool, bool),
 ) {

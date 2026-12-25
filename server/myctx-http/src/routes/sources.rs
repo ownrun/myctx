@@ -168,7 +168,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
     match &src.config {
         SourceConfig::Imap(cfg) => SourceView {
             id: src.id,
-            kind: src.kind.as_str().to_string(),
+            kind: SourceKindWire::Imap,
             name: src.name.clone(),
             host: cfg.host.clone(),
             port: cfg.port,
@@ -195,7 +195,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
         },
         SourceConfig::Paperless(cfg) => SourceView {
             id: src.id,
-            kind: src.kind.as_str().to_string(),
+            kind: SourceKindWire::Paperless,
             name: src.name.clone(),
             host: String::new(),
             port: 0,

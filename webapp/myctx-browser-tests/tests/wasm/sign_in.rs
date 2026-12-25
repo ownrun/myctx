@@ -394,7 +394,7 @@ async fn multi_provider_sign_in_url_error_flash_and_retry_recovery() -> Result<(
     .await?;
     let dex_provider = auth_provider_view("dex", "Demo")?;
     let mut github_provider = auth_provider_view("github", "GitHub")?;
-    github_provider.registration = "invite".to_string();
+    github_provider.registration = myctx_types::ProviderRegistrationMode::InviteOnly;
     page.route_json(
         "**/api/auth/providers",
         auth_providers_response(vec![dex_provider, github_provider]),

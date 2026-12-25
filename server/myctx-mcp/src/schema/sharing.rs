@@ -1,44 +1,9 @@
 use jiff::Timestamp;
+pub use myctx_core::types::{AclRole, CircleAccess as CircleLinkAccess};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-pub enum AclRole {
-    Owner,
-    Write,
-    Read,
-}
-
-impl AclRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Write => "write",
-            Self::Read => "read",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(inline)]
-pub enum CircleLinkAccess {
-    Write,
-    Read,
-}
-
-impl CircleLinkAccess {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Write => "write",
-            Self::Read => "read",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -161,14 +126,14 @@ pub struct ManageDocumentLinksInput {
 #[derive(Debug, Serialize)]
 pub struct CircleMemberSummary {
     pub member: String,
-    pub role: String,
+    pub role: AclRole,
 }
 
 #[derive(Debug, Serialize)]
 pub struct CircleSummary {
     pub name: String,
     pub description: String,
-    pub my_role: String,
+    pub my_role: AclRole,
     pub auto_co_own: bool,
     pub member_count: i64,
     pub document_count: i64,
@@ -188,7 +153,7 @@ pub struct ManageCircleOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub my_role: Option<String>,
+    pub my_role: Option<AclRole>,
     pub members: Vec<CircleMemberSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_document_count: Option<i64>,
@@ -206,7 +171,7 @@ pub struct ManageDocumentAccessOutput {
     pub document_id: Uuid,
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub my_access: Option<String>,
+    pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]

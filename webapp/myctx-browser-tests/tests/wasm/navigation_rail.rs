@@ -286,7 +286,14 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
     page.route("**/api/content/overview*", |req| async move {
         let mut overview = empty_overview();
         overview.spaces = vec![space_summary("alice", 1), space_summary("family", 2)];
-        overview.circles = vec![circle_summary("family", "owner", false, "", 2, 2)];
+        overview.circles = vec![circle_summary(
+            "family",
+            myctx_types::AclRole::Owner,
+            false,
+            "",
+            2,
+            2,
+        )];
         if req.query_param("space").as_deref() == Some("family") {
             overview.tags = vec![tag_summary("insurance", 2), tag_summary("home", 1)];
         }

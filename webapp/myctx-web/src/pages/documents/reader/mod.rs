@@ -726,7 +726,7 @@ pub fn DocumentReaderView(
                                                 <Icon name=IconName::Archive size=IconSize::Sm />
                                                 <span>"Archived"</span>
                                             </span>
-                                            <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.my_access == "owner")>
+                                            <Show when=move || doc_state.get().and_then(Result::ok).is_some_and(|d| d.my_access.is_owner())>
                                                 <button
                                                     type="button"
                                                     class="btn btn-sm"
@@ -815,7 +815,7 @@ pub fn DocumentReaderView(
                                                         .get()
                                                         .and_then(Result::ok)
                                                         .is_some_and(|d| {
-                                                            matches!(d.my_access.as_str(), "owner" | "write")
+                                                            d.my_access.can_write()
                                                                 && d.archived_at.is_none()
                                                         })
                                                 });
@@ -823,7 +823,7 @@ pub fn DocumentReaderView(
                                                     doc_state
                                                         .get()
                                                         .and_then(Result::ok)
-                                                        .is_some_and(|d| d.my_access == "owner" && d.archived_at.is_none())
+                                                        .is_some_and(|d| d.my_access.is_owner() && d.archived_at.is_none())
                                                 });
                                                 view! {
                                                     <AttachmentsPanel

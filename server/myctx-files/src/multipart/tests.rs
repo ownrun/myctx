@@ -290,3 +290,31 @@ fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
         key: "prod/blobs/aa/bb/id".to_string()
     }));
 }
+
+#[test]
+fn parse_upload_status_accepts_all_sql_states_and_rejects_unknown() -> Result<()> {
+    use myctx_core::types::MultipartUploadStatus;
+
+    use super::types::parse_upload_status;
+
+    MultipartUploadStatus::VARIANTS
+        .iter()
+        .try_for_each(|&expected| {
+            let parsed = parse_upload_status(expected.as_str())?;
+            assert_eq!(parsed, expected);
+            anyhow::Ok(())
+        })?;
+    assert_eq!(
+        parse_upload_status(" object_committed ")?,
+        MultipartUploadStatus::ObjectCommitted
+    );
+    assert!(matches!(
+        parse_upload_status("cancelled"),
+        Err(AppError::Internal(_))
+    ));
+    assert!(matches!(
+        parse_upload_status(""),
+        Err(AppError::Internal(_))
+    ));
+    Ok(())
+}

@@ -1,5 +1,5 @@
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_core::types::{AclRole, AuthUser};
 use myctx_core::validated::{AuthScope, LinkRelation, McpAuditReason, ShortDescription, SpaceName};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
@@ -105,7 +105,7 @@ pub async fn manage_circle(
         .map(|c| CircleSummary {
             name: c.name,
             description: c.description,
-            my_role: c.my_role.unwrap_or_default(),
+            my_role: c.my_role.unwrap_or(AclRole::Read),
             auto_co_own: c.auto_co_own,
             member_count: c.member_count,
             document_count: c.document_count.unwrap_or(0),
@@ -238,7 +238,7 @@ pub async fn manage_circle(
                     InviteCircleMemberParams {
                         circle,
                         member,
-                        role: new_role.as_str(),
+                        role: new_role,
                         confirm_share_secret,
                         archived_circle_code: McpErrorCode::InvalidInput,
                     },
@@ -251,7 +251,7 @@ pub async fn manage_circle(
                     &ctx,
                     circle,
                     member,
-                    new_role.as_str(),
+                    new_role,
                     McpErrorCode::InvalidInput,
                     MCP_CIRCLE_DETAIL,
                 )
@@ -353,7 +353,7 @@ pub async fn manage_document_access(
                 AddDocumentMemberParams {
                     document_id,
                     member,
-                    role: new_role.as_str(),
+                    role: new_role,
                     confirm_share_secret,
                     confirm_action: Some(act),
                     member_order: MemberOrder::UsernameAsc,
@@ -376,7 +376,7 @@ pub async fn manage_document_access(
                 &ctx,
                 document_id,
                 member,
-                new_role.as_str(),
+                new_role,
                 MemberOrder::UsernameAsc,
             )
             .await?
@@ -434,7 +434,7 @@ pub async fn manage_document_access(
                 LinkDocumentCircleParams {
                     document_id,
                     circle,
-                    access: link_access.as_str(),
+                    access: link_access,
                     confirm_share_secret,
                     confirm_action: Some(act),
                     archived_circle_code: McpErrorCode::InvalidInput,
@@ -458,7 +458,7 @@ pub async fn manage_document_access(
                 &ctx,
                 document_id,
                 circle,
-                link_access.as_str(),
+                link_access,
                 MemberOrder::UsernameAsc,
             )
             .await?
