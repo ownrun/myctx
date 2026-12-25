@@ -16,6 +16,8 @@ PostgreSQL now also decides who can reach a mail or Paperless source, as it alre
 
 `myctx db bootstrap` now also sets up servers whose administrator is not a superuser, as on managed PostgreSQL. It needs the administrator password only for the first setup, never sends the passwords it sets in readable form, and reports a wrong owner password. If it reports that `myctx_mcp` is disabled, an older version was interrupted during setup. The message says how to continue.
 
+A resumable upload no longer stays blocked for up to five minutes when the connection drops just as a part begins.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

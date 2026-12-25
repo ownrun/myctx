@@ -2499,8 +2499,6 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         .json()
         .await?;
     let up_r2 = Uuid::parse_str(init_r2["upload_id"].as_str().context("up_r2")?)?;
-    mock_s3.delay_next_upload_part(Duration::from_millis(800));
-    let mp_clone = srv.transfers.clone();
     let alice_caller = MultipartCaller {
         user_id: env.alice_id,
         username: myctx::validated::Username::parse(&env.alice_role)?,
@@ -2508,39 +2506,50 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         scopes: EffectiveScopes::console_full(),
         capability_token_hash: None,
     };
-    let drop_body = payload_r1.clone();
     let up_r2_typed = myctx::validated::UploadUuid::from_non_nil(up_r2)?;
-    let drop_task = tokio::spawn(async move {
-        mp_clone
-            .upload_part_stream(
+    // Cancel as soon as the lease is visible, which can be before the handler sees its commit.
+    for _ in 0..20 {
+        let lease_visible = async {
+            loop {
+                let part: Option<i32> =
+                    sqlx::query_scalar("SELECT in_flight_part FROM mcp.blob_uploads WHERE id = $1")
+                        .bind(up_r2)
+                        .fetch_one(&env.ephemeral_admin_pool)
+                        .await?;
+                if part.is_some() {
+                    return anyhow::Ok(());
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            visible = lease_visible => visible?,
+            uploaded = srv.transfers.upload_part_stream(
                 &alice_caller,
                 up_r2_typed,
                 1,
-                futures_util::stream::iter([Ok(drop_body.into())]),
-            )
-            .await
-    });
-    wait_for_in_flight_part(&env.ephemeral_admin_pool, up_r2, 1).await?;
-    drop_task.abort();
-    assert!(matches!(drop_task.await, Err(err) if err.is_cancelled()));
-
-    let mut lease_released = false;
-    for _ in 0..80 {
-        let cur: Option<i32> =
-            sqlx::query_scalar("SELECT in_flight_part FROM mcp.blob_uploads WHERE id = $1")
-                .bind(up_r2)
-                .fetch_one(&env.ephemeral_admin_pool)
-                .await?;
-        if cur.is_none() {
-            lease_released = true;
-            break;
+                futures_util::stream::pending(),
+            ) => anyhow::bail!("upload finished without a body: {uploaded:?}"),
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        let mut lease_released = false;
+        for _ in 0..80 {
+            let cur: Option<i32> =
+                sqlx::query_scalar("SELECT in_flight_part FROM mcp.blob_uploads WHERE id = $1")
+                    .bind(up_r2)
+                    .fetch_one(&env.ephemeral_admin_pool)
+                    .await?;
+            if cur.is_none() {
+                lease_released = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            lease_released,
+            "RAII LeaseGuard must release fenced lease immediately when handler future is dropped"
+        );
     }
-    assert!(
-        lease_released,
-        "RAII LeaseGuard must release fenced lease immediately when handler future is dropped"
-    );
 
     // R3 (P1-2c): Stale `initializing` row (> 60s) holding capability_token_hash is reclaimed on retry.
     let (is_err, cap_r3) = mcp_call(
