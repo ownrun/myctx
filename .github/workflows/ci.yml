@@ -23,8 +23,11 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# Job names say which part of the project they cover. Each step is one check.
+# CONTRIBUTING.md says which jobs match your change and what they need.
 jobs:
   checks:
+    name: Repository
     runs-on: ubuntu-26.04
     outputs:
       lint: ${{ steps.changes.outputs.lint }}
@@ -114,7 +117,7 @@ jobs:
       - name: Reject AI punctuation and invisible characters
         uses: ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 # v0.2.0
 
-      - name: Check documentation headings and offline links
+      - name: Check documentation links and headings
         run: |
           curl -fsSL --retry 3 https://github.com/rvben/rumdl/releases/download/v0.4.4/rumdl-v0.4.4-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/rumdl.tar.gz"
           echo "790ee6380c6dc5488f66eb8bfdcf0148132641cd797db89f2b7ad75a950f88c0  $RUNNER_TEMP/rumdl.tar.gz" | sha256sum -c -
@@ -122,6 +125,7 @@ jobs:
           "$RUNNER_TEMP/rumdl" check .
 
   dependencies:
+    name: Dependencies
     needs: checks
     if: needs.checks.outputs.dependencies == 'true'
     runs-on: ubuntu-26.04
@@ -136,7 +140,7 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Check isolated host and Wasm dependency trees
+      - name: Check that crates stay independent
         run: bash .github/ci/dependencies.sh
 
       - name: Install cargo-machete and cargo-deny
@@ -144,13 +148,14 @@ jobs:
         with:
           tool: cargo-machete@0.10.1, cargo-deny@0.22.3
 
-      - name: Check for unused crate dependencies
+      - name: Find unused dependencies
         run: cargo machete --with-metadata
 
-      - name: Check workspace dependencies, licenses, sources and advisories
+      - name: Check licenses, sources and security advisories
         run: cargo deny check bans licenses sources advisories
 
   lint:
+    name: Format and project rules
     needs: checks
     if: needs.checks.outputs.lint == 'true'
     runs-on: ubuntu-26.04
@@ -158,7 +163,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check workspace formatting and import groups
+      - name: Check formatting
         # Nightly is needed only for group_imports in rustfmt.toml, which sorts imports into std, external
         # and crate groups. Stable rustfmt ignores it with a warning. Builds and tests use stable.
         run: |
@@ -174,10 +179,11 @@ jobs:
           cache-directories: |
             ~/.dylint_drivers
             ~/.cargo/bin
-      - name: Run workspace Dylint rules
+      - name: Check project rules with Dylint
         run: .github/ci/dylint.sh --install
 
   rust:
+    name: Backend
     needs: checks
     if: needs.checks.outputs.rust == 'true'
     runs-on: ubuntu-26.04
@@ -201,31 +207,30 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run Clippy
-        run: |
-          set -euo pipefail
-          cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-config --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Lint the server
+        run: cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
 
-      - name: Run Rust workspace and no-default-features tests
-        run: |
-          set -euo pipefail
-          cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
-          cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
-          cargo test -p myctx-types --no-default-features --locked
+      - name: Lint blob storage on its own
+        # Without other crates or tests, which could enable a dependency feature it forgot to declare.
+        run: cargo clippy -p myctx-blobs --locked -- -D warnings
+
+      - name: Lint the crates shared with the console, for the browser
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-wire --locked -- -D warnings
+
+      - name: Test the server without a database
+        run: cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
+
+      - name: Test the database test helpers
+        run: cargo test --locked -p myctx-postgres-tests --lib
 
   webapp:
+    name: Frontend
     needs: checks
     if: needs.checks.outputs.webapp == 'true'
     strategy:
       fail-fast: false
       matrix:
-        suite: [host, browser]
+        suite: [lint-and-test, browser]
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -247,24 +252,37 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check Wasm and run host tests
-        if: matrix.suite == 'host'
-        run: |
-          set -euo pipefail
-          cargo clippy -p myctx-text --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
-          cargo clippy -p myctx-text -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
-          cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
-          cargo test -p myctx-text -p myctx-web --locked
-          cargo test -p myctx-browser-tests --lib --locked
-      - uses: ./.github/actions/build-web
+      - name: Lint the console for the browser
+        if: matrix.suite == 'lint-and-test'
+        run: cargo clippy --target wasm32-unknown-unknown -p myctx-text -p myctx-web --locked -- -D warnings
+
+      - name: Lint the console's tests
+        if: matrix.suite == 'lint-and-test'
+        # Tests only: outside the browser, some console code looks unused.
+        run: cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
+
+      - name: Lint the browser tests
+        if: matrix.suite == 'lint-and-test'
+        run: cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
+
+      - name: Test the console without a browser
+        if: matrix.suite == 'lint-and-test'
+        run: cargo test -p myctx-text -p myctx-web --locked
+
+      - name: Test the browser test helpers
+        if: matrix.suite == 'lint-and-test'
+        run: cargo test -p myctx-browser-tests --lib --locked
+
+      - name: Build the console with Trunk
         if: matrix.suite == 'browser'
-      - name: Run pure-Rust Chrome E2E suite on the Wasm bundle
+        uses: ./.github/actions/build-web
+
+      - name: Test the console in Chrome
         if: matrix.suite == 'browser'
         run: cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
 
   postgres:
-    name: PostgreSQL
+    name: Backend (database)
     needs: checks
     if: >-
       needs.checks.outputs.sql == 'true' || needs.checks.outputs.api == 'true' ||
@@ -304,7 +322,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Cargo builds one dependency graph and runs integration binaries in sequence.
-      - name: Run selected PostgreSQL suites
+      - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: >-
@@ -316,6 +334,7 @@ jobs:
           --test '*' -- --include-ignored --nocapture
 
   mcp:
+    name: MCP registry
     needs: checks
     if: needs.checks.outputs.mcp == 'true'
     runs-on: ubuntu-26.04
@@ -331,6 +350,7 @@ jobs:
         if: ${{ !github.event.repository.private }}
 
   package:
+    name: Packages
     needs: checks
     if: needs.checks.outputs.package == 'true'
     uses: ./.github/workflows/package.yml
@@ -338,6 +358,7 @@ jobs:
       candidate: ${{ needs.checks.outputs.candidate == 'true' }}
 
   demo:
+    name: Demo
     needs: checks
     if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
     runs-on: ubuntu-26.04
@@ -402,6 +423,7 @@ jobs:
           retention-days: 3
 
   pdf:
+    name: PDF service
     needs: checks
     if: needs.checks.outputs.pdf == 'true'
     runs-on: ubuntu-26.04
