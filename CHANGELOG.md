@@ -12,6 +12,8 @@ With `RUST_LOG` set to `trace`, or to `trace` for `async_imap`, the server wrote
 
 PostgreSQL now refuses an assistant when the server does not pass on its ID. Before, such a mistake in the server would have lifted the assistant's limits. No such mistake is known. Stop myctx before you upgrade the database, because mail sync and indexing in older versions fail with the new rule.
 
+PostgreSQL now also decides who can reach a mail or Paperless source, as it already does for documents. Before, only the server checked that. An older server does not start on the upgraded database.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

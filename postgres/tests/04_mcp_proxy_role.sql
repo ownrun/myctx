@@ -265,7 +265,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to DELETE from mcp.auth_audit_log';
   END IF;
 
-  -- 2d. Proxy CAN manage ingest.sources & ingest.imap_cursors (encrypted credentials stay isolated from users)
+  -- 2d. Sources are managed as their owner. 40_source_rules.sql covers the row rules.
+  PERFORM
+    pg_catalog.set_config('role', 'myctx_user', true),
+    pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true),
+    pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
   VALUES (
     v_alice_uid,
@@ -305,36 +309,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: invalid kind slug was accepted into ingest.sources';
   END IF;
 
-  -- 2e. Proxy has APPEND-ONLY (SELECT, INSERT ONLY; NO UPDATE/DELETE) on ingest.audit_log
-  INSERT INTO ingest.audit_log (owner_role, source_id, action, actor, auth_key_id, session_jti, enc_key_id, details)
-  VALUES ('t_mcp_alice', v_source_id, 'source.created', 'sources-ui', 'kid-test', 'jti-test', 'v1:0123456789abcdef', '{"host":"imap.gmail.com"}'::jsonb);
-
-  SELECT count(*) INTO v_cnt FROM ingest.audit_log WHERE source_id = v_source_id AND action = 'source.created';
-  IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp could not SELECT inserted ingest.audit_log row';
-  END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    UPDATE ingest.audit_log SET action = 'tampered' WHERE source_id = v_source_id;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to UPDATE ingest.audit_log';
-  END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    DELETE FROM ingest.audit_log WHERE source_id = v_source_id;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to DELETE from ingest.audit_log';
-  END IF;
-
-  -- 2f. Proxy has SELECT, INSERT, DELETE ONLY (no UPDATE) on ingest.email_triage,
+  -- 2e. SELECT, INSERT, DELETE ONLY (no UPDATE) on ingest.email_triage,
   --     hash-only & source-bound external_key CHECK enforced, plus ON DELETE CASCADE.
   v_triage_key := 'email:' || replace(v_source_id::text, '-', '') || ':0123456789abcdef01234567';
   INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key)
@@ -349,7 +324,7 @@ BEGIN
   FROM ingest.email_triage
   WHERE owner_user_id = v_alice_uid AND source_id = v_source_id AND external_key = v_triage_key;
   IF v_cnt <> 1 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp could not SELECT inserted ingest.email_triage row';
+    RAISE EXCEPTION 'FAIL: myctx_user could not SELECT inserted ingest.email_triage row';
   END IF;
 
   -- Reject raw/non-hash external_key
@@ -396,14 +371,14 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to UPDATE ingest.email_triage';
+    RAISE EXCEPTION 'FAIL: myctx_user was allowed to UPDATE ingest.email_triage';
   END IF;
 
   -- DELETE succeeds for undismiss
   DELETE FROM ingest.email_triage WHERE owner_user_id = v_alice_uid AND source_id = v_source_id AND external_key = v_triage_key;
   SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE source_id = v_source_id;
   IF v_cnt <> 0 THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp DELETE from ingest.email_triage did not remove row';
+    RAISE EXCEPTION 'FAIL: myctx_user DELETE from ingest.email_triage did not remove row';
   END IF;
 
   -- ON DELETE CASCADE removes triage rows when parent source is deleted
@@ -429,6 +404,10 @@ BEGIN
     RAISE EXCEPTION 'FAIL: ON DELETE CASCADE did not remove ingest.email_triage rows';
   END IF;
 
+  RESET ROLE;
+  PERFORM pg_catalog.set_config('myctx.user_id', '', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', '', true);
+
   -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_user_tx)
   PERFORM
     pg_catalog.set_config('role', 'myctx_vault', true),
@@ -446,7 +425,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: whoami() returned (%, %), expected (%, t_mcp_alice)', v_who_uid, v_who, v_alice_uid;
   END IF;
 
-  -- Mutual isolation: switched capability role CANNOT access mcp.*, ingest.*, or context.users!
+  -- Mutual isolation: switched capability role CANNOT access mcp.* or context.users!
   IF pg_catalog.has_schema_privilege(current_user, 'mcp', 'USAGE') THEN
     RAISE EXCEPTION 'FAIL: myctx_vault unexpectedly has USAGE on schema mcp';
   END IF;
@@ -511,50 +490,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_vault read mcp.auth_audit_log';
   END IF;
 
-  IF pg_catalog.has_schema_privilege(current_user, 'ingest', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault unexpectedly has USAGE on schema ingest';
-  END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM ingest.sources;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read ingest.sources';
-  END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM ingest.imap_cursors;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read ingest.imap_cursors';
-  END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM ingest.audit_log;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read ingest.audit_log';
-  END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM ingest.email_triage;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read ingest.email_triage';
-  END IF;
-
   -- Insert document + check context.acting_user() attribution in tamper-proof audit_log
   INSERT INTO context.documents (space, title, body, tags)
   VALUES ('t_mcp_alice', 'Alice MCP Note', 'Created via MCP proxy', ARRAY['personal', 'mcp'])
@@ -611,14 +546,9 @@ BEGIN
     RAISE EXCEPTION 'FAIL: t_mcp_bob read mcp.web_sessions';
   END IF;
 
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM ingest.email_triage;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: t_mcp_bob read ingest.email_triage';
+  SELECT count(*) INTO v_cnt FROM ingest.sources;
+  IF v_cnt <> 0 THEN
+    RAISE EXCEPTION 'FAIL: t_mcp_bob saw t_mcp_alice source through proxy';
   END IF;
 
   -- 5. RESET ROLE + clear GUCs (end of tx / after_release): returns to myctx_mcp with zero privilege on context.*

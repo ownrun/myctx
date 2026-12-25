@@ -1,8 +1,8 @@
-use jiff::Timestamp;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::RowTimestamp;
+use crate::db::{DbPools, TxContext};
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
 use crate::validated::UserId;
@@ -120,15 +120,11 @@ fn log_audit_event(event: &AuditEvent<'_>, details: &serde_json::Value) {
     );
 }
 
-/// Append a row to `ingest.audit_log` inside an existing PostgreSQL transaction so state
-/// mutations and security audit records commit or roll back atomically.
-pub async fn insert_audit_event_in_tx(
+async fn insert_audit_row(
     tx: &mut Transaction<'_, Postgres>,
     event: &AuditEvent<'_>,
+    details: serde_json::Value,
 ) -> Result<(), AppError> {
-    let details = normalized_audit_details(&event.details);
-    log_audit_event(event, &details);
-
     sqlx::query(
         "INSERT INTO ingest.audit_log (
            owner_user_id, owner_role, source_id, action, actor, auth_key_id, session_jti,
@@ -151,31 +147,30 @@ pub async fn insert_audit_event_in_tx(
     Ok(())
 }
 
+/// Append a row to `ingest.audit_log` inside an existing PostgreSQL transaction so state
+/// mutations and security audit records commit or roll back atomically.
+pub async fn insert_audit_event_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    event: &AuditEvent<'_>,
+) -> Result<(), AppError> {
+    let details = normalized_audit_details(&event.details);
+    log_audit_event(event, &details);
+    insert_audit_row(tx, event, details).await
+}
+
 /// Emit a structured `tracing::info!(audit = true, ...)` log and append a row to `ingest.audit_log`.
 /// Never breaks auth or sync on DB write failures (logs a warning instead).
-pub async fn insert_audit_event(pool: &PgPool, event: &AuditEvent<'_>) {
+pub async fn insert_audit_event(pools: &DbPools, ctx: &TxContext, event: &AuditEvent<'_>) {
     let details = normalized_audit_details(&event.details);
     log_audit_event(event, &details);
 
-    if let Err(err) = sqlx::query(
-        "INSERT INTO ingest.audit_log (
-           owner_user_id, owner_role, source_id, action, actor, auth_key_id, session_jti,
-           enc_key_id, details
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-    )
-    .bind(event.owner_user_id.map(UserId::into_uuid))
-    .bind(event.owner_role)
-    .bind(event.source_id)
-    .bind(event.action.as_str())
-    .bind(event.actor.as_str())
-    .bind(event.auth_key_id)
-    .bind(event.session_jti)
-    .bind(event.enc_key_id)
-    .bind(details)
-    .execute(pool)
-    .await
-    {
+    let written = async {
+        let mut tx = pools.begin_user_tx(ctx).await?;
+        insert_audit_row(&mut tx, event, details).await?;
+        tx.commit().await.map_err(AppError::from_sqlx)
+    }
+    .await;
+    if let Err(err) = written {
         tracing::warn!(
             action = event.action.as_str(),
             owner_user_id = ?event.owner_user_id,
@@ -184,56 +179,6 @@ pub async fn insert_audit_event(pool: &PgPool, event: &AuditEvent<'_>) {
             "failed writing ingest.audit_log row"
         );
     }
-}
-
-/// Persisted row from `ingest.audit_log` returned to the Console Auth tab.
-#[derive(Debug, Clone)]
-pub struct AuditLogRow {
-    pub id: i64,
-    pub occurred_at: Timestamp,
-    pub action: String,
-    pub actor: String,
-    pub source_id: Option<Uuid>,
-    pub auth_key_id: Option<String>,
-    pub session_jti: Option<String>,
-    pub enc_key_id: Option<String>,
-    pub details: serde_json::Value,
-}
-
-/// List recent `ingest.audit_log` entries for a single user (newest first, keyed by immutable `owner_user_id`).
-pub async fn list_user_audit_log(
-    pool: &PgPool,
-    owner_user_id: UserId,
-    limit: i64,
-) -> Result<Vec<AuditLogRow>, AppError> {
-    let clamped = limit.clamp(1, 100);
-    let rows = sqlx::query(
-        "SELECT id, occurred_at, action, actor, source_id, auth_key_id, session_jti, enc_key_id, details
-         FROM ingest.audit_log
-         WHERE owner_user_id = $1
-         ORDER BY occurred_at DESC, id DESC
-         LIMIT $2",
-    )
-    .bind(owner_user_id.as_uuid())
-    .bind(clamped)
-    .fetch_all(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| AuditLogRow {
-            id: row.get("id"),
-            occurred_at: row.timestamp("occurred_at"),
-            action: row.get("action"),
-            actor: row.get("actor"),
-            source_id: row.get("source_id"),
-            auth_key_id: row.get("auth_key_id"),
-            session_jti: row.get("session_jti"),
-            enc_key_id: row.get("enc_key_id"),
-            details: row.get("details"),
-        })
-        .collect())
 }
 
 /// Structured auth lifecycle event appended to always-on `mcp.auth_audit_log` (independent of

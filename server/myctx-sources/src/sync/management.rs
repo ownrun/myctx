@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
-
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use uuid::Uuid;
@@ -69,7 +64,8 @@ impl SourceSyncEngine {
             }
         };
         let created = store::create_source_with_limit(
-            self.pools.main_pool(),
+            &self.pools,
+            &self.write_ctx(auth),
             source_id,
             SourceOwner::from(auth),
             self.config.sources.max_sources_per_user,
@@ -98,7 +94,7 @@ impl SourceSyncEngine {
         audit: SourceAuditMeta<'_>,
     ) -> Result<(SourceRecord, String), AppError> {
         let updated = store::update_source_tx(
-            self.pools.main_pool(),
+            self.pools.begin_user_tx(&self.write_ctx(auth)).await?,
             &self.cipher,
             SourceOwner::from(auth),
             source_id,
@@ -129,7 +125,7 @@ impl SourceSyncEngine {
         source_id: Uuid,
         audit: SourceAuditMeta<'_>,
     ) -> Result<ConnectionTest, AppError> {
-        let source = store::get_user_source(self.pools.main_pool(), auth.user_id, source_id)
+        let source = store::get_user_source(&self.pools, &self.read_ctx(auth), source_id)
             .await?
             .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
         let result = match &source.config {
@@ -164,7 +160,8 @@ impl SourceSyncEngine {
             Err(_) => serde_json::json!({"ok":false,"kind":source.kind.as_str()}),
         };
         store::insert_audit_event(
-            self.pools.main_pool(),
+            &self.pools,
+            &self.write_ctx(auth),
             &AuditEvent {
                 owner_user_id: Some(auth.user_id),
                 owner_role: auth.db_role.as_str(),
@@ -190,7 +187,8 @@ impl SourceSyncEngine {
         audit: SourceAuditMeta<'_>,
     ) -> Result<(String, EmailImportStatus), AppError> {
         let external_key = store::set_triage_with_audit(
-            self.pools.main_pool(),
+            &self.pools,
+            &self.write_ctx(auth),
             SourceOwner::from(auth),
             source_id,
             target,

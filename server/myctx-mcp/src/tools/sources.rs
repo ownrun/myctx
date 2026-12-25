@@ -1,7 +1,4 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
+#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
 
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
@@ -22,7 +19,7 @@ use myctx_sources::{
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
-use super::{ToolDeps, json_success, require_scopes};
+use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::documents::MAX_GET_BODY_CHARS;
 use crate::schema::sources::{
     EmailAttachmentSummary, EmailSearchThreadMember, GetSourceDocumentInput,
@@ -176,7 +173,7 @@ pub async fn search_sources(
     }
 
     if let Some(sid) = source_id {
-        let src = get_user_source(deps.pools.main_pool(), auth.user_id, sid)
+        let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), sid)
             .await?
             .ok_or_else(|| {
                 AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -358,7 +355,7 @@ pub async fn get_source_document(
         ));
     }
 
-    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
+    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
         .await?
         .ok_or_else(|| {
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -532,7 +529,7 @@ pub async fn import_source_document(
         reason,
     };
 
-    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
+    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
         .await?
         .ok_or_else(|| {
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -720,7 +717,7 @@ async fn manage_source_setup_link(
     }
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let existing = if let Some(id) = source_id {
-        let owned = get_user_source(deps.pools.main_pool(), auth.user_id, id).await?;
+        let owned = get_user_source(&deps.pools, &ro_ctx(deps, auth), id).await?;
         match owned {
             Some(src) => Some(src),
             None => {
@@ -847,7 +844,8 @@ async fn manage_source_setup_link(
 
     let (token, expires_at) = draft.mint(deps.pools.main_pool(), auth.user_id).await?;
     insert_audit_event(
-        deps.pools.main_pool(),
+        &deps.pools,
+        &rw_ctx(deps, auth, "Create source setup link".into()),
         &AuditEvent {
             owner_user_id: Some(auth.user_id),
             owner_role: auth.db_role.as_str(),
@@ -925,7 +923,7 @@ async fn manage_source_sync(
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
+    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
         .await?
         .ok_or_else(|| {
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
@@ -1029,7 +1027,7 @@ async fn manage_source_update(
         ));
     }
 
-    let src = get_user_source(deps.pools.main_pool(), auth.user_id, source_id)
+    let src = get_user_source(&deps.pools, &ro_ctx(deps, auth), source_id)
         .await?
         .ok_or_else(|| {
             AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")

@@ -147,7 +147,7 @@ impl SourceSyncEngine {
                     .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    auth.user_id,
+                    &self.write_ctx(auth),
                     source.id,
                     std::slice::from_ref(&prepared.external_key),
                     "failed auto-clearing dismissed triage row on existing email import",
@@ -182,7 +182,7 @@ impl SourceSyncEngine {
 
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.record_audit(
-                        auth.user_id,
+                        &self.write_ctx(auth),
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,
@@ -320,7 +320,7 @@ impl SourceSyncEngine {
                     .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    auth.user_id,
+                    &self.write_ctx(auth),
                     source.id,
                     &member_keys,
                     "failed auto-clearing dismissed triage row after email thread import",
@@ -344,7 +344,7 @@ impl SourceSyncEngine {
             } => {
                 let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
                     self,
-                    &import_context(self, auth),
+                    &self.read_ctx(auth),
                     &mut prepared.document,
                     UploadTarget::Edit(id),
                     can_access_vault && effective_save_attachments,
@@ -373,14 +373,14 @@ impl SourceSyncEngine {
                 drop(write_lock);
                 self.wake_after_import(outcome.attachments_saved > 0);
                 self.clear_dismissed_triage_keys(
-                    auth.user_id,
+                    &self.write_ctx(auth),
                     source.id,
                     &member_keys,
                     "failed auto-clearing dismissed triage row after email thread import",
                 )
                 .await;
                 self.record_audit(
-                    auth.user_id,
+                    &self.write_ctx(auth),
                     auth.db_role.as_str(),
                     source.id,
                     SourceAuditAction::EmailImported,
@@ -428,7 +428,7 @@ impl SourceSyncEngine {
 
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.record_audit(
-                        auth.user_id,
+                        &self.write_ctx(auth),
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,
@@ -461,7 +461,7 @@ impl SourceSyncEngine {
     ) -> Result<ImportEmailOutcome, AppError> {
         let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
             self,
-            &import_context(self, auth),
+            &self.read_ctx(auth),
             &mut document,
             UploadTarget::NewDocument,
             should_stage,
@@ -495,7 +495,7 @@ impl SourceSyncEngine {
             ImportEmailStatus::Created | ImportEmailStatus::Existing
         ) {
             self.clear_dismissed_triage_keys(
-                auth.user_id,
+                &self.write_ctx(auth),
                 source_id,
                 clear_keys,
                 "failed auto-clearing dismissed triage row after email import",
@@ -504,16 +504,6 @@ impl SourceSyncEngine {
         }
         Ok(outcome)
     }
-}
-
-fn import_context(engine: &SourceSyncEngine, auth: &AuthUser) -> TxContext {
-    TxContext::read_only(
-        auth.user_id,
-        auth.scopes.clone(),
-        auth.actor.clone(),
-        engine.pools.default_statement_timeout_ms(),
-    )
-    .with_credential_id(auth.credential_id.clone())
 }
 
 pub async fn preflight_import(
@@ -525,7 +515,7 @@ pub async fn preflight_import(
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
-    let preflight_ctx = import_context(engine, auth);
+    let preflight_ctx = engine.read_ctx(auth);
     let pf_key = external_key.to_string();
     let pf_space = common.target_space.clone();
     let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);

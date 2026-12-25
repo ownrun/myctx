@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
-use myctx::sources::store::list_due_sources;
+use myctx::sources::store::list_sources_to_sync;
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -28,10 +28,6 @@ fn manual_imap_payload(name: &str, default_tags: &[&str]) -> Value {
 }
 
 /// On-Demand Email MCP, Paperless-ngx MCP, and Console HTTP Selective Email & Feed API
-#[expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
 pub async fn on_demand_email(
     env: &TestServer,
     alice_jwt: &str,
@@ -53,10 +49,15 @@ pub async fn on_demand_email(
     let manual_source_id = json_str(&manual_created["source"], "id")?.to_string();
 
     // Confirm background scheduler skips `manual` sources completely
-    let due_sources = list_due_sources(env.pools.main_pool()).await?;
+    let targets = list_sources_to_sync(&env.pools).await?;
     assert!(
-        due_sources.is_empty(),
-        "list_due_sources must skip sync_mode = 'manual' sources, got {due_sources:?}"
+        targets
+            .iter()
+            .any(|t| t.source_id.to_string() == manual_source_id)
+    );
+    assert!(
+        targets.iter().all(|t| !t.due),
+        "sync_mode = 'manual' sources must never be due, got {targets:?}"
     );
 
     let ls_before = env.tool_ok(alice_jwt, "orient", json!({})).await?;

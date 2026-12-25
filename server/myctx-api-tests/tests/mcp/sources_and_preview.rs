@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
+    reason = "tests open a second pool with the same login"
 )]
 
 use std::sync::Arc;
@@ -9,8 +9,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
+use myctx::db::TxContext;
 use myctx::files::FilesState;
 use myctx::server::{ServerComponents, build_app};
+use myctx::sources::store::{get_user_source, list_sources_to_sync};
+use myctx::validated::EffectiveScopes;
 use myctx_blobs::{BlobStore, LocalFsBlobStore};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
@@ -375,10 +378,9 @@ pub async fn sources_ui_and_sync(
         .await?;
     assert_eq!(test_body["folders"], json!(["INBOX", "School"]));
 
-    let queued =
-        myctx::sources::store::get_enabled_source_for_sync(env.pools.main_pool(), source_id)
-            .await?
-            .context("mailbox before sync")?;
+    let queued = get_user_source(&env.pools, &alice_ctx(env), source_id)
+        .await?
+        .context("mailbox before sync")?;
     // Alice triggers Sync Now -> imports school email + PDF attachment into alice's userspace
     let sync_body = alice_web
         .post_json(
@@ -445,6 +447,46 @@ pub async fn sources_ui_and_sync(
     assert_eq!(stale_retry.imported_documents, 0);
     assert_eq!(stale_retry.fetched_messages, 0);
     assert!(env.sync_engine.sync_due_sources().await?.is_empty());
+
+    // The scheduler finds a due mailbox and syncs it as its owner, but not one that changed
+    // after it was listed.
+    let set_mode = "UPDATE ingest.sources SET next_sync_at = NULL,
+         config = jsonb_set(config, '{sync_mode}', to_jsonb($2::text)) WHERE id = $1";
+    sqlx::query(set_mode)
+        .bind(source_id)
+        .bind("auto")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let find_due = async || {
+        let targets = list_sources_to_sync(&env.pools).await?;
+        targets.into_iter().find(|t| t.due).context("due mailbox")
+    };
+    let load = async || {
+        get_user_source(&env.pools, &alice_ctx(env), source_id)
+            .await?
+            .context("mailbox")
+    };
+    let listed = find_due().await?;
+    assert!(listed.is_current(&load().await?));
+    sqlx::query(set_mode)
+        .bind(source_id)
+        .bind("auto")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    assert!(!listed.is_current(&load().await?));
+    let synced = env.sync_engine.sync_due_sources().await?;
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].source_id, source_id);
+    assert_eq!(synced[0].owner_user_id, env.alice_id);
+    assert!(
+        env.sync_engine.sync_due_sources().await?.is_empty(),
+        "a finished sync must set the next time"
+    );
+    sqlx::query(set_mode)
+        .bind(source_id)
+        .bind("manual")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
 
     // Re-sync is incremental & idempotent
     let sync_again_body = alice_web
@@ -890,7 +932,12 @@ pub async fn sources_ui_and_sync(
         let enc_key_id: Option<String> = sqlx::Row::get(row, "enc_key_id");
         let details_text: String = sqlx::Row::get(row, "details_text");
 
-        if actor == myctx::sources::store::AUDIT_ACTOR_CLI {
+        if [
+            myctx::sources::store::AUDIT_ACTOR_CLI,
+            myctx::sources::store::AUDIT_ACTOR_SCHEDULER,
+        ]
+        .contains(&actor.as_str())
+        {
             assert_eq!(action, "source.synced");
             assert!(auth_key_id.is_none() && session_jti.is_none());
         } else if actor == "sources-ui" {
@@ -3255,21 +3302,34 @@ async fn verify_preview_disabled_sources_and_triage_check(
     Ok(())
 }
 
+fn alice_ctx(env: &TestServer) -> TxContext {
+    TxContext::read_write(
+        env.alice_id,
+        EffectiveScopes::console_full(),
+        "test".into(),
+        None,
+        env.pools.default_statement_timeout_ms(),
+    )
+}
+
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
-    use myctx::sources::store::{advance_imap_cursor, get_imap_cursor, get_user_source};
-    let pool = env.pools.main_pool();
-    let source = get_user_source(pool, env.alice_id, source_id)
+    use myctx::sources::store::{advance_imap_cursor, get_imap_cursor};
+    let (pools, ctx) = (&env.pools, &alice_ctx(env));
+    let source = get_user_source(pools, ctx, source_id)
         .await?
         .context("new mailbox")?;
     let folder = "test-folder";
-    let first = advance_imap_cursor(pool, &source, folder, None, 5, 17).await?;
-    let next = advance_imap_cursor(pool, &source, folder, Some(&first), 6, 1).await?;
+    let first = advance_imap_cursor(pools, ctx, &source, folder, None, 5, 17).await?;
+    let next = advance_imap_cursor(pools, ctx, &source, folder, Some(&first), 6, 1).await?;
     assert!(
-        advance_imap_cursor(pool, &source, folder, Some(&first), 5, 18)
+        advance_imap_cursor(pools, ctx, &source, folder, Some(&first), 5, 18)
             .await
             .is_err()
     );
-    assert_eq!(get_imap_cursor(pool, source_id, folder).await?, Some(next));
+    assert_eq!(
+        get_imap_cursor(pools, ctx, source_id, folder).await?,
+        Some(next)
+    );
     // Simulate a source reset on another replica, including losing the cursor.
     sqlx::query("UPDATE ingest.sources SET config=config WHERE id=$1")
         .bind(source_id)
@@ -3281,10 +3341,14 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(
-        advance_imap_cursor(pool, &source, folder, None, 5, 19)
+        advance_imap_cursor(pools, ctx, &source, folder, None, 5, 19)
             .await
             .is_err()
     );
-    assert!(get_imap_cursor(pool, source_id, folder).await?.is_none());
+    assert!(
+        get_imap_cursor(pools, ctx, source_id, folder)
+            .await?
+            .is_none()
+    );
     Ok(())
 }

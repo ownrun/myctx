@@ -1,7 +1,7 @@
 # Keep access rules in PostgreSQL, move the rest out
 
-**Accepted.** Built so far: the refusal of a missing assistant and the list of
-allowed functions
+**Accepted.** Built so far: the refusal of a missing assistant, the list of
+allowed functions and the rules for sources
 
 ## 1. Context
 
@@ -39,10 +39,9 @@ Should the rules leave the database as well?
   functions. It also names the ones that have no such reason yet.
 - **Existing functions are removed or lose owner rights** where they add no
   protection. Others move only when their feature changes anyway.
-- **Rules cover records and mail and Paperless sources.** Sources rely on
-  filters in Rust today. Sessions, sign-ins, linked identities, invites, links
-  and uploads in progress stay with the server, because it uses them before it
-  knows the person or without one.
+- **Rules cover records and mail and Paperless sources.** Sessions, sign-ins,
+  linked identities, invites, links and uploads in progress stay with the
+  server, because it uses them before it knows the person or without one.
 - **Secret values are encrypted before they reach PostgreSQL**, with a key kept
   outside it, as connector passwords already are. Field names stay readable, so
   search and approvals keep working.
