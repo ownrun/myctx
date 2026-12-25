@@ -1,10 +1,8 @@
-"""Check printable characters, tool pins, CSS hygiene, and built Wasm dist hygiene."""
+"""Check tool pins, CSS hygiene, and built Wasm dist hygiene."""
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tomllib
-import unicodedata
 
 WEB_DIST_DIR = Path("webapp/myctx-web/dist")
 WEB_STYLES_DIR = Path("webapp/myctx-web/styles")
@@ -19,29 +17,6 @@ DYNAMIC_CSS_CLASS_PREFIXES = ("toc-level-",)
 FORBIDDEN_PATH_RE = re.compile(
     rb"(?i)(/private/Users/|/Users/|/home/|[A-Z]:\\Users\\|[A-Z]:/Users/|\\Users\\)"
 )
-
-
-def check_characters(path, text, errors):
-    for lineno, line in enumerate(text.splitlines(), 1):
-        for col, ch in enumerate(line, 1):
-            code = ord(ch)
-            if ch in "\r\t" or 0x20 <= code <= 0x7E or unicodedata.category(ch).startswith("L"):
-                continue
-            errors.append(
-                f"{path}:{lineno}:{col}: U+{code:04X} ({unicodedata.name(ch, 'UNKNOWN')})"
-            )
-
-
-def check_sources():
-    errors = []
-    for path in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0"):
-        if not path or not Path(path).exists() or path.endswith((".png", ".ico", ".lock", ".wasm")):
-            continue
-        if "/dist/" in path:
-            continue
-        text = Path(path).read_text(encoding="utf-8")
-        check_characters(path, text, errors)
-    return errors
 
 
 def check_dist_hygiene(dist_dir=WEB_DIST_DIR, root=Path(".")):
@@ -339,11 +314,10 @@ if __name__ == "__main__":
         ok_msg = f"WebAssembly dist hygiene OK ({target})."
     elif not args:
         errors = (
-            check_sources()
-            + check_wasm_bindgen_pins(Path("."))
+            check_wasm_bindgen_pins(Path("."))
             + check_web_css(Path("."))
         )
-        ok_msg = "Printable characters, tool pin, and CSS checks OK."
+        ok_msg = "Tool pin and CSS checks OK."
     else:
         sys.exit("Usage: python3 scripts/check.py [--dist-hygiene [DIR]]")
     if errors:

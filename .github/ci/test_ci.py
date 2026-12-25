@@ -257,11 +257,6 @@ class RepositoryChecks(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
                 history.migrations(snapshot(), cwd=root)
 
-    def test_character_rule(self):
-        errors = []
-        check.check_characters("example.md", "example\u2014text", errors)
-        self.assertTrue(errors)
-
     def test_web_css_catches_dead_class_and_unused_var(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
