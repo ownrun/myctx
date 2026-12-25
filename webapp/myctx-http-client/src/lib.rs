@@ -24,7 +24,8 @@ use myctx_wire::circles::{
     AddDocumentMemberRequest, CircleEnvelope, CirclesListResponse, CreateCircleRequest,
     DocumentAclMutationResponse, InviteCircleMemberRequest, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, MoveDocumentSpaceResponse, OptionalReasonRequest,
-    RemoveCircleMemberResponse, SetCircleAccessRequest, SetRoleRequest, UpdateCircleRequest,
+    RemoveCircleMemberResponse, RestoreCircleRequest, SetCircleAccessRequest, SetRoleRequest,
+    UpdateCircleRequest,
 };
 use myctx_wire::content::{
     AgentNameRequest, ApprovalDecisionRequest, ContentBulkArchiveRequest,
@@ -808,13 +809,10 @@ impl ConsoleApi {
     pub fn restore_circle(
         &self,
         name: &CircleName,
-        reason: Option<String>,
+        req: &RestoreCircleRequest,
     ) -> ApiCall<CircleEnvelope> {
         let encoded = encode_path_segment(name.as_str());
-        self.call(
-            ApiRequest::post(format!("/api/circles/{encoded}/restore"))
-                .json(&OptionalReasonRequest { reason }),
-        )
+        self.call(ApiRequest::post(format!("/api/circles/{encoded}/restore")).json(req))
     }
 
     pub fn invite_circle_member(

@@ -136,11 +136,22 @@ pub struct OptionalReasonRequest {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreCircleRequest {
+    #[serde(default)]
+    pub confirm_share_secret: Option<bool>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InviteCircleMemberRequest {
     pub member: Username,
     pub role: AclRole,
+    #[serde(default)]
+    pub confirm_share_secret: Option<bool>,
     #[serde(default)]
     pub reason: Option<String>,
 }

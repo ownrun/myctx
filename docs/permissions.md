@@ -310,12 +310,13 @@ What happens automatically, by trigger:
 | Create in a circle | Circle writer. Needs only `context:write` | No. A new document has no secret yet |
 | Add a secret to a document that is already shared | Document writer, in the console | No |
 | Raise a person's role or a circle link's level | Document owner | No |
-| Invite someone to a circle or raise their role | Circle owner | No |
-| Restore an archived circle | Circle owner | No |
+| Invite someone to a circle | Circle owner | Yes, if any document in the circle has one |
+| Raise a member's role | Circle owner | No |
+| Restore an archived circle | Circle owner | Yes, if any document in the circle has one |
 | Accept an invite that includes circles | The invited person | No |
 | Assign an owner or merge accounts | An operator | No |
 
-The question about secrets is asked only by the server.
+The question about secrets is asked only by the server. For a circle, the owner is told that there is a secret, even in a document they cannot open, but not which one.
 
 ### 4.5 Circles
 
@@ -521,7 +522,7 @@ Every tool also needs the person's role from the tables above.
 | `get_secret` | `context:read` or `vault:read`, plus an approval |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Without `vault:write` the attachments are left out |
-| `manage_source` | `sources:write` |
+| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: `get_secret` and the source tools are hidden only when the server has them turned off.
 
@@ -586,7 +587,7 @@ An import that you or an assistant start uses the caller's own scopes and limits
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never documents tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching. Secret files and names are indexed only with `allow_secrets` on and a [local provider](operations/search.md#optional-semantic-search). Secret values are never indexed.
 
-- `manage_source` can start a mail sync, or switch a source to sync automatically. The sync then uses its own scopes. An assistant without `context:write` or `vault:write` can therefore cause documents and files to be created in the person's own space.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes for what the sync creates: `context:write`, and `vault:write` if the source saves attachments. Only the server checks that.
 - Background work has no assistant, so assistant limits do not apply to it.
 
 <a name="operator-commands"></a>
@@ -618,7 +619,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 - The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents, files and console reads of secrets.
 - Reading a secret field in the console is recorded in `context.audit_log`. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log, so the document's owner cannot find it. Opening a secret file in the console, or any ordinary file, is not recorded in the database.
 - If writing a sign-in entry fails, the sign-in still goes ahead.
-- Shares and circle links that myctx adds by itself have no entry of their own. This covers the creator, the home circle and joint owners.
+- Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
 
 <a name="who-can-read-contextaudit_log"></a>
 
@@ -654,4 +655,4 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Background work | Leaving secret files and names out of semantic search unless `allow_secrets` is on and the provider is local. That a mail sync saves only to the owner's own space |
 | Links and uploads | How long a download token lasts, and that it comes in a header. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
 
-The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) lists changes that are agreed but not built. [Decision 0011](decisions/0011-database-boundary.md) proposes which of these rules should move into PostgreSQL.
+The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) says which agreed changes are built. [Decision 0011](decisions/0011-database-boundary.md) proposes which of these rules should move into PostgreSQL.

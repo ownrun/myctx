@@ -83,6 +83,8 @@ pub struct ManageCircleInput {
     pub auto_co_own: Option<bool>,
     pub member: Option<String>,
     pub role: Option<AclRole>,
+    /// `invite`/`restore` only.
+    pub confirm_share_secret: Option<bool>,
     /// Required except `list`.
     pub reason: Option<String>,
 }

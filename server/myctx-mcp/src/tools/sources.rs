@@ -896,6 +896,20 @@ async fn manage_source_setup_link(
     })
 }
 
+/// A sync creates documents, and files if the source saves attachments.
+fn require_sync_scopes(auth: &AuthUser, config: &SourceConfig) -> Result<(), AppError> {
+    let mut required = vec![
+        AuthScope::SourcesRead,
+        AuthScope::SourcesWrite,
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+    ];
+    if matches!(config, SourceConfig::Imap(imap) if imap.save_attachments) {
+        required.extend([AuthScope::VaultRead, AuthScope::VaultWrite]);
+    }
+    require_scopes(auth, &required)
+}
+
 async fn manage_source_sync(
     deps: &ToolDeps,
     enabled: &SourcesHandle,
@@ -949,6 +963,7 @@ async fn manage_source_sync(
         ));
     }
 
+    require_sync_scopes(auth, &src.config)?;
     let outcome = enabled
         .sync
         .sync_source_record_with_audit(
@@ -1048,6 +1063,10 @@ async fn manage_source_update(
         new_config.set_sync_mode(mode);
     }
     let new_enabled = input.enabled.unwrap_or(src.enabled);
+    let starts_sync = parsed_sync_mode == Some(SyncMode::Auto) || input.enabled == Some(true);
+    if starts_sync && new_enabled && new_config.sync_mode() == SyncMode::Auto {
+        require_sync_scopes(auth, &new_config)?;
+    }
 
     let cred_update = match &src.config {
         SourceConfig::Imap(_) => CredentialUpdate::KeepExisting {

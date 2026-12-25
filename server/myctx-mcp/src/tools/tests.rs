@@ -304,6 +304,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             auto_co_own: None,
             member: None,
             role: None,
+            confirm_share_secret: None,
             reason: None,
         },
     )
@@ -323,6 +324,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             auto_co_own: None,
             member: None,
             role: None,
+            confirm_share_secret: None,
             reason: Some("test".to_string()),
         },
     )
@@ -348,6 +350,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
                 auto_co_own: None,
                 member: None,
                 role: None,
+                confirm_share_secret: None,
                 reason: Some("test".to_string()),
             },
         )

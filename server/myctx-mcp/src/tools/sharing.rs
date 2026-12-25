@@ -4,7 +4,7 @@ use myctx_core::validated::{AuthScope, LinkRelation, McpAuditReason, ShortDescri
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
-    LinkDocumentCircleParams,
+    InviteCircleMemberParams, LinkDocumentCircleParams,
 };
 use myctx_store::documents as documents_domain;
 use rmcp::model::CallToolResult;
@@ -69,6 +69,15 @@ pub async fn manage_circle(
         }
     }
     let caller_role = auth.db_role.as_str().to_string();
+    reject_if(
+        input.confirm_share_secret.is_some()
+            && !matches!(
+                action,
+                ManageCircleAction::Invite | ManageCircleAction::Restore
+            ),
+        "`confirm_share_secret` is only valid for `invite` and `restore`.",
+    )?;
+    let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
     if action == ManageCircleAction::List {
         reject_if(
@@ -206,6 +215,7 @@ pub async fn manage_circle(
                 &ctx,
                 circle,
                 action == ManageCircleAction::Archive,
+                confirm_share_secret,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -225,10 +235,13 @@ pub async fn manage_circle(
                 circles_domain::invite_circle_member(
                     &deps.pools,
                     &ctx,
-                    circle,
-                    member,
-                    new_role.as_str(),
-                    McpErrorCode::InvalidInput,
+                    InviteCircleMemberParams {
+                        circle,
+                        member,
+                        role: new_role.as_str(),
+                        confirm_share_secret,
+                        archived_circle_code: McpErrorCode::InvalidInput,
+                    },
                     MCP_CIRCLE_DETAIL,
                 )
                 .await?

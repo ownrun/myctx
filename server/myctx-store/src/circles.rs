@@ -77,6 +77,15 @@ pub struct DocumentAclResult {
 }
 
 #[derive(Debug, Clone)]
+pub struct InviteCircleMemberParams {
+    pub circle: String,
+    pub member: String,
+    pub role: &'static str,
+    pub confirm_share_secret: bool,
+    pub archived_circle_code: McpErrorCode,
+}
+
+#[derive(Debug, Clone)]
 pub struct AddDocumentMemberParams {
     pub document_id: Uuid,
     pub member: String,
@@ -632,13 +641,14 @@ pub async fn set_circle_archived(
     ctx: &TxContext,
     name: String,
     archive: bool,
+    confirm_share_secret: bool,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
     let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_circle_owner(
+                let archived_at = require_circle_owner(
                     tx,
                     &name,
                     if archive {
@@ -648,6 +658,19 @@ pub async fn set_circle_archived(
                     },
                 )
                 .await?;
+                if !archive
+                    && archived_at.is_some()
+                    && !confirm_share_secret
+                    && circle_has_secret(tx, &name).await?
+                {
+                    return Err(secret_confirm_err(
+                        format!(
+                            "Circle `{name}` holds a document with a secret. Restoring it lets its members open that secret again. Confirm with the user and retry with `confirm_share_secret: true`."
+                        ),
+                        json!({ "circle": name, "has_secret": true }),
+                        Some("restore"),
+                    ));
+                }
 
                 let sql = if archive {
                     "UPDATE context.circles SET archived_at = COALESCE(archived_at, now()) WHERE name = $1"
@@ -675,21 +698,25 @@ pub async fn set_circle_archived(
 pub async fn invite_circle_member(
     pools: &DbPools,
     ctx: &TxContext,
-    circle: String,
-    member: String,
-    role: &'static str,
-    archived_err_code: McpErrorCode,
+    params: InviteCircleMemberParams,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
     let caller_user_id = ctx.user_id;
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
+                let InviteCircleMemberParams {
+                    circle,
+                    member,
+                    role,
+                    confirm_share_secret,
+                    archived_circle_code,
+                } = params;
                 lock_active_circle_as_owner(
                     tx,
                     &circle,
                     "Only a circle owner can invite members.",
-                    archived_err_code,
+                    archived_circle_code,
                     "Cannot invite members to an archived circle; restore it first.",
                 )
                 .await?;
@@ -700,6 +727,21 @@ pub async fn invite_circle_member(
                     "Target member does not exist or is disabled.",
                 )
                 .await?;
+
+                if !confirm_share_secret && circle_has_secret(tx, &circle).await? {
+                    return Err(secret_confirm_err(
+                        format!(
+                            "Circle `{circle}` holds a document with a secret. Inviting `{member}` lets them open it. Confirm with the user and retry with `confirm_share_secret: true`."
+                        ),
+                        json!({
+                            "circle": circle,
+                            "member": member,
+                            "role": role,
+                            "has_secret": true,
+                        }),
+                        Some("invite"),
+                    ));
+                }
 
                 sqlx::query(
                     "INSERT INTO context.circle_members (circle, user_id, role) VALUES ($1, $2, $3)",
@@ -968,6 +1010,17 @@ async fn document_circle_exists(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)
+}
+
+async fn circle_has_secret(
+    tx: &mut Transaction<'_, Postgres>,
+    circle: &str,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT context.circle_has_secret($1)")
+        .bind(circle)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
 }
 
 fn secret_confirm_err(msg: String, mut details: Value, action: Option<&'static str>) -> AppError {

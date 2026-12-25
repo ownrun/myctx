@@ -659,14 +659,46 @@ pub async fn sources_ui_and_sync(
         "rauthy-sub-alice",
         "context:read sources:read sources:write",
     )?;
-    let src_rw_sync = env
-        .tool_ok(
-            &alice_src_rw,
+    // A sync creates documents and saves attachments, so it needs those scopes too.
+    let sync = json!({ "action": "sync", "source_id": source_id.to_string() });
+    let update = |mut args: Value| {
+        args["action"] = json!("update");
+        args["source_id"] = json!(source_id.to_string());
+        args
+    };
+    for args in [
+        sync.clone(),
+        update(json!({ "sync_mode": "auto" })),
+        update(json!({ "enabled": true })),
+    ] {
+        env.tool_err(&alice_src_rw, "manage_source", args, "INSUFFICIENT_SCOPE")
+            .await?;
+    }
+    env.tool_ok(
+        &alice_src_rw,
+        "manage_source",
+        update(json!({ "name": "Alice Private Inbox Updated" })),
+    )
+    .await?;
+    let no_files = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write sources:read sources:write",
+    )?;
+    let missing = env
+        .tool_err(
+            &no_files,
             "manage_source",
-            json!({ "action": "sync", "source_id": source_id.to_string() }),
+            sync.clone(),
+            "INSUFFICIENT_SCOPE",
         )
         .await?;
-    assert_eq!(src_rw_sync["action"], "sync");
+    assert!(missing.to_string().contains("vault:write"), "{missing}");
+    let can_sync = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read vault:write sources:read sources:write",
+    )?;
+    let synced = env.tool_ok(&can_sync, "manage_source", sync).await?;
+    assert_eq!(synced["action"], "sync");
     env.tool_err(
         &alice_src_rw,
         "import_source_document",

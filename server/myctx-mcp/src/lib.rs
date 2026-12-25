@@ -439,7 +439,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_circle",
-        description = "List circles (incl. archived) + `known_users` (`list`), or mutate circles/membership (`create`, `update`, `archive`, `restore`, `invite`, `set_role`, `remove`, `leave`) when asked.",
+        description = "List circles (incl. archived) + `known_users` (`list`), or change circles/membership when asked.",
         annotations(
             title = "Manage Circle",
             read_only_hint = false,
