@@ -25,7 +25,7 @@ env:
 
 jobs:
   checks:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     outputs:
       format: ${{ steps.changes.outputs.format }}
       rust: ${{ steps.changes.outputs.rust }}
@@ -46,7 +46,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -124,10 +124,10 @@ jobs:
   dependencies:
     needs: checks
     if: needs.checks.outputs.dependencies == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -153,9 +153,9 @@ jobs:
   format:
     needs: checks
     if: needs.checks.outputs.format == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check workspace formatting and import groups
@@ -174,10 +174,10 @@ jobs:
   rust:
     needs: checks
     if: needs.checks.outputs.rust == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -219,10 +219,10 @@ jobs:
       fail-fast: false
       matrix:
         suite: [host, browser]
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -261,7 +261,7 @@ jobs:
     if: >-
       needs.checks.outputs.sql == 'true' || needs.checks.outputs.api == 'true' ||
       needs.checks.outputs.operations == 'true' || needs.checks.outputs.components == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:
@@ -279,7 +279,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -309,9 +309,9 @@ jobs:
   mcp:
     needs: checks
     if: needs.checks.outputs.mcp == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The publisher sends the metadata to the public registry for validation.
@@ -331,17 +331,15 @@ jobs:
   demo:
     needs: checks
     if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
-    runs-on: ${{ (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') && 'blacksmith-8vcpu-ubuntu-2604' || 'blacksmith-2vcpu-ubuntu-2604' }}
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true')
-        with:
-          cache-key: myctx/demo
       - name: Start the agent demo
         if: needs.checks.outputs.agent == 'true'
         working-directory: examples/integrations/rauthy-external-as
@@ -396,10 +394,10 @@ jobs:
   pdf:
     needs: checks
     if: needs.checks.outputs.pdf == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -417,9 +415,9 @@ jobs:
   ci:
     needs: [checks, dependencies, format, rust, webapp, postgres, mcp, package, demo, pdf]
     if: always()
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify requested jobs ran successfully

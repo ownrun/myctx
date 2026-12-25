@@ -30,9 +30,9 @@ def path_cases():
         ("server/myctx/src/main.rs", server | {"format"}),
         ("webapp/myctx-web/src/main.rs", {"format", "webapp", "demo"}),
         ("scripts/docs.py", set()),
-        ("scripts/check.py", changes.SUITES),
-        (".github/ci/changes.py", changes.SUITES),
-        (".github/ci/history.py", changes.SUITES),
+        ("scripts/check.py", changes.SUITES - {"package"}),
+        (".github/ci/changes.py", changes.SUITES - {"package"}),
+        (".github/ci/history.py", changes.SUITES - {"package"}),
         ("deny.toml", {"dependencies"}),
         ("server.json", {"mcp", "package"}),
         (".github/workflows/publish-mcp.yml", {"mcp"}),
@@ -72,7 +72,7 @@ def path_cases():
         (".github/docker/restore_pg.sh", {"rust", "operations", "package"}),
         (".github/release.py", {"mcp", "package"}),
         ("server/myctx/src/pdf.rs", server | {"format", "package"}),
-        ("webapp/myctx-browser-tests/Cargo.toml", server | {"format", "dependencies", "package", "webapp", "demo"}),
+        ("webapp/myctx-browser-tests/Cargo.toml", server | {"format", "dependencies", "webapp", "demo"}),
         ("webapp/myctx-browser-tests/src/lib.rs", {"format", "demo", "webapp"}),
         (".github/docker/verify_registry.sh", {"package"}),
         (".github/docker/fixtures/persistence.sql", {"package"}),
@@ -96,8 +96,8 @@ def path_cases():
         ("webapp/myctx-web/src/app.rs", {"format", "webapp", "demo"}),
         ("webapp/myctx-web/Trunk.toml", {"webapp", "demo"}),
         ("domain/myctx-types/src/lib.rs", server | {"format", "webapp", "demo"}),
-        ("Cargo.toml", changes.SUITES),
-        ("webapp/myctx-web/Cargo.toml", server | {"format", "dependencies", "package", "webapp", "demo"}),
+        ("Cargo.toml", changes.SUITES - {"package"}),
+        ("webapp/myctx-web/Cargo.toml", server | {"format", "dependencies", "webapp", "demo"}),
     ]
 
 
@@ -142,6 +142,8 @@ class Routing(unittest.TestCase):
         for filters in (None, "", "[]"):
             self.assertEqual(changes.plan(filters), changes.SUITES)
         self.assertEqual(changes.plan('["changed","server","format"]'), changes.SERVER | {"format"})
+        self.assertEqual(changes.plan('["changed","full"]'), changes.SUITES - {"package"})
+        self.assertEqual(changes.plan('["changed","full","package"]'), changes.SUITES)
 
     @patch("release.version", return_value="v1.0.0")
     @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
