@@ -3053,23 +3053,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-http-client"
-version = "0.1.9"
-dependencies = [
- "anyhow",
- "gloo-net 0.8.0",
- "js-sys",
- "myctx-types",
- "myctx-wire",
- "serde",
- "serde_json",
- "url",
- "uuid",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "myctx-mcp"
 version = "0.1.9"
 dependencies = [
@@ -3262,34 +3245,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-ui"
-version = "0.1.9"
-dependencies = [
- "anyhow",
- "js-sys",
- "leptos",
- "myctx-http-client",
- "myctx-text",
- "myctx-wire",
- "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "myctx-web"
 version = "0.1.9"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
+ "gloo-net 0.8.0",
  "js-sys",
  "leptos",
- "myctx-http-client",
  "myctx-text",
  "myctx-types",
- "myctx-ui",
  "myctx-wire",
+ "serde",
  "serde_json",
  "strum",
  "thiserror 2.0.21",

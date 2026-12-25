@@ -1,6 +1,5 @@
 use leptos::prelude::*;
 use myctx_types::{SourcePrefix, SpaceName};
-use myctx_ui::EmptyState;
 use myctx_wire::content::ContentOverviewResponse;
 use uuid::Uuid;
 
@@ -15,6 +14,7 @@ use crate::pages::settings::SettingsView;
 use crate::routes::{
     CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FileKindFilter, FlashMessage, SettingsRoute,
 };
+use crate::ui::EmptyState;
 
 #[component]
 pub(super) fn SignedInRouteView(

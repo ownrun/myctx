@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
-use myctx_ui::{DropdownOption, IconName};
 use myctx_wire::content::ContentOverviewResponse;
+
+use crate::ui::{DropdownOption, IconName};
 
 /// Every space with a document the person can see. `allowed_spaces` leaves out the spaces of
 /// documents shared directly with them.

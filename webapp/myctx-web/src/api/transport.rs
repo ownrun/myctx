@@ -7,10 +7,8 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{AbortController, AbortSignal, FormData, RequestCredentials, RequestMode};
 
-use crate::error::{ApiClientError, End, parse_api_error_for_effect};
-use crate::request::{
-    ApiRequest, HttpMethod, RequestBody, ResponseDecoder, Timeout, TimeoutPolicy,
-};
+use crate::api::error::{ApiClientError, End, parse_api_error_for_effect};
+use crate::api::request::{ApiRequest, HttpMethod, RequestBody, ResponseDecoder, TimeoutPolicy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopCause {
@@ -316,11 +314,10 @@ pub(crate) async fn execute<T>(
     csrf_token: &str,
     policy: &TimeoutPolicy,
     req: ApiRequest<T>,
-    timeout_override: Timeout,
     caller_signal: Option<&AbortSignal>,
 ) -> Result<T, ApiClientError> {
     validate_same_origin_path(&req.path)?;
-    let deadline = policy.resolve(req.route_group, req.effect, timeout_override);
+    let deadline = policy.resolve(req.route_group, req.effect);
     let mut guard = Deadline::new(caller_signal, deadline)?;
     let signal = guard.signal();
 

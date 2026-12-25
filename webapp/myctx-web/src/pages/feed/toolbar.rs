@@ -1,11 +1,6 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use myctx_ui::hooks::focus_inline_filter_input;
-use myctx_ui::{
-    ActiveFilterChip, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownVariant, FlashError, Icon, IconName, IconSize, InlineFilterInput,
-};
 use myctx_wire::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
 use uuid::Uuid;
 
@@ -13,6 +8,11 @@ use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_b
 use super::state::FeedState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::routes::FeedStatusFilter;
+use crate::ui::focus_inline_filter_input;
+use crate::ui::{
+    ActiveFilterChip, DestSplitButton, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownVariant, FlashError, Icon, IconName, IconSize, InlineFilterInput,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct FeedToolbarMenus {

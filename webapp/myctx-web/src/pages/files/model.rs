@@ -1,5 +1,6 @@
-use myctx_ui::format_bytes;
 use myctx_wire::auth::UploadCapabilitiesView;
+
+use crate::ui::format_bytes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UploadTargetMode {

@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 use web_sys::Blob;
 
-use crate::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
+use crate::api::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
@@ -26,33 +26,6 @@ pub enum RouteGroup {
     Slow,
     /// File transfers and multipart uploads (configurable server `file_request_timeout_secs`).
     File,
-}
-
-/// Per-request timeout override.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Timeout {
-    /// Inherit the client's `TimeoutPolicy` for this request's `(RouteGroup, Effect)`.
-    #[default]
-    Default,
-    /// Enforce this exact total client deadline (headers + response body).
-    After(Duration),
-    /// Disable the client deadline for this request (caller `AbortSignal` still applies).
-    Never,
-}
-
-impl From<Duration> for Timeout {
-    fn from(duration: Duration) -> Self {
-        Self::After(duration)
-    }
-}
-
-impl From<Option<Duration>> for Timeout {
-    fn from(duration: Option<Duration>) -> Self {
-        match duration {
-            Some(d) => Self::After(d),
-            None => Self::Never,
-        }
-    }
 }
 
 /// Client-level default HTTP deadlines by route group and effect.
@@ -81,43 +54,14 @@ impl Default for TimeoutPolicy {
 }
 
 impl TimeoutPolicy {
-    pub fn api_read(mut self, timeout: Option<Duration>) -> Self {
-        self.api_read = timeout;
-        self
-    }
-
-    pub fn api_mutation(mut self, timeout: Option<Duration>) -> Self {
-        self.api_mutation = timeout;
-        self
-    }
-
-    pub fn slow(mut self, timeout: Option<Duration>) -> Self {
-        self.slow = timeout;
-        self
-    }
-
-    pub fn file(mut self, timeout: Option<Duration>) -> Self {
-        self.file = timeout;
-        self
-    }
-
-    pub fn resolve(
-        &self,
-        group: RouteGroup,
-        effect: Effect,
-        override_timeout: Timeout,
-    ) -> Option<Duration> {
-        match override_timeout {
-            Timeout::After(duration) => Some(duration),
-            Timeout::Never => None,
-            Timeout::Default => match group {
-                RouteGroup::Api => match effect {
-                    Effect::Read => self.api_read,
-                    Effect::Mutation => self.api_mutation,
-                },
-                RouteGroup::Slow => self.slow,
-                RouteGroup::File => self.file,
+    pub fn resolve(&self, group: RouteGroup, effect: Effect) -> Option<Duration> {
+        match group {
+            RouteGroup::Api => match effect {
+                Effect::Read => self.api_read,
+                Effect::Mutation => self.api_mutation,
             },
+            RouteGroup::Slow => self.slow,
+            RouteGroup::File => self.file,
         }
     }
 }
@@ -327,18 +271,22 @@ impl<T> ApiRequest<T> {
         self
     }
 
+    #[cfg(test)]
     pub fn method(&self) -> HttpMethod {
         self.method
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &str {
         &self.path
     }
 
+    #[cfg(test)]
     pub fn effect_kind(&self) -> Effect {
         self.effect
     }
 
+    #[cfg(test)]
     pub fn group(&self) -> RouteGroup {
         self.route_group
     }
@@ -365,61 +313,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timeout_policy_resolves_defaults_and_overrides() {
+    fn timeout_policy_resolves_by_route_and_effect() {
         let policy = TimeoutPolicy::default();
         assert_eq!(
-            policy.resolve(RouteGroup::Api, Effect::Read, Timeout::Default),
+            policy.resolve(RouteGroup::Api, Effect::Read),
             Some(Duration::from_secs(35))
         );
         assert_eq!(
-            policy.resolve(RouteGroup::Api, Effect::Mutation, Timeout::Default),
+            policy.resolve(RouteGroup::Api, Effect::Mutation),
             Some(Duration::from_secs(40))
         );
         assert_eq!(
-            policy.resolve(RouteGroup::Slow, Effect::Mutation, Timeout::Default),
+            policy.resolve(RouteGroup::Slow, Effect::Mutation),
             Some(Duration::from_secs(130))
         );
-        assert_eq!(
-            policy.resolve(RouteGroup::File, Effect::Mutation, Timeout::Default),
-            None
-        );
-
-        // Explicit per-request override wins over policy (including File group).
-        assert_eq!(
-            policy.resolve(
-                RouteGroup::File,
-                Effect::Mutation,
-                Timeout::After(Duration::from_secs(90)),
-            ),
-            Some(Duration::from_secs(90))
-        );
-        // Timeout::Never disables even when policy has a default.
-        assert_eq!(
-            policy.resolve(RouteGroup::Api, Effect::Mutation, Timeout::Never),
-            None
-        );
-
-        let custom = policy
-            .api_read(Some(Duration::from_secs(12)))
-            .file(Some(Duration::from_secs(300)));
-        assert_eq!(
-            custom.resolve(RouteGroup::Api, Effect::Read, Timeout::Default),
-            Some(Duration::from_secs(12))
-        );
-        assert_eq!(
-            custom.resolve(RouteGroup::File, Effect::Mutation, Timeout::Default),
-            Some(Duration::from_secs(300))
-        );
-
-        assert_eq!(
-            Timeout::from(Duration::from_secs(7)),
-            Timeout::After(Duration::from_secs(7))
-        );
-        assert_eq!(
-            Timeout::from(Some(Duration::from_secs(7))),
-            Timeout::After(Duration::from_secs(7))
-        );
-        assert_eq!(Timeout::from(None), Timeout::Never);
+        assert_eq!(policy.resolve(RouteGroup::File, Effect::Mutation), None);
     }
 
     #[test]

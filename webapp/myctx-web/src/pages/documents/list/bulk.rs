@@ -4,13 +4,13 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, FlashError, Icon, IconName, IconSize};
 use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
 use uuid::Uuid;
 
 use super::model::{MAX_BULK_SELECT, is_archivable_row};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{AliveGuard, FlashError, Icon, IconName, IconSize};
 
 #[derive(Clone, Copy)]
 pub(super) struct BulkSelectState {

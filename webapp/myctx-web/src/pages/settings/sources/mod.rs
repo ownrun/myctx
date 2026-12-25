@@ -9,10 +9,6 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, GenCounter, Icon, IconName, IconSize,
-};
 use myctx_wire::sources::{
     SourceDefaultsView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
@@ -21,8 +17,12 @@ use uuid::Uuid;
 use self::imap_form::ImapSourceEditor;
 pub use self::model::*;
 use self::paperless_form::PaperlessSourceEditor;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::ShellContext;
 use crate::routes::{FlashMessage, SettingsRoute, SourceRouteTarget, is_auth_redirect_error};
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, GenCounter, Icon, IconName, IconSize,
+};
 
 #[component]
 pub fn SourcesSettingsView(

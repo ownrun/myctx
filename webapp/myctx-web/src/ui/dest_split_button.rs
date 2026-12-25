@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 static NEXT_DEST_MENU_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -38,7 +38,7 @@ pub fn DestSplitButton(
 
     let focus_caret = move || {
         if let Some(btn) = caret_ref.get_untracked() {
-            crate::hooks::try_focus(&btn);
+            crate::ui::hooks::try_focus(&btn);
         }
     };
 
@@ -89,13 +89,13 @@ pub fn DestSplitButton(
         if open.get()
             && is_mobile_sheet.get()
             && let Some(btn) = sheet_close_ref.get()
-            && !crate::hooks::try_focus(&btn)
+            && !crate::ui::hooks::try_focus(&btn)
         {
             request_animation_frame(move || {
                 if open.try_get_untracked() == Some(true)
                     && is_mobile_sheet.try_get_untracked() == Some(true)
                 {
-                    crate::hooks::try_focus(&btn);
+                    crate::ui::hooks::try_focus(&btn);
                 }
             });
         }
@@ -141,7 +141,7 @@ pub fn DestSplitButton(
                 "Tab" => {
                     if is_mobile_sheet.get_untracked() {
                         if let Some(sheet) = sheet_ref.get_untracked() {
-                            crate::hooks::trap_dialog_tab(sheet.as_ref(), &ev);
+                            crate::ui::hooks::trap_dialog_tab(sheet.as_ref(), &ev);
                         }
                     } else {
                         let _ = on_toggle_menu.try_run(());
@@ -164,7 +164,7 @@ pub fn DestSplitButton(
                                 })
                                 .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
                         {
-                            crate::hooks::try_focus(&el);
+                            crate::ui::hooks::try_focus(&el);
                         }
                     }
                 }
@@ -192,7 +192,7 @@ pub fn DestSplitButton(
             }
         });
     if let Some(win) = web_sys::window() {
-        crate::report_browser_error(
+        crate::ui::report_browser_error(
             win.add_event_listener_with_callback_and_bool(
                 "keydown",
                 keydown_closure.as_ref().unchecked_ref(),
@@ -210,7 +210,7 @@ pub fn DestSplitButton(
             if let Some(cb) = slot.take()
                 && let Some(win) = web_sys::window()
             {
-                crate::report_browser_error(
+                crate::ui::report_browser_error(
                     win.remove_event_listener_with_callback_and_bool(
                         "keydown",
                         cb.as_ref().unchecked_ref(),

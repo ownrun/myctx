@@ -15,7 +15,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-core/` - PostgreSQL pools (`with_user_tx`), audit, runtime types, and error mapping.
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-web/dist/`).
-- `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-http-client` (typed `/api/*` fetch/upload client), `myctx-ui` (reusable Leptos widgets and hooks), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
+- `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
 - `postgres/migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
@@ -71,20 +71,20 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ```bash
 ./scripts/fmt.sh --check
-CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --all-targets --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-text --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --tests --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
+CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-http-client --exclude myctx-text --exclude myctx-ui --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
+CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
 CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
-CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web --locked
+CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-web --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-browser-tests --lib --locked
 ./scripts/build-web.sh
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.

@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
-use myctx_http_client::build_file_download_url;
-use myctx_ui::{
-    Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,
-    format_file_type_label, format_relative_past_ts, format_ts_iso, middle_truncate_filename,
-};
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
 
 use super::engine::UploadController;
 use super::model::{count_attachment_kinds, filter_attachments};
+use crate::api::build_file_download_url;
 use crate::routes::FlashMessage;
+use crate::ui::{
+    Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,
+    format_file_type_label, format_relative_past_ts, format_ts_iso, middle_truncate_filename,
+};
 
 #[component]
 pub(super) fn AttachmentFilterToolbar(
@@ -282,7 +282,7 @@ fn AttachmentRow(
                             let _ = on_preview.try_run(PreviewTarget::new(preview_file_row.clone(), None));
                         } else if can_dl {
                             if let Some(w) = web_sys::window() {
-                                myctx_ui::report_browser_error(
+                                crate::ui::report_browser_error(
                                     w.location().assign(&dl_url_row_click),
                                     "download file",
                                 );
@@ -290,7 +290,7 @@ fn AttachmentRow(
                         } else if let Some(uri) = ext_uri_row_click.as_ref()
                             && let Some(w) = web_sys::window()
                         {
-                            myctx_ui::copy_to_clipboard(
+                            crate::ui::copy_to_clipboard(
                                 w.navigator().clipboard().write_text(uri),
                                 move |copied| {
                                     let message = if copied {
@@ -469,7 +469,7 @@ fn AttachmentRow(
                             class="btn btn-sm"
                             on:click=move |_| {
                                 if let Some(w) = web_sys::window() {
-                                    myctx_ui::copy_to_clipboard(
+                                    crate::ui::copy_to_clipboard(
                                         w.navigator().clipboard().write_text(&uri),
                                         move |copied| {
                                             let message = if copied {

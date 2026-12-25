@@ -2,16 +2,16 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use myctx_types::{SourcePrefix, SpaceName};
-use myctx_ui::{
-    ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
-    IconSize, InlineFilterInput,
-};
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
 use super::model::MAX_FILTER_TAGS;
 use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
 use crate::routes::ConsoleRoute;
+use crate::ui::{
+    ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
+    IconSize, InlineFilterInput,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct ListRouteSignals {
@@ -240,7 +240,7 @@ pub(super) fn build_toolbar_menus(
             set_keyword_filter_open.set(true);
             request_animation_frame(move || {
                 if let Some(el) = filter_input_ref.try_get_untracked().flatten()
-                    && myctx_ui::hooks::try_focus(&el)
+                    && crate::ui::try_focus(&el)
                 {
                     el.select();
                 }

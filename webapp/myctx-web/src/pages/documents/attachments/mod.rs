@@ -13,8 +13,6 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, FileDropTracker, GenCounter, PreviewTarget, format_bytes};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::ContentFileView;
@@ -24,7 +22,9 @@ use self::engine::UploadController;
 use self::history::{FileHistoryAndModals, FileHistoryState};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{AliveGuard, FileDropTracker, GenCounter, PreviewTarget, format_bytes};
 
 #[component]
 pub fn AttachmentsPanel(
@@ -55,7 +55,7 @@ pub fn AttachmentsPanel(
         };
         let _ = files.get();
         let dom_id = format!("attachment-row-{target_id}");
-        myctx_ui::hooks::scroll_into_view_deferred(dom_id);
+        crate::ui::scroll_into_view_deferred(dom_id);
     });
 
     let max_upload_label =
@@ -120,7 +120,7 @@ pub fn AttachmentsPanel(
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
                     } else {
-                        myctx_ui::report_browser_error(Err::<(), _>(err), "load secret approvals");
+                        crate::ui::report_browser_error(Err::<(), _>(err), "load secret approvals");
                     }
                 }
             }

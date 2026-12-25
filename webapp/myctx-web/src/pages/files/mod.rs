@@ -10,12 +10,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
-use myctx_ui::{
-    AliveGuard, EmptyState, FileDropTracker, FilePreviewModal, FlashError, GenCounter, MascotScene,
-    PreviewTarget, TimerSlot,
-};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentOverviewResponse, FileListEntry, FilesQuery};
 use uuid::Uuid;
@@ -25,8 +20,13 @@ use self::toolbar::{
     FilesActiveChips, FilesDesktopTopbar, FilesIntroRow, FilesMobileFilterbar, FilesToolbarState,
 };
 use self::upload_picker::{FilesUploadPicker, UploadPickerState};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::ResolvedShellTopbar;
 use crate::routes::{ConsoleRoute, FileKindFilter, FlashMessage};
+use crate::ui::{
+    AliveGuard, EmptyState, FileDropTracker, FilePreviewModal, FlashError, GenCounter, MascotScene,
+    PreviewTarget, TimerSlot,
+};
 
 #[component]
 pub fn FilesView(

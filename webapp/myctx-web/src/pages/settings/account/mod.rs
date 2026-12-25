@@ -7,23 +7,23 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::OidcProviderId;
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, DropdownAlign,
-    DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, GenCounter, Icon,
-    IconName, IconSize, LoadingBox, SectionHead, format_relative_future_ts,
-    format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
 use uuid::Uuid;
 
 use self::model::*;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::routes::{
     AuditFilter, FlashMessage, SettingsRoute, ThemeMode, is_auth_redirect_error,
     is_safe_external_nav_url,
+};
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, DropdownAlign,
+    DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, GenCounter, Icon,
+    IconName, IconSize, LoadingBox, SectionHead, format_relative_future_ts,
+    format_relative_past_ts, format_ts_iso,
 };
 
 #[component]

@@ -2,20 +2,20 @@ use std::collections::BTreeSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
-use myctx_ui::{
-    AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
-    clean_browse_snippet, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
-};
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
 use uuid::Uuid;
 
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{
     ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, SettingsTab,
     is_auth_redirect_error,
 };
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
+use crate::ui::{
+    AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
+    clean_browse_snippet, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
+};
 
 const DEBOUNCE_MS: u64 = 180;
 const MAX_RECENT_DOCS: usize = 5;
@@ -438,7 +438,7 @@ pub fn CommandPalette(
 
     Effect::new(move || {
         if let Some(input) = input_ref.get() {
-            myctx_ui::hooks::try_focus(&input);
+            crate::ui::try_focus(&input);
         }
     });
 
@@ -607,7 +607,7 @@ pub fn CommandPalette(
         if !user_selected.get_untracked() {
             return;
         }
-        myctx_ui::hooks::scroll_into_view_deferred(opt_id);
+        crate::ui::scroll_into_view_deferred(opt_id);
     });
 
     let trigger_search_all = move |trimmed: String| {
@@ -766,7 +766,7 @@ pub fn CommandPalette(
                             on:click=move |_| {
                                 clear_search_state();
                                 if let Some(input) = input_ref.get_untracked() {
-                                    myctx_ui::hooks::try_focus(&input);
+                                    crate::ui::try_focus(&input);
                                 }
                             }
                         >

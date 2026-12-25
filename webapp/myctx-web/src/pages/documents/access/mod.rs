@@ -7,12 +7,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{CircleName, SpaceName, Username};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, FlashError, Icon, IconName, IconSize, SectionHead,
-};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
@@ -20,7 +15,12 @@ use myctx_wire::circles::{
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use self::model::{PendingAccessAction, merge_effective_people};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
+    DropdownSize, DropdownVariant, FlashError, Icon, IconName, IconSize, SectionHead,
+};
 
 #[component]
 pub fn AccessPanel(
@@ -225,7 +225,7 @@ pub fn AccessPanel(
         spawn_local(async move {
             let res = client.add_document_member(doc_now.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
-                myctx_ui::report_browser_error(res, "change document access");
+                crate::ui::report_browser_error(res, "change document access");
                 return;
             }
             let _ = set_busy.try_set(false);
@@ -304,7 +304,7 @@ pub fn AccessPanel(
             spawn_local(async move {
                 let res = client.link_document_circle(doc_now.id, &req).await;
                 if !alive_tok.load(Ordering::Acquire) {
-                    myctx_ui::report_browser_error(res, "change document access");
+                    crate::ui::report_browser_error(res, "change document access");
                     return;
                 }
                 let _ = set_busy.try_set(false);
@@ -384,7 +384,7 @@ pub fn AccessPanel(
                 )
                 .await;
             if !alive_tok.load(Ordering::Acquire) {
-                myctx_ui::report_browser_error(res, "change document access");
+                crate::ui::report_browser_error(res, "change document access");
                 return;
             }
             let _ = set_busy_row.try_set(None);
@@ -448,7 +448,7 @@ pub fn AccessPanel(
                         .remove_document_member(doc_id, &uname, &OptionalReasonRequest::default())
                         .await;
                     if !alive_tok.load(Ordering::Acquire) {
-                        myctx_ui::report_browser_error(res, "change document access");
+                        crate::ui::report_browser_error(res, "change document access");
                         return;
                     }
                     let _ = set_busy_row.try_set(None);
@@ -489,7 +489,7 @@ pub fn AccessPanel(
                         .unlink_document_circle(doc_id, &cname, &OptionalReasonRequest::default())
                         .await;
                     if !alive_tok.load(Ordering::Acquire) {
-                        myctx_ui::report_browser_error(res, "change document access");
+                        crate::ui::report_browser_error(res, "change document access");
                         return;
                     }
                     let _ = set_busy_row.try_set(None);

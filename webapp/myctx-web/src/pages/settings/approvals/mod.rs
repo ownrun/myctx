@@ -7,20 +7,20 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{AgentId, SecretFieldId};
-use myctx_ui::{
-    AliveGuard, ConfirmModal, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
-    InlineFilterInput, LoadingBox, SectionHead, TimerSlot, consume_spa_click,
-};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
 use uuid::Uuid;
 
 pub use self::model::*;
+use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
 use crate::app::{AppOverlayState, ShellContext};
 use crate::components::{SidebarExpandButton, TopbarSearchButton};
 use crate::routes::{FlashMessage, SettingsRoute, SettingsTab, is_auth_redirect_error};
+use crate::ui::{
+    AliveGuard, ConfirmModal, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
+    InlineFilterInput, LoadingBox, SectionHead, TimerSlot, consume_spa_click,
+};
 
 #[component]
 pub fn SecretApprovalsView(
@@ -565,7 +565,7 @@ pub fn SecretApprovalsView(
                                         class="btn btn-sm"
                                         href="/?tab=secrets"
                                         on:click=move |ev: ev::MouseEvent| {
-                                            if !myctx_ui::consume_spa_click(&ev) {
+                                            if !crate::ui::consume_spa_click(&ev) {
                                                 return;
                                             }
                                             let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
@@ -656,7 +656,7 @@ pub fn SecretApprovalsView(
                                                 class="approval-agent-link"
                                                 href=agent_href
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                    if !crate::ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
                                                     let _ = on_select_route.try_run(SettingsRoute::agents(Some(agent_id_link.clone())));
@@ -678,7 +678,7 @@ pub fn SecretApprovalsView(
                                                     <a
                                                         href=field_href
                                                         on:click=move |ev: ev::MouseEvent| {
-                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                            if !crate::ui::consume_spa_click(&ev) {
                                                                 return;
                                                             }
                                                             let _ = on_select_route.try_run(SettingsRoute::secrets(
@@ -826,7 +826,7 @@ pub fn SecretApprovalsView(
                                         <div class="approval-detail-grid">
                                             {row.expires_at.map(|exp| {
                                                 let formatted = format_deadline_ts(exp);
-                                                let exp_iso = myctx_ui::format_ts_iso(exp);
+                                                let exp_iso = crate::ui::format_ts_iso(exp);
                                                 view! {
                                                     <div class="approval-detail-row">
                                                         <span class="approval-detail-key">
@@ -863,7 +863,7 @@ pub fn SecretApprovalsView(
                                             </div>
                                             {row.granted_at.map(|g| {
                                                 let formatted = format_deadline_ts(g);
-                                                let g_iso = myctx_ui::format_ts_iso(g);
+                                                let g_iso = crate::ui::format_ts_iso(g);
                                                 view! {
                                                     <div class="approval-detail-row">
                                                         <span class="approval-detail-key">"Approved"</span>
@@ -876,7 +876,7 @@ pub fn SecretApprovalsView(
                                             <div class="approval-detail-row">
                                                 <span class="approval-detail-key">"Requested"</span>
                                                 <span class="approval-detail-val">
-                                                    <time datetime=myctx_ui::format_ts_iso(row.requested_at)>
+                                                    <time datetime=crate::ui::format_ts_iso(row.requested_at)>
                                                         {format_deadline_ts(row.requested_at)}
                                                     </time>
                                                 </span>
@@ -896,7 +896,7 @@ pub fn SecretApprovalsView(
                                                     <a
                                                         href=conn_href
                                                         on:click=move |ev: ev::MouseEvent| {
-                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                            if !crate::ui::consume_spa_click(&ev) {
                                                                 return;
                                                             }
                                                             let _ = on_select_route.try_run(SettingsRoute::agents_connection(
@@ -917,7 +917,7 @@ pub fn SecretApprovalsView(
                                         class="back"
                                         href="/?tab=secrets"
                                         on:click=move |ev: ev::MouseEvent| {
-                                            if !myctx_ui::consume_spa_click(&ev) {
+                                            if !crate::ui::consume_spa_click(&ev) {
                                                 return;
                                             }
                                             let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
@@ -988,7 +988,7 @@ pub fn SecretApprovalsView(
                                                 class="back"
                                                 href=aid_href
                                                 on:click=move |ev: ev::MouseEvent| {
-                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                    if !crate::ui::consume_spa_click(&ev) {
                                                         return;
                                                     }
                                                     let _ = on_select_route.try_run(SettingsRoute::agents(aid.clone()));
@@ -1012,7 +1012,7 @@ pub fn SecretApprovalsView(
                                                     class="back"
                                                     href="/?tab=secrets"
                                                     on:click=move |ev: ev::MouseEvent| {
-                                                        if !myctx_ui::consume_spa_click(&ev) {
+                                                        if !crate::ui::consume_spa_click(&ev) {
                                                             return;
                                                         }
                                                         set_search.set(String::new());
@@ -1040,7 +1040,7 @@ pub fn SecretApprovalsView(
                                                                                 class="document"
                                                                                 href=doc_href
                                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                                                    if !crate::ui::consume_spa_click(&ev) {
                                                                                         return;
                                                                                     }
                                                                                     let _ = on_open_doc.try_run(doc_id);
@@ -1063,7 +1063,7 @@ pub fn SecretApprovalsView(
                                                             class="btn btn-sm"
                                                             href="/?tab=secrets"
                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                if !crate::ui::consume_spa_click(&ev) {
                                                                     return;
                                                                 }
                                                                 set_search.set(String::new());
@@ -1241,7 +1241,7 @@ pub fn SecretApprovalsView(
                                                                             class="entity"
                                                                             href=entity_href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                                if !crate::ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
                                                                                 if is_embedded {
@@ -1286,7 +1286,7 @@ pub fn SecretApprovalsView(
                                                                                             class="document"
                                                                                             href=doc_href
                                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                                                if !crate::ui::consume_spa_click(&ev) {
                                                                                                     return;
                                                                                                 }
                                                                                                 let _ = on_open_doc.try_run(doc_id);
@@ -1307,7 +1307,7 @@ pub fn SecretApprovalsView(
                                                                             class:once=is_once
                                                                             href=status_href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                                if !crate::ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
                                                                                 let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(gid)));
@@ -1317,7 +1317,7 @@ pub fn SecretApprovalsView(
                                                                         </a>
                                                                         {exp_opt.map(|exp_ts| {
                                                                             let exp_title = format_deadline_ts(exp_ts);
-                                                                            let exp_iso = myctx_ui::format_ts_iso(exp_ts);
+                                                                            let exp_iso = crate::ui::format_ts_iso(exp_ts);
                                                                             view! {
                                                                                 <small>
                                                                                     <time datetime=exp_iso title=exp_title>
@@ -1468,7 +1468,7 @@ pub fn SecretApprovalsView(
                                                                 class="entity"
                                                                 href=field_href
                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                                    if !crate::ui::consume_spa_click(&ev) {
                                                                         return;
                                                                     }
                                                                     set_search.set(String::new());
@@ -1492,7 +1492,7 @@ pub fn SecretApprovalsView(
                                                                             class="document"
                                                                             href=doc_href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                                if !crate::ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
                                                                                 let _ = on_open_doc.try_run(doc_id);
@@ -1517,7 +1517,7 @@ pub fn SecretApprovalsView(
                                                                             class="tag"
                                                                             href=href
                                                                             on:click=move |ev: ev::MouseEvent| {
-                                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                                if !crate::ui::consume_spa_click(&ev) {
                                                                                     return;
                                                                                 }
                                                                                 set_search.set(String::new());
@@ -1532,7 +1532,7 @@ pub fn SecretApprovalsView(
                                                                     <a
                                                                         href=field_href_extra
                                                                         on:click=move |ev: ev::MouseEvent| {
-                                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                                            if !crate::ui::consume_spa_click(&ev) {
                                                                                 return;
                                                                             }
                                                                             set_search.set(String::new());
@@ -1553,7 +1553,7 @@ pub fn SecretApprovalsView(
                                                                 href=field_href_open
                                                                 aria-label="View access"
                                                                 on:click=move |ev: ev::MouseEvent| {
-                                                                    if !myctx_ui::consume_spa_click(&ev) {
+                                                                    if !crate::ui::consume_spa_click(&ev) {
                                                                         return;
                                                                     }
                                                                     set_search.set(String::new());
@@ -1615,7 +1615,7 @@ fn render_pending_requests(
                                 class="request"
                                 href=href
                                 on:click=move |ev: ev::MouseEvent| {
-                                    if !myctx_ui::consume_spa_click(&ev) {
+                                    if !crate::ui::consume_spa_click(&ev) {
                                         return;
                                     }
                                     let _ = on_select_route

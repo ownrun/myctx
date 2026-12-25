@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use leptos::prelude::*;
-use myctx_http_client::ApiClientError;
 use myctx_types::{AgentId, SecretFieldId};
-use myctx_ui::{ConfirmDialogSpec, format_ts_iso};
 use myctx_wire::Timestamp;
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::ApprovalAction;
 use uuid::Uuid;
 use wasm_bindgen::JsValue;
+
+use crate::api::ApiClientError;
+use crate::ui::{ConfirmDialogSpec, format_ts_iso};
 
 /// Shared approval collection owned by `AgentsSettingsView` and passed into an embedded
 /// `SecretApprovalsView` so both stay synchronized without duplicate fetches.
@@ -349,7 +350,7 @@ pub(super) fn format_deadline_ts(ts: Timestamp) -> String {
         [("dateStyle", "medium"), ("timeStyle", "medium")]
             .into_iter()
             .for_each(|(key, val)| {
-                myctx_ui::report_browser_error(
+                crate::ui::report_browser_error(
                     js_sys::Reflect::set(&opts, &JsValue::from_str(key), &JsValue::from_str(val)),
                     "format deadline option",
                 );

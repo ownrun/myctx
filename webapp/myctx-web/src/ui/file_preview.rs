@@ -4,17 +4,17 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_wire::content::{ContentFileTextResponse, ContentFileView};
 use uuid::Uuid;
 
-use crate::copy_button::{CopyButton, CopyFeedback};
-use crate::format::format_bytes;
-use crate::hooks::{
+use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
+use crate::ui::copy_button::{CopyButton, CopyFeedback};
+use crate::ui::format::format_bytes;
+use crate::ui::hooks::{
     AliveGuard, GenCounter, capture_active_element, restore_focus_deferred, trap_dialog_tab,
 };
-use crate::icon::{Icon, IconName, IconSize};
-use crate::modal::ModalShell;
+use crate::ui::icon::{Icon, IconName, IconSize};
+use crate::ui::modal::ModalShell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewTarget {
@@ -82,7 +82,7 @@ pub fn FilePreviewModal(
 
     Effect::new(move || {
         if let Some(btn) = close_btn_ref.get() {
-            crate::hooks::try_focus(&btn);
+            crate::ui::hooks::try_focus(&btn);
         }
     });
 

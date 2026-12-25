@@ -3,16 +3,16 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
-use myctx_ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize};
 use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
 use uuid::Uuid;
 
 use super::model::DocPanel;
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
 use crate::pages::documents::history::HistoryMode;
 use crate::routes::{ConsoleRoute, FlashMessage};
+use crate::ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize};
 
 #[component]
 pub(super) fn ReaderTopbarAndConfirm(

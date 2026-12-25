@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{
     DocumentTitle, DocumentTitleError, ExternalKey, LinkRelation, LinkRelationError,
     ShortDescription, ShortDescriptionError, SpaceName, SpaceNameError,
@@ -15,6 +14,7 @@ use myctx_wire::sources::{
 };
 use uuid::Uuid;
 
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::sources::parse_csv_list;
 use crate::routes::FeedStatusFilter;
 
@@ -64,7 +64,7 @@ pub(super) fn format_thread_member_date(ts: Option<Timestamp>) -> String {
     };
     let ts_ms = ts.as_millisecond() as f64;
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts_ms));
-    let mon = myctx_ui::SHORT_MONTHS
+    let mon = crate::ui::SHORT_MONTHS
         .get(d.get_month() as usize)
         .copied()
         .unwrap_or("");
@@ -81,7 +81,7 @@ pub(super) fn format_thread_member_date(ts: Option<Timestamp>) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn format_thread_member_date(ts: Option<Timestamp>) -> String {
-    ts.map_or_else(|| "Unknown".to_string(), myctx_ui::format_ts_iso)
+    ts.map_or_else(|| "Unknown".to_string(), crate::ui::format_ts_iso)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -89,7 +89,7 @@ pub(super) fn feed_date_group_label(ts: Option<Timestamp>) -> &'static str {
     let Some(ts) = ts else {
         return "EARLIER";
     };
-    feed_date_group_label_from_ms(ts.as_millisecond() as f64, myctx_ui::start_of_today_ms())
+    feed_date_group_label_from_ms(ts.as_millisecond() as f64, crate::ui::start_of_today_ms())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

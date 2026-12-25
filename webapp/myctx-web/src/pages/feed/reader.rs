@@ -1,5 +1,4 @@
 use leptos::prelude::*;
-use myctx_ui::{DestSplitButton, FlashError, Icon, IconName, IconSize, LoadingBox};
 use myctx_wire::sources::{EmailImportStatusWire, SourceKindWire};
 
 use super::model::{MAX_THREAD_IMPORT_MESSAGES, hit_key, is_email_chain};
@@ -8,6 +7,7 @@ use super::previews::{
 };
 use super::state::FeedState;
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
+use crate::ui::{DestSplitButton, FlashError, Icon, IconName, IconSize, LoadingBox};
 
 #[component]
 pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> impl IntoView {

@@ -1,10 +1,10 @@
 use leptos::ev;
 use leptos::prelude::*;
 
-use crate::hooks::{
+use crate::ui::hooks::{
     capture_active_element, restore_focus_or_fallback_deferred, trap_dialog_tab, try_focus,
 };
-use crate::modal::ModalShell;
+use crate::ui::modal::ModalShell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmDialogSpec {

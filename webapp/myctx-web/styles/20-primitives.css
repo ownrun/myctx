@@ -924,17 +924,11 @@ input[type="text"].link-search-input {
   color: var(--fg);
 }
 
-.menu-item-danger { color: var(--danger); }
-.menu-item-danger:hover:not(:disabled),
-.menu-item-danger.menu-item-focused {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
 
 /* -- FolderMascot -- */
 .folder-mascot { display: block; margin: 0 auto 16px; }
 
-/* Compat rules for shared modal & preview components in myctx-ui */
+/* Compat rules for shared modal & preview components in src/ui */
 .sheet-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 
 .banner {

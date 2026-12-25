@@ -1,14 +1,14 @@
 use leptos::prelude::*;
 use myctx_types::SpaceName;
-use myctx_ui::{
-    ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
-    IconSize, InlineFilterInput,
-};
 use myctx_wire::content::ContentOverviewResponse;
 use strum::VariantArray;
 
 use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
 use crate::routes::{ConsoleRoute, FileKindFilter};
+use crate::ui::{
+    ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
+    IconSize, InlineFilterInput,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct FilesToolbarState {

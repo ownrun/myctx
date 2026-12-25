@@ -2,13 +2,13 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::hooks::focus_inline_filter_input;
-use myctx_ui::{has_blocking_dialog, is_typing_target};
 use myctx_wire::sources::{EmailImportStatusWire, SourceKindWire};
 
 use super::model::{email_preview_key, hit_key, paperless_preview_key};
 use super::state::{FeedState, check_wide_split};
 use crate::app::AppOverlayState;
+use crate::ui::focus_inline_filter_input;
+use crate::ui::{has_blocking_dialog, is_typing_target};
 
 pub(super) fn install_feed_listeners(state: FeedState) {
     // Auto-fetch whenever sources, selected_source_id, kind, folder, or route_query change.

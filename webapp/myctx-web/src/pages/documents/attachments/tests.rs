@@ -1,4 +1,3 @@
-use myctx_http_client::upload::{PendingInitAction, UploadPhase};
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentFileView;
 use uuid::Uuid;
@@ -7,6 +6,7 @@ use super::model::{
     AttachmentKind, AttachmentKindCounts, UploadUiState, classify_attachment_kind,
     count_attachment_kinds, filter_attachments,
 };
+use crate::api::upload::{PendingInitAction, UploadPhase};
 
 fn sample_file(
     id: u128,

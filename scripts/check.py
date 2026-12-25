@@ -1,4 +1,4 @@
-"""Check printable characters, tool pins, CSS/export hygiene, and built Wasm dist hygiene."""
+"""Check printable characters, tool pins, CSS hygiene, and built Wasm dist hygiene."""
 from pathlib import Path
 import re
 import subprocess
@@ -14,11 +14,6 @@ WEB_REQUIRED_OUTPUTS = (
     "myctx-web.js",
     "myctx-web_bg.wasm",
     "style.css",
-)
-WEB_INTERNAL_LIB_CRATES = (
-    Path("webapp/myctx-ui"),
-    Path("webapp/myctx-http-client"),
-    Path("webapp/myctx-text"),
 )
 DYNAMIC_CSS_CLASS_PREFIXES = ("toc-level-",)
 FORBIDDEN_PATH_RE = re.compile(
@@ -191,7 +186,6 @@ def check_web_css(root=Path(".")):
     scan_roots = (
         root_path / "webapp" / "myctx-web" / "src",
         root_path / "webapp" / "myctx-web" / "index.html",
-        root_path / "webapp" / "myctx-ui" / "src",
         root_path / "webapp" / "myctx-text" / "src",
         root_path / "server" / "myctx-http" / "src" / "routes" / "assets.rs",
     )
@@ -337,159 +331,6 @@ def _strip_inline_test_modules(rust_source):
     return "".join(out)
 
 
-def _split_top_level(text, sep=","):
-    parts = []
-    cur = []
-    braces = parens = brackets = 0
-    for ch in text:
-        if ch == "{":
-            braces += 1
-        elif ch == "}":
-            braces = max(0, braces - 1)
-        elif ch == "(":
-            parens += 1
-        elif ch == ")":
-            parens = max(0, parens - 1)
-        elif ch == "[":
-            brackets += 1
-        elif ch == "]":
-            brackets = max(0, brackets - 1)
-        if ch == sep and braces == 0 and parens == 0 and brackets == 0:
-            parts.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-    parts.append("".join(cur))
-    return parts
-
-
-def _parse_use_symbols(clause):
-    clean = _strip_rust_comments(clause).strip()
-    if not clean:
-        return []
-    brace_start = clean.find("{")
-    if brace_start != -1:
-        brace_end = clean.rfind("}")
-        if brace_end > brace_start:
-            inner = clean[brace_start + 1 : brace_end]
-            symbols = []
-            for item in _split_top_level(inner, ","):
-                symbols.extend(_parse_use_symbols(item))
-            return symbols
-    leaf = clean.split("::")[-1].strip()
-    if " as " in leaf:
-        leaf = leaf.split(" as ", 1)[1].strip()
-    if leaf in ("", "*", "self", "_"):
-        return []
-    return [leaf]
-
-
-def _extract_pub_enum_variants(prod_text):
-    results = []
-    enum_re = re.compile(r"pub\s+enum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
-    pos = 0
-    n = len(prod_text)
-    while True:
-        match = enum_re.search(prod_text, pos)
-        if not match:
-            break
-        enum_name = match.group(1)
-        idx = match.end()
-        depth = 1
-        while idx < n and depth > 0:
-            ch = prod_text[idx]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-            idx += 1
-        body = _strip_rust_comments(prod_text[match.end() : idx - 1])
-        body = re.sub(r"#\[[^\]]*\]", "", body)
-        for entry in _split_top_level(body, ","):
-            vm = re.match(r"^\s*([A-Z][A-Za-z0-9_]*)\b", entry)
-            if vm:
-                results.append((enum_name, vm.group(1)))
-        pos = idx
-    return results
-
-
-def check_webapp_dead_exports(root=Path(".")):
-    """Catch unused pub re-exports, dead pub fns, and dead UI enum variants in internal webapp libs."""
-    root_path = Path(root)
-    all_rs = []
-    for base in ("webapp", "server"):
-        base_dir = root_path / base
-        if base_dir.is_dir():
-            all_rs.extend(
-                p for p in base_dir.rglob("*.rs") if "dist" not in p.parts
-            )
-
-    file_tokens = {
-        p: set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", p.read_text(encoding="utf-8")))
-        for p in all_rs
-    }
-    errors = []
-
-    for crate_rel in WEB_INTERNAL_LIB_CRATES:
-        src_dir = root_path / crate_rel / "src"
-        if not src_dir.is_dir():
-            continue
-        own_files = sorted(src_dir.rglob("*.rs"))
-        own_set = set(own_files)
-        ext_tokens = set()
-        for p, toks in file_tokens.items():
-            if p not in own_set:
-                ext_tokens.update(toks)
-
-        own_prod = {
-            p: _strip_inline_test_modules(p.read_text(encoding="utf-8"))
-            for p in own_files
-        }
-
-        lib_path = src_dir / "lib.rs"
-        if lib_path in own_prod:
-            lib_rel = f"{crate_rel.as_posix()}/src/lib.rs"
-            for match in re.finditer(r"^\s*pub\s+use\s+([^;]+);", own_prod[lib_path], re.M):
-                for sym in _parse_use_symbols(match.group(1)):
-                    if sym not in ext_tokens:
-                        errors.append(f"{lib_rel}: unused pub re-export `{sym}`")
-
-        for file_path, prod_text in own_prod.items():
-            rel = file_path.relative_to(root_path).as_posix()
-            other_own_prod = "\n".join(
-                txt for other, txt in own_prod.items() if other != file_path
-            )
-            for match in re.finditer(
-                r"^\s*pub\s+(?:const\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
-                prod_text,
-                re.M,
-            ):
-                fn_name = match.group(1)
-                if fn_name in ("default", "fmt", "from", "into", "into_future", "drop", "new"):
-                    continue
-                if fn_name in ext_tokens:
-                    continue
-                if len(re.findall(rf"\b{re.escape(fn_name)}\b", prod_text)) > 1:
-                    continue
-                if re.search(rf"\b{re.escape(fn_name)}\b", other_own_prod):
-                    continue
-                errors.append(f"{rel}: dead pub fn `{fn_name}` (unused in production code)")
-
-        if crate_rel == Path("webapp/myctx-ui"):
-            all_own_prod = "\n".join(own_prod.values())
-            for file_path, prod_text in own_prod.items():
-                rel = file_path.relative_to(root_path).as_posix()
-                for enum_name, variant in _extract_pub_enum_variants(prod_text):
-                    if (
-                        variant not in ext_tokens
-                        and len(re.findall(rf"\b{re.escape(variant)}\b", all_own_prod)) <= 1
-                    ):
-                        errors.append(
-                            f"{rel}: dead pub enum variant `{enum_name}::{variant}`"
-                        )
-    return errors
-
-
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args and args[0] == "--dist-hygiene" and len(args) <= 2:
@@ -501,9 +342,8 @@ if __name__ == "__main__":
             check_sources()
             + check_wasm_bindgen_pins(Path("."))
             + check_web_css(Path("."))
-            + check_webapp_dead_exports(Path("."))
         )
-        ok_msg = "Printable characters, tool pin, CSS, and webapp export checks OK."
+        ok_msg = "Printable characters, tool pin, and CSS checks OK."
     else:
         sys.exit("Usage: python3 scripts/check.py [--dist-hygiene [DIR]]")
     if errors:

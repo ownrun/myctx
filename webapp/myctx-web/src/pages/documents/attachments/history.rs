@@ -2,15 +2,15 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
-use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, LoadingBox,
-    format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::content::FileVersionsResponse;
 use uuid::Uuid;
 
+use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
 use crate::routes::FlashMessage;
+use crate::ui::{
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, LoadingBox,
+    format_relative_past_ts, format_ts_iso,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct FileHistoryState {
@@ -165,7 +165,7 @@ pub(super) fn FileHistoryAndModals(
         spawn_local(async move {
             let res = client.set_file_protection(fid, !was_secret).await;
             if !alive_tok.load(Ordering::Acquire) {
-                myctx_ui::report_browser_error(res, "change file protection");
+                crate::ui::report_browser_error(res, "change file protection");
                 return;
             }
             let _ = history.set_confirm_protect.try_set(None);

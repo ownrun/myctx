@@ -1,7 +1,7 @@
 use leptos::prelude::*;
-use myctx_ui::{Icon, IconName, IconSize};
 
 use crate::app::ShellContext;
+use crate::ui::{Icon, IconName, IconSize};
 
 /// Sidebar expand button shown in desktop `.canvas-topbar-left` when the rail is collapsed.
 #[component]

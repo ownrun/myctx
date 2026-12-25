@@ -8,5 +8,5 @@ fi
 export DYLINT_RUSTFLAGS="-Fprefer-functional-iteration"
 cargo dylint --all --workspace -- --all-targets --locked
 cargo dylint --all -p myctx-types -- --no-default-features --target wasm32-unknown-unknown --locked
-cargo dylint --all -p myctx-wire -p myctx-text -p myctx-http-client -p myctx-ui -p myctx-web \
+cargo dylint --all -p myctx-wire -p myctx-text -p myctx-web \
   -- --target wasm32-unknown-unknown --locked

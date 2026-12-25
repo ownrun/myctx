@@ -3,21 +3,21 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::email::ParsedEmailBody;
 use myctx_types::{SecretFieldId, SpaceName};
-use myctx_ui::{
-    AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
-    format_email_date,
-};
 use myctx_wire::content::ContentDocumentDetailResponse;
 use uuid::Uuid;
 
 use super::edit::EditorController;
 use super::model::DocPanel;
 use super::secret_bar::{InlineSecretController, InlineSecretSection};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::editor::SaveBanner;
 use crate::routes::{ConsoleRoute, FlashMessage};
+use crate::ui::{
+    AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize, MarkdownBodyView,
+    format_email_date,
+};
 
 #[component]
 pub(super) fn ReaderDocActionBar(

@@ -1,12 +1,12 @@
 use leptos::prelude::*;
-use myctx_http_client::ApiClientError;
-use myctx_ui::{FlashError, Icon, IconName, IconSize, LoadingBox};
 
 use super::state::AppState;
+use crate::api::ApiClientError;
 use crate::routes::{
     FlashKind, build_login_href_for_provider, build_login_href_with_draft, build_return_to,
     build_safe_reauth_href, is_auth_redirect_error,
 };
+use crate::ui::{FlashError, Icon, IconName, IconSize, LoadingBox};
 
 #[component]
 pub(super) fn FlashBanner(state: AppState) -> impl IntoView {

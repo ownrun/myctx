@@ -3,13 +3,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::upload::{SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file};
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::UploadFilename;
-use myctx_ui::{
-    AliveGuard, DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
-    SecretFileOption, TimerSlot, format_bytes,
-};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use uuid::Uuid;
@@ -18,7 +12,13 @@ use wasm_bindgen::JsCast;
 use super::model::{
     UploadTargetMode, can_upload_any, initial_upload_target_mode, validate_staged_file_size,
 };
+use crate::api::upload::{SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
+use crate::ui::{
+    AliveGuard, DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
+    SecretFileOption, TimerSlot, format_bytes,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct UploadPickerState {

@@ -119,7 +119,7 @@ pub fn DocumentSearchPicker(
                             ev.stop_propagation();
                             set_focus_idx.set(None);
                             if let Some(el) = input_ref.get_untracked() {
-                                crate::report_browser_error(el.blur(), "blur element");
+                                crate::ui::report_browser_error(el.blur(), "blur element");
                             }
                         }
                         _ => {}

@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use myctx_types::{CircleName, ShortDescription};
-use myctx_ui::DropdownOption;
 use myctx_wire::circles::{CircleMemberView, CircleView, CirclesListResponse, UpdateCircleRequest};
 
 use crate::routes::CircleRouteTarget;
+use crate::ui::DropdownOption;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CircleSelection {
@@ -66,7 +66,7 @@ impl PendingCircleAction {
     }
 }
 
-pub(super) type PendingConfirm = myctx_ui::PendingConfirm<PendingCircleAction>;
+pub(super) type PendingConfirm = crate::ui::PendingConfirm<PendingCircleAction>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemberControls {

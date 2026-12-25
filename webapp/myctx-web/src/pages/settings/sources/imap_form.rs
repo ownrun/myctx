@@ -2,10 +2,6 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{
-    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, Icon,
-    IconName, IconSize, QuietCheckbox,
-};
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
 };
@@ -15,6 +11,10 @@ use wasm_bindgen::JsCast;
 
 use super::model::*;
 use crate::app::ShellContext;
+use crate::ui::{
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, Icon,
+    IconName, IconSize, QuietCheckbox,
+};
 
 #[component]
 pub(super) fn ImapSourceEditor(
@@ -250,7 +250,7 @@ pub(super) fn ImapSourceEditor(
 
     Effect::new(move || {
         if focus_secret && let Some(el) = password_input_ref.get() {
-            myctx_ui::hooks::try_focus(&el);
+            crate::ui::try_focus(&el);
         }
     });
 

@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 static NEXT_DROPDOWN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -20,7 +20,6 @@ pub struct DropdownOption {
     pub icon: Option<IconName>,
     pub checked: bool,
     pub disabled: bool,
-    pub danger: bool,
 }
 
 impl DropdownOption {
@@ -34,7 +33,6 @@ impl DropdownOption {
             icon: None,
             checked: false,
             disabled: false,
-            danger: false,
         }
     }
 
@@ -68,15 +66,10 @@ impl DropdownOption {
         self
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    #[must_use]
-    pub fn danger(mut self, danger: bool) -> Self {
-        self.danger = danger;
         self
     }
 }
@@ -136,7 +129,7 @@ pub fn DropdownMenu(
 
     let focus_trigger = move || {
         if let Some(btn) = trigger_ref.get_untracked() {
-            crate::hooks::try_focus(&btn);
+            crate::ui::hooks::try_focus(&btn);
         }
     };
 
@@ -144,13 +137,13 @@ pub fn DropdownMenu(
         if open.get()
             && is_mobile_sheet.get()
             && let Some(btn) = sheet_close_ref.get()
-            && !crate::hooks::try_focus(&btn)
+            && !crate::ui::hooks::try_focus(&btn)
         {
             request_animation_frame(move || {
                 if open.try_get_untracked() == Some(true)
                     && is_mobile_sheet.try_get_untracked() == Some(true)
                 {
-                    crate::hooks::try_focus(&btn);
+                    crate::ui::hooks::try_focus(&btn);
                 }
             });
         }
@@ -245,7 +238,7 @@ pub fn DropdownMenu(
                 "Tab" => {
                     if is_mobile_sheet.get_untracked() {
                         if let Some(sheet) = sheet_ref.get_untracked() {
-                            crate::hooks::trap_dialog_tab(sheet.as_ref(), &ev);
+                            crate::ui::hooks::trap_dialog_tab(sheet.as_ref(), &ev);
                         }
                     } else {
                         toggle_open(false);
@@ -265,7 +258,7 @@ pub fn DropdownMenu(
                                 .and_then(|d| d.get_element_by_id(&format!("dd-{uid}-opt-{next}")))
                                 .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
                         {
-                            crate::hooks::try_focus(&el);
+                            crate::ui::hooks::try_focus(&el);
                         }
                     }
                 }
@@ -294,7 +287,7 @@ pub fn DropdownMenu(
             }
         });
     if let Some(win) = web_sys::window() {
-        crate::report_browser_error(
+        crate::ui::report_browser_error(
             win.add_event_listener_with_callback_and_bool(
                 "keydown",
                 keydown_closure.as_ref().unchecked_ref(),
@@ -312,7 +305,7 @@ pub fn DropdownMenu(
             if let Some(cb) = slot.take()
                 && let Some(win) = web_sys::window()
             {
-                crate::report_browser_error(
+                crate::ui::report_browser_error(
                     win.remove_event_listener_with_callback_and_bool(
                         "keydown",
                         cb.as_ref().unchecked_ref(),
@@ -360,7 +353,6 @@ pub fn DropdownMenu(
                 let opt_icon = opt.icon;
                 let opt_checked = opt.checked;
                 let opt_disabled = opt.disabled;
-                let opt_danger = opt.danger;
 
                 view! {
                     {show_group.then(|| {
@@ -385,9 +377,6 @@ pub fn DropdownMenu(
                             }
                             if opt_checked {
                                 cls.push_str(" menu-item-checked");
-                            }
-                            if opt_danger {
-                                cls.push_str(" menu-item-danger");
                             }
                             if focus_idx.get() == Some(i) {
                                 cls.push_str(" menu-item-focused");

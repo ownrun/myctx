@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
 
-use crate::icon::{Icon, IconName, IconSize};
+use crate::ui::icon::{Icon, IconName, IconSize};
 
 /// Removable active filter pill rendered inside `.collection-active-chips`.
 #[component]
@@ -88,7 +88,7 @@ pub fn InlineFilterInput(
                             let _ = cb.try_run(());
                         }
                         if let Some(el) = internal_ref.get_untracked() {
-                            crate::report_browser_error(el.blur(), "blur element");
+                            crate::ui::report_browser_error(el.blur(), "blur element");
                         }
                     }
                 }
@@ -111,7 +111,7 @@ pub fn InlineFilterInput(
                     if clear_refocuses
                         && let Some(el) = internal_ref.get_untracked()
                     {
-                        crate::hooks::try_focus(&el);
+                        crate::ui::hooks::try_focus(&el);
                     }
                 }
             >

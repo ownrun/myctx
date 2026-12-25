@@ -1,8 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
-use myctx_http_client::{ApiClientError, ConsoleApi};
-use myctx_ui::{AliveGuard, GenCounter, TimerSlot};
 use myctx_wire::Date;
 use myctx_wire::content::ContentDocumentSummary;
 use myctx_wire::sources::{
@@ -15,7 +13,9 @@ use super::model::{
     FeedItemKey, FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, hit_key,
     is_batch_selectable,
 };
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{FeedStatusFilter, FlashMessage};
+use crate::ui::{AliveGuard, GenCounter, TimerSlot};
 
 pub(super) fn check_wide_split() -> bool {
     web_sys::window()

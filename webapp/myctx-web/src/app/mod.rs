@@ -6,8 +6,6 @@ mod route_view;
 mod state;
 
 use leptos::prelude::*;
-use myctx_http_client::ConsoleApi;
-use myctx_ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 use myctx_wire::auth::MeResponse;
 use myctx_wire::sources::{SourceDefaultsView, SourceKindWire};
 
@@ -19,7 +17,9 @@ use self::rail::{PrimaryRail, SettingsRail, make_rail_logout_callback};
 use self::route_view::{AppOverlays, SignedInRouteView};
 use self::state::{ActivePage, AppState, SignedInSession};
 pub use self::state::{AppOverlayState, ShellContext};
+use crate::api::ConsoleApi;
 use crate::routes::{ConsoleRoute, SettingsRoute, SettingsTab};
+use crate::ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -45,7 +45,7 @@ pub fn App() -> impl IntoView {
                     .unwrap_or(false)
                     && let Some(btn) = state.drawer_close_ref.get_untracked()
                 {
-                    myctx_ui::hooks::try_focus(&btn);
+                    crate::ui::try_focus(&btn);
                 }
             });
         } else if !open && prev && !state.modal_open.get_untracked() {

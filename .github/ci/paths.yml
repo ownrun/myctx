@@ -88,8 +88,6 @@ demo:
   - .github/actions/build-web/**
   - scripts/build-web.sh
   - 'webapp/myctx-web/**'
-  - 'webapp/myctx-ui/**'
-  - 'webapp/myctx-http-client/**'
   - 'webapp/myctx-text/**'
   - 'domain/**'
   - webapp/myctx-browser-tests/Cargo.toml

@@ -1,8 +1,9 @@
-use myctx_http_client::ApiClientError;
 use myctx_types::{AgentId, CircleName, ConnectionId, SecretFieldId, SourcePrefix, SpaceName, Tag};
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
+
+use crate::api::ApiClientError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CircleRouteTarget {

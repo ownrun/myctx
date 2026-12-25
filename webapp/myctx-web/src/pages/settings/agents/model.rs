@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use myctx_types::{AgentId, CircleName};
-use myctx_ui::ConfirmDialogSpec;
 use myctx_wire::agents::{AgentDocumentView, AgentDocumentsPage, AgentView, SecretApprovalView};
 use uuid::Uuid;
 
 use super::super::approvals::{format_client_id_display, group_approvals_by_agent};
+use crate::ui::ConfirmDialogSpec;
 
 pub(super) const AGENTS_PER_PAGE: u32 = 50;
 

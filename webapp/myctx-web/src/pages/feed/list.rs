@@ -1,8 +1,5 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{
-    Icon, IconName, IconSize, LoadingBox, QuietCheckbox, format_opt_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::sources::{EmailFeedHitView, EmailImportStatusWire, SourceKindWire, SyncModeWire};
 
 use super::model::{
@@ -15,6 +12,9 @@ use super::toolbar::{
     FeedActiveChips, FeedBatchBar, FeedMobileFilterbar, FeedToolbarMenus, FeedWarningsAndError,
 };
 use crate::routes::FeedStatusFilter;
+use crate::ui::{
+    Icon, IconName, IconSize, LoadingBox, QuietCheckbox, format_opt_relative_past_ts, format_ts_iso,
+};
 
 #[component]
 pub(super) fn FeedListPane(

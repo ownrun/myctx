@@ -55,8 +55,6 @@ RUN for crate in postgres server/* webapp/myctx-browser-tests; do mkdir -p "$cra
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY webapp/myctx-text ./webapp/myctx-text
-COPY webapp/myctx-http-client ./webapp/myctx-http-client
-COPY webapp/myctx-ui ./webapp/myctx-ui
 COPY --exclude=dist webapp/myctx-web ./webapp/myctx-web
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \

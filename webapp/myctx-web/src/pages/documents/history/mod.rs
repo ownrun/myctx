@@ -7,19 +7,19 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
-use myctx_ui::{
-    AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
-    DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
-    LoadingBox, MarkdownBodyView, format_relative_past_ts, format_ts_iso,
-};
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 use uuid::Uuid;
 
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
 pub use self::model::{HistoryMode, HistoryStateUpdate};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::ConsoleRoute;
+use crate::ui::{
+    AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
+    DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
+    LoadingBox, MarkdownBodyView, format_relative_past_ts, format_ts_iso,
+};
 
 #[component]
 pub fn HistoryPanel(

@@ -2,15 +2,15 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::ConsoleApi;
 use myctx_types::SpaceName;
-use myctx_ui::{Icon, IconName, IconSize, consume_spa_click};
 use myctx_wire::sources::SourceKindWire;
 
 use super::state::{AppState, SignedInSession};
+use crate::api::ConsoleApi;
 use crate::routes::{
     ConsoleRoute, FeedStatusFilter, FileKindFilter, FlashKind, SettingsRoute, SettingsTab,
 };
+use crate::ui::{Icon, IconName, IconSize, consume_spa_click};
 
 #[derive(Clone, PartialEq, Eq)]
 struct RailSpaceItem {

@@ -23,10 +23,6 @@ done
 webapp="$server|myctx-(core|store|sources|http|mcp|oauth|files|blobs|config) "
 check_tree myctx-text "$webapp|(leptos|web-sys|gloo-net|wasm-bindgen)(-|_| )"
 check_tree myctx-text "$webapp|(leptos|web-sys|gloo-net|wasm-bindgen)(-|_| )" wasm32-unknown-unknown
-check_tree myctx-http-client "$webapp|leptos(-|_| )"
-check_tree myctx-http-client "$webapp|leptos(-|_| )" wasm32-unknown-unknown
-check_tree myctx-ui "$webapp"
-check_tree myctx-ui "$webapp" wasm32-unknown-unknown
 check_tree myctx-web "$webapp"
 check_tree myctx-web "$webapp" wasm32-unknown-unknown
 check_tree myctx-browser-tests 'sqlx(-| )|myctx-(core|store|sources|http|mcp|oauth|files|blobs|config) '

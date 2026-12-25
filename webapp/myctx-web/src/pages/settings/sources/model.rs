@@ -3,7 +3,6 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{SourceName, SourceNameError};
-use myctx_ui::format_relative_past_ts;
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
@@ -12,6 +11,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::routes::SourceRouteTarget;
+use crate::ui::format_relative_past_ts;
 
 pub(super) fn format_source_subtitle(src: &SourceView) -> String {
     if src.is_paperless() {

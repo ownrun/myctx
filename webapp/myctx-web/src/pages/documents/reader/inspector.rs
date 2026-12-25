@@ -4,14 +4,9 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_text::email::ParsedEmailBody;
 use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
 use myctx_types::{SecretFieldId, SpaceName};
-use myctx_ui::{
-    AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
-    consume_spa_click, format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
-};
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::content::ContentDocumentDetailResponse;
 use uuid::Uuid;
@@ -20,7 +15,12 @@ use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
     save_inspector_open_pref, source_prefix_from_external_key,
 };
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, SettingsRoute};
+use crate::ui::{
+    AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
+    consume_spa_click, format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct InspectorState {

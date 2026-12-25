@@ -3,9 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_wire::content::{ContentDocumentsResponse, DocumentsQuery, SearchMatch};
 use uuid::Uuid;
+
+use crate::api::{ApiClientError, ConsoleApi};
 
 static NEXT_PREVIEW_ID: AtomicU64 = AtomicU64::new(1);
 

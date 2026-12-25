@@ -44,7 +44,7 @@ pub(super) fn push_browser_route_indexed(route: &ConsoleRoute, next_idx: i32) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
-        myctx_ui::report_browser_error(
+        crate::ui::report_browser_error(
             history.push_state_with_url(
                 &wasm_bindgen::JsValue::from_f64(f64::from(next_idx)),
                 "",
@@ -59,7 +59,7 @@ pub(super) fn replace_browser_route_indexed(route: &ConsoleRoute, idx: i32) {
     if let Some(window) = web_sys::window()
         && let Ok(history) = window.history()
     {
-        myctx_ui::report_browser_error(
+        crate::ui::report_browser_error(
             history.replace_state_with_url(
                 &wasm_bindgen::JsValue::from_f64(f64::from(idx)),
                 "",
@@ -103,7 +103,7 @@ pub(super) fn strip_flash_params_preserve_url(idx: i32) {
             .unwrap_or_else(|_| "/".to_string());
         format!("{path}{search}{hash}")
     };
-    myctx_ui::report_browser_error(
+    crate::ui::report_browser_error(
         history.replace_state_with_url(
             &wasm_bindgen::JsValue::from_f64(f64::from(idx)),
             "",
@@ -140,7 +140,7 @@ fn persist_theme(storage: &web_sys::Storage, mode: ThemeMode) {
         ThemeMode::System => storage.remove_item(THEME_STORAGE_KEY),
         _ => storage.set_item(THEME_STORAGE_KEY, mode.as_str()),
     };
-    myctx_ui::report_browser_error(
+    crate::ui::report_browser_error(
         saved.and_then(|()| storage.remove_item(LEGACY_THEME_STORAGE_KEY)),
         "persist theme preference",
     );
@@ -160,7 +160,7 @@ pub(super) fn apply_theme(mode: ThemeMode) {
             ThemeMode::System => root.remove_attribute("data-theme"),
             _ => root.set_attribute("data-theme", mode.as_str()),
         };
-        myctx_ui::report_browser_error(applied, "apply theme");
+        crate::ui::report_browser_error(applied, "apply theme");
     }
 }
 
