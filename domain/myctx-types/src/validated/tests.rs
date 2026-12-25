@@ -57,8 +57,6 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::stored_oidc_issuer(ValidationError::from(StoredOidcIssuerError::Empty))]
 #[case::oidc_subject(ValidationError::from(OidcSubjectError::Empty))]
 #[case::invite_ttl_hours(ValidationError::from(InviteTtlHoursError::OutOfRange { min: 1, max: 168, actual: 0 }))]
-#[case::invite_ttl_seconds(ValidationError::from(InviteTtlSecondsError::OutOfRange { min: 60, max: 604_800, actual: 1 }))]
-#[case::bootstrap_ttl_minutes(ValidationError::from(BootstrapTtlMinutesError::OutOfRange { min: 1, max: 1440, actual: 0 }))]
 #[case::circle_name(ValidationError::from(CircleNameError::Empty))]
 #[case::space_name(ValidationError::from(SpaceNameError::Empty))]
 #[case::tag(ValidationError::from(TagError::Empty))]

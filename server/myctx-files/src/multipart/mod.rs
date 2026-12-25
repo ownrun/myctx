@@ -60,7 +60,7 @@ use myctx_blobs::crypto::verify_gen_kek_commitment;
 use myctx_blobs::s3_store::S3BlobStore;
 use myctx_core::config::RecipientPolicy;
 use myctx_core::error::{AppError, UploadErrorCode};
-use myctx_core::validated::{GenerationCommitment, StoreName};
+use myctx_core::validated::GenerationCommitment;
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -110,13 +110,7 @@ impl FileTransfers {
                 "S3 store registry is not available for this upload session.",
             ));
         };
-        let store_name = StoreName::try_new(&session.store_name).map_err(|_invalid| {
-            AppError::upload(
-                UploadErrorCode::GenerationRevoked,
-                "Upload store name is invalid or no longer configured.",
-            )
-        })?;
-        let Some(s3_store) = registry.s3_store(&store_name) else {
+        let Some(s3_store) = registry.s3_store(&session.store_name) else {
             return Err(AppError::upload(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is no longer configured on this server.",

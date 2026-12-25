@@ -576,10 +576,22 @@ pub async fn verify_access_token_detailed(
         SecretString::from(verified.to_string())
     });
 
+    let subject = myctx_core::validated::OidcSubject::try_new(identity.subject).map_err(|err| {
+        AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
+            "invalid verified OIDC subject: {err}"
+        ))
+    })?;
+    let issuer =
+        myctx_core::validated::StoredOidcIssuer::try_new(identity.issuer).map_err(|err| {
+            AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
+                "invalid verified OIDC issuer: {err}"
+            ))
+        })?;
+
     Ok(AuthUser {
         user_id: identity.user.user_id,
-        subject: identity.subject,
-        issuer: identity.issuer,
+        subject,
+        issuer,
         db_role: identity.user.username,
         client_id,
         secret_client,

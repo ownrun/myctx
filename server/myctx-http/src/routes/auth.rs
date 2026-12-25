@@ -59,7 +59,7 @@ fn web_session_view(
     WebSessionView {
         id: rec.id,
         provider_id,
-        issuer: rec.identity_issuer,
+        issuer: rec.identity_issuer.into_inner(),
         user_agent: rec.user_agent,
         created_at: format_ts(rec.created_at),
         last_seen_at: format_ts(rec.last_seen_at),
@@ -78,8 +78,8 @@ fn user_identity_view(rec: OidcIdentityRecord, config: &Config) -> UserIdentityV
     UserIdentityView {
         id,
         provider_id,
-        issuer: rec.issuer,
-        subject: rec.subject,
+        issuer: rec.issuer.into_inner(),
+        subject: rec.subject.into_inner(),
         email: rec.email,
         email_verified: rec.email_verified,
         created_at: format_ts(rec.created_at),
@@ -131,7 +131,8 @@ fn require_fresh_auth(state: &ConsoleState, session: &WebSessionUser) -> Result<
     }
     let provider_id = session
         .provider_id
-        .as_deref()
+        .as_ref()
+        .map(myctx_core::validated::OidcProviderId::as_str)
         .unwrap_or_else(|| state.config.auth.default_provider().id_str());
     let reauth_url = format!("/login?provider={provider_id}&fresh=1");
     Err(api_reauth_error(
@@ -289,7 +290,7 @@ async fn get_api_auth(
             user_id: session.user_id,
             target_space: session.db_role.as_str().to_string(),
             mcp_url: state.config.server.mcp_resource_uri(),
-            external_as_issuer: state.config.auth.external_as.issuer.clone(),
+            external_as_issuer: state.config.auth.external_as.issuer.as_str().to_string(),
             current_session_id: session.session_id,
             authenticated_at: format_ts(session.authenticated_at),
             fresh_auth_until,

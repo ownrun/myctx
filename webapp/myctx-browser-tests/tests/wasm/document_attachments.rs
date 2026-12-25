@@ -456,9 +456,11 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
 
     let files_doc_route = Arc::clone(&files);
     let complete_attempts_route = Arc::clone(&complete_attempts);
+    let primary_store = myctx_types::StoreName::parse_strict("primary")?;
     page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
         let files_doc_route = Arc::clone(&files_doc_route);
         let complete_attempts_route = Arc::clone(&complete_attempts_route);
+        let primary_store = primary_store.clone();
         async move {
             let Ok(parsed) = req.parsed_url() else {
                 return RouteAction::Continue;
@@ -484,7 +486,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     upload_id: session_id,
                     file_id: uploaded_file_id,
                     document_id: doc_id,
-                    store_name: "primary".to_string(),
+                    store_name: primary_store,
                     filename: "chunked.txt".to_string(),
                     total_size_bytes: 10,
                     part_size_bytes: 6,

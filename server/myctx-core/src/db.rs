@@ -593,17 +593,32 @@ impl DbPools {
         .await
         .map_err(AppError::from_sqlx)?;
 
-        Ok(rows
-            .into_iter()
-            .map(|row| OidcIdentityRecord {
-                issuer: row.get("issuer"),
-                subject: row.get("subject"),
-                email: row.get("email"),
-                email_verified: row.get("email_verified"),
-                created_at: row.timestamp("created_at"),
-                last_login_at: row.opt_timestamp("last_login_at"),
+        rows.into_iter()
+            .map(|row| {
+                let raw_issuer: String = row.get("issuer");
+                let raw_subject: String = row.get("subject");
+                Ok(OidcIdentityRecord {
+                    issuer: crate::validated::StoredOidcIssuer::try_new(raw_issuer).map_err(
+                        |err| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "invalid mcp.user_identities.issuer: {err}"
+                            ))
+                        },
+                    )?,
+                    subject: crate::validated::OidcSubject::try_new(raw_subject).map_err(
+                        |err| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "invalid mcp.user_identities.subject: {err}"
+                            ))
+                        },
+                    )?,
+                    email: row.get("email"),
+                    email_verified: row.get("email_verified"),
+                    created_at: row.timestamp("created_at"),
+                    last_login_at: row.opt_timestamp("last_login_at"),
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Atomically look up or auto-provision a flat peer OIDC user via `mcp.provision_oidc_user(...)`.
@@ -1069,7 +1084,7 @@ impl DbPools {
         .bind(tx.id)
         .bind(tx.tx_hash.as_slice())
         .bind(tx.purpose.as_str())
-        .bind(&tx.provider_id)
+        .bind(tx.provider_id.as_str())
         .bind(tx.state_hash.as_slice())
         .bind(&tx.nonce)
         .bind(&tx.pkce_verifier)
@@ -2099,8 +2114,22 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
     Ok(WebSessionRecord {
         id: row.get("id"),
         user_id,
-        identity_issuer: row.get("identity_issuer"),
-        identity_subject: row.get("identity_subject"),
+        identity_issuer: crate::validated::StoredOidcIssuer::try_new(
+            row.get::<String, _>("identity_issuer"),
+        )
+        .map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid mcp.web_sessions.identity_issuer: {err}"
+            ))
+        })?,
+        identity_subject: crate::validated::OidcSubject::try_new(
+            row.get::<String, _>("identity_subject"),
+        )
+        .map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid mcp.web_sessions.identity_subject: {err}"
+            ))
+        })?,
         upstream_sid: row.get("upstream_sid"),
         csrf_secret,
         authenticated_at: row.timestamp("authenticated_at"),
@@ -2132,7 +2161,12 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
     Ok(AuthTransactionRecord {
         id: row.get("id"),
         purpose,
-        provider_id: row.get("provider_id"),
+        provider_id: crate::validated::OidcProviderId::try_new(row.get::<String, _>("provider_id"))
+            .map_err(|err| {
+                AppError::Internal(anyhow::anyhow!(
+                    "invalid mcp.auth_transactions.provider_id: {err}"
+                ))
+            })?,
         nonce: row.get("nonce"),
         pkce_verifier: row.get("pkce_verifier"),
         return_to: row.get("return_to"),
@@ -2217,7 +2251,7 @@ where
             .map(|v| v.expose_secret())
             .unwrap_or_default(),
     )
-    .bind(ctx.scopes.agent_id())
+    .bind(ctx.scopes.agent_id().map(crate::validated::AgentId::as_str))
     .fetch_optional(&mut *tx)
     .await
     {

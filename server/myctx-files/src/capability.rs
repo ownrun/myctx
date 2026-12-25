@@ -8,7 +8,9 @@ pub use myctx_core::types::generate_random_token as generate_token_256;
 use myctx_core::types::{
     ApprovedDownload, DownloadCap, MintUploadRequest, UploadCap, UploadState, UploadTarget,
 };
-use myctx_core::validated::{AuditReason, AuthScope, EffectiveScopes, ShortDescription, UserId};
+use myctx_core::validated::{
+    AgentId, AuditReason, AuthScope, EffectiveScopes, ShortDescription, UserId,
+};
 use rand::Rng;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
@@ -28,7 +30,7 @@ struct Identity {
     role: DbRole,
     actor: String,
     scopes: String,
-    agent: Option<String>,
+    agent: Option<AgentId>,
 }
 
 impl Identity {
@@ -46,7 +48,7 @@ impl Identity {
             role,
             actor,
             scopes: granted,
-            agent: scopes.agent_id().map(str::to_owned),
+            agent: scopes.agent_id().cloned(),
         }
     }
 

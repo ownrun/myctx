@@ -520,12 +520,16 @@ impl S3BlobStore {
                 }
             }
 
+            let sha256_hex = myctx_types::Sha256Hex::try_new(encode_hex_lower(&plaintext_sha256))
+                .map_err(|e| {
+                BlobError::Internal(anyhow::anyhow!("invalid computed sha256 hex: {e}"))
+            })?;
             return Ok(BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
                     store: self.store_name.clone(),
                     blob_id,
                 },
-                sha256_hex: encode_hex_lower(&plaintext_sha256),
+                sha256_hex,
                 size_bytes: plaintext_len,
                 stored_size_bytes: Some(ct_len),
             });

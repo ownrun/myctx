@@ -3,7 +3,8 @@ use std::fmt;
 use jiff::Timestamp;
 pub use myctx_types::{AclRole, FileStorageKind, MultipartUploadStatus};
 use myctx_types::{
-    AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, UploadFilename, Username,
+    AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, StoreName,
+    UploadFilename, Username,
 };
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
@@ -760,7 +761,7 @@ pub struct MultipartInitResponse {
     pub upload_id: Uuid,
     pub file_id: Uuid,
     pub document_id: Uuid,
-    pub store_name: String,
+    pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
     pub part_size_bytes: u64,
@@ -790,7 +791,7 @@ pub struct MultipartStatusResponse {
     pub upload_id: Uuid,
     pub file_id: Uuid,
     pub document_id: Uuid,
-    pub store_name: String,
+    pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
     pub total_size_bytes: u64,
@@ -804,7 +805,7 @@ pub struct MultipartStatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub computed_sha256: Option<String>,
+    pub computed_sha256: Option<Sha256Hex>,
     pub created_at: String,
     pub updated_at: String,
     pub expires_at: String,

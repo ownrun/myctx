@@ -143,7 +143,7 @@ async fn put_range_stat_verify_and_offline_recover_interop() -> Result<()> {
             },
         )?;
         assert_eq!(recovered, payload);
-        assert_eq!(info.plaintext_sha256_hex, put.sha256_hex);
+        assert_eq!(info.plaintext_sha256_hex, put.sha256_hex.as_str());
     }
 
     // .tmp/ must have zero leaked .part files

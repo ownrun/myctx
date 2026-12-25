@@ -74,8 +74,10 @@ blob_dir = "{}"
 fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
     Ok(AuthUser {
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
-        subject: "sub-alice".to_string(),
-        issuer: "https://id.ts.example.com/auth/v1".to_string(),
+        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+        issuer: myctx_core::validated::StoredOidcIssuer::try_new(
+            "https://id.ts.example.com/auth/v1",
+        )?,
         db_role: DbRole::parse("alice")?,
         client_id: "claude-client".to_string(),
         secret_client: None,

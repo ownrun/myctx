@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
 use myctx_core::types::{AuthAuditAction, AuthTransactionPurpose, NewAuthTransaction};
-use myctx_core::validated::{UserId, Username};
+use myctx_core::validated::{OidcProviderId, OidcSubject, StoredOidcIssuer, UserId, Username};
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
@@ -142,9 +142,9 @@ pub struct WebSessionUser {
     pub user_id: UserId,
     pub db_role: DbRole,
     pub display_name: String,
-    pub provider_id: Option<String>,
-    pub oidc_issuer: String,
-    pub subject: String,
+    pub provider_id: Option<OidcProviderId>,
+    pub oidc_issuer: StoredOidcIssuer,
+    pub subject: OidcSubject,
     pub csrf_token: String,
     pub authenticated_at: Timestamp,
     pub eligibility_checked_at: Timestamp,
@@ -214,7 +214,7 @@ pub async fn begin_oidc_browser_tx(
         id: Uuid::now_v7(),
         tx_hash,
         purpose,
-        provider_id: provider.config.id_str().to_string(),
+        provider_id: provider.config.id.clone(),
         state_hash,
         nonce: upstream_nonce.clone(),
         pkce_verifier: upstream_code_verifier,
@@ -378,7 +378,7 @@ impl OAuthState {
         }
 
         let provider = self.resolve_provider_by_issuer(&session.identity_issuer);
-        let provider_id = provider.as_ref().map(|p| p.config.id_str().to_string());
+        let provider_id = provider.as_ref().map(|p| p.config.id.clone());
 
         // Enforce continuing group eligibility recheck TTL for `registration = "group"` providers.
         if let Some(prov) = provider
@@ -415,8 +415,8 @@ impl OAuthState {
             db_role: identity.user.username,
             display_name: identity.user.display_name,
             provider_id,
-            oidc_issuer: identity.issuer,
-            subject: identity.subject,
+            oidc_issuer: session.identity_issuer,
+            subject: session.identity_subject,
             csrf_token: URL_SAFE_NO_PAD.encode(session.csrf_secret),
             authenticated_at: session.authenticated_at,
             eligibility_checked_at: session.eligibility_checked_at,
@@ -478,7 +478,7 @@ impl OAuthState {
                 Some(session.user_id),
                 AuthAuditAction::SessionRevokedAll,
                 "console-ui",
-                session.provider_id.as_deref(),
+                session.provider_id.as_ref().map(OidcProviderId::as_str),
                 Some(session.session_id),
                 serde_json::json!({ "tokens_valid_after": cutoff }),
             )
@@ -503,7 +503,7 @@ impl OAuthState {
                     Some(session.user_id),
                     AuthAuditAction::SessionRevoked,
                     "console-ui",
-                    session.provider_id.as_deref(),
+                    session.provider_id.as_ref().map(OidcProviderId::as_str),
                     Some(session.session_id),
                     serde_json::json!({ "revoked_session_id": target_session_id.to_string() }),
                 )

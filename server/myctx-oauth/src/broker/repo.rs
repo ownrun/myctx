@@ -505,7 +505,12 @@ impl AuthRepo {
                 })
             })
             .await?;
-        Ok(EffectiveScopes::from_external_scope_str(&effective.join(" "))?.with_agent(Some(id)))
+        let agent_id = myctx_core::validated::AgentId::try_new(id)
+            .map_err(|err| anyhow::anyhow!("invalid agent_id from context.observe_agent: {err}"))?;
+        Ok(
+            EffectiveScopes::from_external_scope_str(&effective.join(" "))?
+                .with_agent(Some(agent_id)),
+        )
     }
 
     #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
@@ -931,8 +936,14 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         let rec = WebSessionRecord {
             id: session.id,
             user_id: session.user_id,
-            identity_issuer: session.identity_issuer.clone(),
-            identity_subject: session.identity_subject.clone(),
+            identity_issuer: myctx_core::validated::StoredOidcIssuer::try_new(
+                session.identity_issuer.clone(),
+            )
+            .map_err(|err| anyhow::anyhow!("invalid test web session issuer: {err}"))?,
+            identity_subject: myctx_core::validated::OidcSubject::try_new(
+                session.identity_subject.clone(),
+            )
+            .map_err(|err| anyhow::anyhow!("invalid test web session subject: {err}"))?,
             upstream_sid: session.upstream_sid.clone(),
             csrf_secret: session.csrf_secret,
             authenticated_at: session.authenticated_at,
@@ -1019,7 +1030,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .sessions
             .iter_mut()
             .filter(|(_, session)| {
-                session.identity_issuer == request.issuer
+                session.identity_issuer.as_str() == request.issuer
                     && session.revoked_at.is_none()
                     && (request
                         .sid
@@ -1243,8 +1254,8 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .iter_mut()
             .filter(|(_, s)| {
                 s.user_id == user_id
-                    && s.identity_issuer == issuer
-                    && s.identity_subject == subject
+                    && s.identity_issuer.as_str() == issuer
+                    && s.identity_subject.as_str() == subject
                     && s.revoked_at.is_none()
             })
             .for_each(|(_, s)| s.revoked_at = Some(Timestamp::now()));

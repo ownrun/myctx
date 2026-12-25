@@ -380,7 +380,7 @@ pub struct SecretRead {
     pub keys: Option<Vec<String>>,
     pub filename: Option<String>,
     pub in_console: bool,
-    pub agent_id: Option<String>,
+    pub agent_id: Option<myctx_core::validated::AgentId>,
     pub agent_name: Option<String>,
 }
 
@@ -414,16 +414,27 @@ pub async fn secret_reads(
                         .await
                         .map_err(AppError::from_sqlx)?
                         .into_iter()
-                        .map(|row| SecretRead {
-                            read_at: row.timestamp("read_at"),
-                            person: row.get("person"),
-                            keys: row.get("keys"),
-                            filename: row.get("filename"),
-                            in_console: row.get("in_console"),
-                            agent_id: row.get("agent_id"),
-                            agent_name: row.get("agent_name"),
+                        .map(|row| {
+                            let agent_id = row
+                                .get::<Option<String>, _>("agent_id")
+                                .map(myctx_core::validated::AgentId::try_new)
+                                .transpose()
+                                .map_err(|err| {
+                                    AppError::Internal(anyhow::anyhow!(
+                                        "invalid agent_id in vault.secret_reads: {err}"
+                                    ))
+                                })?;
+                            Ok(SecretRead {
+                                read_at: row.timestamp("read_at"),
+                                person: row.get("person"),
+                                keys: row.get("keys"),
+                                filename: row.get("filename"),
+                                in_console: row.get("in_console"),
+                                agent_id,
+                                agent_name: row.get("agent_name"),
+                            })
                         })
-                        .collect()),
+                        .collect::<Result<Vec<_>, AppError>>()?),
                 }
             })
         })

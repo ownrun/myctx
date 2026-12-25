@@ -184,7 +184,7 @@ pub fn is_valid_sha256_hex(hex: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobPutResult {
     pub blob_ref: BlobRef,
-    pub sha256_hex: String,
+    pub sha256_hex: Sha256Hex,
     /// Plaintext byte length `L_p` (persisted into `vault.files.external_size_bytes`).
     pub size_bytes: u64,
     /// Backend stored/ciphertext byte size when tracked (e.g. `L_c` for `LCB2` S3 objects,
@@ -202,7 +202,7 @@ pub struct BlobMeta {
 /// Legacy local filesystem blob entry (retained for local helper compatibility).
 #[derive(Debug, Clone)]
 pub struct BlobEntry {
-    pub sha256_hex: String,
+    pub sha256_hex: Sha256Hex,
     pub size_bytes: u64,
     pub modified_at: SystemTime,
 }

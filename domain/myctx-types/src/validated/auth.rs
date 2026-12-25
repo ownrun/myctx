@@ -5,6 +5,8 @@ use nutype::nutype;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use super::AgentId;
+
 /// Returns true when `url` targets a loopback host (`localhost`, `127.0.0.0/8`, or `::1`).
 pub fn is_loopback_url(url: &Url) -> bool {
     match url.host() {
@@ -221,117 +223,6 @@ impl InviteTtlHours {
 
     pub fn as_secs_i32(self) -> i32 {
         (self.into_inner() as i32) * 3600
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum InviteTtlSecondsError {
-    #[error("invite ttl_seconds must be between {min} and {max} (got {actual})")]
-    OutOfRange { min: i32, max: i32, actual: i32 },
-    #[error("invite ttl_seconds exceeds maximum of {max} (got {actual})")]
-    Overflow { max: i32, actual: u32 },
-}
-
-/// Invite token lifetime in seconds matching SQL `context.admin_create_invite` (`60..=604_800`, default `86_400`).
-#[nutype(
-    validate(with = InviteTtlSeconds::validate, error = InviteTtlSecondsError),
-    default = 86_400,
-    derive(
-        Debug,
-        Clone,
-        Copy,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Default,
-        Display,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
-pub struct InviteTtlSeconds(i32);
-
-impl InviteTtlSeconds {
-    const MAX: i32 = 604_800;
-
-    const MIN: i32 = 60;
-
-    fn validate(v: &i32) -> Result<(), InviteTtlSecondsError> {
-        if !(Self::MIN..=Self::MAX).contains(v) {
-            return Err(InviteTtlSecondsError::OutOfRange {
-                min: Self::MIN,
-                max: Self::MAX,
-                actual: *v,
-            });
-        }
-        Ok(())
-    }
-
-    pub fn from_u32(raw: u32) -> Result<Self, InviteTtlSecondsError> {
-        let secs_i32 =
-            i32::try_from(raw).map_err(|_out_of_range| InviteTtlSecondsError::Overflow {
-                max: Self::MAX,
-                actual: raw,
-            })?;
-        Self::try_new(secs_i32)
-    }
-
-    pub fn from_hours(hours: InviteTtlHours) -> Result<Self, InviteTtlSecondsError> {
-        Self::try_new(hours.as_secs_i32())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BootstrapTtlMinutesError {
-    #[error("bootstrap ttl_minutes must be between {min} and {max} (got {actual})")]
-    OutOfRange { min: u32, max: u32, actual: u32 },
-}
-
-/// Bootstrap invite token lifetime in minutes (`1..=1440`, default `15`).
-#[nutype(
-    validate(with = BootstrapTtlMinutes::validate, error = BootstrapTtlMinutesError),
-    default = 15,
-    derive(
-        Debug,
-        Clone,
-        Copy,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Default,
-        Display,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
-pub struct BootstrapTtlMinutes(u32);
-
-impl BootstrapTtlMinutes {
-    const MAX: u32 = 1440;
-
-    const MIN: u32 = 1;
-
-    fn validate(v: &u32) -> Result<(), BootstrapTtlMinutesError> {
-        if !(Self::MIN..=Self::MAX).contains(v) {
-            return Err(BootstrapTtlMinutesError::OutOfRange {
-                min: Self::MIN,
-                max: Self::MAX,
-                actual: *v,
-            });
-        }
-        Ok(())
-    }
-
-    pub fn as_secs_i32(self) -> i32 {
-        (self.into_inner() as i32) * 60
     }
 }
 
@@ -699,17 +590,17 @@ pub enum InvalidScopeCombination {
 pub struct EffectiveScopes {
     grants: BTreeSet<AuthScope>,
     // Preserve the verified registration when narrowing scopes for a file link.
-    agent_id: Option<String>,
+    agent_id: Option<AgentId>,
 }
 
 impl EffectiveScopes {
-    pub fn with_agent(mut self, id: Option<String>) -> Self {
+    pub fn with_agent(mut self, id: Option<AgentId>) -> Self {
         self.agent_id = id;
         self
     }
 
-    pub fn agent_id(&self) -> Option<&str> {
-        self.agent_id.as_deref()
+    pub fn agent_id(&self) -> Option<&AgentId> {
+        self.agent_id.as_ref()
     }
 
     /// Readers may ask. Only an approved, audited request returns a field.

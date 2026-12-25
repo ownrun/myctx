@@ -64,7 +64,7 @@ allowed_groups = ["myctx"]
     assert_eq!(cfg.auth.providers[0].groups_claim, "groups");
     assert_eq!(cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
-        cfg.auth.external_as.issuer,
+        cfg.auth.external_as.issuer.as_str(),
         "https://auth.example.com/auth/v1"
     );
     assert_eq!(

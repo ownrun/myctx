@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_core::error::AppError;
-use myctx_core::validated::StoreName;
 use myctx_types::MultipartUploadStatus;
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -405,11 +404,10 @@ impl FileTransfers {
         session: &UploadSessionRow,
         stats: &mut MultipartSweepStats,
     ) {
-        let s3_store = self.registry.as_ref().and_then(|reg| {
-            StoreName::try_new(&session.store_name)
-                .ok()
-                .and_then(|n| reg.s3_store(&n))
-        });
+        let s3_store = self
+            .registry
+            .as_ref()
+            .and_then(|reg| reg.s3_store(&session.store_name));
         let Some(s3_store) = s3_store else {
             tracing::warn!(
                 upload_id = %session.id,

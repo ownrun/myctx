@@ -8,7 +8,7 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileLinkInfo, FileStorageKind};
-use myctx_core::validated::{AuditReason, ShortDescription, UploadFilename};
+use myctx_core::validated::{AuditReason, Sha256Hex, ShortDescription, UploadFilename};
 use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -22,7 +22,7 @@ pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
 pub enum StagedUpload {
     Blob {
         blob_ref: BlobRef,
-        sha256_hex: String,
+        sha256_hex: Sha256Hex,
         size_bytes: u64,
     },
     Inline {
@@ -449,7 +449,7 @@ async fn publish_upload(
                 }
             }
 
-            (None, Some(uri), sha256_hex, size_bytes)
+            (None, Some(uri), sha256_hex.into_inner(), size_bytes)
         }
         StagedUpload::Inline { bytes, size_bytes } => {
             if preallocated_file_id.is_some() {
@@ -763,8 +763,10 @@ max_direct_upload_bytes = 1024
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
             user_id: myctx_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
-            subject: "sub-alice".to_string(),
-            issuer: "https://id.ts.example.com/auth/v1".to_string(),
+            subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+            issuer: myctx_core::validated::StoredOidcIssuer::try_new(
+                "https://id.ts.example.com/auth/v1",
+            )?,
             db_role: DbRole::parse("alice")?,
             client_id: "claude-myctx".to_string(),
             secret_client: None,

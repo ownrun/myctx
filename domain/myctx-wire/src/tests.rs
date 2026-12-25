@@ -758,3 +758,93 @@ fn closed_wire_enums_reject_unknown_values_and_roundtrip_strictly() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
+    use crate::content::{MultipartInitResponse, MultipartStatusResponse};
+
+    let id = Uuid::now_v7();
+    let digest = "a".repeat(64);
+    let init: MultipartInitResponse = serde_json::from_value(serde_json::json!({
+        "upload_id": id,
+        "file_id": id,
+        "document_id": id,
+        "store_name": "primary_r2",
+        "filename": "scan.pdf",
+        "total_size_bytes": 100,
+        "part_size_bytes": 100,
+        "total_parts": 1,
+        "chunks_per_part": 1,
+        "next_part_number": 1,
+        "expires_at": "2026-12-21T00:00:00Z"
+    }))?;
+    assert_eq!(init.store_name.as_str(), "primary_r2");
+
+    assert!(
+        serde_json::from_value::<MultipartInitResponse>(serde_json::json!({
+            "upload_id": id,
+            "file_id": id,
+            "document_id": id,
+            "store_name": "bad-hyphen",
+            "filename": "scan.pdf",
+            "total_size_bytes": 100,
+            "part_size_bytes": 100,
+            "total_parts": 1,
+            "chunks_per_part": 1,
+            "next_part_number": 1,
+            "expires_at": "2026-12-21T00:00:00Z"
+        }))
+        .is_err()
+    );
+
+    let status: MultipartStatusResponse = serde_json::from_value(serde_json::json!({
+        "upload_id": id,
+        "file_id": id,
+        "document_id": id,
+        "store_name": "primary_r2",
+        "filename": "scan.pdf",
+        "status": "open",
+        "total_size_bytes": 100,
+        "part_size_bytes": 100,
+        "total_parts": 1,
+        "next_part_number": 2,
+        "uploaded_bytes": 100,
+        "in_flight_part": null,
+        "complete_ready": true,
+        "computed_sha256": digest,
+        "created_at": "2026-12-20T00:00:00Z",
+        "updated_at": "2026-12-20T00:00:00Z",
+        "expires_at": "2026-12-21T00:00:00Z"
+    }))?;
+    assert_eq!(
+        status
+            .computed_sha256
+            .as_ref()
+            .map(myctx_types::Sha256Hex::as_str),
+        Some(digest.as_str())
+    );
+
+    assert!(
+        serde_json::from_value::<MultipartStatusResponse>(serde_json::json!({
+            "upload_id": id,
+            "file_id": id,
+            "document_id": id,
+            "store_name": "primary_r2",
+            "filename": "scan.pdf",
+            "status": "open",
+            "total_size_bytes": 100,
+            "part_size_bytes": 100,
+            "total_parts": 1,
+            "next_part_number": 2,
+            "uploaded_bytes": 100,
+            "in_flight_part": null,
+            "complete_ready": true,
+            "computed_sha256": "not-valid-sha256",
+            "created_at": "2026-12-20T00:00:00Z",
+            "updated_at": "2026-12-20T00:00:00Z",
+            "expires_at": "2026-12-21T00:00:00Z"
+        }))
+        .is_err()
+    );
+    Ok(())
+}

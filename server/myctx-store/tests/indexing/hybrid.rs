@@ -410,7 +410,8 @@ async fn check_revocation(
     tx.commit().await?;
     let ctx = TxContext::read_only(
         env.alice_id,
-        EffectiveScopes::from_external_scope_str("context:read")?.with_agent(Some(agent.clone())),
+        EffectiveScopes::from_external_scope_str("context:read")?
+            .with_agent(Some(myctx_core::validated::AgentId::try_new(&agent)?)),
         "search-test".into(),
         env.pools.default_statement_timeout_ms(),
     );

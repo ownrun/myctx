@@ -122,18 +122,13 @@ fn oidc_subject_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn invite_and_bootstrap_ttls_cover_bounds_and_serde() -> Result<(), Box<dyn std::error::Error>> {
+fn invite_ttl_hours_covers_bounds_and_serde() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(InviteTtlHours::default().into_inner(), 24);
     let h1 = InviteTtlHours::try_new(1)?;
     assert_eq!(h1.as_secs_i32(), 3600);
-    assert_eq!(InviteTtlSeconds::from_hours(h1)?.into_inner(), 3600);
     assert_eq!(h1.to_string(), "1");
     let hmax = InviteTtlHours::try_new(InviteTtlHours::MAX)?;
-    assert_eq!(hmax.as_secs_i32(), InviteTtlSeconds::MAX);
-    assert_eq!(
-        InviteTtlSeconds::from_hours(hmax)?.into_inner(),
-        InviteTtlSeconds::MAX
-    );
+    assert_eq!(hmax.as_secs_i32(), 604_800);
 
     assert_eq!(
         InviteTtlHours::try_new(0),
@@ -156,53 +151,6 @@ fn invite_and_bootstrap_ttls_cover_bounds_and_serde() -> Result<(), Box<dyn std:
         InviteTtlHours::default()
     );
     assert!(serde_json::from_str::<InviteTtlHours>("0").is_err());
-
-    assert_eq!(InviteTtlSeconds::default().into_inner(), 86_400);
-    assert_eq!(InviteTtlSeconds::from_u32(60)?.into_inner(), 60);
-    assert_eq!(InviteTtlSeconds::from_u32(604_800)?.into_inner(), 604_800);
-    assert_eq!(
-        InviteTtlSeconds::from_u32(59),
-        Err(InviteTtlSecondsError::OutOfRange {
-            min: 60,
-            max: 604_800,
-            actual: 59
-        })
-    );
-    assert_eq!(
-        InviteTtlSeconds::from_u32(604_801),
-        Err(InviteTtlSecondsError::OutOfRange {
-            min: 60,
-            max: 604_800,
-            actual: 604_801
-        })
-    );
-    assert_eq!(
-        InviteTtlSeconds::from_u32(u32::MAX),
-        Err(InviteTtlSecondsError::Overflow {
-            max: 604_800,
-            actual: u32::MAX
-        })
-    );
-
-    assert_eq!(BootstrapTtlMinutes::default().into_inner(), 15);
-    assert_eq!(BootstrapTtlMinutes::try_new(1)?.as_secs_i32(), 60);
-    assert_eq!(BootstrapTtlMinutes::try_new(1440)?.as_secs_i32(), 86_400);
-    assert_eq!(
-        BootstrapTtlMinutes::try_new(0),
-        Err(BootstrapTtlMinutesError::OutOfRange {
-            min: 1,
-            max: 1440,
-            actual: 0
-        })
-    );
-    assert_eq!(
-        BootstrapTtlMinutes::try_new(1441),
-        Err(BootstrapTtlMinutesError::OutOfRange {
-            min: 1,
-            max: 1440,
-            actual: 1441
-        })
-    );
     Ok(())
 }
 
@@ -385,5 +333,18 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(all_ext.needs_vault_role());
     assert!(!all_ext.is_console_full());
     assert_eq!(all_ext.to_strings().len(), 7);
+    Ok(())
+}
+
+#[test]
+fn effective_scopes_tracks_validated_agent_id() -> Result<(), Box<dyn std::error::Error>> {
+    let base = EffectiveScopes::from_external_scope_str("context:read")?;
+    assert!(base.agent_id().is_none());
+
+    let agent = AgentId::try_new("0123456789abcdef".repeat(4))?;
+    let bound = base.with_agent(Some(agent.clone()));
+    assert_eq!(bound.agent_id(), Some(&agent));
+    assert!(bound.with_agent(None).agent_id().is_none());
+    assert!(AgentId::try_new("not-hex").is_err());
     Ok(())
 }
