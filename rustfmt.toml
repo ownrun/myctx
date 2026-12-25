@@ -2,4 +2,5 @@ edition = "2024"
 style_edition = "2024"
 reorder_imports = true
 reorder_modules = true
+# Unstable: only nightly rustfmt applies this. Stable ignores it with a warning.
 group_imports = "StdExternalCrate"

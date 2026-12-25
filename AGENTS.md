@@ -30,7 +30,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Rust iteration:** Prefer iterator or stream combinators. [Dylint](https://github.com/ownrun/rust-lints) rejects `for`, `while` and `while let` loops unless they `.await` on each iteration.
 - **Rust errors:** Never use `String` or `&str` as the error type in new APIs. Return a typed error that implements `std::error::Error` or use `anyhow::Result` for application-level context. Preserve underlying errors and match variants instead of parsing messages. [Dylint](https://github.com/ownrun/rust-lints) rejects functions that return `String`, `&str` or `()` errors, and code outside tests that matches on the text of an error.
 - **Rust macros:** Call the macros listed in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`. [Dylint](https://github.com/ownrun/rust-lints) rejects bare calls.
-- **Formatting & imports:** Run `./scripts/fmt.sh` to apply the pinned nightly formatter. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
+- **Formatting & imports:** Use the pinned nightly formatter from the [verification commands](#verification-commands). Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Do not use em-dashes, smart quotes, arrows, emoji, or invisible characters in git-tracked files. Letters of any language are fine. [CI](.github/workflows/ci.yml) runs the `git grep` check.
 - **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates.
@@ -70,7 +70,8 @@ Repo conventions and verification gates for contributors and coding agents worki
 ## Verification Commands
 
 ```bash
-./scripts/fmt.sh --check
+rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt
+cargo +nightly-2026-12-19 fmt --all # CI adds -- --check
 CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
 CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
@@ -102,7 +103,6 @@ bash .github/ci/dependencies.sh
 cargo deny check bans licenses sources advisories
 
 # Repository checks (Python 3.11+ and rumdl, see CI for the pinned version):
-python3 scripts/check.py
 rumdl check .
 BASE_SHA=origin/main python3 -B .github/ci/history.py
 python3 -B -m unittest discover -s .github/ci

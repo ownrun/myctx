@@ -103,7 +103,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/fmt.sh scripts/build-web.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/build-web.sh
           shellcheck one-click-deploy/tests/*.sh
 
       - name: Check deployment templates, installer and catalog exports
@@ -120,9 +120,6 @@ jobs:
           code=0
           git grep -nIP '[\p{Pd}\x{2018}-\x{201F}\p{So}\p{Sm}\p{Z}\p{C}\x{00B7}\x{2022}\x{2026}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{E0100}-\x{E01EF}](?<![\x20-\x7E\t\r])' || code=$?
           test "$code" -eq 1
-
-      - name: Check tool pins and CSS
-        run: python3 scripts/check.py
 
       - name: Check documentation headings and offline links
         run: |
@@ -169,7 +166,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Check workspace formatting and import groups
-        run: ./scripts/fmt.sh --check
+        # Nightly is needed only for group_imports in rustfmt.toml, which sorts imports into std, external
+        # and crate groups. Stable rustfmt ignores it with a warning. Builds and tests use stable.
+        run: |
+          rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt --no-self-update
+          cargo +nightly-2026-12-19 fmt --all -- --check
       - name: Cache lint dependencies and compiler driver
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

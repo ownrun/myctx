@@ -17,7 +17,7 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 <a name="rust"></a>
 <a name="21-rust"></a>
 
-Build with stable Rust. Debug builds work without Wasm tools (embedding placeholder UI assets when `webapp/myctx-web/dist/` has not been built); run `./scripts/build-web.sh` before running the Web Console, browser tests, or release builds. For formatting, run `./scripts/fmt.sh`. It installs the pinned nightly formatter through rustup on first use and leaves the default toolchain unchanged.
+Build with stable Rust. Debug builds work without Wasm tools (embedding placeholder UI assets when `webapp/myctx-web/dist/` has not been built); run `./scripts/build-web.sh` before running the Web Console, browser tests, or release builds. For formatting, use the pinned nightly formatter from the [verification commands](AGENTS.md#verification-commands). It leaves the default toolchain unchanged.
 
 ```sh
 cargo build --locked -p myctx

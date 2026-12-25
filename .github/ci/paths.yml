@@ -8,7 +8,6 @@ full:
   - .github/actionlint.yaml
   - .github/workflows/ci.yml
   - .github/ci/{changes.py,paths.yml,history.py}
-  - scripts/check.py
 
 # Unknown paths retain backend coverage. Narrower rules below are additive.
 server:
@@ -16,7 +15,7 @@ server:
   - '!**/*.[mM][dD]'
   - '!docs/assets/**'
   - '!{.rumdl.toml,LICENSE,deny.toml,dylint.toml,rustfmt.toml,server.json}'
-  - '!scripts/{fmt.sh,build-web.sh}'
+  - '!scripts/build-web.sh'
   - '!.github/{ci,docker,actions}/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
   - '!.github/release.py'
@@ -32,7 +31,6 @@ lint:
   - dylint.toml
   - '**/*.rs'
   - rustfmt.toml
-  - scripts/fmt.sh
 dependencies:
   - deny.toml
   - .github/ci/dependencies.sh

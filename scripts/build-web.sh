@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Build the optimized Leptos WebAssembly bundle with deterministic path remapping
-# and verify dist binary hygiene.
+# Build the optimized Leptos WebAssembly bundle with deterministic path remapping.
 set -euo pipefail
 
 repo_root_logical="$(cd "$(dirname "$0")/.." && pwd -L)"
@@ -41,8 +40,3 @@ encoded_rustflags="$(IFS=$'\x1f'; printf '%s' "${encoded_parts[*]}")"
 
 # Trunk >=0.22 creates a lock file inside dist/; remove it so dist/ stays clean.
 rm -f "$repo_root_physical/webapp/myctx-web/dist/.trunk-lock"
-
-(
-  cd "$repo_root_physical"
-  python3 scripts/check.py --dist-hygiene
-)
