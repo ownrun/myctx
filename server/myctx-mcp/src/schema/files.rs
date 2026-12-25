@@ -3,7 +3,7 @@ use std::fmt;
 use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{FileKind, FileLinkInfo};
+use myctx_core::types::{FileKind, FileStorageKind};
 use myctx_core::validated::{DocumentUuid, FileUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,23 @@ impl fmt::Debug for UploadFileInput {
             .field("reason", &self.reason)
             .finish()
     }
+}
+
+/// Safe metadata summary for a file attached to a `context.documents` row (never contains raw bytes).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileLinkInfo {
+    pub id: FileUuid,
+    pub document_id: DocumentUuid,
+    pub filename: String,
+    pub description: String,
+    pub mime_type: String,
+    pub storage: FileStorageKind,
+    pub size_bytes: Option<u64>,
+    pub checksum: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_uri: Option<String>,
+    pub created_by: String,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Serialize)]

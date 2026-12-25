@@ -1,11 +1,12 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AclRole, FileLinkInfo, SearchMatch, SecretFileRef, SourceKind, SyncMode};
+use myctx_core::types::{AclRole, SearchMatch, SecretFileRef, SourceKind, SyncMode};
 use myctx_core::validated::{DocumentUuid, FileUuid, SourceUuid};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::files::FileLinkInfo;
 use super::sharing::{CircleLinkAccess, CircleSummary};
 
 pub const MAX_BODY_CHARS: usize = 250_000;
