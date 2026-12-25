@@ -4,9 +4,10 @@ use myctx_ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
     IconSize, InlineFilterInput,
 };
+use myctx_wire::content::ContentOverviewResponse;
 use strum::VariantArray;
 
-use crate::components::{SidebarExpandButton, TopbarSearchButton};
+use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
 use crate::routes::{ConsoleRoute, FileKindFilter};
 
 #[derive(Clone, Copy)]
@@ -34,8 +35,7 @@ impl FilesToolbarState {
         kind: Signal<FileKindFilter>,
         space: Signal<Option<SpaceName>>,
         query: Signal<Option<String>>,
-        allowed_spaces: Signal<Vec<String>>,
-        personal_space_store: StoredValue<String>,
+        overview: Signal<Option<ContentOverviewResponse>>,
         can_upload: Signal<bool>,
         picking_upload: ReadSignal<bool>,
         uploading: ReadSignal<bool>,
@@ -50,27 +50,7 @@ impl FilesToolbarState {
         let space_active = Signal::derive(move || space.get().is_some());
         let space_menu_options = Signal::derive(move || {
             let cur = space.get().map(SpaceName::into_inner).unwrap_or_default();
-            let personal = personal_space_store.try_get_value().unwrap_or_default();
-            let mut opts = vec![
-                DropdownOption::new("", "All spaces")
-                    .icon(IconName::Layers)
-                    .checked(cur.is_empty()),
-            ];
-            allowed_spaces.get().into_iter().for_each(|sp| {
-                let checked = cur == sp;
-                let is_personal = sp == personal;
-                opts.push(
-                    DropdownOption::new(sp.clone(), sp)
-                        .detail(if is_personal { "Personal" } else { "Circle" })
-                        .icon(if is_personal {
-                            IconName::User
-                        } else {
-                            IconName::Users
-                        })
-                        .checked(checked),
-                );
-            });
-            opts
+            space_menu_options(overview.get(), &cur)
         });
         let on_select_space = Callback::new(move |val: String| {
             let next_sp = (!val.is_empty())

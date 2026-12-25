@@ -261,8 +261,7 @@ pub(super) fn SignedInRouteView(
                         kind=files_kind
                         space=files_space
                         query=files_query
-                        allowed_spaces=allowed_spaces
-                        personal_space=session.username.clone()
+                        overview=overview_ok
                         secrets_enabled=session.allow_secrets
                         can_access_vault=can_access_vault
                         uploads=session.uploads.clone()

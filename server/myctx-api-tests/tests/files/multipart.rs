@@ -786,6 +786,19 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let cap_html = cap_page.text().await?;
     assert!(cap_html.contains("multipartEnabled = true"));
 
+    // A rejected digest must release the link, so the corrected request below works at once.
+    let bad_digest = env
+        .http
+        .post(format!("{cap_url_5m}/multipart/init"))
+        .json(&json!({
+            "filename": "cap-single-5m.pdf",
+            "total_size_bytes": 5 * MIB,
+            "expected_sha256": "abc"
+        }))
+        .send()
+        .await?;
+    assert_eq!(bad_digest.status(), StatusCode::BAD_REQUEST);
+
     let payload_5m = make_pdf_payload(5 * MIB, 0x33);
     let init_5m_resp = env
         .http

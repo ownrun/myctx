@@ -8,7 +8,7 @@ use axum::{Json, Router, routing::post};
 use http::StatusCode;
 use myctx::config::EmbeddingBackend;
 use myctx::db::DbPools;
-use myctx::pdf::Extractor;
+use myctx::pdf::{Extractor, UnreadableFiles};
 use myctx::store::embeddings::{model_identity, run_indexer};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx::{ModelAction, run_models};
@@ -965,6 +965,64 @@ async fn sorted_pages(env: &TestServer) -> Result<()> {
 #[tokio::test]
 async fn indexing_wakeups() -> Result<()> {
     with_server(wakeups).await
+}
+
+async fn unreadable_files(env: &TestServer) -> Result<()> {
+    enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
+    let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let doc: Uuid = sqlx::query_scalar(
+        "INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'Records') RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES
+           ($1,'utf16.txt','text/plain','\\x610062'), ($1,'latin1.txt','text/plain','\\x636166e9')",
+    )
+    .bind(doc)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let extractor = Extractor::configured(true, true)?.context("text extractor")?;
+    let blobs = LocalFsBlobStore::open(env.blob_dir.clone())?;
+    let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
+    let mut processed = 0;
+    while extractor
+        .index_one(
+            &env.pools,
+            &blobs,
+            env.alice_id,
+            &mut cursor,
+            &mut unreadable,
+        )
+        .await?
+    {
+        processed += 1;
+    }
+    assert_eq!((processed, unreadable.len()), (2, 1));
+    let pages: Vec<String> = sqlx::query_scalar("SELECT body FROM vault.file_pages")
+        .fetch_all(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(pages, ["caf\u{fffd}"]);
+    // The next pass starts from the beginning and must not read the same file again.
+    assert!(
+        !extractor
+            .index_one(
+                &env.pools,
+                &blobs,
+                env.alice_id,
+                &mut cursor,
+                &mut unreadable,
+            )
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreadable_files_are_tried_once() -> Result<()> {
+    with_server(unreadable_files).await
 }
 
 #[tokio::test]

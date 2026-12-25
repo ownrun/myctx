@@ -178,36 +178,42 @@ impl FilesState {
             .description
             .unwrap_or_else(|| cap.description.as_str().to_owned());
 
-        let expected_sha256 = match req.expected_sha256.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => {
-                let norm = raw.trim().to_ascii_lowercase();
-                let sha = myctx_core::validated::Sha256Hex::try_new(&norm).map_err(|_invalid| {
-                    AppError::BadRequest(
-                        "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
-                            .to_string(),
-                    )
-                })?;
-                Some(sha)
-            }
-            _ => None,
-        };
-
+        // Any failure after the claim must happen inside `run`, which releases the link.
         reservation
-            .run(self.transfers.init_claimed_upload(
-                &caller,
-                MultipartInitInput {
-                    is_secret: false,
-                    document_id: cap.document_id,
-                    filename: req.filename,
-                    description,
-                    declared_mime_type: req.mime_type,
-                    total_size_bytes: req.total_size_bytes,
-                    expected_sha256,
-                    replace_file_id: cap.target.replace_file_id(),
-                    reason,
-                },
-                Some((reservation.attempt, declaration)),
-            ))
+            .run(async {
+                let expected_sha256 = match req.expected_sha256.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        let norm = raw.trim().to_ascii_lowercase();
+                        let sha = myctx_core::validated::Sha256Hex::try_new(&norm).map_err(
+                            |_invalid| {
+                                AppError::BadRequest(
+                                    "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
+                                        .to_string(),
+                                )
+                            },
+                        )?;
+                        Some(sha)
+                    }
+                    _ => None,
+                };
+                self.transfers
+                    .init_claimed_upload(
+                        &caller,
+                        MultipartInitInput {
+                            is_secret: false,
+                            document_id: cap.document_id,
+                            filename: req.filename,
+                            description,
+                            declared_mime_type: req.mime_type,
+                            total_size_bytes: req.total_size_bytes,
+                            expected_sha256,
+                            replace_file_id: cap.target.replace_file_id(),
+                            reason,
+                        },
+                        Some((reservation.attempt, declaration)),
+                    )
+                    .await
+            })
             .await
     }
 }

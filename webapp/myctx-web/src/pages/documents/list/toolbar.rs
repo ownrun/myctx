@@ -10,7 +10,7 @@ use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
 use super::model::MAX_FILTER_TAGS;
-use crate::components::{SidebarExpandButton, TopbarSearchButton};
+use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
 use crate::routes::ConsoleRoute;
 
 #[derive(Clone, Copy)]
@@ -98,29 +98,7 @@ pub(super) fn build_toolbar_menus(
             .get()
             .map(SpaceName::into_inner)
             .unwrap_or_default();
-        let mut opts = vec![
-            DropdownOption::new("", "All spaces")
-                .icon(IconName::Layers)
-                .checked(cur_space.is_empty()),
-        ];
-        if let Some(ov) = overview.get() {
-            let circles: BTreeSet<String> = ov.circles.into_iter().map(|c| c.circle).collect();
-            ov.spaces.into_iter().for_each(|sp| {
-                let is_circle = circles.contains(&sp.space);
-                let checked = cur_space == sp.space;
-                opts.push(
-                    DropdownOption::new(sp.space.clone(), sp.space)
-                        .detail(if is_circle { "Circle" } else { "Personal" })
-                        .icon(if is_circle {
-                            IconName::Users
-                        } else {
-                            IconName::User
-                        })
-                        .checked(checked),
-                );
-            });
-        }
-        opts
+        space_menu_options(overview.get(), &cur_space)
     });
 
     let active_filter_count = Signal::derive(move || {

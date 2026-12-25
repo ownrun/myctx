@@ -269,6 +269,62 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
         .wait_for()
         .await?;
 
+    // Clearing the filter reloads the list. The text box must survive the reload with its focus.
+    files_filter.focus().await?;
+    page.eval_json("(window.filterBox = document.activeElement).tagName")
+        .await?;
+    files_filter.fill("").await?;
+    page.clock().run_for(200).await?;
+    page.get_by_text("notes-2026.pdf").wait_for().await?;
+    assert_eq!(
+        page.eval_json(
+            "window.filterBox.isConnected && document.activeElement === window.filterBox"
+        )
+        .await?,
+        true
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f811")?;
+    let file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f812")?;
+
+    // Alice is in no circle. Mom shared one document with her.
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    let mut overview = vault_overview();
+    overview.allowed_spaces = vec!["alice".to_string()];
+    overview.spaces = vec![space_summary("alice", 0), space_summary("mom", 1)];
+    overview.total_documents = 1;
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+    let mut documents = empty_documents_response();
+    documents.documents = vec![document_summary(doc_id, "mom", "Home insurance")];
+    page.route_json("**/api/content/documents*", documents)
+        .await?;
+    let mut files = empty_files_response();
+    files.files = vec![file_list_entry(
+        content_file_view(file_id, "home-policy.pdf", "application/pdf"),
+        doc_id,
+        "Home insurance",
+        "mom",
+    )];
+    page.route_json("**/api/content/files*", files).await?;
+
+    page.goto(&env.url("/")).await?;
+    let space_menu = page.get_by_role("button", Some(NameMatch::contains("Switch space scope")));
+    space_menu.click().await?;
+    let mom = page.get_by_role("menuitem", Some(NameMatch::regex("mom.*Personal")));
+    mom.wait_for().await?;
+
+    page.goto(&env.url("/?tab=files")).await?;
+    space_menu.click().await?;
+    mom.wait_for().await?;
+
     page.close().await
 }
 
