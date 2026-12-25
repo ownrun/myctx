@@ -453,3 +453,138 @@ async fn settings_secrets_field_detail_revokes_all_behind_confirm_modal() -> Res
 
     page.close().await
 }
+
+#[tokio::test]
+async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_guidance_and_breadcrumbs()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let cimd_url = "https://client.example.com/oauth/client-metadata.json";
+    let cimd_approval_id = uuid!("01950000-0000-7000-8000-00000000e501");
+    let unknown_approval_id = uuid!("01950000-0000-7000-8000-00000000e599");
+
+    page.route_json("**/api/me", signed_in_secrets_me()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+
+    let mut cimd_row = secret_approval_view(
+        cimd_approval_id,
+        HOME_VAULT_DOC_ID,
+        "Home Vault",
+        "router_pin",
+        ApprovalDecision::Pending,
+    )?;
+    cimd_row.client_id = cimd_url.to_string();
+    cimd_row.default_name = Some(cimd_url.to_string());
+    cimd_row.reported_name = None;
+    cimd_row.expires_at = Some(future_expiry_iso(600));
+    cimd_row.nested = Some(false);
+
+    let decision = Arc::new(Mutex::new(ApprovalDecision::Pending));
+    let decision_get = Arc::clone(&decision);
+    page.route("**/api/secret-approvals", move |_| {
+        let decision_get = Arc::clone(&decision_get);
+        let mut row = cimd_row.clone();
+        async move {
+            let current = *decision_get.lock().await;
+            row.decision = current;
+            if !current.is_pending() {
+                row.granted_at = Some("2026-12-20T12:05:00Z".to_string());
+                row.expires_at = None;
+            }
+            RouteAction::json(vec![row])
+        }
+    })
+    .await?;
+
+    let decision_post = Arc::clone(&decision);
+    page.route(
+        format!("**/api/secret-approvals/{cimd_approval_id}"),
+        move |req| {
+            let decision_post = Arc::clone(&decision_post);
+            async move {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                let Ok(body) = req.post_data_as::<ApprovalDecisionRequest>() else {
+                    return RouteAction::json_status(
+                        400,
+                        api_error("Invalid ApprovalDecisionRequest"),
+                    );
+                };
+                if body.action == ApprovalAction::Always {
+                    *decision_post.lock().await = ApprovalDecision::Always;
+                }
+                RouteAction::json(OkResponse::OK)
+            }
+        },
+    )
+    .await?;
+
+    // 1. Focused CIMD approval displays clean host in headline and full URL in Details.
+    page.goto(&env.url(&format!("/?tab=secrets#approval-{cimd_approval_id}")))
+        .await?;
+    let headline = page.locator(".approval-headline");
+    headline
+        .get_by_text(NameMatch::exact("client.example.com"))
+        .wait_for()
+        .await?;
+    assert_eq!(headline.get_by_text(cimd_url).count().await?, 0);
+
+    page.locator("summary")
+        .filter_has_text("Details")
+        .click()
+        .await?;
+    page.locator(".approval-details")
+        .get_by_text(NameMatch::exact(cimd_url))
+        .wait_for()
+        .await?;
+
+    // 2. Approving renders post-approval guidance instructing the user to return to their agent.
+    page.get_by_role("button", Some(NameMatch::exact("Always allow")))
+        .click()
+        .await?;
+    page.get_by_text(NameMatch::contains(
+        "Return to your agent and reply to continue.",
+    ))
+    .wait_for()
+    .await?;
+
+    // 3. Topbar breadcrumb navigates back to Secret access directory.
+    page.locator(".canvas-topbar")
+        .get_by_role("link", Some(NameMatch::exact("Secret access")))
+        .click()
+        .await?;
+    page.locator("table.directory")
+        .get_by_text(NameMatch::exact("router_pin"))
+        .wait_for()
+        .await?;
+
+    // 4. Unknown/expired approval renders EmptyState with action back to All secrets.
+    let _ = page
+        .eval_json(&format!(
+            "(() => {{ window.location.hash = '#approval-{unknown_approval_id}'; }})()"
+        ))
+        .await?;
+    page.locator(".empty-state")
+        .get_by_role("heading", Some(NameMatch::exact("Request unavailable")))
+        .wait_for()
+        .await?;
+    page.locator(".empty-state")
+        .get_by_text(NameMatch::contains(
+            "This request expired, was already handled or belongs to another account.",
+        ))
+        .wait_for()
+        .await?;
+    page.locator(".empty-state")
+        .get_by_role("link", Some(NameMatch::contains("All secrets")))
+        .click()
+        .await?;
+    page.locator("table.directory")
+        .get_by_text(NameMatch::exact("router_pin"))
+        .wait_for()
+        .await?;
+
+    page.close().await
+}

@@ -250,3 +250,22 @@ fn checks_agent_connection_and_active_scopes_from_expiry_timestamps() {
             .is_empty()
     );
 }
+
+#[test]
+fn formats_cimd_url_agent_name_in_directory_entries() -> anyhow::Result<()> {
+    let mut cimd_agent = sample_agent(false)?;
+    cimd_agent.client = "https://www.client.example.com/oauth/client-metadata.json".to_string();
+    cimd_agent.name = cimd_agent.client.clone();
+
+    let mut custom_agent = sample_agent(false)?;
+    custom_agent.id =
+        AgentId::try_new("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")?;
+    custom_agent.client = "https://client.example.com/oauth/client-metadata.json".to_string();
+    custom_agent.name = "My Named Agent".to_string();
+
+    let merged = merge_directory_entries(&[cimd_agent, custom_agent], &[]);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].name, "client.example.com");
+    assert_eq!(merged[1].name, "My Named Agent");
+    Ok(())
+}

@@ -8,6 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
+use uuid::Uuid;
 
 use crate::http::{ConsoleRouter, redirect_see_other};
 
@@ -16,7 +17,8 @@ pub fn router() -> ConsoleRouter {
         ConsoleRouter::new()
             .route("/", get(get_console_index))
             .route_layer(crate::http::same_origin())
-            .route("/assets/{name}", get(get_console_asset)),
+            .route("/assets/{name}", get(get_console_asset))
+            .route("/a/{id}", get(get_approval_redirect)),
     )
     .route("/sources", get(get_sources_legacy_redirect))
     .route("/sources/", get(get_sources_legacy_redirect))
@@ -230,6 +232,16 @@ fn immutable_asset_response(
     if let Ok(etag_value) = HeaderValue::from_str(etag) {
         headers.insert(header::ETAG, etag_value);
     }
+    resp
+}
+
+async fn get_approval_redirect(Path(id): Path<String>) -> Response {
+    if let Ok(review_id) = Uuid::parse_str(id.trim()) {
+        return redirect_see_other(&format!("/?tab=secrets#approval-{review_id}"));
+    }
+    let mut resp = StatusCode::NOT_FOUND.into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 

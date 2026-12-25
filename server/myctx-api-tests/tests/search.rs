@@ -15,7 +15,7 @@ use myctx::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::LocalFsBlobStore;
 use myctx_postgres_tests::enroll_embeddings;
-use myctx_test_support::fixtures::{TestServer, json_str, json_uuid};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Executor as _, PgConnection};
@@ -675,10 +675,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let approved = search("airfare").await?;
     assert_eq!(&approved["documents"][0]["matches"][0], hit);
     assert!(!approved.to_string().contains("boarding pass"));
-    let review = json_str(&pending, "approval_url")?
-        .split_once("#approval-")
-        .context("review ID")?
-        .1;
+    let review = WebClient::approval_id_from_url(json_str(&pending, "approval_url")?)?;
     alice
         .post_json(
             &format!("/api/secret-approvals/{review}"),

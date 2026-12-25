@@ -748,7 +748,11 @@ pub fn AgentsSettingsView(
                                     Some(sel_id) => {
                                         let cur_now = now_ms.get();
                                         let crumb_name = agents
-                                            .with(|list| list.iter().find(|a| a.id == sel_id).map(|a| a.name.clone()))
+                                            .with(|list| {
+                                                list.iter()
+                                                    .find(|a| a.id == sel_id)
+                                                    .map(display_agent_name)
+                                            })
                                             .or_else(|| {
                                                 approvals.with(|rows| {
                                                     rows.iter()
@@ -1043,7 +1047,7 @@ pub fn AgentsSettingsView(
                         return view! {
                             <>
                                 <div class="row">
-                                    <h1>{agent.name.clone()}</h1>
+                                    <h1>{display_agent_name(&agent)}</h1>
                                     {move || (!editing.get() && !renaming.get()).then(|| {
                                         let initial = agent_name_init.clone();
                                         let aid = agent_id_edit.clone();

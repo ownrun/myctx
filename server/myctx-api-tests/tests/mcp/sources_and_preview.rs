@@ -1257,10 +1257,7 @@ async fn verify_content_preview_api(
     let approved = search().await?;
     assert_eq!(&approved["documents"][0]["matches"][0], page);
     assert!(!approved.to_string().contains("verificationphrase"));
-    let id = json_str(&pending, "approval_url")?
-        .split_once("#approval-")
-        .context("approval id")?
-        .1;
+    let id = WebClient::approval_id_from_url(json_str(&pending, "approval_url")?)?;
     alice
         .post_json(
             &format!("/api/secret-approvals/{id}"),
