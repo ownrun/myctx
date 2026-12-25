@@ -54,7 +54,8 @@ CREATE OR REPLACE FUNCTION context.search_set_languages(p_languages regconfig[])
 AS $function$
 DECLARE
   v_documents BIGINT;
-  v_waiting BOOLEAN;
+  v_start TIMESTAMPTZ := clock_timestamp();
+  v_limit INTERVAL := current_setting('lock_timeout');
 BEGIN
   IF p_languages IS NULL
      OR cardinality(p_languages) > 8
@@ -65,18 +66,15 @@ BEGIN
   END IF;
 
   -- A save that is in progress would keep the words of the old languages. EXCLUSIVE also waits
-  -- for one that has only locked its row. Saves take these locks in either order, so never wait
-  -- for the second while holding the first: let go of both and try again.
+  -- for one that has only locked its row. Saves take these locks in any order, so never wait for
+  -- one while holding another: let go of all and try again. Changed pages also enter the queue.
   LOOP
     BEGIN
-      v_waiting := false;
       LOCK TABLE context.documents IN EXCLUSIVE MODE;
-      v_waiting := true;
-      LOCK TABLE vault.file_pages, vault.secrets IN EXCLUSIVE MODE NOWAIT;
+      LOCK TABLE vault.file_pages, vault.secrets, context.embedding_work IN EXCLUSIVE MODE NOWAIT;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
-      -- The operator's lock_timeout ends the first wait with the same error.
-      IF NOT v_waiting THEN RAISE; END IF;
+      IF v_limit > '0' AND clock_timestamp() >= v_start + v_limit THEN RAISE; END IF;
     END;
     PERFORM pg_sleep(0.05);
   END LOOP;
