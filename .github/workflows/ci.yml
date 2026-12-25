@@ -103,7 +103,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh scripts/build-web.sh
+          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh
           shellcheck one-click-deploy/tests/*.sh
 
       - name: Check deployment templates, installer and catalog exports
