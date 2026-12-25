@@ -279,13 +279,19 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
     })
     .await?;
 
-    // 1. Create a new circle.
+    // 1. Create a new circle (and verify unsaved-change guard blocks navigating away mid-draft).
     page.goto(&env.url("/?tab=circles")).await?;
     page.get_by_role("button", Some(NameMatch::contains("New circle")))
         .first()
         .click()
         .await?;
     page.get_by_label("Circle name").fill("cabin").await?;
+    page.get_by_role("button", Some(NameMatch::exact("Back")))
+        .click()
+        .await?;
+    page.get_by_text("Finish or resolve unsaved edits before leaving this page.")
+        .wait_for()
+        .await?;
     page.get_by_label("Description")
         .fill("Shared mountain cabin notes")
         .await?;
@@ -332,13 +338,13 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
     page.get_by_role("button", Some(NameMatch::contains("Show archived circles")))
         .click()
         .await?;
-    page.get_by_text("cabin").wait_for().await?;
+    let archived_row = page
+        .locator(".settings-dir-row")
+        .filter_has_text(NameMatch::contains("cabin"));
+    archived_row.wait_for().await?;
 
     // 4. Open archived circle and restore it.
-    page.locator(".settings-dir-row")
-        .filter_has_text(NameMatch::contains("cabin"))
-        .click()
-        .await?;
+    archived_row.click().await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;

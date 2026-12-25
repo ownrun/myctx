@@ -66,16 +66,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                 };
                 let hit_source_name = hit.source_name.clone();
                 let hit_date_fallback = hit.date.clone();
-                let feed_heading_label = if state
-                    .sources
-                    .get_untracked()
-                    .iter()
-                    .any(|s| s.kind.eq_ignore_ascii_case("paperless"))
-                {
-                    "Feed"
-                } else {
-                    "Email Feed"
-                };
+                let feed_heading_label = "Feed";
 
                 let render_reader_nav = {
                     let cur_k_nav = cur_k;

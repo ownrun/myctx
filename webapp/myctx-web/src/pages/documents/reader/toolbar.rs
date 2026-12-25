@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
-use myctx_ui::{AliveGuard, CopyFeedback, GenCounter, Icon, IconName, IconSize};
+use myctx_ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName, IconSize};
 use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
 use uuid::Uuid;
 
@@ -55,7 +55,7 @@ pub(super) fn ReaderTopbarAndConfirm(
 
     let link_copy = CopyFeedback::new();
 
-    let copy_permalink = move |_| {
+    let copy_permalink = Callback::new(move |()| {
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -87,7 +87,7 @@ pub(super) fn ReaderTopbarAndConfirm(
         link_copy.copy(&url, move || {
             let _ = on_flash.try_run(FlashMessage::err("Unable to copy to clipboard."));
         });
-    };
+    });
 
     let execute_archive_toggle = move |reason: Option<String>| {
         if is_editing.get_untracked()
@@ -355,20 +355,16 @@ pub(super) fn ReaderTopbarAndConfirm(
                             </button>
                         </div>
 
-                        <button
-                            type="button"
+                        <CopyButton
+                            copied=Signal::derive(move || link_copy.is_copied())
+                            icon=IconName::Share
+                            icon_only=true
                             class="rail-icon-btn"
-                            class:rail-icon-btn-active=move || link_copy.is_copied()
-                            aria-label=move || if link_copy.is_copied() { "Link copied" } else { "Copy link" }
-                            title=move || if link_copy.is_copied() { "Link copied" } else { "Copy link" }
-                            on:click=copy_permalink
-                        >
-                            {move || if link_copy.is_copied() {
-                                view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                            } else {
-                                view! { <Icon name=IconName::Share size=IconSize::Sm /> }.into_any()
-                            }}
-                        </button>
+                            copied_class="rail-icon-btn-active"
+                            label="Copy link"
+                            copied_label="Link copied"
+                            on_click=copy_permalink
+                        />
 
                         <Show when=move || {
                             doc_state

@@ -10,9 +10,9 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{LinkRelation, ShortDescription};
 use myctx_ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
-    DropdownSize, DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox,
-    SectionHead, TimerSlot, format_relative_past,
+    AliveGuard, ConfirmDialogSpec, ConfirmModal, DocPickerOption, DocumentSearchPicker,
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
+    GenCounter, Icon, IconName, IconSize, LoadingBox, SectionHead, TimerSlot, format_relative_past,
 };
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
@@ -325,6 +325,23 @@ pub fn RelationsPanel(
         });
     });
 
+    let picker_options = Signal::derive(move || {
+        picker_results
+            .get()
+            .into_iter()
+            .map(|doc| DocPickerOption {
+                id: doc.id,
+                title: doc.title,
+                meta: doc.space,
+                badge: Some(format!("v{}", doc.version)),
+                disabled: false,
+            })
+            .collect::<Vec<_>>()
+    });
+    let show_picker_dropdown = Signal::derive(move || {
+        picker_searching.get() || !picker_results.get().is_empty() || picker_searched.get()
+    });
+
     let relation_dropdown_options = Signal::derive(move || {
         let cur = relation_input.get();
         RELATION_OPTIONS
@@ -430,66 +447,39 @@ pub fn RelationsPanel(
                                                     </div>
                                                 }.into_any(),
                                                 None => view! {
-                                                    <>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Search documents to link..."
-                                                            aria-label="Search documents to link"
-                                                            class="link-search-input"
-                                                            autocomplete="off"
-                                                            disabled=move || busy.get()
-                                                            prop:value=move || picker_query.get()
-                                                            on:input=move |ev| {
-                                                                let val = event_target_value(&ev);
-                                                                set_picker_query.set(val.clone());
-                                                                schedule_doc_search(val);
+                                                    <DocumentSearchPicker
+                                                        query=picker_query
+                                                        options=picker_options
+                                                        loading=picker_searching
+                                                        error=search_error
+                                                        disabled=busy
+                                                        show_dropdown=show_picker_dropdown
+                                                        placeholder="Search documents to link..."
+                                                        aria_label="Search documents to link"
+                                                        listbox_label="Matching documents"
+                                                        loading_label="Searching..."
+                                                        empty_label="No matching documents found."
+                                                        on_input=Callback::new(move |val: String| {
+                                                            set_picker_query.set(val.clone());
+                                                            schedule_doc_search(val);
+                                                        })
+                                                        on_select=Callback::new(move |did: Uuid| {
+                                                            let picked = picker_results
+                                                                .get_untracked()
+                                                                .into_iter()
+                                                                .find(|d| d.id == did)
+                                                                .map(|d| (d.id, d.title, d.space));
+                                                            if let Some(target) = picked {
+                                                                search_timer.clear();
+                                                                search_gen.bump();
+                                                                set_selected_target.set(Some(target));
+                                                                set_picker_query.set(String::new());
+                                                                set_picker_results.set(Vec::new());
+                                                                set_picker_searching.set(false);
+                                                                set_picker_searched.set(false);
                                                             }
-                                                        />
-                                                        {move || search_error.get().map(|err| view! {
-                                                            <p class="hint text-danger" role="alert">{err}</p>
-                                                        })}
-                                                        <Show when=move || picker_searching.get() || !picker_results.get().is_empty() || (picker_searched.get() && search_error.get().is_none())>
-                                                            <div class="link-search-results" role="listbox" aria-label="Matching documents">
-                                                                <Show when=move || picker_searching.get()>
-                                                                    <p class="hint u-p-4-8">"Searching..."</p>
-                                                                </Show>
-                                                                <Show when=move || !picker_searching.get() && picker_results.get().is_empty() && picker_searched.get()>
-                                                                    <p class="hint u-p-4-8">"No matching documents found."</p>
-                                                                </Show>
-                                                                {move || picker_results.get().into_iter().map(|doc| {
-                                                                    let did = doc.id;
-                                                                    let title = doc.title.clone();
-                                                                    let title_pick = doc.title.clone();
-                                                                    let sp = doc.space.clone();
-                                                                    let sp_pick = doc.space;
-                                                                    let ver = doc.version;
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            class="link-search-hit"
-                                                                            role="option"
-                                                                            disabled=move || busy.get()
-                                                                            on:click=move |_| {
-                                                                                search_timer.clear();
-                                                                                search_gen.bump();
-                                                                                set_selected_target.set(Some((did, title_pick.clone(), sp_pick.clone())));
-                                                                                set_picker_query.set(String::new());
-                                                                                set_picker_results.set(Vec::new());
-                                                                                set_picker_searching.set(false);
-                                                                                set_picker_searched.set(false);
-                                                                            }
-                                                                        >
-                                                                            <span class="link-hit-title">{title}</span>
-                                                                            <span class="link-hit-meta tabular">
-                                                                                <code>{sp}</code>
-                                                                                <span>{format!("v{ver}")}</span>
-                                                                            </span>
-                                                                        </button>
-                                                                    }
-                                                                }).collect_view()}
-                                                            </div>
-                                                        </Show>
-                                                    </>
+                                                        })
+                                                    />
                                                 }.into_any(),
                                             }}
                                         </div>

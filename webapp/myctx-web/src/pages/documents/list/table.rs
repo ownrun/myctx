@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_ui::{Icon, IconName, IconSize, clean_browse_snippet, format_relative_past};
+use myctx_ui::{
+    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past,
+};
 use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, MAX_BULK_SELECT, build_doc_table_entries, is_archivable_row};
@@ -67,29 +68,29 @@ pub(super) fn DocumentTable(
             <div class="doc-table-head" role="row">
                 <Show when=move || bulk.select_mode.get()>
                     <div class="doc-col-select" role="columnheader">
-                        <input
-                            type="checkbox"
-                            class="item-select-checkbox"
-                            aria-label=move || {
+                        <QuietCheckbox
+                            checked=bulk.all_archivable_selected
+                            indeterminate=Signal::derive(move || {
+                                !bulk.selected.get().is_empty()
+                                    && !bulk.all_archivable_selected.get()
+                            })
+                            aria_label=Signal::derive(move || {
                                 if bulk.all_archivable_selected.get() {
-                                    "Deselect all visible documents"
+                                    "Deselect all visible documents".to_string()
                                 } else {
-                                    "Select all visible documents"
+                                    "Select all visible documents".to_string()
                                 }
-                            }
-                            disabled=move || bulk.bulk_busy.get() || bulk.archivable_ids.get().is_empty()
-                            prop:checked=move || bulk.all_archivable_selected.get()
-                            on:change=move |ev| {
-                                if let Some(target) = ev.target()
-                                    && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                {
-                                    if input.checked() {
-                                        bulk.select_all_visible();
-                                    } else {
-                                        bulk.clear_selected();
-                                    }
+                            })
+                            disabled=Signal::derive(move || {
+                                bulk.bulk_busy.get() || bulk.archivable_ids.get().is_empty()
+                            })
+                            on_toggle=Callback::new(move |()| {
+                                if bulk.all_archivable_selected.get_untracked() {
+                                    bulk.clear_selected();
+                                } else {
+                                    bulk.select_all_visible();
                                 }
-                            }
+                            })
                         />
                     </div>
                 </Show>
@@ -302,32 +303,23 @@ fn DocumentRow(
                     {if archivable {
                         let aria_label = format!("Select {}", doc_title_aria.get_value());
                         view! {
-                            <input
-                                type="checkbox"
-                                class="item-select-checkbox"
-                                aria-label=aria_label
-                                disabled=move || bulk.bulk_busy.get()
-                                prop:checked=move || bulk.selected.get().contains(&id)
-                                on:change=move |ev| {
-                                    if let Some(target) = ev.target()
-                                        && let Ok(input) = target.dyn_into::<web_sys::HtmlInputElement>()
-                                    {
-                                        bulk.set_selected.update(|set| {
-                                            if input.checked() {
-                                                if set.len() < MAX_BULK_SELECT {
-                                                    set.insert(id);
-                                                } else {
-                                                    input.set_checked(false);
-                                                    let _ = on_flash.try_run(FlashMessage::err(format!(
-                                                        "You can select up to {MAX_BULK_SELECT} documents at once."
-                                                    )));
-                                                }
+                            <QuietCheckbox
+                                checked=Signal::derive(move || bulk.selected.get().contains(&id))
+                                aria_label=Signal::stored(aria_label)
+                                disabled=bulk.bulk_busy
+                                on_toggle=Callback::new(move |()| {
+                                    bulk.set_selected.update(|set| {
+                                        if !set.remove(&id) {
+                                            if set.len() < MAX_BULK_SELECT {
+                                                set.insert(id);
                                             } else {
-                                                set.remove(&id);
+                                                let _ = on_flash.try_run(FlashMessage::err(format!(
+                                                    "You can select up to {MAX_BULK_SELECT} documents at once."
+                                                )));
                                             }
-                                        });
-                                    }
-                                }
+                                        }
+                                    });
+                                })
                             />
                         }
                         .into_any()

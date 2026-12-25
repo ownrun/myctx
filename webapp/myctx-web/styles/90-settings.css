@@ -447,6 +447,8 @@
   padding: 1rem;
 }
 .agents label { display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0; }
+.agents label.u-contents { display: contents; margin: 0; }
+.agents .agent-doc-check-row { display: inline-flex; align-items: center; gap: 0.5rem; }
 .agents .actions { margin: 1rem 0 0; }
 .agents .summary {
   display: grid;

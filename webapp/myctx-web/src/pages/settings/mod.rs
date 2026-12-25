@@ -38,6 +38,7 @@ pub fn SettingsView(
     on_pending_count: Callback<usize>,
     theme: ReadSignal<ThemeMode>,
     set_theme: WriteSignal<ThemeMode>,
+    on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -47,6 +48,20 @@ pub fn SettingsView(
     let target_space_store = StoredValue::new_local(target_space);
     let username_store = StoredValue::new_local(username);
     let display_name_store = StoredValue::new_local(display_name);
+
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
+    });
+
+    Effect::new(move || match active_tab.get() {
+        SettingsTab::Account | SettingsTab::Secrets => {
+            let _ = on_unsaved.try_run(false);
+        }
+        SettingsTab::Sources if !sources_enabled => {
+            let _ = on_unsaved.try_run(false);
+        }
+        SettingsTab::Sources | SettingsTab::Agents => {}
+    });
 
     view! {
         <>
@@ -72,7 +87,7 @@ pub fn SettingsView(
                         return view! {
                             <div class="surface-box surface-pad">
                                 <h2 class="u-mt-0">"Connectors are disabled"</h2>
-                                <p class="muted">"External sources are not enabled on this server."</p>
+                                <p class="muted">"Connectors are not enabled on this server."</p>
                                 <button
                                     type="button"
                                     class="btn btn-sm"
@@ -102,6 +117,7 @@ pub fn SettingsView(
                             on_replace_route=on_replace_route
                             on_open_feed_source=on_open_feed_source
                             on_sources_synced=on_sources_synced
+                            on_unsaved=on_unsaved
                             on_flash=on_flash
                             on_auth_err=on_auth_err
                         />
@@ -117,6 +133,7 @@ pub fn SettingsView(
                         on_select_route=on_select_route
                         on_replace_route=on_replace_route
                         on_open_doc=on_open_doc
+                        on_unsaved=on_unsaved
                         on_flash=on_flash
                         on_auth_err=on_auth_err
                     />

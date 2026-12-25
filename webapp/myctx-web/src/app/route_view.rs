@@ -141,6 +141,7 @@ pub(super) fn SignedInRouteView(
     });
     let app_on_flash = Callback::new(move |msg: FlashMessage| state.show_flash_message(msg));
     let app_on_auth_err = Callback::new(move |err| state.handle_auth_error(err));
+    let app_on_unsaved = Callback::new(move |dirty| state.set_editor_unsaved.set(dirty));
 
     view! {
         {move || {
@@ -248,7 +249,7 @@ pub(super) fn SignedInRouteView(
                                 });
                             }
                             on_flash=app_on_flash
-                            on_unsaved=move |dirty| state.set_editor_unsaved.set(dirty)
+                            on_unsaved=move |dirty| app_on_unsaved.run(dirty)
                             on_auth_err=app_on_auth_err
                         />
                     }
@@ -277,8 +278,8 @@ pub(super) fn SignedInRouteView(
                         return view! {
                             <div class="collection-canvas">
                                 <EmptyState
-                                    title="Sources are disabled"
-                                    description="External sources are not enabled on this server."
+                                    title="Connectors are disabled"
+                                    description="Connectors are not enabled on this server."
                                 >
                                     <button
                                         type="button"
@@ -339,6 +340,7 @@ pub(super) fn SignedInRouteView(
                             archived: false,
                         })
                         on_mutated=on_circles_mutated
+                        on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />
@@ -376,6 +378,7 @@ pub(super) fn SignedInRouteView(
                         on_pending_count=Callback::new(move |count| state.set_secret_pending_count.set(count))
                         theme=state.theme
                         set_theme=state.set_theme
+                        on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />

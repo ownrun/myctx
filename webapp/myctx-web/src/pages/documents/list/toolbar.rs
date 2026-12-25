@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use leptos::ev;
 use leptos::prelude::*;
 use myctx_types::{SourcePrefix, SpaceName};
 use myctx_ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
-    IconSize,
+    IconSize, InlineFilterInput,
 };
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
@@ -443,63 +442,40 @@ pub(super) fn ListDesktopTopbar(
 
                     <div class="canvas-topbar-right">
                         <Show when=move || show_keyword_input.get()>
-                            <div class="topbar-search-wrap topbar-filter-wrap">
-                                <span class="topbar-search-icon" aria-hidden="true">
-                                    <Icon name=IconName::Filter size=IconSize::Sm />
-                                </span>
-                                <input
-                                    node_ref=filter_input_ref
-                                    type="text"
-                                    class="topbar-search-input"
-                                    data-inline-filter="true"
-                                    placeholder=move || menus.filter_placeholder.get()
-                                    aria-label=move || menus.filter_placeholder.get()
-                                    prop:value=move || filter_input.get()
-                                    on:focus=move |_| set_keyword_filter_open.set(true)
-                                    on:blur=move |_| {
-                                        if filter_input.get_untracked().is_empty() {
-                                            set_keyword_filter_open.set(false);
-                                        }
+                            <InlineFilterInput
+                                value=filter_input
+                                placeholder=menus.filter_placeholder
+                                aria_label=menus.filter_placeholder
+                                input_ref=filter_input_ref
+                                wrap_class="topbar-search-wrap topbar-filter-wrap"
+                                icon_class="topbar-search-icon"
+                                input_class="topbar-search-input"
+                                clear_label=Signal::derive(move || {
+                                    if filter_input.get().is_empty() {
+                                        "Close keyword filter".to_string()
+                                    } else {
+                                        "Clear keyword filter".to_string()
                                     }
-                                    on:input=move |ev| {
-                                        let _ = on_inline_input.try_run(event_target_value(&ev));
-                                    }
-                                    on:keydown=move |ev: ev::KeyboardEvent| {
-                                        if ev.key() == "Escape" {
-                                            ev.prevent_default();
-                                            ev.stop_propagation();
-                                            if !filter_input.get_untracked().is_empty() {
-                                                let _ = on_clear_inline.try_run(());
-                                            } else {
-                                                set_keyword_filter_open.set(false);
-                                                if let Some(el) = filter_input_ref.get_untracked() {
-                                                    myctx_ui::report_browser_error(el.blur(), "blur element");
-                                                }
-                                            }
-                                        }
-                                    }
-                                />
-                                <button
-                                    type="button"
-                                    class="search-clear"
-                                    aria-label=move || {
-                                        if filter_input.get().is_empty() {
-                                            "Close keyword filter"
-                                        } else {
-                                            "Clear keyword filter"
-                                        }
-                                    }
-                                    on:mousedown=|ev| ev.prevent_default()
-                                    on:click=move |_| {
-                                        if !filter_input.get_untracked().is_empty() {
-                                            let _ = on_clear_inline.try_run(());
-                                        }
+                                })
+                                show_clear_when_empty=true
+                                on_focus=Callback::new(move |()| set_keyword_filter_open.set(true))
+                                on_blur=Callback::new(move |()| {
+                                    if filter_input.get_untracked().is_empty() {
                                         set_keyword_filter_open.set(false);
                                     }
-                                >
-                                    <Icon name=IconName::Close size=IconSize::Sm />
-                                </button>
-                            </div>
+                                })
+                                on_escape_empty=Callback::new(move |()| {
+                                    set_keyword_filter_open.set(false);
+                                })
+                                on_input=on_inline_input
+                                on_clear=on_clear_inline
+                                on_clear_button=Callback::new(move |()| {
+                                    if !filter_input.get_untracked().is_empty() {
+                                        let _ = on_clear_inline.try_run(());
+                                    }
+                                    set_keyword_filter_open.set(false);
+                                })
+                            />
                         </Show>
 
                         <DropdownMenu
@@ -572,53 +548,23 @@ pub(super) fn ListMobileFilterbar(
                 </div>
 
                 <Show when=move || show_keyword_input.get()>
-                    <div class="collection-search-wrap collection-keyword-row">
-                        <span class="collection-search-icon" aria-hidden="true">
-                            <Icon name=IconName::Filter size=IconSize::Sm />
-                        </span>
-                        <input
-                            node_ref=filter_input_ref
-                            type="text"
-                            class="collection-search-input"
-                            data-inline-filter="true"
-                            placeholder=move || menus.filter_placeholder.get()
-                            aria-label=move || menus.filter_placeholder.get()
-                            prop:value=move || filter_input.get()
-                            on:focus=move |_| set_keyword_filter_open.set(true)
-                            on:input=move |ev| {
-                                let _ = on_inline_input.try_run(event_target_value(&ev));
-                            }
-                            on:keydown=move |ev: ev::KeyboardEvent| {
-                                if ev.key() == "Escape" {
-                                    ev.prevent_default();
-                                    ev.stop_propagation();
-                                    if !filter_input.get_untracked().is_empty() {
-                                        let _ = on_clear_inline.try_run(());
-                                    } else {
-                                        set_keyword_filter_open.set(false);
-                                        if let Some(el) = filter_input_ref.get_untracked() {
-                                            myctx_ui::report_browser_error(
-                                                el.blur(),
-                                                "blur element",
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        />
-                        <button
-                            type="button"
-                            class="search-clear"
-                            aria-label="Clear keyword filter"
-                            on:mousedown=|ev| ev.prevent_default()
-                            on:click=move |_| {
-                                let _ = on_clear_inline.try_run(());
-                                set_keyword_filter_open.set(false);
-                            }
-                        >
-                            <Icon name=IconName::Close size=IconSize::Sm />
-                        </button>
-                    </div>
+                    <InlineFilterInput
+                        value=filter_input
+                        placeholder=menus.filter_placeholder
+                        aria_label=menus.filter_placeholder
+                        input_ref=filter_input_ref
+                        wrap_class="collection-search-wrap collection-keyword-row"
+                        clear_label=Signal::stored("Clear keyword filter".to_string())
+                        show_clear_when_empty=true
+                        on_focus=Callback::new(move |()| set_keyword_filter_open.set(true))
+                        on_escape_empty=Callback::new(move |()| set_keyword_filter_open.set(false))
+                        on_input=on_inline_input
+                        on_clear=on_clear_inline
+                        on_clear_button=Callback::new(move |()| {
+                            let _ = on_clear_inline.try_run(());
+                            set_keyword_filter_open.set(false);
+                        })
+                    />
                 </Show>
             </div>
         </Show>

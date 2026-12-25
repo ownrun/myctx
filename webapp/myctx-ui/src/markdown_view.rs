@@ -4,7 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_text::markdown::{BlockNode, InlineNode, InternalLinkCanonicalizer, parse_markdown_with};
 
-use crate::copy_button::CopyFeedback;
+use crate::copy_button::{CopyButton, CopyFeedback};
 use crate::hooks::consume_spa_click;
 use crate::icon::{Icon, IconName, IconSize};
 
@@ -463,24 +463,15 @@ fn MarkdownCodeBlock(lang: String, code: String) -> impl IntoView {
                 <span class="md-code-lang mono">
                     {lang_label.unwrap_or_else(|| "text".to_string())}
                 </span>
-                <button
-                    type="button"
+                <CopyButton
+                    copied=copy_feedback.signal()
                     class="md-code-copy"
-                    class:md-code-copy-done=move || copy_feedback.is_copied()
-                    aria-label="Copy code block"
-                    on:click=move |_| {
+                    copied_class="md-code-copy-done"
+                    aria_label="Copy code block"
+                    on_click=Callback::new(move |()| {
                         copy_feedback.copy(&code_copy, || {});
-                    }
-                >
-                    {move || {
-                        if copy_feedback.is_copied() {
-                            view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
-                        } else {
-                            view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
-                        }
-                    }}
-                    <span>{move || if copy_feedback.is_copied() { "Copied" } else { "Copy" }}</span>
-                </button>
+                    })
+                />
             </div>
             <pre><code>{code}</code></pre>
         </div>

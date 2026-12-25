@@ -186,7 +186,7 @@ fn build_nav_targets(
     if can_import {
         targets.push(NavTarget {
             key: "nav:feed".to_string(),
-            label: "Email Feed".to_string(),
+            label: "Feed".to_string(),
             keywords: "email feed triage import connector mailbox live imap paperless".to_string(),
             badge: None,
             route: ConsoleRoute::Feed {
@@ -1000,7 +1000,7 @@ pub fn CommandPalette(
                                                 }.into_any()
                                             }
                                             PaletteEntryKind::SearchEmail { query } => {
-                                                let label = format!("Search live email for \"{query}\"");
+                                                let label = format!("Search Feed for \"{query}\"");
                                                 view! {
                                                     <button
                                                         id=opt_id

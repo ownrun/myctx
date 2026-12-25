@@ -153,19 +153,38 @@ impl Default for KeyedCopyFeedback {
 pub fn CopyButton(
     #[prop(into)] copied: Signal<bool>,
     #[prop(optional, default = "btn btn-sm")] class: &'static str,
+    #[prop(optional, default = "btn-active-subtle")] copied_class: &'static str,
+    #[prop(optional, default = IconName::Copy)] icon: IconName,
     #[prop(optional, default = "Copy")] label: &'static str,
     #[prop(optional, default = "Copied")] copied_label: &'static str,
+    #[prop(optional)] icon_only: bool,
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] title: Option<String>,
     on_click: Callback<()>,
 ) -> impl IntoView {
+    let resolved_aria = move || {
+        aria_label.clone().or_else(|| {
+            icon_only.then(|| if copied.get() { copied_label } else { label }.to_string())
+        })
+    };
+    let resolved_title = move || {
+        title.clone().or_else(|| {
+            icon_only.then(|| if copied.get() { copied_label } else { label }.to_string())
+        })
+    };
+
     view! {
         <button
             type="button"
-            class=class
-            class:btn-active-subtle=move || copied.get()
-            aria-label=aria_label
-            title=title
+            class=move || {
+                if copied.get() && !copied_class.is_empty() {
+                    format!("{class} {copied_class}")
+                } else {
+                    class.to_string()
+                }
+            }
+            aria-label=resolved_aria
+            title=resolved_title
             on:click=move |_| {
                 let _ = on_click.try_run(());
             }
@@ -174,10 +193,12 @@ pub fn CopyButton(
                 if copied.get() {
                     view! { <Icon name=IconName::Check size=IconSize::Sm /> }.into_any()
                 } else {
-                    view! { <Icon name=IconName::Copy size=IconSize::Sm /> }.into_any()
+                    view! { <Icon name=icon size=IconSize::Sm /> }.into_any()
                 }
             }}
-            <span>{move || if copied.get() { copied_label } else { label }}</span>
+            {(!icon_only).then(|| view! {
+                <span>{move || if copied.get() { copied_label } else { label }}</span>
+            })}
         </button>
     }
 }
