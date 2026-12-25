@@ -7,10 +7,9 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AgentId, SecretFieldId};
+use myctx_types::{AgentId, ApprovalUuid, DocumentUuid, SecretFieldId};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
-use uuid::Uuid;
 
 pub use self::model::*;
 use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
@@ -31,7 +30,7 @@ pub fn SecretApprovalsView(
     #[prop(optional)] on_pending_count: Option<Callback<usize>>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
-    on_open_doc: Callback<Uuid>,
+    on_open_doc: Callback<DocumentUuid>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -51,7 +50,7 @@ pub fn SecretApprovalsView(
     let (busy, set_busy) = signal(false);
     let (search, set_search) = signal(String::new());
     let (confirm_revoke, set_confirm_revoke) = signal(Option::<PendingRevokeAll>::None);
-    let (expired_focus_id, set_expired_focus_id) = signal(Option::<Uuid>::None);
+    let (expired_focus_id, set_expired_focus_id) = signal(Option::<ApprovalUuid>::None);
 
     let rows: ReadSignal<Vec<SecretApprovalView>> = shared.map_or(own_rows, |s| s.rows);
     let loaded: ReadSignal<bool> = shared.map_or(own_loaded, |s| s.loaded);
@@ -220,7 +219,7 @@ pub fn SecretApprovalsView(
         });
 
         // Resolve `#shared-<uuid>` links into `?tab=secrets&field=<field_id>` once approvals load.
-        let resolved_shared = StoredValue::new(Option::<Uuid>::None);
+        let resolved_shared = StoredValue::new(Option::<ApprovalUuid>::None);
         Effect::new(move || {
             let target = route.get().shared_grant;
             if !own_loaded.get() {
@@ -257,7 +256,7 @@ pub fn SecretApprovalsView(
         });
     }
 
-    let decide = move |row_id: Uuid, action: ApprovalAction| {
+    let decide = move |row_id: ApprovalUuid, action: ApprovalAction| {
         if busy.get_untracked() {
             return;
         }
@@ -964,7 +963,7 @@ pub fn SecretApprovalsView(
                             .is_none_or(|first| active_grants.iter().all(|r| r.agent_id == first.agent_id));
                         let can_revoke_all = active_grants.len() > 1 && (embedded_id.is_none() || same_agent);
                         let revoke_target = active_grants.first().cloned();
-                        let revoke_ids: Vec<Uuid> = active_grants.iter().map(|r| r.id).collect();
+                        let revoke_ids: Vec<ApprovalUuid> = active_grants.iter().map(|r| r.id).collect();
                         let active_count = active_grants.len();
                         let has_connection = connection_filter.is_some();
                         let has_pending = !pending_rows.is_empty();

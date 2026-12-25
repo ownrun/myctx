@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::validated::SourceUuid;
 use sqlx::Row;
-use uuid::Uuid;
 
 use super::crud::insert_source_audit_in_tx;
 use super::types::{MAX_PAPERLESS_DOC_ID, SourceKind, SourceOwner};
@@ -21,8 +21,11 @@ const INVALID_PAPERLESS_KEY_MSG: &str =
 /// Validate that `external_key` strictly matches `email:<source32>:<hash24>` (exact 63 ASCII bytes,
 /// lowercase hex, bound to `source_id`). Rejects raw subjects, cross-source keys, uppercase hex,
 /// whitespace, or control characters before any SQL touches `ingest.email_triage`.
-pub fn validate_email_external_key(source_id: Uuid, external_key: &str) -> Result<(), AppError> {
-    let expected_prefix = format!("email:{}:", source_id.simple());
+pub fn validate_email_external_key(
+    source_id: SourceUuid,
+    external_key: &str,
+) -> Result<(), AppError> {
+    let expected_prefix = format!("email:{}:", source_id.as_uuid().simple());
     let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
         return Err(AppError::BadRequest(INVALID_EMAIL_KEY_MSG.to_string()));
     };
@@ -48,8 +51,8 @@ pub fn validate_paperless_doc_id(doc_id: u64) -> Result<(), AppError> {
 }
 
 /// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
-pub fn format_paperless_external_key(source_id: Uuid, doc_id: u64) -> String {
-    format!("paperless:{}:{doc_id}", source_id.simple())
+pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: u64) -> String {
+    format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
 }
 
 /// Format the canonical Paperless `vault.files.external_uri`: `paperless:doc/<doc_id>`.
@@ -60,10 +63,10 @@ pub fn format_paperless_external_uri(doc_id: u64) -> String {
 /// Validate that `external_key` strictly matches `paperless:<source32>:<doc_id>` (`1..=12` ASCII digits,
 /// bound to `source_id`, no leading zeros or control characters).
 pub fn validate_paperless_external_key(
-    source_id: Uuid,
+    source_id: SourceUuid,
     external_key: &str,
 ) -> Result<u64, AppError> {
-    let expected_prefix = format!("paperless:{}:", source_id.simple());
+    let expected_prefix = format!("paperless:{}:", source_id.as_uuid().simple());
     let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
         return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
     };
@@ -82,7 +85,10 @@ pub fn validate_paperless_external_key(
 }
 
 /// Validate that `external_key` matches EITHER `email:<source32>:<hash24>` OR `paperless:<source32>:<doc_id>`.
-pub fn validate_triage_external_key(source_id: Uuid, external_key: &str) -> Result<(), AppError> {
+pub fn validate_triage_external_key(
+    source_id: SourceUuid,
+    external_key: &str,
+) -> Result<(), AppError> {
     if external_key.starts_with("paperless:") {
         validate_paperless_external_key(source_id, external_key)?;
         Ok(())
@@ -107,7 +113,7 @@ pub enum TriageTarget {
 }
 
 impl TriageTarget {
-    fn into_key(self, source_id: Uuid, kind: SourceKind) -> Result<String, AppError> {
+    fn into_key(self, source_id: SourceUuid, kind: SourceKind) -> Result<String, AppError> {
         Ok(match (kind, self) {
             (SourceKind::Imap, Self::Paperless(_)) => {
                 return Err(AppError::tool(
@@ -142,14 +148,14 @@ pub async fn set_triage_with_audit(
     pools: &DbPools,
     ctx: &TxContext,
     owner: SourceOwner<'_>,
-    source_id: Uuid,
+    source_id: SourceUuid,
     target: TriageTarget,
     dismiss: bool,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<String, AppError> {
     let mut tx = pools.begin_user_tx(ctx).await?;
     let kind: String = sqlx::query_scalar("SELECT kind FROM ingest.sources WHERE id = $1")
-        .bind(source_id)
+        .bind(source_id.as_uuid())
         .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -163,7 +169,7 @@ pub async fn set_triage_with_audit(
         (UNDISMISS_TRIAGE_SQL, SourceAuditAction::EmailUndismissed)
     };
     sqlx::query(sql)
-        .bind(source_id)
+        .bind(source_id.as_uuid())
         .bind(&external_key)
         .execute(&mut *tx)
         .await
@@ -186,13 +192,13 @@ pub async fn set_triage_with_audit(
 pub async fn undismiss_triage_key(
     pools: &DbPools,
     ctx: &TxContext,
-    source_id: Uuid,
+    source_id: SourceUuid,
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_triage_external_key(source_id, external_key)?;
     let mut tx = pools.begin_user_tx(ctx).await?;
     let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
-        .bind(source_id)
+        .bind(source_id.as_uuid())
         .bind(external_key)
         .execute(&mut *tx)
         .await

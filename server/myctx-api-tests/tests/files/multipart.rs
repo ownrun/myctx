@@ -1735,7 +1735,9 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: myctx::files::UploadDestination::Existing(bob_document),
+            destination: myctx::files::UploadDestination::Existing(
+                myctx::validated::DocumentUuid::from_non_nil(bob_document)?,
+            ),
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
             mime_type: "application/pdf".to_string(),
@@ -1747,7 +1749,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             sha256_hex: myctx::validated::Sha256Hex::try_new(sha_5b)?,
             size_bytes: payload_5b.len() as u64,
         },
-        Some(file_5b_id),
+        Some(myctx::validated::FileUuid::from_non_nil(file_5b_id)?),
     )
     .await;
     match late_res {
@@ -2507,11 +2509,12 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         capability_token_hash: None,
     };
     let drop_body = payload_r1.clone();
+    let up_r2_typed = myctx::validated::UploadUuid::from_non_nil(up_r2)?;
     let drop_task = tokio::spawn(async move {
         mp_clone
             .upload_part_stream(
                 &alice_caller,
-                up_r2,
+                up_r2_typed,
                 1,
                 futures_util::stream::iter([Ok(drop_body.into())]),
             )

@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::RowTimestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, FileLinkInfo, MAX_QUERY_CHARS};
 use myctx_core::validated::{
-    AuthScope, DocumentTitle, ExternalKey, McpAuditReason, SpaceName, Tag,
+    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
+    SpaceName, Tag,
 };
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
@@ -31,15 +32,15 @@ use uuid::Uuid;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::documents::{
-    ArchiveDocumentInput, ArchiveDocumentOutput, BulkArchiveOutput, CatalogEntry, ClearableField,
-    DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, ExpiringDocumentSummary,
-    GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS, MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES,
-    MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT, MIN_GET_BODY_CHARS,
-    ManageDocumentAction, ManageDocumentInput, MoveDocumentSpaceInput, MoveDocumentSpaceOutput,
-    OrientInput, OrientOutput, OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput,
-    RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput,
-    SearchDocumentsInput, SearchDocumentsOutput, SearchHit, normalize_search_aliases,
-    validate_body_offset,
+    ArchiveDocumentInput, ArchiveDocumentOutput, ArchiveTargetId, BulkArchiveOutput, CatalogEntry,
+    ClearableField, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks,
+    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS,
+    MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS,
+    MAX_SEARCH_TAGS_COUNT, MIN_GET_BODY_CHARS, ManageDocumentAction, ManageDocumentInput,
+    MoveDocumentSpaceInput, MoveDocumentSpaceOutput, OrientInput, OrientOutput,
+    OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput, RestoreDocumentOutput,
+    SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput, SearchDocumentsInput,
+    SearchDocumentsOutput, SearchHit, normalize_search_aliases, validate_body_offset,
 };
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
 use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, parse_uuid};
@@ -164,17 +165,19 @@ pub async fn orient(
                     .await
                     .map_err(AppError::from_sqlx)?
                     .into_iter()
-                    .map(|r| RecentDocumentSummary {
-                        id: r.get("id"),
-                        space: r.get("space"),
-                        title: r.get("title"),
-                        tags: r.get("tags"),
-                        external_key: r.get("external_key"),
-                        ends_on: r.opt_timestamp("ends_on"),
-                        version: r.get("version"),
-                        updated_at: r.timestamp("updated_at"),
+                    .map(|r| -> Result<RecentDocumentSummary, AppError> {
+                        Ok(RecentDocumentSummary {
+                            id: r.entity_uuid("id")?,
+                            space: r.get("space"),
+                            title: r.get("title"),
+                            tags: r.get("tags"),
+                            external_key: r.get("external_key"),
+                            ends_on: r.opt_timestamp("ends_on"),
+                            version: r.get("version"),
+                            updated_at: r.timestamp("updated_at"),
+                        })
                     })
-                    .collect()
+                    .collect::<Result<Vec<_>, _>>()?
                 } else {
                     Vec::new()
                 };
@@ -204,17 +207,19 @@ pub async fn orient(
                 let expiring_soon: Vec<ExpiringDocumentSummary> = exp_rows
                     .into_iter()
                     .take(10)
-                    .map(|r| ExpiringDocumentSummary {
-                        id: r.get("id"),
-                        space: r.get("space"),
-                        title: r.get("title"),
-                        tags: r.get("tags"),
-                        starts_on: r.opt_timestamp("starts_on"),
-                        ends_on: r.timestamp("ends_on"),
-                        days_left: r.get("days_left"),
-                        updated_at: r.timestamp("updated_at"),
+                    .map(|r| -> Result<ExpiringDocumentSummary, AppError> {
+                        Ok(ExpiringDocumentSummary {
+                            id: r.entity_uuid("id")?,
+                            space: r.get("space"),
+                            title: r.get("title"),
+                            tags: r.get("tags"),
+                            starts_on: r.opt_timestamp("starts_on"),
+                            ends_on: r.timestamp("ends_on"),
+                            days_left: r.get("days_left"),
+                            updated_at: r.timestamp("updated_at"),
+                        })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
 
                 Ok(OrientOutput {
                     db_user,
@@ -237,7 +242,7 @@ pub async fn orient(
 
     if auth.scopes.has(AuthScope::SourcesRead) && deps.sources.is_some() {
         let records = list_user_sources(&deps.pools, &ro_ctx(deps, auth)).await?;
-        let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
+        let source_ids: Vec<SourceUuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
             HashMap::new()
         } else {
@@ -597,7 +602,7 @@ struct ValidatedSaveFields {
 // content trigger has invalidated stale ones, in the same user transaction.
 async fn save_search_aliases(
     tx: &mut sqlx::PgConnection,
-    id: Uuid,
+    id: DocumentUuid,
     aliases: Option<&[String]>,
 ) -> Result<bool, AppError> {
     let Some(aliases) = aliases else {
@@ -607,7 +612,7 @@ async fn save_search_aliases(
         "UPDATE context.documents SET search_aliases = $2
          WHERE id = $1 AND search_aliases IS DISTINCT FROM $2",
     )
-    .bind(id)
+    .bind(id.as_uuid())
     .bind(aliases)
     .execute(tx)
     .await
@@ -688,11 +693,11 @@ struct SavedRow {
 
 async fn set_document_key(
     tx: &mut sqlx::PgConnection,
-    id: Uuid,
+    id: DocumentUuid,
     key: Option<&str>,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.set_document_key($1, $2)")
-        .bind(id)
+        .bind(id.as_uuid())
         .bind(key)
         .fetch_one(tx)
         .await
@@ -711,7 +716,7 @@ fn saved_document(deps: &ToolDeps, saved: SavedRow) -> Result<CallToolResult, Ap
     }
     let changed = row.get::<bool, _>("modified") || saved.changed;
     json_success(&SaveDocumentOutput {
-        id: row.get("id"),
+        id: row.entity_uuid("id")?,
         space: row.get("space"),
         title: row.get("title"),
         tags,
@@ -736,7 +741,7 @@ fn saved_document(deps: &ToolDeps, saved: SavedRow) -> Result<CallToolResult, Ap
 async fn update_existing_document(
     deps: &ToolDeps,
     ctx: &TxContext,
-    id: Uuid,
+    id: DocumentUuid,
     input: SaveDocumentInput,
     fields: ValidatedSaveFields,
 ) -> Result<CallToolResult, AppError> {
@@ -822,7 +827,7 @@ async fn update_existing_document(
                        AND version = $2::integer
                        AND archived_at IS NULL"
                 ))
-                .bind(id)
+                .bind(id.as_uuid())
                 .bind(expected_version)
                 .bind(title.as_ref().map(DocumentTitle::as_str))
                 .bind(body.as_deref())
@@ -858,7 +863,7 @@ async fn update_existing_document(
                      FROM context.documents
                      WHERE id = $1::uuid",
                 )
-                .bind(id)
+                .bind(id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -958,7 +963,7 @@ fn parse_create_co_owners(
 
 async fn apply_create_only_acls(
     tx: &mut sqlx::PgConnection,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     create_co_owners: &[String],
     create_circles: &[(String, CircleLinkAccess)],
 ) -> Result<(), AppError> {
@@ -979,7 +984,7 @@ async fn apply_create_only_acls(
              VALUES ($1::uuid, $2, 'owner')
              ON CONFLICT (document_id, user_id) DO NOTHING",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(co_owner_id)
         .execute(&mut *tx)
         .await
@@ -994,7 +999,7 @@ async fn apply_create_only_acls(
                SET access = EXCLUDED.access
                WHERE context.document_circles.access IS DISTINCT FROM EXCLUDED.access",
         )
-        .bind(document_id)
+        .bind(document_id.as_uuid())
         .bind(circle_name)
         .bind(access.as_str())
         .execute(&mut *tx)
@@ -1009,7 +1014,7 @@ async fn document_to_update(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     space: &str,
     key: &ExternalKey,
-) -> Result<Option<Uuid>, AppError> {
+) -> Result<Option<DocumentUuid>, AppError> {
     // Two first saves under one key must not create two documents, also from two members of a circle.
     sqlx::query(
         "SELECT pg_advisory_xact_lock(
@@ -1037,7 +1042,7 @@ async fn document_to_update(
     let Some(found) = found else {
         return Ok(None);
     };
-    let id: Uuid = found.get("document_id");
+    let id: DocumentUuid = found.entity_uuid("document_id")?;
     if found.get("usable") {
         return Ok(Some(id));
     }
@@ -1135,7 +1140,7 @@ async fn create_or_upsert_document(
                            ends_on   = COALESCE($7, ends_on)
                          WHERE id = $1 AND space = $2 AND archived_at IS NULL"
                     ))
-                    .bind(id)
+                    .bind(id.as_uuid())
                     .bind(&space)
                     .bind(title.as_str())
                     .bind(&body)
@@ -1181,7 +1186,7 @@ async fn create_or_upsert_document(
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                let document_id: Uuid = row.get("id");
+                let document_id: DocumentUuid = row.entity_uuid("id")?;
                 let changed = save_search_aliases(tx, document_id, aliases.as_deref()).await?;
                 if let Some(key) = own_key {
                     set_document_key(tx, document_id, Some(key.as_str())).await?;
@@ -1390,14 +1395,14 @@ async fn archive_document(
     }
 
     // File archive path (`file_id` provided)
-    if let Some(file_id) = parse_opt_uuid(input.file_id.as_deref(), "file_id")? {
+    if let Some(file_id) = parse_opt_uuid::<FileUuid>(input.file_id.as_deref(), "file_id")? {
         if input.expected_version.is_some() {
             return Err(AppError::tool(
                 McpErrorCode::InvalidInput,
                 "Omit `expected_version` when archiving a file via `file_id`.",
             ));
         }
-        let opt_document_id = parse_opt_uuid(input.id.as_deref(), "id")?;
+        let opt_document_id = parse_opt_uuid::<DocumentUuid>(input.id.as_deref(), "id")?;
 
         let out = deps
             .pools
@@ -1417,8 +1422,8 @@ async fn archive_document(
                            AND archived_at IS NULL
                          RETURNING id, document_id, filename, archived_at",
                     )
-                    .bind(file_id)
-                    .bind(opt_document_id)
+                    .bind(file_id.as_uuid())
+                    .bind(opt_document_id.map(DocumentUuid::into_uuid))
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1426,8 +1431,8 @@ async fn archive_document(
                     if let Some(row) = updated {
                         return Ok(ArchiveDocumentOutput {
                             target: "file",
-                            id: row.get("id"),
-                            document_id: Some(row.get("document_id")),
+                            id: ArchiveTargetId::File(row.entity_uuid("id")?),
+                            document_id: Some(row.entity_uuid("document_id")?),
                             space: None,
                             title: None,
                             filename: Some(row.get("filename")),
@@ -1445,8 +1450,8 @@ async fn archive_document(
                          WHERE id = $1::uuid
                            AND ($2::uuid IS NULL OR document_id = $2::uuid)",
                     )
-                    .bind(file_id)
-                    .bind(opt_document_id)
+                    .bind(file_id.as_uuid())
+                    .bind(opt_document_id.map(DocumentUuid::into_uuid))
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -1464,8 +1469,8 @@ async fn archive_document(
                             if let Some(ts) = archived_at {
                                 Ok(ArchiveDocumentOutput {
                                     target: "file",
-                                    id: row.get("id"),
-                                    document_id: Some(row.get("document_id")),
+                                    id: ArchiveTargetId::File(row.entity_uuid("id")?),
+                                    document_id: Some(row.entity_uuid("document_id")?),
                                     space: None,
                                     title: None,
                                     filename: Some(row.get("filename")),
@@ -1519,7 +1524,7 @@ async fn archive_document(
     let archived_at = res.archived_at.unwrap_or_else(Timestamp::now);
     json_success(&ArchiveDocumentOutput {
         target: "document",
-        id: res.id,
+        id: ArchiveTargetId::Document(res.id),
         document_id: None,
         space: Some(res.space),
         title: Some(res.title),
@@ -1537,8 +1542,8 @@ async fn restore_document(
     input: RestoreDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
-    let opt_document_id = parse_opt_uuid(input.id.as_deref(), "id")?;
-    let opt_file_id = parse_opt_uuid(input.file_id.as_deref(), "file_id")?;
+    let opt_document_id = parse_opt_uuid::<DocumentUuid>(input.id.as_deref(), "id")?;
+    let opt_file_id = parse_opt_uuid::<FileUuid>(input.file_id.as_deref(), "file_id")?;
 
     let ctx = rw_ctx(deps, auth, reason);
 
@@ -1587,7 +1592,7 @@ async fn restore_document(
                              JOIN context.documents i ON i.id = f.document_id
                              WHERE f.id = $1::uuid AND NOT f.superseded",
                         )
-                        .bind(file_id)
+                        .bind(file_id.as_uuid())
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?
@@ -1608,13 +1613,13 @@ async fn restore_document(
                             ));
                         }
 
-                        let document_id: Uuid = existing.get("document_id");
+                        let document_id: DocumentUuid = existing.entity_uuid("document_id")?;
                         let filename: String = existing.get("filename");
                         let file_archived_at: Option<Timestamp> = existing.opt_timestamp("archived_at");
                         if file_archived_at.is_none() {
                             return Ok(RestoreDocumentOutput {
                                 target: "file",
-                                id: file_id,
+                                id: ArchiveTargetId::File(file_id),
                                 document_id: Some(document_id),
                                 space: None,
                                 title: None,
@@ -1640,7 +1645,7 @@ async fn restore_document(
                                AND archived_at IS NOT NULL AND NOT superseded
                              RETURNING id, document_id, filename",
                         )
-                        .bind(file_id)
+                        .bind(file_id.as_uuid())
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1648,8 +1653,8 @@ async fn restore_document(
                         match updated {
                             Some(row) => Ok(RestoreDocumentOutput {
                                 target: "file",
-                                id: row.get("id"),
-                                document_id: Some(row.get("document_id")),
+                                id: ArchiveTargetId::File(row.entity_uuid("id")?),
+                                document_id: Some(row.entity_uuid("document_id")?),
                                 space: None,
                                 title: None,
                                 filename: Some(row.get("filename")),
@@ -1659,7 +1664,7 @@ async fn restore_document(
                             }),
                             None => Ok(RestoreDocumentOutput {
                                 target: "file",
-                                id: file_id,
+                                id: ArchiveTargetId::File(file_id),
                                 document_id: Some(document_id),
                                 space: None,
                                 title: None,
@@ -1707,7 +1712,7 @@ async fn restore_document(
             })?;
             json_success(&RestoreDocumentOutput {
                 target: "document",
-                id: res.id,
+                id: ArchiveTargetId::Document(res.id),
                 document_id: None,
                 space: Some(res.space),
                 title: Some(res.title),

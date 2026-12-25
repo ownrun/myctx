@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
-use uuid::Uuid;
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, MAX_BULK_SELECT, build_doc_table_entries, is_archivable_row};
@@ -20,12 +20,12 @@ pub(super) fn DocumentTable(
     effective_sort: Memo<String>,
     tags: Signal<Vec<String>>,
     bulk: BulkSelectState,
-    expanded_hits: ReadSignal<BTreeSet<Uuid>>,
-    set_expanded_hits: WriteSignal<BTreeSet<Uuid>>,
+    expanded_hits: ReadSignal<BTreeSet<DocumentUuid>>,
+    set_expanded_hits: WriteSignal<BTreeSet<DocumentUuid>>,
     is_desktop_rail: Signal<bool>,
     on_set_sort: Callback<String>,
     on_toggle_tag: Callback<String>,
-    on_open: Callback<(Uuid, Option<SearchMatch>)>,
+    on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let table_entries = Signal::derive(move || {
@@ -212,10 +212,10 @@ fn DocumentRow(
     is_search: bool,
     tags: Signal<Vec<String>>,
     bulk: BulkSelectState,
-    expanded_hits: ReadSignal<BTreeSet<Uuid>>,
-    set_expanded_hits: WriteSignal<BTreeSet<Uuid>>,
+    expanded_hits: ReadSignal<BTreeSet<DocumentUuid>>,
+    set_expanded_hits: WriteSignal<BTreeSet<DocumentUuid>>,
     on_toggle_tag: Callback<String>,
-    on_open: Callback<(Uuid, Option<SearchMatch>)>,
+    on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let id = doc.id;

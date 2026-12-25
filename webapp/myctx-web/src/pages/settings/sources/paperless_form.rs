@@ -1,7 +1,7 @@
 use leptos::ev;
 use leptos::prelude::*;
+use myctx_types::SourceUuid;
 use myctx_wire::sources::{SourceDraftView, SourcePayload, SourceView};
-use uuid::Uuid;
 
 use super::model::*;
 use crate::app::ShellContext;
@@ -20,7 +20,7 @@ pub(super) fn PaperlessSourceEditor(
     busy: Signal<Option<BusyAction>>,
     discovered_tags: Signal<Option<Vec<String>>>,
     on_back: Callback<()>,
-    on_submit: Callback<(Option<Uuid>, SourcePayload)>,
+    on_submit: Callback<(Option<SourceUuid>, SourcePayload)>,
     on_test: Callback<SourceView>,
     on_toggle: Callback<SourceView>,
     on_delete: Callback<SourceView>,

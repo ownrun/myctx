@@ -6,8 +6,9 @@
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_types::{
-    AclRole, AgentId, CircleAccess, ConnectionId, OidcProviderId, ProviderRegistrationMode,
-    SecretFieldId, UserId, Username,
+    AclRole, AgentId, ApprovalUuid, CircleAccess, ConnectionId, DocumentUuid, FileUuid,
+    OidcProviderId, ProviderRegistrationMode, SecretFieldId, SessionUuid, SourceUuid, UserId,
+    Username,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::{
@@ -175,7 +176,7 @@ pub fn signed_out_me() -> MeResponse {
     }
 }
 
-pub fn auth_info_response(current_session_id: Uuid) -> Result<AuthInfoResponse> {
+pub fn auth_info_response(current_session_id: SessionUuid) -> Result<AuthInfoResponse> {
     Ok(AuthInfoResponse {
         user: Username::try_new("alice").context("build fixture Username")?,
         user_id: UserId::from_non_nil(ALICE_USER_UUID).context("build fixture UserId")?,
@@ -257,7 +258,7 @@ pub fn empty_documents_response() -> ContentDocumentsResponse {
 }
 
 pub fn document_summary(
-    id: Uuid,
+    id: DocumentUuid,
     space: impl Into<String>,
     title: impl Into<String>,
 ) -> ContentDocumentSummary {
@@ -285,7 +286,7 @@ pub fn document_summary(
 }
 
 pub fn document_detail(
-    id: Uuid,
+    id: DocumentUuid,
     space: impl Into<String>,
     title: impl Into<String>,
     body: impl Into<String>,
@@ -322,7 +323,7 @@ pub fn document_detail(
 }
 
 pub fn content_file_view(
-    id: Uuid,
+    id: FileUuid,
     filename: impl Into<String>,
     mime_type: impl Into<String>,
 ) -> ContentFileView {
@@ -343,7 +344,7 @@ pub fn content_file_view(
 
 pub fn file_list_entry(
     file: ContentFileView,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     title: impl Into<String>,
     space: impl Into<String>,
 ) -> FileListEntry {
@@ -364,7 +365,7 @@ pub fn empty_files_response() -> FilesResponse {
     }
 }
 
-pub fn empty_relations_response(document_id: Uuid) -> ContentDocumentRelationsResponse {
+pub fn empty_relations_response(document_id: DocumentUuid) -> ContentDocumentRelationsResponse {
     ContentDocumentRelationsResponse {
         document_id,
         access: DocumentAccessSummary {
@@ -424,8 +425,8 @@ pub fn empty_secret_approvals() -> Vec<SecretApprovalView> {
 }
 
 pub fn secret_approval_view(
-    id: Uuid,
-    document_id: Uuid,
+    id: ApprovalUuid,
+    document_id: DocumentUuid,
     title: impl Into<String>,
     key: impl Into<String>,
     decision: ApprovalDecision,
@@ -517,7 +518,7 @@ pub fn auth_providers_response(providers: Vec<AuthProviderView>) -> AuthProvider
 }
 
 pub fn secret_reveal_response(
-    document_id: Uuid,
+    document_id: DocumentUuid,
     version: i32,
     data: Value,
 ) -> SecretRevealResponse {
@@ -534,9 +535,9 @@ pub fn secret_reveal_response(
 }
 
 pub fn household_vault_doc(
-    doc_id: Uuid,
-    file1: Uuid,
-    file2: Uuid,
+    doc_id: DocumentUuid,
+    file1: FileUuid,
+    file2: FileUuid,
 ) -> ContentDocumentDetailResponse {
     let mut f1 = content_file_view(file1, "one.txt", "text/plain");
     f1.size_bytes = Some(23);
@@ -580,7 +581,7 @@ pub fn household_vault_doc(
     doc
 }
 
-pub fn imap_source_view(id: Uuid, name: impl Into<String>, folders: Vec<&str>) -> SourceView {
+pub fn imap_source_view(id: SourceUuid, name: impl Into<String>, folders: Vec<&str>) -> SourceView {
     SourceView {
         id,
         kind: SourceKindWire::Imap,
@@ -610,7 +611,11 @@ pub fn imap_source_view(id: Uuid, name: impl Into<String>, folders: Vec<&str>) -
     }
 }
 
-pub fn paperless_source_view(id: Uuid, name: impl Into<String>, save_pdf: bool) -> SourceView {
+pub fn paperless_source_view(
+    id: SourceUuid,
+    name: impl Into<String>,
+    save_pdf: bool,
+) -> SourceView {
     SourceView {
         id,
         kind: SourceKindWire::Paperless,
@@ -689,7 +694,9 @@ mod tests {
             }
         ));
 
-        let auth_json = serde_json::to_string(&auth_info_response(Uuid::from_u128(1))?)?;
+        let auth_json = serde_json::to_string(&auth_info_response(SessionUuid::from_non_nil(
+            Uuid::from_u128(1),
+        )?)?)?;
         let _: AuthInfoResponse = serde_json::from_str(&auth_json)?;
 
         let ov_json = serde_json::to_string(&vault_overview())?;
@@ -699,20 +706,20 @@ mod tests {
         let docs_json = serde_json::to_string(&empty_documents_response())?;
         let _: ContentDocumentsResponse = serde_json::from_str(&docs_json)?;
 
-        let detail_json =
-            serde_json::to_string(&document_detail(Uuid::from_u128(2), "alice", "T", "Body"))?;
+        let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(2))?;
+        let detail_json = serde_json::to_string(&document_detail(doc_id, "alice", "T", "Body"))?;
         let detail: ContentDocumentDetailResponse = serde_json::from_str(&detail_json)?;
         assert_eq!(detail.body_total_chars, 4);
 
         let files_json = serde_json::to_string(&empty_files_response())?;
         let _: FilesResponse = serde_json::from_str(&files_json)?;
 
-        let rel_json = serde_json::to_string(&empty_relations_response(Uuid::from_u128(2)))?;
+        let rel_json = serde_json::to_string(&empty_relations_response(doc_id))?;
         let _: ContentDocumentRelationsResponse = serde_json::from_str(&rel_json)?;
 
         let approval_json = serde_json::to_string(&secret_approval_view(
-            Uuid::from_u128(3),
-            Uuid::from_u128(2),
+            ApprovalUuid::from_non_nil(Uuid::from_u128(3))?,
+            doc_id,
             "Router",
             "wifi",
             ApprovalDecision::Pending,
@@ -736,28 +743,28 @@ mod tests {
         let _: AuthProvidersResponse = serde_json::from_str(&providers_json)?;
 
         let reveal_json = serde_json::to_string(&secret_reveal_response(
-            Uuid::from_u128(2),
+            doc_id,
             1,
             serde_json::json!({ "pin": "1234" }),
         ))?;
         let _: SecretRevealResponse = serde_json::from_str(&reveal_json)?;
 
         let vault_doc = household_vault_doc(
-            Uuid::from_u128(10),
-            Uuid::from_u128(11),
-            Uuid::from_u128(12),
+            DocumentUuid::from_non_nil(Uuid::from_u128(10))?,
+            FileUuid::from_non_nil(Uuid::from_u128(11))?,
+            FileUuid::from_non_nil(Uuid::from_u128(12))?,
         );
         assert_eq!(vault_doc.files.len(), 2);
         assert_eq!(vault_doc.members.len(), 2);
 
         let imap_json = serde_json::to_string(&imap_source_view(
-            Uuid::from_u128(20),
+            SourceUuid::from_non_nil(Uuid::from_u128(20))?,
             "Personal Mail",
             vec!["INBOX"],
         ))?;
         let _: SourceView = serde_json::from_str(&imap_json)?;
         let pl_json = serde_json::to_string(&paperless_source_view(
-            Uuid::from_u128(21),
+            SourceUuid::from_non_nil(Uuid::from_u128(21))?,
             "Home Paperless",
             true,
         ))?;

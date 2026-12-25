@@ -9,7 +9,6 @@ use myctx::sources::{
 use myctx::{UsersUpdateArgs, update_user};
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
 use serde_json::json;
-use uuid::Uuid;
 
 pub async fn user_rename(env: &TestServer) -> Result<()> {
     let ctx_pool = myctx::connect(&env.context_url).await?;
@@ -66,7 +65,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             .context("missing sources key")?,
     )?;
 
-    let legacy_source_id = Uuid::now_v7();
+    let legacy_source_id = myctx::validated::SourceUuid::now_v7();
     let legacy_enc = cipher.encrypt_for_endpoint(
         &EndpointBinding {
             owner_role: &env.alice_role,
@@ -85,7 +84,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
            (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
          VALUES ($1, $2, $3, 'Legacy AAD Mail', 'imap', $4, $5, $6, 2)",
     )
-    .bind(legacy_source_id)
+    .bind(legacy_source_id.as_uuid())
     .bind(env.alice_id.as_uuid())
     .bind(&env.alice_role)
     .bind(json!({
@@ -106,7 +105,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
-    let legacy_pl_id = Uuid::now_v7();
+    let legacy_pl_id = myctx::validated::SourceUuid::now_v7();
     let legacy_pl_enc = cipher.encrypt_paperless_for_endpoint(
         &PaperlessEndpointBinding {
             owner_role: &env.alice_role,
@@ -122,7 +121,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
            (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce, key_version)
          VALUES ($1, $2, $3, 'Legacy Paperless', 'paperless', $4, $5, $6, 2)",
     )
-    .bind(legacy_pl_id)
+    .bind(legacy_pl_id.as_uuid())
     .bind(env.alice_id.as_uuid())
     .bind(&env.alice_role)
     .bind(json!({

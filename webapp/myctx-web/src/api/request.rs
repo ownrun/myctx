@@ -1,9 +1,9 @@
 use std::time::Duration;
 
+use myctx_types::DocumentUuid;
 use myctx_wire::content::UploadedFileView;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use uuid::Uuid;
 use web_sys::Blob;
 
 use crate::api::error::{ApiClientError, Effect, parse_and_validate_uploaded_file_for_effect};
@@ -82,7 +82,7 @@ pub(crate) enum ResponseDecoder<T> {
     Json(fn(Effect, u16, &str, Option<String>) -> Result<T, ApiClientError>),
     UploadedFile {
         allowed_statuses: &'static [u16],
-        expected_document_id: Option<Uuid>,
+        expected_document_id: Option<DocumentUuid>,
         map: fn(UploadedFileView) -> T,
     },
     Empty(fn() -> T),
@@ -219,7 +219,7 @@ impl ApiRequest<UploadedFileView> {
     pub fn expect_uploaded_file(
         mut self,
         allowed_statuses: &'static [u16],
-        expected_document_id: Option<Uuid>,
+        expected_document_id: Option<DocumentUuid>,
     ) -> Self {
         self.decoder = ResponseDecoder::UploadedFile {
             allowed_statuses,

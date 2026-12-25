@@ -2,9 +2,8 @@ use std::collections::BTreeSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_types::SpaceName;
+use myctx_types::{DocumentUuid, SpaceName};
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
-use uuid::Uuid;
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{
@@ -389,7 +388,7 @@ pub fn CommandPalette(
     can_import: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
     on_close: Callback<()>,
-    on_open_document: Callback<(Uuid, Option<SearchMatch>)>,
+    on_open_document: Callback<(DocumentUuid, Option<SearchMatch>)>,
     on_search_all: Callback<String, bool>,
     on_search_email: Callback<String>,
     on_navigate: Callback<ConsoleRoute>,
@@ -1082,7 +1081,7 @@ mod tests {
 
     fn sample_doc(title: &str, matches: Option<Vec<SearchMatch>>) -> ContentDocumentSummary {
         ContentDocumentSummary {
-            id: Uuid::now_v7(),
+            id: DocumentUuid::now_v7(),
             space: "alice".to_string(),
             title: title.to_string(),
             snippet: "Sample snippet".to_string(),
@@ -1155,7 +1154,7 @@ mod tests {
     #[test]
     fn non_empty_query_expands_search_matches_and_actions() {
         let ov = sample_overview();
-        let file_id = Uuid::now_v7();
+        let file_id = myctx_types::FileUuid::now_v7();
         let res = vec![sample_doc(
             "Router",
             Some(vec![

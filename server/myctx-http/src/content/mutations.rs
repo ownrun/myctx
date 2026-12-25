@@ -9,7 +9,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::AppError;
-use myctx_core::validated::{AgentId, AgentName, SecretFieldKey, UploadFilename};
+use myctx_core::validated::{
+    AgentId, AgentName, ApprovalUuid, DocumentUuid, FileUuid, SecretFieldKey, UploadFilename,
+};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
@@ -21,7 +23,6 @@ use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
 use myctx_wire::content::{DocumentLinkDirection, SecretReadTarget, SecretReadView, SecretReader};
 use serde::Deserialize;
-use uuid::Uuid;
 
 use super::dto::{
     AgentNameRequest, ApprovalAction, ApprovalDecisionRequest, ApprovalFilter,
@@ -31,12 +32,13 @@ use super::dto::{
     PutSecretResponse, RestoreFileVersionResponse, SecretRevealRequest, SecretRevealResponse,
     SecretVersionSummary, SecretVersionsResponse,
 };
+use super::parsing::parse_file_id;
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::no_cache_json;
 use crate::http::{
     ApiErr, ApiResult, api_error_with_code, api_json, bad_request, parse_document_id, parse_json,
-    validate_reason,
+    parse_uuid, validate_reason,
 };
 use crate::session::Session;
 
@@ -144,7 +146,7 @@ enum MutationError {
     SelfUnlink,
 }
 
-fn validate_bulk_archive_ids(ids: &[Uuid]) -> Result<Vec<Uuid>, MutationError> {
+fn validate_bulk_archive_ids(ids: &[DocumentUuid]) -> Result<Vec<DocumentUuid>, MutationError> {
     if ids.is_empty() {
         return Err(MutationError::EmptyIds);
     }
@@ -470,15 +472,15 @@ async fn put_api_content_document_secret(
 
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedCreateDocumentLink {
-    from_id: Uuid,
-    to_id: Uuid,
+    from_id: DocumentUuid,
+    to_id: DocumentUuid,
     relation: String,
     note: String,
     reason: String,
 }
 
 fn validate_create_document_link(
-    from_id: Uuid,
+    from_id: DocumentUuid,
     req: &CreateDocumentLinkRequest,
 ) -> Result<ValidatedCreateDocumentLink, MutationError> {
     if req.to_id == from_id {
@@ -502,15 +504,15 @@ fn validate_create_document_link(
 
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedDeleteDocumentLink {
-    from_id: Uuid,
-    to_id: Uuid,
+    from_id: DocumentUuid,
+    to_id: DocumentUuid,
     direction: DocumentLinkDirection,
     relation: String,
     reason: String,
 }
 
 fn validate_delete_document_link(
-    document_id: Uuid,
+    document_id: DocumentUuid,
     req: &DeleteDocumentLinkRequest,
 ) -> Result<ValidatedDeleteDocumentLink, MutationError> {
     if req.to_id == document_id {
@@ -671,7 +673,7 @@ async fn put_agent_access(
 
 async fn restore_file_version(
     State(state): State<Arc<ConsoleState>>,
-    Path((current, source)): Path<(Uuid, Uuid)>,
+    Path((current, source)): Path<(FileUuid, FileUuid)>,
     Session(session): Session,
 ) -> ApiResult {
     let ctx = state.write_tx(session.user_id, format!("Restore file version {source}"));
@@ -691,7 +693,7 @@ async fn put_file_protection(
     Session(session): Session,
     payload: Result<Json<FileProtectionRequest>, JsonRejection>,
 ) -> ApiResult {
-    let id = parse_document_id(&raw)?;
+    let id = parse_file_id(&raw)?;
     let secret = parse_json(payload)?.is_secret;
     let ctx = state.write_tx(
         session.user_id,
@@ -761,7 +763,7 @@ async fn put_agent_name(
 struct RawApprovalDecisionInput {
     action: String,
     #[serde(default)]
-    expected_ids: Option<Vec<Uuid>>,
+    expected_ids: Option<Vec<ApprovalUuid>>,
 }
 
 fn parse_approval_decision(
@@ -783,7 +785,7 @@ async fn decide_approval(
     payload: Result<Json<RawApprovalDecisionInput>, JsonRejection>,
 ) -> ApiResult {
     require_secrets_enabled(&state, "Secrets are disabled.")?;
-    let id = parse_document_id(&raw_id)?;
+    let id: ApprovalUuid = parse_uuid(&raw_id, "approval")?;
     let decision = parse_approval_decision(parse_json(payload)?)?;
     let tx = state.write_tx(session.user_id, "Review secret access".to_string());
     enum DecisionTarget {

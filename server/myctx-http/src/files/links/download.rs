@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, DownloadCap};
+use myctx_core::validated::FileUuid;
 use myctx_files::download::load_legacy_inline_file_bytes;
-use uuid::Uuid;
 
 use super::FilesState;
 use crate::error::HttpError;
@@ -212,7 +212,7 @@ pub async fn gateway_download(
     request: Download<'_>,
     filename: &str,
     mime_type: &str,
-    file_id: Uuid,
+    file_id: FileUuid,
     db_role: &str,
 ) -> Response {
     match blob

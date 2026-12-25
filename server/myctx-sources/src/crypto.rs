@@ -3,11 +3,11 @@ use std::fmt;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
+use myctx_core::validated::SourceUuid;
 use rand::RngExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::store::ImapTlsMode;
@@ -46,7 +46,7 @@ impl TryFrom<i16> for CredentialKeyVersion {
 #[derive(Debug, Clone, Copy)]
 pub struct EndpointBinding<'a> {
     pub owner_role: &'a str,
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub host: &'a str,
     pub port: u16,
     pub tls_mode: ImapTlsMode,
@@ -56,7 +56,7 @@ pub struct EndpointBinding<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct PaperlessEndpointBinding<'a> {
     pub owner_role: &'a str,
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub base_url: &'a str,
 }
 
@@ -170,7 +170,7 @@ impl SourceCipher {
     pub fn encrypt(
         &self,
         owner_role: &str,
-        source_id: Uuid,
+        source_id: SourceUuid,
         creds: &ImapCredentials,
     ) -> Result<EncryptedCredentials> {
         self.encrypt_with_aad(
@@ -236,7 +236,7 @@ impl SourceCipher {
     pub fn decrypt(
         &self,
         owner_role: &str,
-        source_id: Uuid,
+        source_id: SourceUuid,
         key_version: CredentialKeyVersion,
         ciphertext: &[u8],
         nonce: &[u8],
@@ -283,7 +283,7 @@ impl SourceCipher {
 
     fn decrypt_with_aad<T: DeserializeOwned>(
         &self,
-        source_id: Uuid,
+        source_id: SourceUuid,
         aad: &str,
         ciphertext: &[u8],
         nonce: &[u8],
@@ -314,7 +314,7 @@ impl SourceCipher {
     }
 }
 
-fn build_aad_v1(owner_role: &str, source_id: Uuid) -> String {
+fn build_aad_v1(owner_role: &str, source_id: SourceUuid) -> String {
     format!("myctx:ingest.sources:v1:{owner_role}:{source_id}")
 }
 
@@ -346,7 +346,7 @@ mod tests {
     fn encrypt_decrypt_roundtrip_and_aad_binding() -> anyhow::Result<()> {
         let key = [0x42u8; 32];
         let cipher = SourceCipher::new(&key)?;
-        let id = Uuid::now_v7();
+        let id = SourceUuid::now_v7();
         let creds = ImapCredentials {
             username: "alice@example.com".to_string(),
             password: "app-password-secret".to_string(),
@@ -369,7 +369,7 @@ mod tests {
             cipher
                 .decrypt(
                     "alice",
-                    Uuid::now_v7(),
+                    SourceUuid::now_v7(),
                     enc.key_version,
                     &enc.ciphertext,
                     &enc.nonce
@@ -486,7 +486,7 @@ mod tests {
         );
 
         let cipher = SourceCipher::new(&[0x55u8; 32])?;
-        let id = Uuid::now_v7();
+        let id = SourceUuid::now_v7();
         let binding = PaperlessEndpointBinding {
             owner_role: "alice",
             source_id: id,

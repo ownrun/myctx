@@ -2,20 +2,20 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
+use myctx_core::validated::SourceUuid;
 use sha2::{Digest as _, Sha256};
 use sqlx::Connection as _;
-use uuid::Uuid;
 
 /// RAII guard for per-source single-flight locking inside this process.
 /// Because `in_flight` uses `std::sync::Mutex`, dropping this guard on cancellation,
 /// timeout, or panic synchronously releases `id` and never wedges the source.
 pub struct InFlightGuard<'a> {
-    set: &'a Mutex<HashSet<Uuid>>,
-    id: Uuid,
+    set: &'a Mutex<HashSet<SourceUuid>>,
+    id: SourceUuid,
 }
 
 impl<'a> InFlightGuard<'a> {
-    pub fn try_acquire(set: &'a Mutex<HashSet<Uuid>>, id: Uuid) -> Option<Self> {
+    pub fn try_acquire(set: &'a Mutex<HashSet<SourceUuid>>, id: SourceUuid) -> Option<Self> {
         let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
         if guard.insert(id) {
             Some(Self { set, id })
@@ -40,7 +40,7 @@ pub struct PgAdvisoryLockGuard {
 }
 
 impl PgAdvisoryLockGuard {
-    pub async fn try_acquire(pool: &sqlx::PgPool, source_id: Uuid) -> Result<Option<Self>> {
+    pub async fn try_acquire(pool: &sqlx::PgPool, source_id: SourceUuid) -> Result<Option<Self>> {
         let key = advisory_lock_key(source_id);
         let mut conn = pool
             .acquire()
@@ -96,10 +96,10 @@ impl Drop for PgAdvisoryLockGuard {
     }
 }
 
-pub fn advisory_lock_key(source_id: Uuid) -> i64 {
+pub fn advisory_lock_key(source_id: SourceUuid) -> i64 {
     let mut hasher = Sha256::new();
     hasher.update(b"myctx:source_sync:");
-    hasher.update(source_id.as_bytes());
+    hasher.update(source_id.as_uuid().as_bytes());
     let digest = hasher.finalize();
     i64::from_be_bytes([
         digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],

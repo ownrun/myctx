@@ -1,11 +1,14 @@
 use std::fmt;
 
 use jiff::Timestamp;
-use myctx_core::RowTimestamp;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{AgentId, AgentName, ConnectionId, SecretFieldId, SecretFieldKey};
+use myctx_core::validated::{
+    AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
+    SecretFieldKey, SecretRequestUuid,
+};
+use myctx_core::{RowEntityUuid, RowTimestamp, collect_entity_uuids, to_raw_uuids};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -21,7 +24,7 @@ pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
 
 /// Audited secret reveal result (custom `Debug` redacts `data`).
 pub struct RevealedSecret {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     /// Parent document title when caller also holds `context:read`; `None` for vault-only tokens.
     pub title: Option<String>,
@@ -64,14 +67,14 @@ pub struct SecretVersionMeta {
 /// Metadata-only secret version list for a document.
 #[derive(Debug, Clone)]
 pub struct SecretVersionsList {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub latest_version: Option<i32>,
     pub versions: Vec<SecretVersionMeta>,
 }
 
 /// Parameters for `upsert_secret`.
 pub struct UpsertSecretParams {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub secret_value: Value,
     pub merge: bool,
     pub expected_version: Option<i32>,
@@ -91,7 +94,7 @@ impl fmt::Debug for UpsertSecretParams {
 /// Metadata-only outcome of `upsert_secret` (never returns secret values).
 #[derive(Debug, Clone)]
 pub struct UpsertSecretResult {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub version: i32,
     pub outcome: &'static str,
     pub changed: bool,
@@ -106,7 +109,7 @@ pub struct UpsertSecretResult {
 pub async fn reveal_secret(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     requested_version: Option<i32>,
     include_versions_available: bool,
 ) -> Result<RevealedSecret, AppError> {
@@ -128,7 +131,7 @@ pub async fn reveal_secret(
                 let has_context_read = has_scope(tx, "context:read").await?;
 
                 struct LoadedSecretRow {
-                    document_id: Uuid,
+                    document_id: DocumentUuid,
                     space: String,
                     title: Option<String>,
                     ends_on: Option<Timestamp>,
@@ -150,7 +153,7 @@ pub async fn reveal_secret(
                      WHERE s.document_id = $1::uuid"
                 };
                 let row = sqlx::query(sql)
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -165,7 +168,7 @@ pub async fn reveal_secret(
                     let ctx_row = sqlx::query(
                         "SELECT title, ends_on FROM context.documents WHERE id = $1::uuid",
                     )
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -178,7 +181,7 @@ pub async fn reveal_secret(
                 };
 
                 let loaded = LoadedSecretRow {
-                    document_id: row.get("id"),
+                    document_id: row.entity_uuid("id")?,
                     space: row.get("space"),
                     title,
                     ends_on,
@@ -210,7 +213,7 @@ pub async fn reveal_secret(
                         "SELECT version FROM vault.secret_versions
                          WHERE document_id = $1::uuid ORDER BY version ASC",
                     )
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
@@ -223,7 +226,7 @@ pub async fn reveal_secret(
                         "SELECT version, space, data, changed_at, changed_by, actor_app, change_reason, changed_fields
                          FROM vault.secret_versions WHERE document_id = $1::uuid AND version = $2::integer",
                     )
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .bind(req_ver)
                     .fetch_optional(&mut **tx)
                     .await
@@ -290,7 +293,7 @@ pub async fn reveal_secret(
                 sqlx::query(
                     "SELECT vault.log_secret_read($1::uuid, $2::integer, $3::text, $4::text[])",
                 )
-                .bind(out.document_id)
+                .bind(out.document_id.as_uuid())
                 .bind(out.version)
                 .bind(&out.space)
                 .bind(&audit_keys)
@@ -308,7 +311,7 @@ pub async fn reveal_secret(
 pub async fn list_secret_versions(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     limit: i64,
 ) -> Result<SecretVersionsList, AppError> {
     pools
@@ -327,7 +330,7 @@ pub async fn list_secret_versions(
                 let exists: Option<i32> = sqlx::query_scalar(
                     "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -341,7 +344,7 @@ pub async fn list_secret_versions(
                 let latest_version: Option<i32> = sqlx::query_scalar(
                     "SELECT version FROM vault.secrets WHERE document_id = $1::uuid",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -351,7 +354,7 @@ pub async fn list_secret_versions(
                      FROM vault.secret_versions
                      WHERE document_id = $1::uuid ORDER BY version DESC LIMIT $2",
                 )
-                .bind(document_id)
+                .bind(document_id.as_uuid())
                 .bind(limit)
                 .fetch_all(&mut **tx)
                 .await
@@ -389,13 +392,13 @@ pub struct SecretRead {
 pub async fn secret_reads(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<Vec<SecretRead>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let access: i16 = sqlx::query_scalar("SELECT context.my_document_access($1)")
-                    .bind(document_id)
+                    .bind(document_id.as_uuid())
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -409,7 +412,7 @@ pub async fn secret_reads(
                         "Only a document owner can see who read its secrets.",
                     )),
                     _ => Ok(sqlx::query("SELECT * FROM vault.secret_reads($1,$2)")
-                        .bind(document_id)
+                        .bind(document_id.as_uuid())
                         .bind(AUDIT_ACTOR_UI)
                         .fetch_all(&mut **tx)
                         .await
@@ -478,7 +481,7 @@ pub async fn upsert_secret(
                     "SELECT archived_at IS NOT NULL AS is_archived
                      FROM context.vault_parent_document_meta($1::uuid, true)",
                 )
-                .bind(params.document_id)
+                .bind(params.document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -488,7 +491,7 @@ pub async fn upsert_secret(
                         let readable = sqlx::query(
                             "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
                         )
-                        .bind(params.document_id)
+                        .bind(params.document_id.as_uuid())
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -524,7 +527,7 @@ pub async fn upsert_secret(
                 let existing_version: Option<i32> = sqlx::query_scalar(
                     "SELECT version FROM vault.secrets WHERE document_id = $1::uuid FOR UPDATE",
                 )
-                .bind(params.document_id)
+                .bind(params.document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -567,7 +570,7 @@ pub async fn upsert_secret(
 
                 let row = if params.expected_version == Some(0) {
                     sqlx::query(secret_upsert_sql!(""))
-                        .bind(params.document_id)
+                        .bind(params.document_id.as_uuid())
                         .bind(params.secret_value)
                         .fetch_one(&mut **tx)
                         .await
@@ -586,7 +589,7 @@ pub async fn upsert_secret(
                     sqlx::query(secret_upsert_sql!(
                         " ON CONFLICT (document_id) DO UPDATE SET data = CASE WHEN $3 THEN vault.secrets.data || EXCLUDED.data ELSE EXCLUDED.data END"
                     ))
-                    .bind(params.document_id)
+                    .bind(params.document_id.as_uuid())
                     .bind(params.secret_value)
                     .bind(params.merge)
                     .fetch_one(&mut **tx)
@@ -624,7 +627,7 @@ pub async fn upsert_secret(
 pub async fn protect_file(
     pools: &DbPools,
     ctx: &TxContext,
-    id: Uuid,
+    id: FileUuid,
     secret: bool,
 ) -> Result<(), AppError> {
     pools
@@ -638,7 +641,7 @@ pub async fn protect_file(
                                    AND i.archived_at IS NULL FOR UPDATE)
                        AND (f.data IS NOT NULL OR f.external_uri LIKE 'store:%' OR f.external_uri LIKE 'blob:sha256/%')",
                 )
-                .bind(id)
+                .bind(id.as_uuid())
                 .bind(secret)
                 .execute(&mut **tx)
                 .await
@@ -660,7 +663,7 @@ pub async fn protect_file(
 
 pub enum SecretTarget {
     Field(SecretFieldKey),
-    File(Uuid),
+    File(FileUuid),
 }
 
 // Internal replies are intentionally not serializable or printable. Only the
@@ -669,8 +672,8 @@ pub enum SecretTarget {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SecretReply {
     Pending {
-        request_id: Uuid,
-        review_id: Uuid,
+        request_id: SecretRequestUuid,
+        review_id: ApprovalUuid,
         expires_at: String,
     },
     Approved(ApprovedSecret),
@@ -682,19 +685,19 @@ pub enum SecretReply {
 #[serde(untagged, deny_unknown_fields)]
 pub enum ApprovedSecret {
     Field { key: String, value: Value },
-    File { grant_id: Uuid },
+    File { grant_id: ApprovalUuid },
 }
 
 pub async fn request_target(
     pools: &DbPools,
     ctx: &TxContext,
-    document: Uuid,
+    document: DocumentUuid,
     target: &SecretTarget,
-    request: Option<Uuid>,
+    request: Option<SecretRequestUuid>,
 ) -> Result<SecretReply, AppError> {
     let (key, file) = match target {
         SecretTarget::Field(key) => (Some(key.as_str().to_owned()), None),
-        SecretTarget::File(id) => (None, Some(*id)),
+        SecretTarget::File(id) => (None, Some(id.into_uuid())),
     };
     pools
         .with_user_tx(ctx, move |tx| {
@@ -702,9 +705,9 @@ pub async fn request_target(
                 sqlx::query_scalar::<_, sqlx::types::Json<SecretReply>>(
                     "SELECT vault.request_secret_target($1,$2,$3,$4)",
                 )
-                .bind(document)
+                .bind(document.as_uuid())
                 .bind(key)
-                .bind(request)
+                .bind(request.map(SecretRequestUuid::into_uuid))
                 .bind(file)
                 .fetch_one(&mut **tx)
                 .await
@@ -804,12 +807,12 @@ pub enum SecretApprovalDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretApprovalEntry {
-    pub id: Uuid,
-    pub document_id: Uuid,
+    pub id: ApprovalUuid,
+    pub document_id: DocumentUuid,
     pub title: Option<String>,
     pub space: Option<String>,
     pub key: String,
-    pub file_id: Option<Uuid>,
+    pub file_id: Option<FileUuid>,
     pub issuer: String,
     pub client_id: String,
     pub connection_id: ConnectionId,
@@ -859,13 +862,13 @@ impl SingleApprovalAction {
 pub async fn approvals(
     pools: &DbPools,
     ctx: &TxContext,
-    document_id: Option<Uuid>,
+    document_id: Option<DocumentUuid>,
 ) -> Result<Vec<SecretApprovalEntry>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let rows: Vec<Json<SecretApprovalEntry>> = sqlx::query_scalar(APPROVALS)
-                    .bind(document_id)
+                    .bind(document_id.map(DocumentUuid::into_uuid))
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -961,14 +964,14 @@ pub async fn name_agent(
 pub async fn decide_approval(
     pools: &DbPools,
     ctx: &TxContext,
-    id: Uuid,
+    id: ApprovalUuid,
     action: SingleApprovalAction,
 ) -> Result<bool, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT vault.decide_secret_request($1,$2)")
-                    .bind(id)
+                    .bind(id.as_uuid())
                     .bind(action.as_str())
                     .fetch_one(&mut **tx)
                     .await
@@ -989,9 +992,9 @@ pub enum RevokeScope {
 pub async fn revoke_approvals(
     pools: &DbPools,
     ctx: &TxContext,
-    id: Uuid,
+    id: ApprovalUuid,
     scope: RevokeScope,
-    mut expected_ids: Vec<Uuid>,
+    mut expected_ids: Vec<ApprovalUuid>,
 ) -> Result<(), AppError> {
     expected_ids.sort_unstable();
     pools
@@ -1000,7 +1003,7 @@ pub async fn revoke_approvals(
                 // Serialize the comparison with new decisions as well as reads.
                 sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
                     .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
-                let ids: Vec<Uuid> = sqlx::query_scalar(
+                let raw_ids: Vec<Uuid> = sqlx::query_scalar(
                     "SELECT a.id FROM vault.secret_approvals a
                      LEFT JOIN context.documents i ON i.id = a.document_id
                      LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
@@ -1015,7 +1018,7 @@ pub async fn revoke_approvals(
                        AND (a.file_id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
                      ORDER BY a.id",
                 )
-                .bind(id)
+                .bind(id.as_uuid())
                 .bind(match scope {
                     RevokeScope::Agent => "agent",
                     RevokeScope::Connection => "connection",
@@ -1024,6 +1027,7 @@ pub async fn revoke_approvals(
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
+                let ids: Vec<ApprovalUuid> = collect_entity_uuids(raw_ids)?;
                 let changed = || {
                     AppError::Conflict(
                         "Access changed. Refresh and review the grants again.".into(),
@@ -1038,7 +1042,7 @@ pub async fn revoke_approvals(
                     "SELECT bool_and(vault.decide_secret_request(grant_id,'revoke'))
                      FROM unnest($1::uuid[]) AS grants(grant_id)",
                 )
-                .bind(&ids)
+                .bind(to_raw_uuids(&ids))
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1061,8 +1065,8 @@ mod tests {
     #[test]
     fn secret_approval_entry_decodes_nullable_fields_and_omits_absent_reported_name()
     -> anyhow::Result<()> {
-        let id = Uuid::now_v7();
-        let doc_id = Uuid::now_v7();
+        let id = ApprovalUuid::now_v7();
+        let doc_id = DocumentUuid::now_v7();
         let entry: SecretApprovalEntry = serde_json::from_value(serde_json::json!({
             "id": id,
             "document_id": doc_id,

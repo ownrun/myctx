@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
+use myctx_types::{DocumentUuid, SourceUuid};
 use myctx_wire::Date;
 use myctx_wire::content::ContentDocumentSummary;
 use myctx_wire::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedSourceStatusView, GetEmailOutcomeView,
     PaperlessPreviewOutcomeView, SourceKindWire, SourceView,
 };
-use uuid::Uuid;
 
 use super::model::{
     FeedItemKey, FeedRouteParams, FeedToast, compute_status_counts, filter_visible_hits, hit_key,
@@ -33,13 +33,13 @@ pub(super) struct FeedState {
     pub preview_gen: GenCounter,
     pub doc_search_gen: GenCounter,
     pub sources: ReadSignal<Vec<SourceView>>,
-    pub selected_source_id: Signal<Option<Uuid>>,
+    pub selected_source_id: Signal<Option<SourceUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
-    pub route_link_id: Signal<Option<Uuid>>,
+    pub route_link_id: Signal<Option<DocumentUuid>>,
     pub allowed_spaces: Signal<Vec<String>>,
     pub on_update_route: Callback<FeedRouteParams>,
-    pub on_open_doc: Callback<Uuid>,
+    pub on_open_doc: Callback<DocumentUuid>,
     pub on_open_sources_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
@@ -101,8 +101,8 @@ pub(super) struct FeedState {
     pub set_import_title: WriteSignal<String>,
     pub import_tags: ReadSignal<String>,
     pub set_import_tags: WriteSignal<String>,
-    pub link_target_id: ReadSignal<Option<Uuid>>,
-    pub set_link_target_id: WriteSignal<Option<Uuid>>,
+    pub link_target_id: ReadSignal<Option<DocumentUuid>>,
+    pub set_link_target_id: WriteSignal<Option<DocumentUuid>>,
     pub link_target_label: ReadSignal<Option<String>>,
     pub set_link_target_label: WriteSignal<Option<String>>,
     pub link_relation: ReadSignal<String>,
@@ -162,14 +162,14 @@ impl FeedState {
     pub(super) fn new(
         api: ConsoleApi,
         sources: ReadSignal<Vec<SourceView>>,
-        selected_source_id: Signal<Option<Uuid>>,
+        selected_source_id: Signal<Option<SourceUuid>>,
         status_filter: Signal<FeedStatusFilter>,
         route_query: Signal<Option<String>>,
-        route_link_id: Signal<Option<Uuid>>,
+        route_link_id: Signal<Option<DocumentUuid>>,
         allowed_spaces: Signal<Vec<String>>,
         target_space: String,
         on_update_route: Callback<FeedRouteParams>,
-        on_open_doc: Callback<Uuid>,
+        on_open_doc: Callback<DocumentUuid>,
         on_open_sources_settings: Callback<()>,
         on_imported_doc: Callback<()>,
         on_flash: Callback<FlashMessage>,

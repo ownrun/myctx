@@ -4,9 +4,8 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::ParsedEmailBody;
-use myctx_types::{SecretFieldId, SpaceName};
+use myctx_types::{DocumentUuid, SecretFieldId, SpaceName};
 use myctx_wire::content::ContentDocumentDetailResponse;
-use uuid::Uuid;
 
 use super::edit::EditorController;
 use super::model::DocPanel;
@@ -26,7 +25,7 @@ pub(super) fn ReaderDocActionBar(
     username_store: StoredValue<String>,
     display_body: Signal<String>,
     body_copy: CopyFeedback,
-    previous_doc: Option<Signal<Option<(Uuid, String)>>>,
+    previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
     on_pop_previous_doc: Option<Callback<()>>,
     on_back: Callback<Option<SpaceName>>,
     on_copy_body: Callback<()>,
@@ -159,7 +158,7 @@ pub(super) fn ReaderDocActionBar(
 
 #[component]
 pub(super) fn ReaderReadContent(
-    id: Uuid,
+    id: DocumentUuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     load_gen: GenCounter,

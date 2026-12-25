@@ -1,7 +1,6 @@
 use leptos::prelude::*;
-use myctx_types::{SourcePrefix, SpaceName};
+use myctx_types::{DocumentUuid, SourcePrefix, SourceUuid, SpaceName};
 use myctx_wire::content::ContentOverviewResponse;
-use uuid::Uuid;
 
 use super::auth_views::FlashBanner;
 use super::state::{ActivePage, AppState, SignedInSession};
@@ -97,7 +96,7 @@ pub(super) fn SignedInRouteView(
     })
     .into();
 
-    let feed_source_id: Signal<Option<Uuid>> = Memo::new(move |_| match state.route.get() {
+    let feed_source_id: Signal<Option<SourceUuid>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Feed { source, .. } => source,
         _ => None,
     })
@@ -112,7 +111,7 @@ pub(super) fn SignedInRouteView(
         _ => None,
     })
     .into();
-    let feed_link_id: Signal<Option<Uuid>> = Memo::new(move |_| match state.route.get() {
+    let feed_link_id: Signal<Option<DocumentUuid>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Feed { link, .. } => link,
         _ => None,
     })
@@ -213,7 +212,11 @@ pub(super) fn SignedInRouteView(
                             route_subview=doc_subview
                             previous_doc=prev_doc_sig
                             on_open_related_doc=Callback::new(
-                                move |(from_id, to_id, from_title): (Uuid, Uuid, String)| {
+                                move |(from_id, to_id, from_title): (
+                                    DocumentUuid,
+                                    DocumentUuid,
+                                    String,
+                                )| {
                                     state.set_doc_traversal_stack.update(|stack| {
                                         if stack.len() >= 10 {
                                             stack.remove(0);

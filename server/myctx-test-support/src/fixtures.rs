@@ -198,7 +198,7 @@ pub async fn mint_web_cookie(
     let now = jiff::Timestamp::now();
     pools
         .create_web_session(&NewWebSession {
-            id: Uuid::now_v7(),
+            id: myctx_core::validated::SessionUuid::now_v7(),
             token_hash,
             user_id,
             identity_issuer: myctx_core::validated::StoredOidcIssuer::try_new(issuer)?,

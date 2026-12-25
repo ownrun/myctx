@@ -4,13 +4,13 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::DocumentUuid;
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_wire::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
 };
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
-use uuid::Uuid;
 
 use super::browser::{
     is_mobile_viewport, load_saved_theme, push_browser_route_indexed, read_browser_route,
@@ -48,7 +48,7 @@ pub struct ShellContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ActivePage {
     Documents,
-    Document { id: Uuid },
+    Document { id: DocumentUuid },
     Files,
     Feed,
     Circles,
@@ -134,10 +134,10 @@ pub(super) struct AppState {
     pub set_recent_documents: WriteSignal<Vec<ContentDocumentSummary>>,
     pub recent_documents_fetched: ReadSignal<bool>,
     pub set_recent_documents_fetched: WriteSignal<bool>,
-    pub pending_doc_focus: ReadSignal<Option<(Uuid, DocumentFocusTarget)>>,
-    pub set_pending_doc_focus: WriteSignal<Option<(Uuid, DocumentFocusTarget)>>,
-    pub doc_traversal_stack: ReadSignal<Vec<(Uuid, String)>>,
-    pub set_doc_traversal_stack: WriteSignal<Vec<(Uuid, String)>>,
+    pub pending_doc_focus: ReadSignal<Option<(DocumentUuid, DocumentFocusTarget)>>,
+    pub set_pending_doc_focus: WriteSignal<Option<(DocumentUuid, DocumentFocusTarget)>>,
+    pub doc_traversal_stack: ReadSignal<Vec<(DocumentUuid, String)>>,
+    pub set_doc_traversal_stack: WriteSignal<Vec<(DocumentUuid, String)>>,
     pub flash: ReadSignal<Option<FlashMessage>>,
     pub set_flash_state: WriteSignal<Option<FlashMessage>>,
     pub editor_unsaved: ReadSignal<bool>,
@@ -198,8 +198,9 @@ impl AppState {
         let (recent_documents, set_recent_documents) = signal(Vec::<ContentDocumentSummary>::new());
         let (recent_documents_fetched, set_recent_documents_fetched) = signal(false);
         let (pending_doc_focus, set_pending_doc_focus) =
-            signal(Option::<(Uuid, DocumentFocusTarget)>::None);
-        let (doc_traversal_stack, set_doc_traversal_stack) = signal(Vec::<(Uuid, String)>::new());
+            signal(Option::<(DocumentUuid, DocumentFocusTarget)>::None);
+        let (doc_traversal_stack, set_doc_traversal_stack) =
+            signal(Vec::<(DocumentUuid, String)>::new());
         let (flash, set_flash_state) = signal(initial_flash);
         let (editor_unsaved, set_editor_unsaved) = signal(false);
         let (sources, set_sources) = signal(Vec::<SourceView>::new());
@@ -642,7 +643,7 @@ impl AppState {
         self.set_route.set(next);
     }
 
-    pub(super) fn open_document_with_match(self, (id, hit): (Uuid, Option<SearchMatch>)) {
+    pub(super) fn open_document_with_match(self, (id, hit): (DocumentUuid, Option<SearchMatch>)) {
         if self.editor_unsaved.get_untracked() {
             self.show_flash(
                 FlashKind::Err,
@@ -899,8 +900,8 @@ mod tests {
             ActivePage::Documents
         );
 
-        let doc_a = Uuid::from_u128(1);
-        let doc_b = Uuid::from_u128(2);
+        let doc_a = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
+        let doc_b = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(2))?;
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::document(doc_a)),
             ActivePage::Document { id: doc_a }
@@ -931,7 +932,9 @@ mod tests {
 
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Feed {
-                source: Some(Uuid::from_u128(3)),
+                source: Some(myctx_types::SourceUuid::from_non_nil(
+                    uuid::Uuid::from_u128(3),
+                )?),
                 status: FeedStatusFilter::New,
                 query: None,
                 link: None,

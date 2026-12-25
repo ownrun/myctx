@@ -8,6 +8,7 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{DocumentUuid, FileUuid, StoreName, UploadUuid};
 use myctx_wire::OkResponse;
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
@@ -16,11 +17,10 @@ use myctx_wire::content::{
     RestoreFileVersionResponse, UploadedFileView,
 };
 use tokio::sync::{Mutex, Notify, watch};
-use uuid::Uuid;
 
 fn make_file(idx: usize) -> Result<ContentFileView> {
     let is_pdf = idx % 2 == 1;
-    let id = Uuid::parse_str(&format!("01950000-0000-7000-8000-00000000f30{idx}"))?;
+    let id = FileUuid::parse(&format!("01950000-0000-7000-8000-00000000f30{idx}"))?;
     let filename = if is_pdf {
         format!("doc-{idx}.pdf")
     } else {
@@ -45,7 +45,10 @@ fn make_file(idx: usize) -> Result<ContentFileView> {
     Ok(file)
 }
 
-fn receipts_doc(doc_id: Uuid, files: Vec<ContentFileView>) -> ContentDocumentDetailResponse {
+fn receipts_doc(
+    doc_id: DocumentUuid,
+    files: Vec<ContentFileView>,
+) -> ContentDocumentDetailResponse {
     let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle");
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -59,8 +62,8 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000901")?;
-    let file_id = Uuid::parse_str("01950000-0000-7000-8000-000000000902")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000901")?;
+    let file_id = FileUuid::parse("01950000-0000-7000-8000-000000000902")?;
     let uploaded_file: Arc<Mutex<Option<ContentFileView>>> = Arc::new(Mutex::new(None));
     let upload_started = Arc::new(Notify::new());
     let (upload_gate_tx, upload_gate_rx) = watch::channel(false);
@@ -213,7 +216,7 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f301")?;
     let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
@@ -275,9 +278,9 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
 async fn attachments_panel_supports_unprotect_and_file_revision_history_restore() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
-    let rev1_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f381")?;
-    let file0_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f301")?;
+    let rev1_id = FileUuid::parse("01950000-0000-7000-8000-00000000f381")?;
+    let file0_id = FileUuid::parse("01950000-0000-7000-8000-00000000f301")?;
 
     let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
     let fallback_file = make_file(1)?;
@@ -436,9 +439,9 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
 async fn attachments_panel_multipart_upload_retries_409_completion_in_progress() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f301")?;
-    let session_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f399")?;
-    let uploaded_file_id = Uuid::parse_str("01950000-0000-7000-8000-00000000f398")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f301")?;
+    let upload_id = UploadUuid::parse("01950000-0000-7000-8000-00000000f399")?;
+    let uploaded_file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f398")?;
 
     let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
     let files = Arc::new(Mutex::new(initial_files));
@@ -463,7 +466,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
 
     let files_doc_route = Arc::clone(&files);
     let complete_attempts_route = Arc::clone(&complete_attempts);
-    let primary_store = myctx_types::StoreName::parse_strict("primary")?;
+    let primary_store = StoreName::parse_strict("primary")?;
     page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
         let files_doc_route = Arc::clone(&files_doc_route);
         let complete_attempts_route = Arc::clone(&complete_attempts_route);
@@ -490,7 +493,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     return RouteAction::json_status(403, api_error("Missing CSRF token"));
                 }
                 return RouteAction::json(MultipartInitResponse {
-                    upload_id: session_id,
+                    upload_id,
                     file_id: uploaded_file_id,
                     document_id: doc_id,
                     store_name: primary_store,
@@ -504,7 +507,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                 });
             }
             if path.starts_with(&format!(
-                "/api/content/documents/{doc_id}/files/multipart/{session_id}/parts/"
+                "/api/content/documents/{doc_id}/files/multipart/{upload_id}/parts/"
             )) {
                 if req.method != "PUT" {
                     return RouteAction::method_not_allowed(&req.method);
@@ -518,7 +521,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                     .and_then(|s| s.parse::<u32>().ok())
                     .unwrap_or(1);
                 return RouteAction::json(MultipartPartResponse {
-                    upload_id: session_id,
+                    upload_id,
                     part_number: part,
                     next_part_number: part + 1,
                     total_parts: 2,
@@ -531,7 +534,7 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                 });
             }
             if path
-                == format!("/api/content/documents/{doc_id}/files/multipart/{session_id}/complete")
+                == format!("/api/content/documents/{doc_id}/files/multipart/{upload_id}/complete")
             {
                 if req.method != "POST" {
                     return RouteAction::method_not_allowed(&req.method);
@@ -599,9 +602,9 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
 async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
-    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
-    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000931")?;
+    let file1 = FileUuid::parse("01950000-0000-7000-8000-000000000932")?;
+    let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000933")?;
 
     let doc = household_vault_doc(doc_id, file1, file2);
 

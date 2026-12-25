@@ -13,10 +13,9 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::extract_email_envelope;
-use myctx_types::SpaceName;
+use myctx_types::{DocumentUuid, FileUuid, SpaceName};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
-use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -44,7 +43,7 @@ use crate::ui::{
 #[component]
 pub fn DocumentReaderView(
     api: ConsoleApi,
-    id: Uuid,
+    id: DocumentUuid,
     user_id: String,
     current_username: String,
     secrets_enabled: bool,
@@ -54,8 +53,8 @@ pub fn DocumentReaderView(
     allowed_spaces: Signal<Vec<String>>,
     focus_target: Signal<Option<DocumentFocusTarget>>,
     route_subview: Signal<DocSubviewRoute>,
-    #[prop(optional)] previous_doc: Option<Signal<Option<(Uuid, String)>>>,
-    #[prop(optional)] on_open_related_doc: Option<Callback<(Uuid, Uuid, String)>>,
+    #[prop(optional)] previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
+    #[prop(optional)] on_open_related_doc: Option<Callback<(DocumentUuid, DocumentUuid, String)>>,
     #[prop(optional)] on_pop_previous_doc: Option<Callback<()>>,
     on_clear_focus: Callback<()>,
     on_navigate: Callback<ConsoleRoute>,
@@ -88,7 +87,7 @@ pub fn DocumentReaderView(
     let (archive_reason, set_archive_reason) = signal(String::new());
     let (secret_dirty, set_secret_dirty) = signal(false);
     let (upload_busy, set_upload_busy) = signal(false);
-    let (highlighted_file_id, set_highlighted_file_id) = signal(Option::<Uuid>::None);
+    let (highlighted_file_id, set_highlighted_file_id) = signal(Option::<FileUuid>::None);
     let (highlighted_secret_key, set_highlighted_secret_key) = signal(Option::<String>::None);
     let drop_tracker = FileDropTracker::new();
     let dragging_files = drop_tracker.signal();
@@ -212,7 +211,7 @@ pub fn DocumentReaderView(
         on_unsaved(dirty_or_busy);
     });
 
-    let load_document_with_focus = move |focus_file: Option<Uuid>| {
+    let load_document_with_focus = move |focus_file: Option<FileUuid>| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };

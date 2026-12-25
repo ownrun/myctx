@@ -13,10 +13,10 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use myctx_types::{DocumentUuid, FileUuid};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::ContentFileView;
-use uuid::Uuid;
 
 use self::engine::UploadController;
 use self::history::{FileHistoryAndModals, FileHistoryState};
@@ -29,10 +29,10 @@ use crate::ui::{AliveGuard, FileDropTracker, GenCounter, PreviewTarget, format_b
 #[component]
 pub fn AttachmentsPanel(
     api: ConsoleApi,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     user_id: String,
     files: Signal<Vec<ContentFileView>>,
-    highlight_file_id: Signal<Option<Uuid>>,
+    highlight_file_id: Signal<Option<FileUuid>>,
     #[prop(into)] can_write: Signal<bool>,
     #[prop(into)] is_owner: Signal<bool>,
     secrets_enabled: bool,
@@ -128,7 +128,7 @@ pub fn AttachmentsPanel(
     });
 
     let file_agents_map = Memo::new(move |_| {
-        let mut map: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
+        let mut map: BTreeMap<FileUuid, Vec<String>> = BTreeMap::new();
         file_approvals.get().into_iter().for_each(|row| {
             let Some(fid) = row.file_id else {
                 return;

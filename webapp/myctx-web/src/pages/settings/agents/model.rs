@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 
-use myctx_types::{AgentId, CircleName};
+use myctx_types::{AgentId, CircleName, DocumentUuid};
 use myctx_wire::agents::{AgentDocumentView, AgentDocumentsPage, AgentView, SecretApprovalView};
-use uuid::Uuid;
 
 use super::super::approvals::{format_client_id_display, group_approvals_by_agent};
 use crate::ui::ConfirmDialogSpec;
@@ -24,7 +23,7 @@ pub(super) struct AgentEditSnapshot {
     pub(super) revision: i64,
     pub(super) initial_selected_only: bool,
     pub(super) initial_files: bool,
-    pub(super) initial_documents: Vec<Uuid>,
+    pub(super) initial_documents: Vec<DocumentUuid>,
     pub(super) initial_circles: Vec<CircleName>,
 }
 
@@ -32,7 +31,7 @@ pub(super) fn is_edit_draft_dirty(
     snapshot: &AgentEditSnapshot,
     selected_only: bool,
     files: bool,
-    documents: &[Uuid],
+    documents: &[DocumentUuid],
     circles: &[CircleName],
 ) -> bool {
     if selected_only != snapshot.initial_selected_only || files != snapshot.initial_files {
@@ -153,9 +152,9 @@ pub(super) fn validate_edit_save(
 /// Compute draft-aware inclusion labels during edit mode (circle memberships + independent direct
 /// selection), keeping direct selection distinct from circle membership.
 pub(super) fn format_edit_inclusion(
-    doc_id: Uuid,
+    doc_id: DocumentUuid,
     doc_circles: &[CircleName],
-    selected_docs: &[Uuid],
+    selected_docs: &[DocumentUuid],
     selected_circles: &[CircleName],
 ) -> String {
     let mut parts: Vec<String> = doc_circles

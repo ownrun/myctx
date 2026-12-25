@@ -3,7 +3,6 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3BlobStore;
-use myctx_core::RowTimestamp;
 use myctx_core::config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{
@@ -11,8 +10,10 @@ use myctx_core::types::{
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
 use myctx_core::validated::{
-    BlobId, EffectiveScopes, Sha256Hex, StoreId, StoreName, UserId, Username,
+    BlobId, DocumentUuid, EffectiveScopes, FileUuid, Sha256Hex, StoreId, StoreName, UploadUuid,
+    UserId, Username,
 };
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::MultipartUploadStatus;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -52,14 +53,19 @@ pub fn is_definite_complete_rejection(err: &S3Error) -> bool {
 /// is cancelled or dropped mid-stream (e.g. client disconnect or timeout).
 pub struct LeaseGuard {
     pool: sqlx::PgPool,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
     attempt_id: Uuid,
     lease_epoch: i64,
     active: bool,
 }
 
 impl LeaseGuard {
-    pub fn new(pool: sqlx::PgPool, upload_id: Uuid, attempt_id: Uuid, lease_epoch: i64) -> Self {
+    pub fn new(
+        pool: sqlx::PgPool,
+        upload_id: UploadUuid,
+        attempt_id: Uuid,
+        lease_epoch: i64,
+    ) -> Self {
         Self {
             pool,
             upload_id,
@@ -93,7 +99,7 @@ impl Drop for LeaseGuard {
 
 pub async fn release_fenced_lease_on_pool(
     pool: &sqlx::PgPool,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
     attempt_id: Uuid,
     lease_epoch: i64,
 ) {
@@ -108,7 +114,7 @@ pub async fn release_fenced_lease_on_pool(
            AND in_flight_attempt_id = $2
            AND in_flight_lease_epoch = $3",
     )
-    .bind(upload_id)
+    .bind(upload_id.as_uuid())
     .bind(attempt_id)
     .bind(lease_epoch)
     .execute(pool)
@@ -124,7 +130,7 @@ pub async fn release_fenced_lease_on_pool(
 
 pub async fn extend_fenced_lease_on_pool(
     pool: &sqlx::PgPool,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
     attempt_id: Uuid,
     lease_epoch: i64,
 ) -> Result<bool, sqlx::Error> {
@@ -138,7 +144,7 @@ pub async fn extend_fenced_lease_on_pool(
            AND in_flight_lease_epoch = $3
            AND in_flight_until > now()",
     )
-    .bind(upload_id)
+    .bind(upload_id.as_uuid())
     .bind(attempt_id)
     .bind(lease_epoch)
     .execute(pool)
@@ -169,23 +175,23 @@ impl MultipartCaller {
 /// Input parameters for initiating a resumable S3 multipart upload session (`POST .../multipart/init`).
 #[derive(Debug, Clone)]
 pub struct MultipartInitInput {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub filename: String,
     pub description: String,
     pub declared_mime_type: Option<String>,
     pub total_size_bytes: u64,
     pub expected_sha256: Option<Sha256Hex>,
     pub is_secret: bool,
-    pub replace_file_id: Option<Uuid>,
+    pub replace_file_id: Option<FileUuid>,
     pub reason: String,
 }
 
 /// `201 Created` response body returned by `POST .../multipart/init`.
 #[derive(Debug, Clone, Serialize)]
 pub struct MultipartInitResponse {
-    pub upload_id: Uuid,
-    pub file_id: Uuid,
-    pub document_id: Uuid,
+    pub upload_id: UploadUuid,
+    pub file_id: FileUuid,
+    pub document_id: DocumentUuid,
     pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
@@ -199,7 +205,7 @@ pub struct MultipartInitResponse {
 /// `200 OK` response body returned by `PUT .../multipart/{upload_id}/parts/{part_number}`.
 #[derive(Debug, Clone, Serialize)]
 pub struct MultipartPartResponse {
-    pub upload_id: Uuid,
+    pub upload_id: UploadUuid,
     pub part_number: u32,
     pub next_part_number: u32,
     pub total_parts: u32,
@@ -215,9 +221,9 @@ pub struct MultipartPartResponse {
 /// `200 OK` response body returned by `GET .../multipart/{upload_id}/status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct MultipartStatusResponse {
-    pub upload_id: Uuid,
-    pub file_id: Uuid,
-    pub document_id: Uuid,
+    pub upload_id: UploadUuid,
+    pub file_id: FileUuid,
+    pub document_id: DocumentUuid,
     pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
@@ -383,7 +389,7 @@ pub fn compute_multipart_framing(
 /// Lightweight ownership & routing projection loaded before taking row locks.
 pub struct SessionAccessRow {
     pub user_id: Uuid,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub capability_token_hash: Option<Vec<u8>>,
     pub status: MultipartUploadStatus,
     pub is_expired: bool,
@@ -399,13 +405,13 @@ pub struct VerifiedSessionStore {
 
 /// Full `mcp.blob_uploads` row loaded for state transitions & part processing.
 pub struct UploadSessionRow {
-    pub id: Uuid,
-    pub file_id: Uuid,
+    pub id: UploadUuid,
+    pub file_id: FileUuid,
     pub user_id: Uuid,
     pub actor: String,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub is_secret: bool,
-    pub replace_file_id: Option<Uuid>,
+    pub replace_file_id: Option<FileUuid>,
     pub capability_token_hash: Option<Vec<u8>>,
     pub store_name: StoreName,
     pub store_id: Uuid,
@@ -511,8 +517,8 @@ pub enum ProducerError {
 
 pub enum CompletePhaseAction {
     AlreadyPublished {
-        file_id: Uuid,
-        replace_file_id: Option<Uuid>,
+        file_id: FileUuid,
+        replace_file_id: Option<FileUuid>,
     },
     RunS3Complete {
         session: Box<UploadSessionRow>,
@@ -569,13 +575,13 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
             ))
         })?;
     Ok(UploadSessionRow {
-        id: row.get("id"),
-        file_id: row.get("file_id"),
+        id: row.entity_uuid("id")?,
+        file_id: row.entity_uuid("file_id")?,
         user_id: row.get("user_id"),
         actor: row.get("actor"),
-        document_id: row.get("document_id"),
+        document_id: row.entity_uuid("document_id")?,
         is_secret: row.get("is_secret"),
-        replace_file_id: row.get("replace_file_id"),
+        replace_file_id: row.opt_entity_uuid("replace_file_id")?,
         capability_token_hash: row.get("capability_token_hash"),
         store_name,
         store_id: row.get("store_id"),
@@ -612,7 +618,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
 
 pub async fn acquire_upload_advisory_lock(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    file_id: Uuid,
+    file_id: FileUuid,
 ) -> Result<(), AppError> {
     sqlx::query(
         "SELECT pg_advisory_xact_lock(
@@ -628,7 +634,7 @@ pub async fn acquire_upload_advisory_lock(
 
 pub async fn load_completed_parts<'e>(
     executor: impl sqlx::PgExecutor<'e>,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
 ) -> Result<Vec<CompletedPart>, AppError> {
     let rows = sqlx::query(
         "SELECT part_number, etag
@@ -636,7 +642,7 @@ pub async fn load_completed_parts<'e>(
          WHERE upload_id = $1
          ORDER BY part_number ASC",
     )
-    .bind(upload_id)
+    .bind(upload_id.as_uuid())
     .fetch_all(executor)
     .await
     .map_err(AppError::from_sqlx)?;

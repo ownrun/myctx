@@ -8,11 +8,12 @@ use myctx_browser_tests::fixtures::{
     empty_documents_response, empty_overview, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
+use myctx_types::{DocumentUuid, FileUuid};
 use myctx_wire::content::{ContentDocumentsResponse, ListingMode, SearchMatch, SnippetSegment};
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
 use url::Url;
-use uuid::{Uuid, uuid};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses_completed_preview_and_ignores_whitespace_edits()
@@ -30,6 +31,8 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
+    let recent_doc_id = DocumentUuid::parse("22222222-2222-4222-8222-222222222222")?;
+    let matched_doc_id = DocumentUuid::parse("33333333-3333-4333-8333-333333333333")?;
     let search_calls = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let (first_search_tx, first_search_rx) = watch::channel(false);
 
@@ -42,11 +45,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
             let origin = req.query_param("origin");
 
             let Some(q) = q.filter(|s| !s.is_empty()) else {
-                let mut recent = document_summary(
-                    uuid!("22222222-2222-4222-8222-222222222222"),
-                    "alice",
-                    "Recent Note",
-                );
+                let mut recent = document_summary(recent_doc_id, "alice", "Recent Note");
                 recent.snippet = "Initial note".to_string();
                 recent.tags = vec!["home".to_string()];
                 let mut browse = empty_documents_response();
@@ -63,11 +62,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
                 drop(gate_rx.wait_for(|&released| released).await);
             }
 
-            let mut matched = document_summary(
-                uuid!("33333333-3333-4333-8333-333333333333"),
-                "alice",
-                format!("Result for {q}"),
-            );
+            let mut matched = document_summary(matched_doc_id, "alice", format!("Result for {q}"));
             matched.snippet = format!("Matched {q}");
             matched.snippet_segments = Some(vec![
                 SnippetSegment {
@@ -198,8 +193,8 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = uuid!("44444444-4444-4444-8444-444444444444");
-    let file_id = uuid!("55555555-5555-4555-8555-555555555555");
+    let doc_id = DocumentUuid::parse("44444444-4444-4444-8444-444444444444")?;
+    let file_id = FileUuid::parse("55555555-5555-4555-8555-555555555555")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
@@ -305,6 +300,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
+    let guide_doc_id = DocumentUuid::parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")?;
     let unauth = Arc::new(AtomicBool::new(false));
     let (slow_tx, slow_rx) = watch::channel(false);
 
@@ -324,11 +320,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
                 );
             }
             drop(gate_rx.wait_for(|&released| released).await);
-            let mut guide = document_summary(
-                uuid!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-                "alice",
-                "Account Guide",
-            );
+            let mut guide = document_summary(guide_doc_id, "alice", "Account Guide");
             guide.snippet = "Profile steps".to_string();
             guide.score = Some(0.9);
             guide.match_type = Some("keyword".to_string());
@@ -401,7 +393,7 @@ async fn fake_clock_command_palette_and_inline_search_handle_gt_i32_timer_cancel
     let overview_json = serde_json::to_string(&overview)?;
 
     let mut browse_doc = document_summary(
-        uuid!("22222222-2222-4222-8222-222222222222"),
+        DocumentUuid::parse("22222222-2222-4222-8222-222222222222")?,
         "alice",
         "Recent",
     );
@@ -543,9 +535,9 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
         .await?;
 
     let docs: Vec<_> = (1..=8u128)
-        .map(|i| {
+        .map(|i| -> Result<_> {
             let mut doc = document_summary(
-                uuid::Uuid::from_u128(0x2000_0000 + i),
+                DocumentUuid::from_non_nil(Uuid::from_u128(0x2000_0000 + i))?,
                 "alice",
                 format!("Household Policy Checklist {i:02}"),
             );
@@ -569,7 +561,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
             if i % 2 == 0 {
                 doc.matches = Some(vec![
                     SearchMatch::File {
-                        file_id: uuid::Uuid::from_u128(0x3000_0000 + i),
+                        file_id: FileUuid::from_non_nil(Uuid::from_u128(0x3000_0000 + i))?,
                         filename: format!("policy-appendix-{i:02}a.pdf"),
                         page: Some(1),
                         excerpt: Some(format!(
@@ -577,7 +569,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                         )),
                     },
                     SearchMatch::File {
-                        file_id: uuid::Uuid::from_u128(0x4000_0000 + i),
+                        file_id: FileUuid::from_non_nil(Uuid::from_u128(0x4000_0000 + i))?,
                         filename: format!("policy-appendix-{i:02}b.pdf"),
                         page: Some(1),
                         excerpt: Some(format!(
@@ -586,9 +578,9 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                     },
                 ]);
             }
-            doc
+            Ok(doc)
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     page.route("**/api/content/documents*", move |req| {
         let docs = docs.clone();
@@ -682,16 +674,18 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
 
     let mut browse = empty_documents_response();
     browse.documents = (1..=5u128)
-        .map(|i| {
+        .map(|i| -> Result<_> {
             let mut doc = document_summary(
-                Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_f000 + i),
+                DocumentUuid::from_non_nil(Uuid::from_u128(
+                    0x0195_0000_0000_7000_8000_0000_0000_f000 + i,
+                ))?,
                 "alice",
                 format!("Household Note {i}"),
             );
             doc.snippet = format!("Summary for note {i}");
-            doc
+            Ok(doc)
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", overview)

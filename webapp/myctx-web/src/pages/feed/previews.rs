@@ -1,9 +1,9 @@
 use leptos::prelude::*;
+use myctx_types::DocumentUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
 };
-use uuid::Uuid;
 
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;
@@ -183,7 +183,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     state.run_doc_search(next_q);
                                 });
                             })
-                            on_select=Callback::new(move |id: Uuid| {
+                            on_select=Callback::new(move |id: DocumentUuid| {
                                 let label = state
                                     .doc_search_results
                                     .with_untracked(|docs| {

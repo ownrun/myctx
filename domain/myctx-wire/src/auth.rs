@@ -1,10 +1,10 @@
 use jiff::Timestamp;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{
-    DisplayName, OidcIssuer, OidcProviderId, OidcSubject, StoredOidcIssuer, UserId, Username,
+    DisplayName, OidcIssuer, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId,
+    Username,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::sources::{SourceDefaultsView, SourceView};
 
@@ -22,7 +22,7 @@ pub struct LoginQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebSessionView {
-    pub id: Uuid,
+    pub id: SessionUuid,
     pub provider_id: String,
     pub issuer: StoredOidcIssuer,
     pub user_agent: String,
@@ -52,7 +52,7 @@ pub struct AuthAuditEntryView {
     pub action: String,
     pub actor: String,
     pub provider_id: Option<String>,
-    pub session_id: Option<Uuid>,
+    pub session_id: Option<SessionUuid>,
     pub details: serde_json::Value,
 }
 
@@ -63,7 +63,7 @@ pub struct AuthInfoResponse {
     pub target_space: String,
     pub mcp_url: String,
     pub external_as_issuer: OidcIssuer,
-    pub current_session_id: Uuid,
+    pub current_session_id: SessionUuid,
     pub authenticated_at: Timestamp,
     pub fresh_auth_until: Timestamp,
     pub sessions: Vec<WebSessionView>,
@@ -73,7 +73,7 @@ pub struct AuthInfoResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSessionsResponse {
-    pub current_session_id: Uuid,
+    pub current_session_id: SessionUuid,
     pub sessions: Vec<WebSessionView>,
 }
 

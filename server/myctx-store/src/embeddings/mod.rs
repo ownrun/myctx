@@ -10,9 +10,9 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::SearchMatch;
+use myctx_core::validated::FileUuid;
 use sqlx::Row;
 use tokio::sync::Semaphore;
-use uuid::Uuid;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
@@ -226,11 +226,11 @@ async fn try_search(
         .ok()?;
     Some(
         rows.into_iter()
-            .map(|r| {
+            .filter_map(|r| {
                 let start: Option<i32> = r.get("start_char");
                 let end: Option<i32> = r.get("end_char");
                 let evidence = r.get("semantic_evidence");
-                let mut row = map_document_list_row(r, true);
+                let mut row = map_document_list_row(r, true).ok()?;
                 row.semantic_evidence = evidence;
                 row.preview = start
                     .zip(end)
@@ -238,7 +238,7 @@ async fn try_search(
                         start_char,
                         end_char,
                     });
-                row
+                Some(row)
             })
             .collect(),
     )
@@ -257,7 +257,7 @@ fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
 
 #[derive(PartialEq, Eq, Hash)]
 enum MatchIdentity {
-    File(Uuid),
+    File(FileUuid),
     SecretField(String),
 }
 
@@ -353,11 +353,21 @@ pub(crate) fn fuse(
 
 #[cfg(test)]
 mod tests {
+    use myctx_core::validated::DocumentUuid;
+
     use super::*;
 
-    fn hit(id: u128, source: &str) -> DocumentListRow {
-        DocumentListRow {
-            id: uuid::Uuid::from_u128(id),
+    fn doc_id(id: u128) -> anyhow::Result<DocumentUuid> {
+        Ok(DocumentUuid::from_non_nil(uuid::Uuid::from_u128(id))?)
+    }
+
+    fn file_id(id: u128) -> anyhow::Result<FileUuid> {
+        Ok(FileUuid::from_non_nil(uuid::Uuid::from_u128(id))?)
+    }
+
+    fn hit(id: u128, source: &str) -> anyhow::Result<DocumentListRow> {
+        Ok(DocumentListRow {
+            id: doc_id(id)?,
             space: "example".into(),
             title: "example".into(),
             snippet: None,
@@ -380,68 +390,72 @@ mod tests {
             matches: None,
             evidence: None,
             semantic_evidence: None,
-        }
+        })
     }
 
     #[test]
-    fn fusion_deduplicates_and_prefers_lexical_snippets() {
+    fn fusion_deduplicates_and_prefers_lexical_snippets() -> anyhow::Result<()> {
         let result = fuse(
-            vec![hit(1, "fts"), hit(2, "fts")],
-            vec![hit(3, "semantic"), hit(2, "semantic")],
+            vec![hit(1, "fts")?, hit(2, "fts")?],
+            vec![hit(3, "semantic")?, hit(2, "semantic")?],
             3,
         );
-        let ids: Vec<_> = result.iter().map(|r| r.id.as_u128()).collect();
+        let ids: Vec<_> = result.iter().map(|r| r.id.as_uuid().as_u128()).collect();
         assert_eq!(ids, [2, 1, 3]);
         assert!(
             matches!(&result[0].preview, Some(SearchPreview::Headline { terms }) if terms == "fts")
         );
-        assert_eq!(fuse(vec![hit(1, "fts")], vec![], 1)[0].score, Some(0.7));
+        assert_eq!(fuse(vec![hit(1, "fts")?], vec![], 1)[0].score, Some(0.7));
+        Ok(())
     }
 
     #[test]
-    fn fusion_only_carries_semantic_evidence_for_the_same_version() {
-        let mut dense = hit(1, "semantic");
+    fn fusion_only_carries_semantic_evidence_for_the_same_version() -> anyhow::Result<()> {
+        let mut dense = hit(1, "semantic")?;
         let evidence = Some(serde_json::json!([{"label":"report.pdf"}]));
         dense.semantic_evidence = evidence.clone();
-        let result = fuse(vec![hit(1, "fts")], vec![dense.clone()], 1);
+        let result = fuse(vec![hit(1, "fts")?], vec![dense.clone()], 1);
         assert_eq!(result[0].semantic_evidence, evidence);
         assert!(matches!(
             result[0].preview,
             Some(SearchPreview::Headline { .. })
         ));
         dense.version += 1;
-        let result = fuse(vec![hit(1, "fts")], vec![dense], 1);
+        let result = fuse(vec![hit(1, "fts")?], vec![dense], 1);
         assert!(result[0].semantic_evidence.is_none());
+        Ok(())
     }
 
     #[test]
-    fn exact_titles_keep_priority_without_vectors() {
-        let mut exact = hit(1, "title+fts");
+    fn exact_titles_keep_priority_without_vectors() -> anyhow::Result<()> {
+        let mut exact = hit(1, "title+fts")?;
         exact.exact_title = true;
-        let mut another = hit(2, "title+fts");
+        let mut another = hit(2, "title+fts")?;
         another.exact_title = true;
         let result = fuse(
-            vec![exact, another, hit(3, "title+fts")],
-            vec![hit(3, "semantic")],
+            vec![exact, another, hit(3, "title+fts")?],
+            vec![hit(3, "semantic")?],
             3,
         );
-        let ids: Vec<_> = result.iter().map(|r| r.id.as_u128()).collect();
+        let ids: Vec<_> = result.iter().map(|r| r.id.as_uuid().as_u128()).collect();
         assert_eq!(ids, [1, 2, 3]);
         assert!(result[1].score > result[2].score);
+        Ok(())
     }
 
     #[test]
-    fn fusion_trims_single_branch_results() {
-        let rows = || vec![hit(1, "fts"), hit(2, "fts")];
-        assert_eq!(fuse(rows(), vec![], 1).len(), 1);
-        assert_eq!(fuse(vec![], rows(), 1).len(), 1);
+    fn fusion_trims_single_branch_results() -> anyhow::Result<()> {
+        let rows = || -> anyhow::Result<Vec<_>> { Ok(vec![hit(1, "fts")?, hit(2, "fts")?]) };
+        assert_eq!(fuse(rows()?, vec![], 1).len(), 1);
+        assert_eq!(fuse(vec![], rows()?, 1).len(), 1);
+        Ok(())
     }
 
     #[test]
-    fn fusion_preserves_file_pages_and_deduplicates_labels() {
-        let file_a = Uuid::from_u128(0xa);
-        let file_b = Uuid::from_u128(0xb);
-        let mut lexical = hit(1, "fts");
+    fn fusion_preserves_file_pages_and_deduplicates_labels() -> anyhow::Result<()> {
+        let file_a = file_id(0xa)?;
+        let file_b = file_id(0xb)?;
+        let mut lexical = hit(1, "fts")?;
         lexical.matches = Some(vec![
             SearchMatch::File {
                 file_id: file_a,
@@ -453,7 +467,7 @@ mod tests {
                 key: "pin".to_string(),
             },
         ]);
-        let mut dense = hit(1, "semantic");
+        let mut dense = hit(1, "semantic")?;
         dense.matches = Some(vec![
             SearchMatch::File {
                 file_id: file_a,
@@ -492,25 +506,29 @@ mod tests {
                 },
             ])
         );
+        Ok(())
     }
 
     #[test]
-    fn fusion_keeps_all_matching_attachments() {
-        let mut a = hit(1, "fts");
-        let mut b = hit(1, "semantic");
-        let targets = |range: std::ops::Range<u128>| {
+    fn fusion_keeps_all_matching_attachments() -> anyhow::Result<()> {
+        let mut a = hit(1, "fts")?;
+        let mut b = hit(1, "semantic")?;
+        let targets = |range: std::ops::Range<u128>| -> anyhow::Result<Vec<_>> {
             range
-                .map(|i| SearchMatch::File {
-                    file_id: Uuid::from_u128(i + 1),
-                    filename: format!("f{i}.pdf"),
-                    page: None,
-                    excerpt: None,
+                .map(|i| {
+                    Ok(SearchMatch::File {
+                        file_id: file_id(i + 1)?,
+                        filename: format!("f{i}.pdf"),
+                        page: None,
+                        excerpt: None,
+                    })
                 })
-                .collect::<Vec<_>>()
+                .collect()
         };
-        a.matches = Some(targets(0..40));
-        b.matches = Some(targets(20..60));
-        assert_eq!(fuse(vec![a], vec![b], 1)[0].matches, Some(targets(0..60)));
+        a.matches = Some(targets(0..40)?);
+        b.matches = Some(targets(20..60)?);
+        assert_eq!(fuse(vec![a], vec![b], 1)[0].matches, Some(targets(0..60)?));
+        Ok(())
     }
 
     #[test]

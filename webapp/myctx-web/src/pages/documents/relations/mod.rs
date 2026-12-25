@@ -7,13 +7,12 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{LinkRelation, ShortDescription};
+use myctx_types::{DocumentUuid, LinkRelation, ShortDescription};
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentKind,
     RelatedDocumentView,
 };
-use uuid::Uuid;
 
 use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, relation_label};
 use crate::api::{ApiClientError, ConsoleApi};
@@ -28,12 +27,12 @@ use crate::ui::{
 #[component]
 pub fn RelationsPanel(
     api: ConsoleApi,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     #[prop(into)] can_write: Signal<bool>,
     #[prop(optional, into)] can_import_email: Signal<bool>,
     #[prop(optional)] on_import_email: Option<Callback<()>>,
     #[prop(optional)] on_links_mutated: Option<Callback<()>>,
-    on_open_doc: Callback<Uuid>,
+    on_open_doc: Callback<DocumentUuid>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -51,7 +50,8 @@ pub fn RelationsPanel(
     let (picker_searched, set_picker_searched) = signal(false);
     let (search_error, set_search_error) = signal(Option::<String>::None);
     let (submit_error, set_submit_error) = signal(Option::<String>::None);
-    let (selected_target, set_selected_target) = signal(Option::<(Uuid, String, String)>::None);
+    let (selected_target, set_selected_target) =
+        signal(Option::<(DocumentUuid, String, String)>::None);
     let (relation_input, set_relation_input) = signal("related_to".to_string());
     let (note_input, set_note_input) = signal(String::new());
     let (busy, set_busy) = signal(false);
@@ -152,7 +152,7 @@ pub fn RelationsPanel(
             fetch_candidates(String::new());
             return;
         }
-        if let Ok(parsed_id) = Uuid::parse_str(&trimmed)
+        if let Ok(parsed_id) = DocumentUuid::parse(&trimmed)
             && parsed_id != document_id
         {
             search_gen.bump();
@@ -195,7 +195,7 @@ pub fn RelationsPanel(
         set_submit_error.set(None);
         let to_id = if let Some((id, _, _)) = selected_target.get() {
             id
-        } else if let Ok(id) = Uuid::parse_str(picker_query.get().trim()) {
+        } else if let Ok(id) = DocumentUuid::parse(picker_query.get().trim()) {
             id
         } else {
             set_submit_error.set(Some(
@@ -460,7 +460,7 @@ pub fn RelationsPanel(
                                                             set_picker_query.set(val.clone());
                                                             schedule_doc_search(val);
                                                         })
-                                                        on_select=Callback::new(move |did: Uuid| {
+                                                        on_select=Callback::new(move |did: DocumentUuid| {
                                                             let picked = picker_results
                                                                 .get_untracked()
                                                                 .into_iter()
@@ -684,7 +684,7 @@ pub fn RelationsPanel(
 fn render_related_group(
     heading: &'static str,
     items: Vec<RelatedDocumentView>,
-    on_open_doc: Callback<Uuid>,
+    on_open_doc: Callback<DocumentUuid>,
 ) -> AnyView {
     if items.is_empty() {
         return ().into_any();

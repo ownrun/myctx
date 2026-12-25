@@ -8,15 +8,15 @@ use myctx_browser_tests::fixtures::{
     signed_in_me, signed_in_secrets_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::SessionUuid;
 use myctx_wire::OkResponse;
 use myctx_wire::auth::{AuthAuditEntryView, LogoutResponse, UserIdentityView, WebSessionView};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
-use uuid::{Uuid, uuid};
 
-const CURRENT_SESSION_ID: Uuid = uuid!("11111111-1111-4111-8111-111111111111");
-const OTHER_SESSION_ID: Uuid = uuid!("33333333-3333-4333-8333-333333333333");
+const CURRENT_SESSION_ID: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER_SESSION_ID: &str = "33333333-3333-4333-8333-333333333333";
 
 type RecordedRequests = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
@@ -31,8 +31,11 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
         .await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;
-    page.route_json("**/api/auth", auth_info_response(ALICE_USER_UUID)?)
-        .await?;
+    page.route_json(
+        "**/api/auth",
+        auth_info_response(SessionUuid::parse(CURRENT_SESSION_ID)?)?,
+    )
+    .await?;
     page.route_json("**/api/auth/providers", auth_providers_response(Vec::new()))
         .await?;
     // A fragment redirect keeps the same document alive so a reload cannot hide stale state.
@@ -84,7 +87,10 @@ async fn verify_sign_out_clears_local_state(page: &Page, selector: &str) -> Resu
     Ok(())
 }
 
-fn two_sessions(current_session_id: Uuid, other_session_id: Uuid) -> Result<Vec<WebSessionView>> {
+fn two_sessions(
+    current_session_id: SessionUuid,
+    other_session_id: SessionUuid,
+) -> Result<Vec<WebSessionView>> {
     let issuer = myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?;
     Ok(vec![
         WebSessionView {
@@ -118,15 +124,17 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
     page.route_json("**/api/content/overview*", empty_overview())
         .await?;
 
+    let current_session_id = SessionUuid::parse(CURRENT_SESSION_ID)?;
+    let other_session_id = SessionUuid::parse(OTHER_SESSION_ID)?;
     let sessions = Arc::new(Mutex::new(two_sessions(
-        CURRENT_SESSION_ID,
-        OTHER_SESSION_ID,
+        current_session_id,
+        other_session_id,
     )?));
     let revoke_attempts = Arc::new(AtomicUsize::new(0));
     let revoke_requests = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let logout_all_requests = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
 
-    let mut base_auth = auth_info_response(CURRENT_SESSION_ID)?;
+    let mut base_auth = auth_info_response(current_session_id)?;
     base_auth.mcp_url = "https://myctx.example.com/mcp".to_string();
     base_auth.external_as_issuer = myctx_types::OidcIssuer::try_new("https://idp.example.com")?;
     base_auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -160,7 +168,7 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
             action: "login".to_string(),
             actor: "alice".to_string(),
             provider_id: Some("dex".to_string()),
-            session_id: Some(CURRENT_SESSION_ID),
+            session_id: Some(current_session_id),
             details: json!({ "provider": "dex" }),
         },
         AuthAuditEntryView {
@@ -198,7 +206,7 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
     let revoke_attempts_route = Arc::clone(&revoke_attempts);
     let revoke_requests_route = Arc::clone(&revoke_requests);
     page.route(
-        format!("**/api/auth/sessions/{OTHER_SESSION_ID}"),
+        format!("**/api/auth/sessions/{other_session_id}"),
         move |req| {
             let sessions_revoke = Arc::clone(&sessions_revoke);
             let revoke_attempts_route = Arc::clone(&revoke_attempts_route);
@@ -215,7 +223,7 @@ async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
                     );
                 }
                 let mut list = sessions_revoke.lock().await;
-                list.retain(|s| s.id != OTHER_SESSION_ID);
+                list.retain(|s| s.id != other_session_id);
                 RouteAction::json(OkResponse::OK)
             }
         },
@@ -426,7 +434,7 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
 
-    let mut auth = auth_info_response(CURRENT_SESSION_ID)?;
+    let mut auth = auth_info_response(SessionUuid::parse(CURRENT_SESSION_ID)?)?;
     auth.mcp_url = "https://myctx.example.com/mcp".to_string();
     auth.external_as_issuer = myctx_types::OidcIssuer::try_new("https://idp.example.com")?;
     auth.authenticated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);

@@ -10,10 +10,9 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::SpaceName;
+use myctx_types::{DocumentUuid, SpaceName};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentOverviewResponse, FileListEntry, FilesQuery};
-use uuid::Uuid;
 
 use self::table::FilesTable;
 use self::toolbar::{
@@ -39,7 +38,7 @@ pub fn FilesView(
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_update_route: Callback<(ConsoleRoute, bool)>,
-    on_open_doc: impl Fn(Uuid) + Copy + Send + Sync + 'static,
+    on_open_doc: impl Fn(DocumentUuid) + Copy + Send + Sync + 'static,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {

@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
+use myctx_types::{DocumentUuid, UploadUuid};
 use myctx_wire::content::MultipartStatusResponse;
-use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
@@ -260,8 +260,8 @@ pub(super) enum LeasePollOutcome {
 
 pub(super) async fn poll_status_until_idle(
     client: &ConsoleApi,
-    document_id: Uuid,
-    upload_id: Uuid,
+    document_id: DocumentUuid,
+    upload_id: UploadUuid,
     run: &UploadRunHandle,
     set_upload: WriteSignal<UploadUiState>,
 ) -> LeasePollOutcome {

@@ -2,13 +2,12 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
-use myctx_types::{SourceName, SourceNameError};
+use myctx_types::{SourceName, SourceNameError, SourceUuid};
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
 use strum::VariantArray;
 use url::Url;
-use uuid::Uuid;
 
 use crate::routes::SourceRouteTarget;
 use crate::ui::format_relative_past_ts;
@@ -93,7 +92,7 @@ pub enum SourceFormError {
     InvalidBaseUrlHostOrCredentials,
     MissingApiTokenForCreate,
     MissingApiTokenForUrlChange,
-    DraftSourceNotFound(Uuid),
+    DraftSourceNotFound(SourceUuid),
     DraftKindMismatch {
         expected: SourceKindWire,
         actual: SourceKindWire,
@@ -640,6 +639,6 @@ pub(super) enum ActiveEditorView {
     List,
     Picker,
     Add(SourceKindWire),
-    Edit(Uuid, SourceKindWire),
-    MissingEdit(Uuid),
+    Edit(SourceUuid, SourceKindWire),
+    MissingEdit(SourceUuid),
 }

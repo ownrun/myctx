@@ -6,10 +6,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::ParsedEmailBody;
 use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
-use myctx_types::{SecretFieldId, SpaceName};
+use myctx_types::{DocumentUuid, SecretFieldId, SpaceName};
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::content::ContentDocumentDetailResponse;
-use uuid::Uuid;
 
 use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
@@ -27,7 +26,7 @@ pub(super) struct InspectorState {
     pub inspector_open: ReadSignal<bool>,
     pub set_inspector_open: WriteSignal<bool>,
     pub is_wide_inspector: ReadSignal<bool>,
-    pub inspector_links: ReadSignal<Vec<(Uuid, String, String)>>,
+    pub inspector_links: ReadSignal<Vec<(DocumentUuid, String, String)>>,
     pub set_links_reload_nonce: WriteSignal<u64>,
     pub inspector_shared_agents: ReadSignal<Vec<(SecretFieldId, String, String)>>,
 }
@@ -53,7 +52,8 @@ impl InspectorState {
         });
         on_cleanup(move || inspector_resize_handle.remove());
 
-        let (inspector_links, set_inspector_links) = signal(Vec::<(Uuid, String, String)>::new());
+        let (inspector_links, set_inspector_links) =
+            signal(Vec::<(DocumentUuid, String, String)>::new());
         let (links_reload_nonce, set_links_reload_nonce) = signal(0u64);
         let (inspector_shared_agents, set_inspector_shared_agents) =
             signal(Vec::<(SecretFieldId, String, String)>::new());
@@ -88,8 +88,8 @@ impl InspectorState {
                     }
                     match res {
                         Ok(rel) => {
-                            let mut rows: Vec<(Uuid, String, String)> = Vec::new();
-                            let mut seen = BTreeSet::<Uuid>::new();
+                            let mut rows: Vec<(DocumentUuid, String, String)> = Vec::new();
+                            let mut seen = BTreeSet::<DocumentUuid>::new();
                             rel.links.into_iter().for_each(|l| {
                                 if seen.insert(l.document.id) {
                                     let sub = format!(
@@ -194,7 +194,7 @@ impl InspectorState {
 
 #[component]
 pub(super) fn ReaderInspector(
-    id: Uuid,
+    id: DocumentUuid,
     inspector: InspectorState,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     active_panel: ReadSignal<DocPanel>,
@@ -205,7 +205,7 @@ pub(super) fn ReaderInspector(
     can_access_vault: Signal<bool>,
     on_open_panel: Callback<DocPanel>,
     on_preview: Callback<PreviewTarget>,
-    on_open_related_doc: Option<Callback<(Uuid, Uuid, String)>>,
+    on_open_related_doc: Option<Callback<(DocumentUuid, DocumentUuid, String)>>,
     on_back: Callback<Option<SpaceName>>,
     on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {

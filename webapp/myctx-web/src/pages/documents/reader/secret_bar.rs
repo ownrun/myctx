@@ -5,11 +5,10 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::SecretFieldId;
+use myctx_types::{DocumentUuid, SecretFieldId};
 use myctx_wire::content::{
     ContentDocumentDetailResponse, SecretRevealRequest, SecretRevealResponse,
 };
-use uuid::Uuid;
 
 use super::model::{DocPanel, SECRET_AUTOHIDE_SECS, SECRET_VISIBLE_CAP};
 use crate::api::{ApiClientError, ConsoleApi};
@@ -21,7 +20,7 @@ use crate::ui::{
 
 #[derive(Clone, Copy)]
 pub(super) struct InlineSecretController {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
     pub inline_secret: ReadSignal<Option<SecretRevealResponse>>,
@@ -43,7 +42,7 @@ pub(super) struct InlineSecretController {
 
 impl InlineSecretController {
     pub(super) fn new(
-        id: Uuid,
+        id: DocumentUuid,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         on_auth_err: Callback<ApiClientError>,

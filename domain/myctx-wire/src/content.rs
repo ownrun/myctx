@@ -6,12 +6,11 @@ pub use myctx_types::{
     MultipartUploadStatus, PreviewKind, RelatedDocumentKind, SearchMatch,
 };
 use myctx_types::{
-    AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, StoreName,
-    UploadFilename, Username,
+    AgentName, ApprovalUuid, DocumentUuid, FileUuid, LinkRelation, SecretFieldKey, Sha256Hex,
+    ShortDescription, StoreName, UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
-use uuid::Uuid;
 
 use crate::{DocumentCircleView, DocumentMemberView};
 
@@ -56,7 +55,7 @@ pub struct DocumentsQuery {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentDetailQuery {
     #[serde(default)]
-    pub focus_file: Option<Uuid>,
+    pub focus_file: Option<FileUuid>,
     #[serde(default)]
     pub body_offset: Option<String>,
     #[serde(default)]
@@ -68,7 +67,7 @@ pub struct DocumentDetailQuery {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDownloadQuery {
     #[serde(default)]
-    pub history_of: Option<Uuid>,
+    pub history_of: Option<FileUuid>,
     #[serde(default)]
     pub inline: Option<String>,
 }
@@ -99,7 +98,7 @@ pub struct FilesQuery {
 #[serde(deny_unknown_fields)]
 pub struct ApprovalFilter {
     #[serde(default)]
-    pub document_id: Option<Uuid>,
+    pub document_id: Option<DocumentUuid>,
 }
 
 // ============================================================================
@@ -182,7 +181,7 @@ where
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContentDocumentSummary {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub snippet: String,
@@ -223,7 +222,7 @@ impl ContentDocumentSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentDetailResponse {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub body: String,
@@ -274,7 +273,7 @@ pub struct ContentDocumentMutationRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentMutationResponse {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub version: i32,
     pub archived_at: Option<Timestamp>,
     pub changed: bool,
@@ -283,22 +282,22 @@ pub struct ContentDocumentMutationResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentBulkArchiveRequest {
-    pub ids: Vec<Uuid>,
+    pub ids: Vec<DocumentUuid>,
     #[serde(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentBulkArchiveResponse {
-    pub archived_ids: Vec<Uuid>,
-    pub already_archived_ids: Vec<Uuid>,
-    pub skipped_ids: Vec<Uuid>,
+    pub archived_ids: Vec<DocumentUuid>,
+    pub already_archived_ids: Vec<DocumentUuid>,
+    pub skipped_ids: Vec<DocumentUuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateDocumentLinkRequest {
-    pub to_id: Uuid,
+    pub to_id: DocumentUuid,
     pub relation: LinkRelation,
     #[serde(default)]
     pub note: Option<ShortDescription>,
@@ -308,8 +307,8 @@ pub struct CreateDocumentLinkRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentLinkMutationResponse {
-    pub from_id: Uuid,
-    pub to_id: Uuid,
+    pub from_id: DocumentUuid,
+    pub to_id: DocumentUuid,
     pub relation: String,
     pub note: String,
     pub created_by: String,
@@ -319,7 +318,7 @@ pub struct ContentDocumentLinkMutationResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteDocumentLinkRequest {
-    pub to_id: Uuid,
+    pub to_id: DocumentUuid,
     pub relation: LinkRelation,
     #[serde(default)]
     pub direction: Option<DocumentLinkDirection>,
@@ -343,7 +342,7 @@ pub struct SecretRevealRequest {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretRevealResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub version: i32,
     pub latest_version: i32,
@@ -377,7 +376,7 @@ pub struct SecretVersionSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretVersionsResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub latest_version: Option<i32>,
     pub versions: Vec<SecretVersionSummary>,
 }
@@ -431,7 +430,7 @@ impl fmt::Debug for PutSecretRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutSecretResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub version: i32,
     pub updated_by: String,
     pub updated_at: Timestamp,
@@ -441,7 +440,7 @@ pub struct PutSecretResponse {
 pub struct ContentFileView {
     pub revision: i32,
     pub is_secret: bool,
-    pub id: Uuid,
+    pub id: FileUuid,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -458,7 +457,7 @@ pub struct FileListEntry {
     pub excerpt: Option<String>,
     #[serde(flatten)]
     pub file: ContentFileView,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub title: String,
     pub space: String,
 }
@@ -477,7 +476,7 @@ pub struct FileVersionsResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreFileVersionResponse {
-    pub file_id: Uuid,
+    pub file_id: FileUuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,12 +533,12 @@ impl ApprovalAction {
 pub struct ApprovalDecisionRequest {
     pub action: ApprovalAction,
     #[serde(default)]
-    pub expected_ids: Option<Vec<Uuid>>,
+    pub expected_ids: Option<Vec<ApprovalUuid>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentFileTextResponse {
-    pub id: Uuid,
+    pub id: FileUuid,
     pub filename: String,
     pub mime_type: String,
     pub text: String,
@@ -549,7 +548,7 @@ pub struct ContentFileTextResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentVersionsResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub current_version: i32,
     pub hidden_earlier_versions: bool,
     pub versions: Vec<ContentVersionSummary>,
@@ -574,7 +573,7 @@ pub struct ContentVersionSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentVersionDetailResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub version: i32,
     pub changed_at: Timestamp,
     pub changed_by: String,
@@ -596,7 +595,7 @@ pub struct ContentVersionDetailResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentRelationsResponse {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub access: DocumentAccessSummary,
     pub links: Vec<ContentDocumentLinkView>,
     pub related: Vec<RelatedDocumentView>,
@@ -614,7 +613,7 @@ pub struct ContentDocumentLinkView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentLinkTarget {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: Option<String>,
@@ -631,7 +630,7 @@ pub struct DocumentAccessSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedDocumentView {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
@@ -662,16 +661,16 @@ pub struct MultipartInitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_sha256: Option<Sha256Hex>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replace_file_id: Option<Uuid>,
+    pub replace_file_id: Option<FileUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultipartInitResponse {
-    pub upload_id: Uuid,
-    pub file_id: Uuid,
-    pub document_id: Uuid,
+    pub upload_id: UploadUuid,
+    pub file_id: FileUuid,
+    pub document_id: DocumentUuid,
     pub store_name: StoreName,
     pub filename: String,
     pub total_size_bytes: u64,
@@ -684,7 +683,7 @@ pub struct MultipartInitResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultipartPartResponse {
-    pub upload_id: Uuid,
+    pub upload_id: UploadUuid,
     pub part_number: u32,
     pub next_part_number: u32,
     pub total_parts: u32,
@@ -699,9 +698,9 @@ pub struct MultipartPartResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MultipartStatusResponse {
-    pub upload_id: Uuid,
-    pub file_id: Uuid,
-    pub document_id: Uuid,
+    pub upload_id: UploadUuid,
+    pub file_id: FileUuid,
+    pub document_id: DocumentUuid,
     pub store_name: StoreName,
     pub filename: String,
     pub status: MultipartUploadStatus,
@@ -724,8 +723,8 @@ pub struct MultipartStatusResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UploadedFileView {
-    pub file_id: Uuid,
-    pub document_id: Uuid,
+    pub file_id: FileUuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub filename: String,
     #[serde(default)]
@@ -737,7 +736,7 @@ pub struct UploadedFileView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaced_file_id: Option<Uuid>,
+    pub replaced_file_id: Option<FileUuid>,
     pub created_by: String,
     pub created_at: Timestamp,
 }
@@ -755,7 +754,10 @@ pub enum UploadResponseError {
 }
 
 impl UploadedFileView {
-    pub fn validate(&self, expected_document_id: Option<Uuid>) -> Result<(), UploadResponseError> {
+    pub fn validate(
+        &self,
+        expected_document_id: Option<DocumentUuid>,
+    ) -> Result<(), UploadResponseError> {
         if self.filename.trim().is_empty() {
             return Err(UploadResponseError::MissingFilename);
         }

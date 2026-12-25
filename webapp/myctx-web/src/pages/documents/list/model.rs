@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
+use myctx_types::DocumentUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
-use uuid::Uuid;
 
 pub(super) const INLINE_DEBOUNCE_MS: u64 = 180;
 pub(super) const MAX_FILTER_TAGS: usize = 10;
@@ -12,7 +12,7 @@ pub(super) const MAX_BULK_SELECT: usize = 100;
 pub(super) enum DocTableKey {
     Group(&'static str),
     Doc {
-        id: Uuid,
+        id: DocumentUuid,
         version: i32,
         archived: bool,
         is_search: bool,
@@ -53,7 +53,7 @@ pub(super) fn append_unique_documents(
     all: &mut Vec<ContentDocumentSummary>,
     next: Vec<ContentDocumentSummary>,
 ) {
-    let mut existing: HashSet<Uuid> = all.iter().map(|d| d.id).collect();
+    let mut existing: HashSet<DocumentUuid> = all.iter().map(|d| d.id).collect();
     all.extend(next.into_iter().filter(|d| existing.insert(d.id)));
 }
 

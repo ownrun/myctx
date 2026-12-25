@@ -11,7 +11,6 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::Username;
-use uuid::Uuid;
 
 // ============================================================================
 // Shared Validation & Normalization Helpers
@@ -46,8 +45,8 @@ pub fn parse_opt_timestamp(
     }
 }
 
-pub fn parse_uuid(raw: &str, field_name: &str) -> Result<Uuid, AppError> {
-    Uuid::parse_str(raw.trim()).map_err(|_not_a_uuid| {
+pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T, AppError> {
+    raw.trim().parse::<T>().map_err(|_not_a_uuid| {
         AppError::tool(
             McpErrorCode::InvalidInput,
             format!("Invalid UUID for `{field_name}`."),
@@ -55,7 +54,10 @@ pub fn parse_uuid(raw: &str, field_name: &str) -> Result<Uuid, AppError> {
     })
 }
 
-pub fn parse_opt_uuid(raw: Option<&str>, field_name: &str) -> Result<Option<Uuid>, AppError> {
+pub fn parse_opt_uuid<T: std::str::FromStr>(
+    raw: Option<&str>,
+    field_name: &str,
+) -> Result<Option<T>, AppError> {
     match raw {
         None => Ok(None),
         Some(s) => Ok(Some(parse_uuid(s, field_name)?)),

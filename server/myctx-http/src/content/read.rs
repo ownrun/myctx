@@ -6,12 +6,12 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
 use myctx_core::types::AclRole;
+use myctx_core::validated::FileUuid;
 use myctx_store::documents::{
     DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
     relations,
 };
 use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination};
-use uuid::Uuid;
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, DocumentsQuery,
@@ -161,7 +161,7 @@ struct FileHistoryQuery {
 
 async fn get_file_history(
     State(state): State<Arc<ConsoleState>>,
-    Path(current): Path<Uuid>,
+    Path(current): Path<FileUuid>,
     Query(query): Query<FileHistoryQuery>,
     Session(session): Session,
 ) -> ApiResult {

@@ -9,7 +9,8 @@ use myctx_core::types::{
     ApprovedDownload, DownloadCap, MintUploadRequest, UploadCap, UploadState, UploadTarget,
 };
 use myctx_core::validated::{
-    AgentId, AuditReason, AuthScope, EffectiveScopes, ShortDescription, UserId,
+    AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid,
+    ShortDescription, UserId,
 };
 use rand::Rng;
 use secrecy::ExposeSecret;
@@ -61,7 +62,7 @@ impl Identity {
 struct Download {
     identity: Identity,
     // Verified connection metadata, never the access token or the secret itself.
-    approval: Option<(Uuid, String)>,
+    approval: Option<(ApprovalUuid, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,7 +127,7 @@ impl<'a> FileLinks<'a> {
 
     pub async fn mint_download(
         &self,
-        file_id: Uuid,
+        file_id: FileUuid,
         user_id: UserId,
         role: DbRole,
         actor: String,
@@ -145,7 +146,7 @@ impl<'a> FileLinks<'a> {
         self.issue(
             user_id,
             kind,
-            file_id,
+            file_id.as_uuid(),
             payload,
             self.config.download_ttl_secs,
         )
@@ -172,7 +173,7 @@ impl<'a> FileLinks<'a> {
         self.issue(
             req.user_id,
             "upload",
-            req.document_id,
+            req.document_id.as_uuid(),
             payload,
             self.config.upload_ttl_secs,
         )
@@ -215,7 +216,7 @@ impl<'a> FileLinks<'a> {
             db_role: identity.role,
             actor: identity.actor,
             user_id: UserId::from_non_nil(row.try_get("owner_id")?)?,
-            file_id: row.try_get("target_id")?,
+            file_id: FileUuid::from_non_nil(row.try_get("target_id")?)?,
             issued_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
                 .to_jiff(),
@@ -240,7 +241,7 @@ impl<'a> FileLinks<'a> {
             db_role: payload.identity.role,
             actor: payload.identity.actor,
             user_id: UserId::from_non_nil(row.try_get("owner_id")?)?,
-            document_id: row.try_get("target_id")?,
+            document_id: DocumentUuid::from_non_nil(row.try_get("target_id")?)?,
             document_title: payload.document_title,
             space: payload.space,
             description: payload.description,

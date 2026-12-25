@@ -60,10 +60,10 @@ async fn busy_secret_download_keeps_one_redemption_available(
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
     let caps = state.links();
-    let grant = Uuid::now_v7();
+    let grant = myctx::validated::ApprovalUuid::now_v7();
     let (token, _) = caps
         .mint_download(
-            Uuid::now_v7(),
+            myctx::validated::FileUuid::now_v7(),
             env.alice_id,
             DbRole::parse("alice")?,
             "test".into(),
@@ -93,7 +93,7 @@ async fn busy_secret_download_keeps_one_redemption_available(
     .bind(hash_capability_token(&token).as_slice())
     .fetch_optional(&env.ephemeral_admin_pool)
     .await?;
-    assert_eq!(stored, Some(grant));
+    assert_eq!(stored, Some(grant.into_uuid()));
     Ok(())
 }
 
@@ -105,7 +105,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let caps = state.links();
 
     let request = MintUploadRequest {
-        document_id: Uuid::now_v7(),
+        document_id: myctx::validated::DocumentUuid::now_v7(),
         document_title: "Passport".to_string(),
         space: "alice".to_string(),
         user_id: env.alice_id,
@@ -274,7 +274,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
-            document_id: Uuid::now_v7(),
+            document_id: myctx::validated::DocumentUuid::now_v7(),
             document_title: "Video".to_string(),
             space: "alice".to_string(),
             user_id: env.alice_id,
@@ -555,7 +555,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             "Slow upload",
         ))
         .await?;
-    assert_eq!(published.document_id, doc_id);
+    assert_eq!(published.document_id.into_uuid(), doc_id);
     assert!(issuer.reserve_upload(late_token).await.is_err());
 
     let retry = new_link().await?;
@@ -585,7 +585,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let (download, _) = issuer
         .links()
         .mint_download(
-            id,
+            myctx::validated::FileUuid::from_non_nil(id)?,
             owner,
             DbRole::parse(&env.alice_space)?,
             "e2e".into(),

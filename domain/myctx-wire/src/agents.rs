@@ -1,8 +1,9 @@
 use jiff::Timestamp;
-use myctx_types::{AclRole, AgentId, CircleName, ConnectionId, SecretFieldId};
+use myctx_types::{
+    AclRole, AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
+};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
-use uuid::Uuid;
 
 #[derive(
     Debug,
@@ -54,7 +55,7 @@ pub struct AgentView {
     pub selected: bool,
     pub files: bool,
     #[serde(default)]
-    pub documents: Vec<Uuid>,
+    pub documents: Vec<DocumentUuid>,
     #[serde(default)]
     pub circles: Vec<CircleName>,
     #[serde(default)]
@@ -63,7 +64,7 @@ pub struct AgentView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDocumentView {
-    pub id: Uuid,
+    pub id: DocumentUuid,
     pub title: String,
     pub space: String,
     pub role: AclRole,
@@ -98,7 +99,7 @@ pub struct AgentLimitsRequest {
     pub revision: i64,
     pub selected: bool,
     pub files: bool,
-    pub documents: Vec<Uuid>,
+    pub documents: Vec<DocumentUuid>,
     pub circles: Vec<CircleName>,
 }
 
@@ -117,13 +118,13 @@ pub struct InactiveAgentView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretApprovalView {
-    pub id: Uuid,
-    pub document_id: Uuid,
+    pub id: ApprovalUuid,
+    pub document_id: DocumentUuid,
     pub title: Option<String>,
     pub space: Option<String>,
     pub key: String,
     #[serde(default)]
-    pub file_id: Option<Uuid>,
+    pub file_id: Option<FileUuid>,
     pub issuer: String,
     pub client_id: String,
     pub connection_id: ConnectionId,

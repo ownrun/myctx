@@ -20,7 +20,7 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BoxFuture};
-use myctx_core::validated::{EffectiveScopes, UserId};
+use myctx_core::validated::{DocumentUuid, EffectiveScopes, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
@@ -31,7 +31,6 @@ pub use types::{
     SearchEmailsOutcome, SourceImportStats, SourceImportedEmailSummary, SourcesHandle,
     SyncAuditContext, SyncOutcome, ThreadMessages,
 };
-use uuid::Uuid;
 
 use self::cache::{
     FEED_CACHE_MAX_GLOBAL, FEED_CACHE_MAX_PER_OWNER, FEED_CACHE_TTL, FeedHeaderCache,
@@ -54,7 +53,7 @@ pub struct SourceSyncEngine {
     cipher: Arc<SourceCipher>,
     transport: Arc<dyn ImapTransport>,
     paperless: Arc<dyn PaperlessTransport>,
-    in_flight: Mutex<HashSet<Uuid>>,
+    in_flight: Mutex<HashSet<SourceUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
 }
@@ -232,7 +231,7 @@ impl SourceSyncEngine {
         &self,
         ctx: &TxContext,
         owner_role: &str,
-        source_id: Uuid,
+        source_id: SourceUuid,
         action: SourceAuditAction,
         audit: SyncAuditContext<'_>,
         details: serde_json::Value,
@@ -295,7 +294,7 @@ impl SourceSyncEngine {
     async fn upsert_document_link_if_requested(
         &self,
         auth: &AuthUser,
-        document_id: Uuid,
+        document_id: DocumentUuid,
         link: Option<ImportLink>,
         reason: String,
     ) -> Result<bool, AppError> {
@@ -311,7 +310,7 @@ impl SourceSyncEngine {
     async fn clear_dismissed_triage_keys(
         &self,
         ctx: &TxContext,
-        source_id: Uuid,
+        source_id: SourceUuid,
         keys: &[String],
         warn_context: &'static str,
     ) {
@@ -330,7 +329,7 @@ impl SourceSyncEngine {
     async fn load_user_source_of_kind(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         expected_kind: SourceKind,
         not_found_msg: &'static str,
         wrong_kind_msg: &'static str,
@@ -354,7 +353,7 @@ impl SourceSyncEngine {
     async fn load_enabled_user_source(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
     ) -> Result<(SourceRecord, store::ImapSourceConfig, ImapCredentials), AppError> {
         let source = self
             .load_user_source_of_kind(

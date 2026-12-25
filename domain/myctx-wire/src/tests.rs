@@ -1,5 +1,6 @@
 use myctx_types::{
-    AgentId, CircleName, ConnectionId, SecretFieldId, ShortDescription, SpaceName, UserId, Username,
+    AgentId, CircleName, ConnectionId, DocumentUuid, FileUuid, SecretFieldId, ShortDescription,
+    SpaceName, UserId, Username,
 };
 use uuid::Uuid;
 
@@ -42,7 +43,7 @@ fn error_envelope_roundtrips_with_optional_fields() -> TestResult {
 #[test]
 fn secret_and_source_debug_redacts_sensitive_fields() -> TestResult {
     let reveal = SecretRevealResponse {
-        document_id: Uuid::now_v7(),
+        document_id: DocumentUuid::now_v7(),
         space: "personal".to_string(),
         version: 1,
         latest_version: 1,
@@ -577,9 +578,9 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
 fn search_match_parses_file_secret_file_and_secret_field_hits() -> TestResult {
     use crate::content::{ContentDocumentSummary, SearchMatch};
 
-    let file_id = Uuid::now_v7();
+    let file_id = FileUuid::now_v7();
     let doc: ContentDocumentSummary = serde_json::from_value(serde_json::json!({
-        "id": Uuid::now_v7(),
+        "id": DocumentUuid::now_v7(),
         "space": "alice",
         "title": "Home insurance",
         "snippet": "Policy overview",
@@ -895,7 +896,7 @@ fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult
     );
 
     // Invalid RFC 3339 timestamps are rejected on wire views.
-    let id = Uuid::now_v7();
+    let id = DocumentUuid::now_v7();
     assert!(
         serde_json::from_value::<SecretRevealResponse>(serde_json::json!({
             "document_id": id,
@@ -1044,5 +1045,90 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
         "sources": []
     }));
     assert!(!matches!(bad_me, Ok(MeResponse::SignedIn { .. })));
+    Ok(())
+}
+
+#[test]
+fn entity_uuid_wire_fields_reject_nil_and_invalid_uuids() -> TestResult {
+    use crate::auth::WebSessionView;
+    use crate::content::{ContentBulkArchiveRequest, MultipartInitResponse};
+    use crate::sources::PaperlessTriageResponse;
+
+    let nil = Uuid::nil();
+    let valid = Uuid::now_v7();
+
+    // DocumentUuid in bulk archive request
+    assert!(
+        serde_json::from_value::<ContentBulkArchiveRequest>(serde_json::json!({
+            "ids": [nil]
+        }))
+        .is_err()
+    );
+
+    // UploadUuid / FileUuid / DocumentUuid in MultipartInitResponse
+    [
+        serde_json::json!({
+            "upload_id": nil, "file_id": valid, "document_id": valid,
+            "store_name": "primary_r2", "filename": "a.pdf",
+            "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
+            "chunks_per_part": 1, "next_part_number": 1,
+            "expires_at": "2026-12-21T00:00:00Z"
+        }),
+        serde_json::json!({
+            "upload_id": valid, "file_id": nil, "document_id": valid,
+            "store_name": "primary_r2", "filename": "a.pdf",
+            "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
+            "chunks_per_part": 1, "next_part_number": 1,
+            "expires_at": "2026-12-21T00:00:00Z"
+        }),
+        serde_json::json!({
+            "upload_id": valid, "file_id": valid, "document_id": nil,
+            "store_name": "primary_r2", "filename": "a.pdf",
+            "total_size_bytes": 100, "part_size_bytes": 100, "total_parts": 1,
+            "chunks_per_part": 1, "next_part_number": 1,
+            "expires_at": "2026-12-21T00:00:00Z"
+        }),
+    ]
+    .into_iter()
+    .for_each(|bad| {
+        assert!(serde_json::from_value::<MultipartInitResponse>(bad).is_err());
+    });
+
+    // SessionUuid in WebSessionView
+    assert!(
+        serde_json::from_value::<WebSessionView>(serde_json::json!({
+            "id": nil,
+            "provider_id": "dex",
+            "issuer": "https://idp.example.com",
+            "user_agent": "Chrome",
+            "created_at": "2026-12-20T00:00:00Z",
+            "last_seen_at": "2026-12-20T00:00:00Z",
+            "idle_expires_at": "2026-12-27T00:00:00Z",
+            "absolute_expires_at": "2027-01-20T00:00:00Z",
+            "is_current": true
+        }))
+        .is_err()
+    );
+
+    // SourceUuid in PaperlessTriageResponse
+    assert!(
+        serde_json::from_value::<PaperlessTriageResponse>(serde_json::json!({
+            "source_id": nil,
+            "doc_id": 99,
+            "external_key": "paperless:99",
+            "import_status": "dismissed"
+        }))
+        .is_err()
+    );
+
+    // ApprovalUuid in ApprovalDecisionRequest
+    assert!(
+        serde_json::from_value::<ApprovalDecisionRequest>(serde_json::json!({
+            "action": "revoke_connection",
+            "expected_ids": [nil]
+        }))
+        .is_err()
+    );
+
     Ok(())
 }

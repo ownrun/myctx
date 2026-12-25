@@ -7,10 +7,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::OidcProviderId;
+use myctx_types::{OidcProviderId, SessionUuid};
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
-use uuid::Uuid;
 
 use self::model::*;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -58,7 +57,7 @@ pub fn AccountSettingsView(
     let (load_error, set_load_error) = signal(Option::<ApiClientError>::None);
     let (_loading, set_loading) = signal(true);
 
-    let (busy_sessions, set_busy_sessions) = signal(HashSet::<Uuid>::new());
+    let (busy_sessions, set_busy_sessions) = signal(HashSet::<SessionUuid>::new());
     let (unlinking_identity, set_unlinking_identity) = signal(Option::<String>::None);
     let (linking_provider, set_linking_provider) = signal(Option::<OidcProviderId>::None);
     let (selected_link_provider, set_selected_link_provider) = signal(String::new());
@@ -128,7 +127,7 @@ pub fn AccountSettingsView(
         load_auth();
     });
 
-    let execute_revoke_session = move |session_id: Uuid, is_current: bool| {
+    let execute_revoke_session = move |session_id: SessionUuid, is_current: bool| {
         if logging_out_all.get_untracked()
             || busy_sessions.with_untracked(|s| s.contains(&session_id))
         {

@@ -2,13 +2,13 @@
 use jiff::Timestamp;
 use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
+use myctx_core::validated::DocumentUuid;
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
 pub struct DocumentHistory {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub current_version: i32,
     pub hidden_earlier_versions: bool,
     pub versions: Vec<VersionSummary>,
@@ -35,11 +35,11 @@ const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
 
 pub async fn list(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
 ) -> Result<Option<DocumentHistory>, AppError> {
     let current_version: Option<i32> =
         sqlx::query_scalar("SELECT version FROM context.documents WHERE id = $1::uuid")
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -70,7 +70,7 @@ pub async fn list(
          ORDER BY version DESC, changed_at DESC
          LIMIT $2",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .bind(MAX_VERSIONS_LIST_LIMIT)
     .fetch_all(&mut **tx)
     .await

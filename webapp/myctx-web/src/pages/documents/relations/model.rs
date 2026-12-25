@@ -1,5 +1,5 @@
+use myctx_types::DocumentUuid;
 use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
-use uuid::Uuid;
 
 pub(super) const RELATION_OPTIONS: &[(&str, &str, &str)] = &[
     ("related_to", "related to", "General link"),
@@ -20,7 +20,7 @@ pub(super) fn relation_label(raw: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingUnlink {
-    pub(super) to_id: Uuid,
+    pub(super) to_id: DocumentUuid,
     pub(super) title: String,
     pub(super) relation: String,
     pub(super) direction: DocumentLinkDirection,

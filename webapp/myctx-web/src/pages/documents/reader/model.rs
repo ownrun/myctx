@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use myctx_text::markdown::HeadingEntry;
-use myctx_types::SourcePrefix;
-use uuid::Uuid;
+use myctx_types::{DocumentUuid, SourcePrefix};
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
@@ -55,7 +54,7 @@ pub struct DocSubviewRoute {
     pub compare_from: Option<i32>,
 }
 
-pub(super) fn draft_storage_key(user_id: &str, id: Uuid) -> String {
+pub(super) fn draft_storage_key(user_id: &str, id: DocumentUuid) -> String {
     let scope = user_id.trim();
     if scope.is_empty() {
         format!("{LOCAL_DRAFT_PREFIX}{id}")
@@ -64,13 +63,13 @@ pub(super) fn draft_storage_key(user_id: &str, id: Uuid) -> String {
     }
 }
 
-pub(super) fn load_local_draft(user_id: &str, id: Uuid) -> Option<LocalDraftBackup> {
+pub(super) fn load_local_draft(user_id: &str, id: DocumentUuid) -> Option<LocalDraftBackup> {
     let storage = web_sys::window()?.session_storage().ok()??;
     let raw = storage.get_item(&draft_storage_key(user_id, id)).ok()??;
     LocalDraftBackup::from_json_str(&raw)
 }
 
-pub(super) fn save_local_draft(user_id: &str, id: Uuid, backup: &LocalDraftBackup) -> bool {
+pub(super) fn save_local_draft(user_id: &str, id: DocumentUuid, backup: &LocalDraftBackup) -> bool {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
         return false;
     };
@@ -81,7 +80,7 @@ pub(super) fn save_local_draft(user_id: &str, id: Uuid, backup: &LocalDraftBacku
     })
 }
 
-pub(super) fn clear_local_draft(user_id: &str, id: Uuid) {
+pub(super) fn clear_local_draft(user_id: &str, id: DocumentUuid) {
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
         crate::ui::report_browser_error(
             storage.remove_item(&draft_storage_key(user_id, id)),

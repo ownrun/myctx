@@ -1,8 +1,9 @@
 use myctx_wire::sources::{ImapTlsModeWire, SourceDraftView};
+use uuid::Uuid;
 
 use super::*;
 
-fn sample_source(id: Uuid, kind: SourceKindWire) -> SourceView {
+fn sample_source(id: SourceUuid, kind: SourceKindWire) -> SourceView {
     SourceView {
         id,
         kind,
@@ -114,8 +115,8 @@ fn csv_presets_rules_and_url_helpers_work_cleanly() {
 
 #[test]
 fn draft_binding_enforces_target_isolation_and_missing_source_errors() -> anyhow::Result<()> {
-    let existing_id = Uuid::from_u128(10);
-    let missing_id = Uuid::from_u128(99);
+    let existing_id = SourceUuid::from_non_nil(Uuid::from_u128(10))?;
+    let missing_id = SourceUuid::from_non_nil(Uuid::from_u128(99))?;
     let sources = vec![sample_source(existing_id, SourceKindWire::Imap)];
 
     // Creation draft binds to New.
@@ -277,7 +278,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
 
 #[test]
 fn formats_paperless_and_imap_source_subtitles() -> anyhow::Result<()> {
-    let id = Uuid::from_u128(1);
+    let id = SourceUuid::from_non_nil(Uuid::from_u128(1))?;
 
     // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
     let mut pl = sample_source(id, SourceKindWire::Paperless);

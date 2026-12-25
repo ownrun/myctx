@@ -11,11 +11,10 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{SourcePrefix, SpaceName};
+use myctx_types::{DocumentUuid, SourcePrefix, SpaceName};
 use myctx_wire::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
 };
-use uuid::Uuid;
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
@@ -52,7 +51,7 @@ pub fn DocumentsView(
     archived: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
     on_update_route: Callback<(ConsoleRoute, bool)>,
-    on_open: Callback<(Uuid, Option<SearchMatch>)>,
+    on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
     on_recent_loaded: Callback<Vec<ContentDocumentSummary>>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -87,7 +86,7 @@ pub fn DocumentsView(
     let (next_offset, set_next_offset) = signal(Option::<i64>::None);
     let (expired_count, set_expired_count) = signal(0usize);
     let (expiring_soon_30_count, set_expiring_soon_30_count) = signal(0usize);
-    let (expanded_hits, set_expanded_hits) = signal(BTreeSet::<Uuid>::new());
+    let (expanded_hits, set_expanded_hits) = signal(BTreeSet::<DocumentUuid>::new());
     let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
     let (retry_nonce, set_retry_nonce) = signal(0u64);
     let (handoff_tick, set_handoff_tick) = signal(0u64);

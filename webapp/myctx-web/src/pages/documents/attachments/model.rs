@@ -1,5 +1,5 @@
+use myctx_types::{DocumentUuid, FileUuid, UploadUuid};
 use myctx_wire::content::{ContentFileView, PreviewKind};
-use uuid::Uuid;
 
 use crate::api::upload::{PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase};
 
@@ -19,9 +19,9 @@ pub(super) enum UploadAbortReason {
 pub(super) struct PendingChoiceMeta {
     pub(super) filename: String,
     pub(super) size_bytes: u64,
-    pub(super) replace_file_id: Option<Uuid>,
+    pub(super) replace_file_id: Option<FileUuid>,
     pub(super) replace_filename: Option<String>,
-    pub(super) resuming_session_id: Option<Uuid>,
+    pub(super) resuming_session_id: Option<UploadUuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub(super) struct ActiveFileMeta {
     pub(super) size_bytes: u64,
     pub(super) last_modified: i64,
     pub(super) mime_type: String,
-    pub(super) replace_file_id: Option<Uuid>,
+    pub(super) replace_file_id: Option<FileUuid>,
     pub(super) replace_filename: Option<String>,
     pub(super) is_secret: bool,
     pub(super) description: String,
@@ -40,7 +40,7 @@ impl ActiveFileMeta {
     pub(super) fn identity<'a>(
         &'a self,
         user_id: &'a str,
-        document_id: Uuid,
+        document_id: DocumentUuid,
     ) -> SessionIdentity<'a> {
         SessionIdentity {
             user_id,

@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
     secret_approval_view, signed_in_me_builder, signed_in_secrets_me, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, CircleName};
+use myctx_types::{AgentId, ApprovalUuid, CircleName, DocumentUuid};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsPage, AgentLimitsRequest, AgentTokenView, AgentView,
@@ -16,10 +16,9 @@ use myctx_wire::agents::{
 };
 use tokio::sync::{Mutex, watch};
 use url::Url;
-use uuid::{Uuid, uuid};
 
-const DOC_IN_CIRCLE: Uuid = uuid!("44444444-4444-4444-8444-444444444444");
-const DOC_EXCLUDED: Uuid = uuid!("77777777-7777-4777-8777-777777777777");
+const DOC_IN_CIRCLE: &str = "44444444-4444-4444-8444-444444444444";
+const DOC_EXCLUDED: &str = "77777777-7777-4777-8777-777777777777";
 
 type PutChecks = Arc<Mutex<Vec<(String, bool, Option<i64>, i64)>>>;
 
@@ -38,6 +37,8 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
 
+    let doc_in_circle = DocumentUuid::parse(DOC_IN_CIRCLE)?;
+    let doc_excluded = DocumentUuid::parse(DOC_EXCLUDED)?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let family_circle = CircleName::try_new("family")?;
     let expiry = future_expiry(3_600);
@@ -95,7 +96,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
             if req.method == "GET" {
                 let edit_mode = req.query_param("edit").as_deref() == Some("true");
                 let mut docs = vec![AgentDocumentView {
-                    id: DOC_IN_CIRCLE,
+                    id: doc_in_circle,
                     title: "Tax Return".to_string(),
                     space: "alice".to_string(),
                     role: myctx_types::AclRole::Owner,
@@ -106,7 +107,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                 }];
                 if edit_mode {
                     docs.push(AgentDocumentView {
-                        id: DOC_EXCLUDED,
+                        id: doc_excluded,
                         title: "Private Diary".to_string(),
                         space: "alice".to_string(),
                         role: myctx_types::AclRole::Owner,
@@ -180,8 +181,8 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
 
-    let approval_id = uuid!("88888888-8888-4888-8888-888888888888");
-    let doc_id = uuid!("99999999-9999-4999-8999-999999999999");
+    let approval_id = ApprovalUuid::parse("88888888-8888-4888-8888-888888888888")?;
+    let doc_id = DocumentUuid::parse("99999999-9999-4999-8999-999999999999")?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let agent_2 = AgentId::try_new(AGENT_2)?;
     let expiry = future_expiry(3_600);
@@ -418,7 +419,7 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
             revision: 3,
             selected: true,
             files: true,
-            documents: vec![DOC_IN_CIRCLE],
+            documents: vec![DocumentUuid::parse(DOC_IN_CIRCLE)?],
             circles: vec![routes.family_circle],
         })
     );
@@ -540,7 +541,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000e201")?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let expiry = future_expiry(3_600);
 
@@ -553,7 +554,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
         .await?;
 
     let mut pending = secret_approval_view(
-        uuid!("01950000-0000-7000-8000-00000000e301"),
+        ApprovalUuid::parse("01950000-0000-7000-8000-00000000e301")?,
         doc_id,
         "Policy",
         "policy_number",
@@ -565,7 +566,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     pending.nested = Some(false);
 
     let mut granted = secret_approval_view(
-        uuid!("01950000-0000-7000-8000-00000000e302"),
+        ApprovalUuid::parse("01950000-0000-7000-8000-00000000e302")?,
         doc_id,
         "Policy",
         "agent_pin",

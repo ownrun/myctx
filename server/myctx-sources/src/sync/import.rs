@@ -4,14 +4,13 @@ use std::io::Cursor;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::StoreLockGuard;
-use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, McpAuditReason, SpaceName};
+use myctx_core::validated::{AuthScope, DocumentUuid, McpAuditReason, SourceUuid, SpaceName};
+use myctx_core::{RowEntityUuid, RowTimestamp};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
-use uuid::Uuid;
 
 use super::feed::cmp_opt_dates_oldest_first;
 use super::types::{
@@ -453,7 +452,7 @@ impl SourceSyncEngine {
     async fn stage_and_insert_on_demand_email(
         &self,
         auth: &AuthUser,
-        source_id: Uuid,
+        source_id: SourceUuid,
         common: CommonImportParams,
         mut document: PreparedEmailDocument,
         should_stage: bool,
@@ -693,16 +692,16 @@ pub enum StagedAttachment {
 pub async fn query_source_import_stats(
     pools: &DbPools,
     auth: &AuthUser,
-    source_ids: &[Uuid],
-) -> Result<HashMap<Uuid, SourceImportStats>, AppError> {
+    source_ids: &[SourceUuid],
+) -> Result<HashMap<SourceUuid, SourceImportStats>, AppError> {
     if source_ids.is_empty() || !auth.scopes.has(AuthScope::ContextRead) {
         return Ok(HashMap::new());
     }
 
-    let mut prefix_to_id: HashMap<String, Uuid> = HashMap::with_capacity(source_ids.len());
+    let mut prefix_to_id: HashMap<String, SourceUuid> = HashMap::with_capacity(source_ids.len());
     let mut patterns: Vec<String> = Vec::with_capacity(source_ids.len() * 3);
     source_ids.iter().for_each(|&id| {
-        let src32 = id.simple().to_string();
+        let src32 = id.as_uuid().simple().to_string();
         if prefix_to_id.insert(src32.clone(), id).is_none() {
             patterns.push(format!("email:{src32}:%"));
             patterns.push(format!("thread:{src32}:%"));
@@ -770,26 +769,30 @@ pub async fn query_source_import_stats(
                 .map_err(AppError::from_sqlx)?;
 
                 let mut recents: HashMap<String, Vec<SourceImportedEmailSummary>> = HashMap::new();
-                recent_rows.into_iter().for_each(|row| {
-                    let src32: String = row.get("src32");
-                    recents
-                        .entry(src32)
-                        .or_default()
-                        .push(SourceImportedEmailSummary {
-                            id: row.get("id"),
-                            title: row.get("title"),
-                            space: row.get("space"),
-                            updated_at: row.timestamp("updated_at"),
-                            link_count: row.get("link_count"),
-                        });
-                });
+                recent_rows
+                    .into_iter()
+                    .try_for_each(|row| -> Result<(), AppError> {
+                        let src32: String = row.get("src32");
+                        recents
+                            .entry(src32)
+                            .or_default()
+                            .push(SourceImportedEmailSummary {
+                                id: row.entity_uuid("id")?,
+                                title: row.get("title"),
+                                space: row.get("space"),
+                                updated_at: row.timestamp("updated_at"),
+                                link_count: row.get("link_count"),
+                            });
+                        Ok(())
+                    })?;
 
                 Ok((counts, recents))
             })
         })
         .await?;
 
-    let mut out: HashMap<Uuid, SourceImportStats> = HashMap::with_capacity(prefix_to_id.len());
+    let mut out: HashMap<SourceUuid, SourceImportStats> =
+        HashMap::with_capacity(prefix_to_id.len());
     prefix_to_id.into_iter().for_each(|(src32, id)| {
         let imported_count = counts.get(&src32).copied().unwrap_or(0);
         let recent_imported = recents.get(&src32).cloned().unwrap_or_default();
@@ -812,17 +815,17 @@ pub struct CommonImportParams {
 
 pub enum ImportPreflight {
     Archived {
-        id: Uuid,
+        id: DocumentUuid,
         space: String,
         title: String,
     },
     Existing {
-        id: Uuid,
+        id: DocumentUuid,
         space: String,
         title: String,
     },
     ReadyToUpdate {
-        id: Uuid,
+        id: DocumentUuid,
         version: i32,
         can_access_vault: bool,
     },
@@ -832,7 +835,7 @@ pub enum ImportPreflight {
 }
 
 struct ExistingDocumentRow {
-    id: Uuid,
+    id: DocumentUuid,
     version: i32,
     space: String,
     title: String,
@@ -855,18 +858,18 @@ pub struct OnDemandDocumentMeta<'a> {
 
 pub enum OnDemandDocumentUpsert {
     ArchivedSkip {
-        id: Uuid,
+        id: DocumentUuid,
         space: String,
         title: String,
     },
     Existing {
-        id: Uuid,
+        id: DocumentUuid,
         space: String,
         title: String,
         link_added: bool,
     },
     Created {
-        id: Uuid,
+        id: DocumentUuid,
         space: String,
         title: String,
     },
@@ -916,15 +919,18 @@ async fn query_existing_document_in_tx(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    Ok(row.map(|r| ExistingDocumentRow {
-        id: r.get("id"),
-        version: r.get("version"),
-        space: r.get("space"),
-        title: r.get("title"),
-        archived: r.get("archived"),
-        my_access: r.get("my_access"),
-        thread_header: r.get("thread_header"),
-    }))
+    row.map(|r| {
+        Ok(ExistingDocumentRow {
+            id: r.entity_uuid("id")?,
+            version: r.get("version"),
+            space: r.get("space"),
+            title: r.get("title"),
+            archived: r.get("archived"),
+            my_access: r.get("my_access"),
+            thread_header: r.get("thread_header"),
+        })
+    })
+    .transpose()
 }
 
 /// True when someone who cannot read `target_space` can read the document: a link to another
@@ -932,7 +938,7 @@ async fn query_existing_document_in_tx(
 /// (auto_co_own adds circle owners as direct members, hence the circle_members exclusion.)
 async fn document_has_readers_outside_space_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     target_space: &str,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar(
@@ -949,7 +955,7 @@ async fn document_has_readers_outside_space_in_tx(
              )
          )",
     )
-    .bind(document_id)
+    .bind(document_id.as_uuid())
     .bind(target_space)
     .fetch_one(&mut **tx)
     .await
@@ -958,10 +964,10 @@ async fn document_has_readers_outside_space_in_tx(
 
 async fn verify_link_target_exists_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    to_id: Uuid,
+    to_id: DocumentUuid,
 ) -> Result<(), AppError> {
     let target_ok = sqlx::query("SELECT 1 FROM context.documents WHERE id = $1")
-        .bind(to_id)
+        .bind(to_id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -976,9 +982,9 @@ async fn verify_link_target_exists_in_tx(
 
 async fn verify_existing_document_link_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     my_access: i16,
-    to_id: Uuid,
+    to_id: DocumentUuid,
     document_label: &'static str,
 ) -> Result<(), AppError> {
     if to_id == document_id {
@@ -1002,7 +1008,7 @@ async fn verify_new_document_preflight_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     target_space: &str,
     caller_role: &str,
-    link_to_id: Option<Uuid>,
+    link_to_id: Option<DocumentUuid>,
     check_vault: bool,
 ) -> Result<bool, AppError> {
     // Verify write permission in target space/circle BEFORE touching BlobStore.
@@ -1031,7 +1037,7 @@ async fn verify_new_document_preflight_in_tx(
 
 pub async fn apply_link_to_existing_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     my_access: i16,
     link: Option<&ImportLink>,
     document_label: &'static str,
@@ -1115,7 +1121,7 @@ pub async fn upsert_on_demand_document_in_tx(
         let Some(row) = winner else {
             return Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string()));
         };
-        let id: Uuid = row.get("id");
+        let id: DocumentUuid = row.entity_uuid("id")?;
         let space: String = row.get("space");
         let title: String = row.get("title");
         let my_access: i16 = row.get("my_access");
@@ -1136,7 +1142,7 @@ pub async fn upsert_on_demand_document_in_tx(
     };
 
     Ok(OnDemandDocumentUpsert::Created {
-        id: inserted_row.get("id"),
+        id: inserted_row.entity_uuid("id")?,
         space: inserted_row.get("space"),
         title: inserted_row.get("title"),
     })
@@ -1155,7 +1161,7 @@ struct OnDemandEmailInsert {
 
 pub async fn upsert_document_link_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    from_id: Uuid,
+    from_id: DocumentUuid,
     link: &ImportLink,
 ) -> Result<bool, AppError> {
     if from_id == link.to_id {
@@ -1167,8 +1173,8 @@ pub async fn upsert_document_link_in_tx(
     let existing_note: Option<String> = sqlx::query_scalar(
         "SELECT note FROM context.document_links WHERE from_id = $1 AND to_id = $2 AND relation = $3",
     )
-    .bind(from_id)
-    .bind(link.to_id)
+    .bind(from_id.as_uuid())
+    .bind(link.to_id.as_uuid())
     .bind(link.relation.as_str())
     .fetch_optional(&mut **tx)
     .await
@@ -1179,8 +1185,8 @@ pub async fn upsert_document_link_in_tx(
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (from_id, to_id, relation) DO UPDATE SET note = EXCLUDED.note",
     )
-    .bind(from_id)
-    .bind(link.to_id)
+    .bind(from_id.as_uuid())
+    .bind(link.to_id.as_uuid())
     .bind(link.relation.as_str())
     .bind(link.note.as_str())
     .execute(&mut **tx)
@@ -1257,7 +1263,7 @@ async fn insert_on_demand_email_in_tx(
 }
 
 struct ExistingThreadUpdate {
-    document_id: Uuid,
+    document_id: DocumentUuid,
     version: i32,
     title: String,
     body: String,
@@ -1296,7 +1302,7 @@ pub async fn check_vault_files_insert_privilege_in_tx(
 
 pub async fn insert_staged_attachments_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: Uuid,
+    document_id: DocumentUuid,
     attachments: Vec<StagedAttachment>,
 ) -> Result<u32, AppError> {
     let mut attachments_saved = 0u32;
@@ -1315,7 +1321,7 @@ pub async fn insert_staged_attachments_in_tx(
                    WHERE external_uri IS NOT NULL AND archived_at IS NULL
                  DO NOTHING",
             )
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .bind(&filename)
             .bind("Email attachment")
             .bind(mime_type)
@@ -1342,7 +1348,7 @@ pub async fn insert_staged_attachments_in_tx(
                      AND archived_at IS NULL
                  )",
             )
-            .bind(document_id)
+            .bind(document_id.as_uuid())
             .bind(&filename)
             .bind("Email attachment")
             .bind(mime_type)
@@ -1370,7 +1376,7 @@ async fn update_existing_thread_in_tx(
          WHERE id = $1 AND archived_at IS NULL AND version = $6
          RETURNING id, space, title",
     )
-    .bind(payload.document_id)
+    .bind(payload.document_id.as_uuid())
     .bind(&payload.title)
     .bind(&payload.body)
     .bind(&payload.tags)
@@ -1385,7 +1391,7 @@ async fn update_existing_thread_in_tx(
             "Email thread was archived or modified concurrently; refresh and retry.".to_string(),
         ));
     };
-    let document_id: Uuid = row.get("id");
+    let document_id: DocumentUuid = row.entity_uuid("id")?;
     let space: String = row.get("space");
     let title: String = row.get("title");
 

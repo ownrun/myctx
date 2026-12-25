@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
+use crate::validated::FileUuid;
 use crate::validated::{OidcSubject, StoredOidcIssuer};
 
 /// Structured hit explaining why a document matched a search query (attachment, secret file,
@@ -12,13 +12,13 @@ pub enum SearchMatch {
         key: String,
     },
     SecretFile {
-        file_id: Uuid,
+        file_id: FileUuid,
         filename: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<u32>,
     },
     File {
-        file_id: Uuid,
+        file_id: FileUuid,
         filename: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<u32>,
@@ -79,7 +79,7 @@ impl SearchMatch {
         }
     }
 
-    pub fn file_id(&self) -> Option<Uuid> {
+    pub fn file_id(&self) -> Option<FileUuid> {
         match self {
             Self::File { file_id, .. } | Self::SecretFile { file_id, .. } => Some(*file_id),
             Self::SecretField { .. } => None,
@@ -94,7 +94,7 @@ impl SearchMatch {
 /// Protected file reference returned by `context.secret_file_names(doc)` and `get_document`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretFileRef {
-    pub file_id: Uuid,
+    pub file_id: FileUuid,
     pub filename: String,
 }
 
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn search_match_accessors_and_json_roundtrip() -> anyhow::Result<()> {
-        let file_id = Uuid::now_v7();
+        let file_id = FileUuid::now_v7();
         let samples = vec![
             SearchMatch::SecretField {
                 key: "policy_pin".to_string(),
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn secret_file_ref_and_agent_client_identity_roundtrip() -> anyhow::Result<()> {
-        let file_id = Uuid::now_v7();
+        let file_id = FileUuid::now_v7();
         let file_ref = SecretFileRef {
             file_id,
             filename: "passport.pdf".to_string(),

@@ -6,8 +6,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use myctx_core::error::AppError;
+use myctx_core::validated::UploadUuid;
 use myctx_files::{LinkMultipartInput, MultipartCaller};
-use uuid::Uuid;
 
 use super::FilesState;
 use crate::error::HttpError as _;
@@ -34,7 +34,7 @@ async fn authenticate_cap_multipart_request(
     state: &FilesState,
     headers: &HeaderMap,
     tok: &str,
-    upload_id: Uuid,
+    upload_id: UploadUuid,
 ) -> Result<MultipartCaller, Response> {
     if !verify_capability_multipart_origin(headers, state.config.server.public_base_url_trimmed()) {
         return Err(AppError::Forbidden(
@@ -79,7 +79,7 @@ pub async fn post_cap_multipart_init(
 /// `PUT /u/{tok}/multipart/{upload_id}/parts/{part_number}`: stream-encrypt and upload one part.
 pub async fn put_cap_multipart_part(
     State(state): State<Arc<FilesState>>,
-    Path((tok, upload_id, part_number)): Path<(String, Uuid, u32)>,
+    Path((tok, upload_id, part_number)): Path<(String, UploadUuid, u32)>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -106,7 +106,7 @@ pub async fn put_cap_multipart_part(
 /// `GET /u/{tok}/multipart/{upload_id}/status`: inspect resumable upload cursor & state.
 pub async fn get_cap_multipart_status(
     State(state): State<Arc<FilesState>>,
-    Path((tok, upload_id)): Path<(String, Uuid)>,
+    Path((tok, upload_id)): Path<(String, UploadUuid)>,
     headers: HeaderMap,
 ) -> Response {
     let caller = match authenticate_cap_multipart_request(&state, &headers, &tok, upload_id).await {
@@ -123,7 +123,7 @@ pub async fn get_cap_multipart_status(
 /// `POST /u/{tok}/multipart/{upload_id}/complete`: finalize S3 MPU and publish into `vault.files`.
 pub async fn post_cap_multipart_complete(
     State(state): State<Arc<FilesState>>,
-    Path((tok, upload_id)): Path<(String, Uuid)>,
+    Path((tok, upload_id)): Path<(String, UploadUuid)>,
     headers: HeaderMap,
 ) -> Response {
     let caller = match authenticate_cap_multipart_request(&state, &headers, &tok, upload_id).await {
@@ -142,7 +142,7 @@ pub async fn post_cap_multipart_complete(
 /// `DELETE /u/{tok}/multipart/{upload_id}`: abort an open/initializing multipart upload.
 pub async fn delete_cap_multipart_abort(
     State(state): State<Arc<FilesState>>,
-    Path((tok, upload_id)): Path<(String, Uuid)>,
+    Path((tok, upload_id)): Path<(String, UploadUuid)>,
     headers: HeaderMap,
 ) -> Response {
     let caller = match authenticate_cap_multipart_request(&state, &headers, &tok, upload_id).await {

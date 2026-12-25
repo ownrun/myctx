@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
     secret_reveal_response, signed_in_secrets_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{AgentName, SecretFieldKey, Username};
+use myctx_types::{AgentName, DocumentUuid, FileUuid, SecretFieldKey, Username};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
     PutSecretRequest, PutSecretResponse, SecretReadTarget, SecretReadView, SecretReader,
@@ -16,14 +16,13 @@ use myctx_wire::content::{
 };
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
-use uuid::{Uuid, uuid};
 
 #[tokio::test]
 async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disables_and_discard_releases_guard()
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")?;
+    let doc_id = DocumentUuid::parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")?;
     let (release_tx, release_rx) = watch::channel(false);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
@@ -131,9 +130,9 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
-    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
-    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000931")?;
+    let file1 = FileUuid::parse("01950000-0000-7000-8000-000000000932")?;
+    let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000933")?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -202,9 +201,9 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
 async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = Uuid::parse_str("01950000-0000-7000-8000-000000000931")?;
-    let file1 = Uuid::parse_str("01950000-0000-7000-8000-000000000932")?;
-    let file2 = Uuid::parse_str("01950000-0000-7000-8000-000000000933")?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000931")?;
+    let file1 = FileUuid::parse("01950000-0000-7000-8000-000000000932")?;
+    let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000933")?;
     let secret_puts: Arc<Mutex<Vec<PutSecretRequest>>> = Arc::new(Mutex::new(Vec::new()));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
@@ -380,7 +379,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
 async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = uuid!("01950000-0000-7000-8000-00000000c209");
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000c209")?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;

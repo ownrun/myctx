@@ -1,8 +1,8 @@
 use std::fmt;
 
+use myctx_types::DocumentUuid;
 use myctx_wire::ApiErrorEnvelope;
 use myctx_wire::content::UploadedFileView;
-use uuid::Uuid;
 
 /// Whether an HTTP endpoint is a pure read or can mutate server state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +272,7 @@ pub(crate) fn parse_and_validate_uploaded_file(
     status: u16,
     body: &str,
     allowed_statuses: &[u16],
-    expected_document_id: Option<Uuid>,
+    expected_document_id: Option<DocumentUuid>,
     retry_after: Option<String>,
 ) -> Result<UploadedFileView, ApiClientError> {
     parse_and_validate_uploaded_file_for_effect(
@@ -290,7 +290,7 @@ pub fn parse_and_validate_uploaded_file_for_effect(
     status: u16,
     body: &str,
     allowed_statuses: &[u16],
-    expected_document_id: Option<Uuid>,
+    expected_document_id: Option<DocumentUuid>,
     retry_after: Option<String>,
 ) -> Result<UploadedFileView, ApiClientError> {
     if !allowed_statuses.contains(&status) {
@@ -438,9 +438,9 @@ mod tests {
     }
 
     #[test]
-    fn validates_uploaded_file_status_storage_checksum_and_document_id() {
-        let doc_id = Uuid::from_u128(77);
-        let file_id = Uuid::from_u128(88);
+    fn validates_uploaded_file_status_storage_checksum_and_document_id() -> anyhow::Result<()> {
+        let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(77))?;
+        let file_id = myctx_types::FileUuid::from_non_nil(uuid::Uuid::from_u128(88))?;
         let valid_body = format!(
             r#"{{"file_id":"{file_id}","document_id":"{doc_id}","space":"personal","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"abc123","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
         );
@@ -461,7 +461,7 @@ mod tests {
                 201,
                 &valid_body,
                 &[201],
-                Some(Uuid::from_u128(99)),
+                Some(DocumentUuid::from_non_nil(uuid::Uuid::from_u128(99))?),
                 None,
             ),
             Err(err) if err.ambiguous
@@ -482,6 +482,7 @@ mod tests {
         let share_raw = r#"{"error":{"message":"Confirm sharing secret","code":"secret_share_confirmation_required"},"code":"secret_share_confirmation_required"}"#;
         let share_err = parse_api_error(409, share_raw);
         assert!(share_err.requires_secret_share_confirm());
+        Ok(())
     }
 
     #[test]

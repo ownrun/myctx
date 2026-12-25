@@ -579,14 +579,14 @@ fn same_tag_set(a: &[String], b: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+    use myctx_types::DocumentUuid;
     use myctx_wire::Timestamp;
-    use uuid::Uuid;
 
     use super::*;
 
     fn sample_doc(version: i32, truncated: bool) -> ContentDocumentDetailResponse {
         ContentDocumentDetailResponse {
-            id: Uuid::now_v7(),
+            id: DocumentUuid::now_v7(),
             space: "personal".to_string(),
             title: "Original title".to_string(),
             body: "First 50000 chars".to_string(),

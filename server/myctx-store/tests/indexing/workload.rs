@@ -545,7 +545,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         "UPDATE vault.file_pages SET body='different text'
          WHERE file_id IN (SELECT id FROM vault.files WHERE document_id=$1)",
     )
-    .bind(hits[1].id)
+    .bind(hits[1].id.as_uuid())
     .execute(&mut *tx)
     .await?;
     tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='context:read,vault:read'")
@@ -720,7 +720,7 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     };
     let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].id, doc);
+    assert_eq!(hits[0].id.as_uuid(), doc);
     let mut stale = hits.clone();
     stale[0].version -= 1;
     load_search_previews(&mut tx, &mut stale, query.query.as_deref()).await?;

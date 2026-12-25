@@ -1,8 +1,8 @@
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::validated::FileUuid;
 use sqlx::Row;
-use uuid::Uuid;
 
 use crate::{FilesState, TransferSlot};
 
@@ -10,7 +10,7 @@ use crate::{FilesState, TransferSlot};
 pub async fn load_legacy_inline_file_bytes(
     pools: &DbPools,
     tx_ctx: &TxContext,
-    file_id: Uuid,
+    file_id: FileUuid,
 ) -> Result<Option<Vec<u8>>, AppError> {
     pools
         .with_file_user_tx(tx_ctx, move |tx| {
@@ -18,7 +18,7 @@ pub async fn load_legacy_inline_file_bytes(
                 sqlx::query_scalar::<_, Vec<u8>>(
                     "SELECT data FROM vault.files WHERE id = $1 AND archived_at IS NULL AND data IS NOT NULL",
                 )
-                .bind(file_id)
+                .bind(file_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)
@@ -31,8 +31,8 @@ pub async fn load_legacy_inline_file_bytes(
 pub async fn load_inline_file_version(
     pools: &DbPools,
     tx_ctx: &TxContext,
-    file_id: Uuid,
-    current: Uuid,
+    file_id: FileUuid,
+    current: FileUuid,
 ) -> Result<Option<Vec<u8>>, AppError> {
     pools
         .with_file_user_tx(tx_ctx, move |tx| {
@@ -43,8 +43,8 @@ pub async fn load_inline_file_version(
                      WHERE f.id=$1 AND h.id=$2 AND f.superseded AND h.archived_at IS NULL
                        AND f.data IS NOT NULL AND context.has_scope('console:full')",
                 )
-                .bind(file_id)
-                .bind(current)
+                .bind(file_id.as_uuid())
+                .bind(current.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)
@@ -56,7 +56,7 @@ pub async fn load_inline_file_version(
 pub async fn load_inline_file_preview(
     pools: &DbPools,
     tx_ctx: &TxContext,
-    file_id: Uuid,
+    file_id: FileUuid,
     limit: i32,
 ) -> Result<Option<(Vec<u8>, u64)>, AppError> {
     pools
@@ -68,7 +68,7 @@ pub async fn load_inline_file_preview(
                      FROM vault.files
                      WHERE id = $1::uuid AND archived_at IS NULL AND data IS NOT NULL",
                 )
-                .bind(file_id)
+                .bind(file_id.as_uuid())
                 .bind(limit)
                 .fetch_optional(&mut **tx)
                 .await?;
@@ -89,7 +89,7 @@ pub struct DownloadMetadata {
 }
 
 pub struct RedeemedFile {
-    pub file_id: Uuid,
+    pub file_id: FileUuid,
     pub db_role: DbRole,
     pub filename: String,
     pub mime_type: String,
@@ -104,7 +104,7 @@ impl FilesState {
     pub async fn download_metadata(
         &self,
         tx_ctx: &TxContext,
-        file_id: Uuid,
+        file_id: FileUuid,
     ) -> Result<Option<DownloadMetadata>, AppError> {
         self.pools
             .with_user_tx(tx_ctx, move |tx| {
@@ -121,7 +121,7 @@ impl FilesState {
                      FROM vault.files
                      WHERE id = $1 AND archived_at IS NULL",
                     )
-                    .bind(file_id)
+                    .bind(file_id.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -169,13 +169,13 @@ impl FilesState {
             .pools
             .with_file_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
-                    crate::capability::spend(tx, file_id, None, Some(digest)).await?;
+                    crate::capability::spend(tx, file_id.as_uuid(), None, Some(digest)).await?;
                     sqlx::query(
                         "SELECT filename, mime_type, data, external_uri, external_size_bytes, checksum
                          FROM vault.redeem_secret_file($1,$2)",
                     )
-                    .bind(file_id)
-                    .bind(approval.grant)
+                    .bind(file_id.as_uuid())
+                    .bind(approval.grant.as_uuid())
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?

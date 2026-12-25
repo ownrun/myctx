@@ -7,13 +7,12 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, McpErrorCode};
-use myctx_core::validated::AuditReason;
+use myctx_core::validated::{AuditReason, DocumentUuid};
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
-use uuid::Uuid;
 
 use crate::ConsoleState;
 use crate::error::HttpError as _;
@@ -131,7 +130,7 @@ pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<Strin
         .map_err(AppError::from)
 }
 
-pub fn parse_document_id(raw: &str) -> Result<Uuid, ApiErr> {
+pub fn parse_document_id(raw: &str) -> Result<DocumentUuid, ApiErr> {
     parse_uuid(raw, "document")
 }
 
@@ -139,8 +138,9 @@ pub fn bad_request(msg: impl std::fmt::Display) -> ApiErr {
     ApiErr(api_error(StatusCode::BAD_REQUEST, msg.to_string()))
 }
 
-pub fn parse_uuid(raw: &str, label: &str) -> Result<Uuid, ApiErr> {
-    Uuid::parse_str(raw).map_err(|_not_a_uuid| bad_request(format!("Invalid {label} ID.")))
+pub fn parse_uuid<T: std::str::FromStr>(raw: &str, label: &str) -> Result<T, ApiErr> {
+    raw.parse::<T>()
+        .map_err(|_not_a_uuid| bad_request(format!("Invalid {label} ID.")))
 }
 
 pub fn no_cache_json<T: Serialize>(body: &T) -> Response {

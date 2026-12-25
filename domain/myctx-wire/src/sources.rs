@@ -2,14 +2,13 @@ use std::fmt;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::ExternalKey;
+use myctx_types::{DocumentUuid, ExternalKey, SourceUuid};
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
     ImportEmailStatus as ImportEmailStatusWire, SourceKind as SourceKindWire,
     SyncMode as SyncModeWire,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub fn default_imap_port() -> u16 {
@@ -216,7 +215,7 @@ pub struct EmailImportPayload {
     #[serde(default)]
     pub attachment_indices: Option<Vec<usize>>,
     #[serde(default)]
-    pub link_to_id: Option<Uuid>,
+    pub link_to_id: Option<DocumentUuid>,
     #[serde(default)]
     pub link_relation: Option<String>,
     #[serde(default)]
@@ -238,7 +237,7 @@ pub struct EmailThreadImportPayload {
     #[serde(default)]
     pub save_attachments: Option<bool>,
     #[serde(default)]
-    pub link_to_id: Option<Uuid>,
+    pub link_to_id: Option<DocumentUuid>,
     #[serde(default)]
     pub link_relation: Option<String>,
     #[serde(default)]
@@ -251,7 +250,7 @@ pub struct EmailThreadImportPayload {
 #[serde(deny_unknown_fields)]
 pub struct EmailFeedPayload {
     #[serde(default)]
-    pub source_id: Option<Uuid>,
+    pub source_id: Option<SourceUuid>,
     #[serde(default)]
     pub kind: Option<SourceKindWire>,
     #[serde(default)]
@@ -301,7 +300,7 @@ pub struct PaperlessImportPayload {
     #[serde(default)]
     pub save_pdf: Option<bool>,
     #[serde(default)]
-    pub link_to_id: Option<Uuid>,
+    pub link_to_id: Option<DocumentUuid>,
     #[serde(default)]
     pub link_relation: Option<String>,
     #[serde(default)]
@@ -324,7 +323,7 @@ pub struct EmailTriagePayload {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailTriageResponse {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub external_key: String,
     pub import_status: EmailImportStatusWire,
 }
@@ -337,7 +336,7 @@ pub struct SourceDefaultsView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceView {
-    pub id: Uuid,
+    pub id: SourceUuid,
     pub kind: SourceKindWire,
     pub name: String,
     pub host: String,
@@ -380,7 +379,7 @@ impl SourceView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceDraftView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_id: Option<Uuid>,
+    pub source_id: Option<SourceUuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<SourceKindWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -494,7 +493,7 @@ impl SourceTestResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedSourceStatusView {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
@@ -540,7 +539,7 @@ pub struct EmailThreadMemberView {
     pub external_key: Option<String>,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
     pub existing_space: Option<String>,
     #[serde(default)]
@@ -549,7 +548,7 @@ pub struct EmailThreadMemberView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailFeedHitView {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
@@ -579,7 +578,7 @@ pub struct EmailFeedHitView {
     pub external_key: Option<String>,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
     pub existing_space: Option<String>,
     #[serde(default)]
@@ -629,7 +628,7 @@ pub struct EmailAttachmentMetaView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetEmailOutcomeView {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub folder: String,
     pub uid: u32,
@@ -649,7 +648,7 @@ pub struct GetEmailOutcomeView {
     pub external_key: String,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
     pub existing_space: Option<String>,
     pub body: String,
@@ -661,7 +660,7 @@ pub struct GetEmailOutcomeView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessPreviewOutcomeView {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub source_name: String,
     pub doc_id: u64,
     pub title: String,
@@ -683,7 +682,7 @@ pub struct PaperlessPreviewOutcomeView {
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatusWire,
     #[serde(default)]
-    pub existing_document_id: Option<Uuid>,
+    pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
     pub existing_space: Option<String>,
     pub content: String,
@@ -695,7 +694,7 @@ pub struct PaperlessPreviewOutcomeView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportEmailOutcomeView {
     pub outcome: ImportEmailStatusWire,
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub space: String,
     pub title: String,
     pub external_key: String,
@@ -713,7 +712,7 @@ pub struct ImportEmailOutcomeView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessTriageResponse {
-    pub source_id: Uuid,
+    pub source_id: SourceUuid,
     pub doc_id: u64,
     pub external_key: String,
     pub import_status: EmailImportStatusWire,

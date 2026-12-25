@@ -1,9 +1,11 @@
 use myctx_core::validated::{
-    ExternalKey, ImapFolder, LinkRelation, McpAuditReason, SpaceName, Tag, UploadFilename,
+    DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation, McpAuditReason, SourceUuid,
+    SpaceName, Tag, UploadFilename,
 };
 use myctx_store::secrets::SecretTarget;
 use rstest::rstest;
 use schemars::schema_for;
+use uuid::Uuid;
 
 use super::documents::{
     MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, normalize_search_aliases,
@@ -493,7 +495,7 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     }))?;
     assert_eq!(imp_thread.thread_messages.as_ref().map(Vec::len), Some(2));
     let invalid_thread = serde_json::json!({
-        "source_id": Uuid::now_v7(),
+        "source_id": SourceUuid::now_v7(),
         "thread_messages": [{"folder":"INBOX", "uid":1, "uidvalidity":1, "extra":true}],
         "reason": "import"
     });
@@ -587,14 +589,14 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
 
 #[test]
 fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
-    let src_id = Uuid::now_v7();
+    let src_id = myctx_core::validated::SourceUuid::now_v7();
     let standalone = SourceSearchHit {
         source_id: src_id,
         source_name: "Gmail".to_string(),
         kind: myctx_core::types::SourceKind::Imap,
         external_key: Some(format!(
             "email:{}:000000000000000000000001",
-            src_id.simple()
+            src_id.as_uuid().simple()
         )),
         import_status: myctx_sources::EmailImportStatus::New,
         existing_document_id: None,
@@ -631,7 +633,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     let chain = SourceSearchHit {
         thread_id: Some(format!(
             "thread:{}:0123456789abcdef01234567",
-            src_id.simple()
+            src_id.as_uuid().simple()
         )),
         thread_count: Some(2),
         thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
@@ -646,10 +648,10 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 has_attachments: true,
                 external_key: Some(format!(
                     "email:{}:000000000000000000000001",
-                    src_id.simple()
+                    src_id.as_uuid().simple()
                 )),
                 import_status: myctx_sources::EmailImportStatus::Imported,
-                existing_document_id: Some(Uuid::now_v7()),
+                existing_document_id: Some(myctx_core::validated::DocumentUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
@@ -663,7 +665,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 has_attachments: false,
                 external_key: Some(format!(
                     "email:{}:000000000000000000000002",
-                    src_id.simple()
+                    src_id.as_uuid().simple()
                 )),
                 import_status: myctx_sources::EmailImportStatus::New,
                 existing_document_id: None,
@@ -687,9 +689,10 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 #[test]
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_core::validated::{
-        AuditReason, CircleName, DisplayName, ExternalKey, ImapFolder, InviteTtlHours,
-        LinkRelation, McpAuditReason, OidcIssuer, OidcSubject, Sha256Hex, ShortDescription,
-        SourceName, SpaceName, StoredOidcIssuer, Tag, UploadFilename, Username,
+        ApprovalUuid, AuditReason, AuthTxUuid, CircleName, DisplayName, DocumentUuid, ExternalKey,
+        FileUuid, ImapFolder, InviteTtlHours, LinkRelation, McpAuditReason, OidcIssuer,
+        OidcSubject, SecretRequestUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName,
+        SourceUuid, SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username,
     };
 
     let string_schemas = [
@@ -710,6 +713,14 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(UploadFilename))?,
         serde_json::to_value(schema_for!(ShortDescription))?,
         serde_json::to_value(schema_for!(Sha256Hex))?,
+        serde_json::to_value(schema_for!(DocumentUuid))?,
+        serde_json::to_value(schema_for!(FileUuid))?,
+        serde_json::to_value(schema_for!(UploadUuid))?,
+        serde_json::to_value(schema_for!(SourceUuid))?,
+        serde_json::to_value(schema_for!(SessionUuid))?,
+        serde_json::to_value(schema_for!(ApprovalUuid))?,
+        serde_json::to_value(schema_for!(SecretRequestUuid))?,
+        serde_json::to_value(schema_for!(AuthTxUuid))?,
     ];
     let expected_string = serde_json::to_value(schema_for!(String))?;
     string_schemas.iter().for_each(|schema| {
@@ -729,8 +740,8 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
 
 #[test]
 fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
-    let mut input = serde_json::json!({"id":Uuid::now_v7()});
-    let file_id = Uuid::now_v7().to_string();
+    let mut input = serde_json::json!({"id":DocumentUuid::now_v7()});
+    let file_id = FileUuid::now_v7().to_string();
     let file: GetSecretInput =
         serde_json::from_value(serde_json::json!({"id":input["id"],"file_id":file_id}))?;
     assert!(file.target().is_ok());
@@ -741,6 +752,7 @@ fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
         input.clone(),
         serde_json::json!({"id":input["id"],"file_id":file_id,"key":"pin"}),
         serde_json::json!({"id":input["id"],"file_id":"invalid"}),
+        serde_json::json!({"id":input["id"],"file_id":Uuid::nil().to_string()}),
         serde_json::json!({"id":input["id"],"key":" "}),
     ]
     .into_iter()

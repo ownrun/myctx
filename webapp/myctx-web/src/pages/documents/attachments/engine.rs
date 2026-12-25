@@ -4,10 +4,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{ShortDescription, UploadFilename};
+use myctx_types::{DocumentUuid, FileUuid, ShortDescription, UploadFilename, UploadUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::MultipartInitRequest;
-use uuid::Uuid;
 
 use super::model::{
     ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, UploadAbortReason, UploadUiState,
@@ -31,7 +30,7 @@ use crate::ui::{AliveGuard, format_bytes};
 
 #[derive(Clone, Copy)]
 pub(super) struct UploadController {
-    pub document_id: Uuid,
+    pub document_id: DocumentUuid,
     pub upload_mode: AttachmentUploadMode,
     pub can_write: Signal<bool>,
     pub can_access_vault: Signal<bool>,
@@ -50,7 +49,7 @@ pub(super) struct UploadController {
     pub pending_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub active_file_handle: StoredValue<Option<web_sys::File>, LocalStorage>,
     pub run_tracker: StoredValue<Rc<RefCell<RunTrackerInner>>, LocalStorage>,
-    pub pending_replace_target: StoredValue<Option<(Uuid, String, bool)>>,
+    pub pending_replace_target: StoredValue<Option<(FileUuid, String, bool)>>,
     pub on_reload_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -64,7 +63,7 @@ impl UploadController {
     pub(super) fn new(
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
-        document_id: Uuid,
+        document_id: DocumentUuid,
         user_id: String,
         can_write: Signal<bool>,
         can_access_vault: Signal<bool>,
@@ -90,7 +89,7 @@ impl UploadController {
         let pending_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
         let active_file_handle = StoredValue::new_local(Option::<web_sys::File>::None);
         let run_tracker = StoredValue::new_local(Rc::new(RefCell::new(RunTrackerInner::default())));
-        let pending_replace_target = StoredValue::new(Option::<(Uuid, String, bool)>::None);
+        let pending_replace_target = StoredValue::new(Option::<(FileUuid, String, bool)>::None);
 
         Effect::new(move || {
             let _ = on_upload_busy.try_run(upload_state.get().phase.is_busy());
@@ -170,7 +169,7 @@ impl UploadController {
     pub(super) fn stage_choice(
         self,
         file: web_sys::File,
-        replace_target: Option<(Uuid, String, bool)>,
+        replace_target: Option<(FileUuid, String, bool)>,
         resume_target: Option<StoredMultipartSession>,
     ) {
         if !self.can_upload_untracked() || self.upload_state.get_untracked().phase.is_busy() {
@@ -588,7 +587,7 @@ impl UploadController {
                     }
                 });
             };
-            let fail_terminal = |msg: String, clear_session: Option<Uuid>| {
+            let fail_terminal = |msg: String, clear_session: Option<UploadUuid>| {
                 if let Some(uid) = clear_session {
                     remove_stored_session(uid);
                 }

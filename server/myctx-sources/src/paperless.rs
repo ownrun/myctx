@@ -8,12 +8,11 @@ use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
-use myctx_types::validated::{DocumentTitle, Tag, UploadFilename};
+use myctx_types::validated::{DocumentTitle, SourceUuid, Tag, UploadFilename};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use url::Url;
-use uuid::Uuid;
 
 use crate::crypto::PaperlessCredentials;
 use crate::imap::is_disallowed_ip;
@@ -856,7 +855,7 @@ pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: u64) -> String {
 
 /// Build clean Markdown body, normalized tags, title, and metadata for importing a Paperless document.
 pub fn prepare_paperless_document_for_import(
-    source_id: Uuid,
+    source_id: SourceUuid,
     source_name: &str,
     cfg: &PaperlessSourceConfig,
     doc: &PaperlessDocumentDetail,
@@ -1053,7 +1052,14 @@ mod tests {
             content: String::new(),
         };
         let prepare = |doc: &PaperlessDocumentDetail, extra: &[String]| {
-            prepare_paperless_document_for_import(Uuid::nil(), "Docs", &cfg, doc, None, extra)
+            prepare_paperless_document_for_import(
+                SourceUuid::now_v7(),
+                "Docs",
+                &cfg,
+                doc,
+                None,
+                extra,
+            )
         };
         assert!(matches!(
             prepare(&doc, &[]),
@@ -1380,8 +1386,14 @@ mod tests {
         let detail = transport.get_document(&cfg, &creds, 418, &allow).await?;
         assert_eq!(detail.content, "Form 1040 OCR text body");
 
-        let prepared =
-            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &detail, None, &[])?;
+        let prepared = prepare_paperless_document_for_import(
+            SourceUuid::now_v7(),
+            "test",
+            &cfg,
+            &detail,
+            None,
+            &[],
+        )?;
         assert_eq!(prepared.title, detail.title);
         assert_eq!(prepared.ocr, detail.content);
         assert!(!prepared.body.contains("OCR text"));
@@ -1390,8 +1402,14 @@ mod tests {
         let mut imported = detail.clone();
         let full = "界".repeat(DocumentTitle::MAX_CHARS);
         imported.title = format!("  \n{full}\textra");
-        let prepared =
-            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &imported, None, &[])?;
+        let prepared = prepare_paperless_document_for_import(
+            SourceUuid::now_v7(),
+            "test",
+            &cfg,
+            &imported,
+            None,
+            &[],
+        )?;
         assert_eq!(prepared.title, full);
 
         let blank = PaperlessDocumentDetail {
@@ -1399,7 +1417,14 @@ mod tests {
             ..detail
         };
         let prepare = |title| {
-            prepare_paperless_document_for_import(Uuid::nil(), "test", &cfg, &blank, title, &[])
+            prepare_paperless_document_for_import(
+                SourceUuid::now_v7(),
+                "test",
+                &cfg,
+                &blank,
+                title,
+                &[],
+            )
         };
         assert_eq!(prepare(None)?.title, "Paperless document #418");
         assert_eq!(

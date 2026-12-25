@@ -241,7 +241,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     let raw_key = [7u8; 32];
     let cipher = SourceCipher::new(&raw_key)?;
-    let src_id = Uuid::now_v7();
+    let src_id = myctx_core::validated::SourceUuid::now_v7();
     let imap_cfg = ImapSourceConfig {
         host: "imap.example.com".to_string(),
         port: 993,

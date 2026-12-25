@@ -2,11 +2,10 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use leptos::prelude::*;
-use myctx_types::{AgentId, SecretFieldId};
+use myctx_types::{AgentId, ApprovalUuid, SecretFieldId};
 use myctx_wire::Timestamp;
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::ApprovalAction;
-use uuid::Uuid;
 use wasm_bindgen::JsValue;
 
 use crate::api::ApiClientError;
@@ -50,9 +49,9 @@ pub fn next_deadline_delay_ms(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingRevokeAll {
     pub(super) spec: ConfirmDialogSpec,
-    pub(super) target_id: Uuid,
+    pub(super) target_id: ApprovalUuid,
     pub(super) action: ApprovalAction,
-    pub(super) expected_ids: Vec<Uuid>,
+    pub(super) expected_ids: Vec<ApprovalUuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

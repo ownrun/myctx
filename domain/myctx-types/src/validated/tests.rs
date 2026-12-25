@@ -51,6 +51,14 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 }
 
 #[rstest]
+#[case::document_uuid(ValidationError::from(DocumentUuidError::NilUuid))]
+#[case::file_uuid(ValidationError::from(FileUuidError::NilUuid))]
+#[case::upload_uuid(ValidationError::from(UploadUuidError::NilUuid))]
+#[case::source_uuid(ValidationError::from(SourceUuidError::NilUuid))]
+#[case::session_uuid(ValidationError::from(SessionUuidError::NilUuid))]
+#[case::approval_uuid(ValidationError::from(ApprovalUuidError::NilUuid))]
+#[case::secret_request_uuid(ValidationError::from(SecretRequestUuidError::NilUuid))]
+#[case::auth_tx_uuid(ValidationError::from(AuthTxUuidError::NilUuid))]
 #[case::username(ValidationError::from(UsernameError::Empty))]
 #[case::display_name(ValidationError::from(DisplayNameError::ControlCharacters))]
 #[case::oidc_issuer(ValidationError::from(OidcIssuerError::InvalidUrl))]

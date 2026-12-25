@@ -2,9 +2,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
 use myctx_core::format_ts;
+use myctx_core::validated::SourceUuid;
 use myctx_types::validated::{DocumentTitle, ValidationError};
 use sha2::{Digest as _, Sha256};
-use uuid::Uuid;
 
 use super::EmailSource;
 use super::html::clean_single_line;
@@ -167,23 +167,23 @@ pub fn short_sender_name(from: &str) -> String {
 }
 
 /// Compute a deterministic, source-bound thread identifier (`thread:<src32>:<hash24>`).
-pub fn compute_thread_external_key(source_id: Uuid, root_seed: &str) -> String {
+pub fn compute_thread_external_key(source_id: SourceUuid, root_seed: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"src:");
-    hasher.update(source_id.as_bytes());
+    hasher.update(source_id.as_uuid().as_bytes());
     hasher.update(b"\0");
     hasher.update(b"thread:");
     hasher.update(root_seed.trim().to_lowercase().as_bytes());
     let digest = hasher.finalize();
     let hash_hex = hex::encode(&digest[..12]);
-    let src_hex = source_id.simple();
+    let src_hex = source_id.as_uuid().simple();
     format!("thread:{src_hex}:{hash_hex}")
 }
 
 /// Derive a deterministic source-bound `thread_id` (`thread:<src32>:<hash24>`) for a
 /// chronologically sorted (`oldest -> newest`) slice of thread members.
 pub fn compute_thread_id_for_sorted_members(
-    source_id: Uuid,
+    source_id: SourceUuid,
     members_oldest_first: &[ThreadIdMember<'_>],
 ) -> String {
     let seed = members_oldest_first

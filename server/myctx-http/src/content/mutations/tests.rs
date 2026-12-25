@@ -3,7 +3,6 @@ use myctx_core::types::AclRole;
 use myctx_store::access_role;
 use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
 use rstest::rstest;
-use uuid::Uuid;
 
 use super::*;
 use crate::content::dto::*;
@@ -35,13 +34,13 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
 
     // Bulk archive IDs validation: 1..=100, deduplicates preserving order
     assert!(validate_bulk_archive_ids(&[]).is_err());
-    let a = Uuid::now_v7();
-    let b = Uuid::now_v7();
-    let c = Uuid::now_v7();
+    let a = DocumentUuid::now_v7();
+    let b = DocumentUuid::now_v7();
+    let c = DocumentUuid::now_v7();
     assert_eq!(validate_bulk_archive_ids(&[a, b, a, c, b])?, vec![a, b, c]);
-    let over_limit: Vec<Uuid> = (0..101).map(|_| Uuid::now_v7()).collect();
+    let over_limit: Vec<DocumentUuid> = (0..101).map(|_| DocumentUuid::now_v7()).collect();
     assert!(validate_bulk_archive_ids(&over_limit).is_err());
-    let at_limit: Vec<Uuid> = (0..100).map(|_| Uuid::now_v7()).collect();
+    let at_limit: Vec<DocumentUuid> = (0..100).map(|_| DocumentUuid::now_v7()).collect();
     assert_eq!(validate_bulk_archive_ids(&at_limit)?.len(), 100);
 
     // Request payloads reject unknown fields
@@ -83,7 +82,7 @@ fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::err
     assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"reason": "bad\nline"}"#)).is_err());
 
     let sample = SecretRevealResponse {
-        document_id: Uuid::now_v7(),
+        document_id: DocumentUuid::now_v7(),
         space: "alice".to_string(),
         version: 1,
         latest_version: 1,
@@ -288,7 +287,7 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
 #[case::space_inside("part of", None)]
 #[case::non_ascii("связь", None)]
 fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-    let target = Uuid::now_v7();
+    let target = DocumentUuid::now_v7();
     let parsed = serde_json::from_value::<CreateDocumentLinkRequest>(serde_json::json!({
         "to_id": target,
         "relation": raw
@@ -303,8 +302,8 @@ fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: 
 fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
     use myctx_core::validated::{LinkRelation, ShortDescription};
 
-    let a = Uuid::now_v7();
-    let b = Uuid::now_v7();
+    let a = DocumentUuid::now_v7();
+    let b = DocumentUuid::now_v7();
 
     // Relation max length boundary via production JSON deserialization: 32 accepted, 33 rejected.
     assert!(
@@ -532,7 +531,9 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
 
 #[test]
 fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Result<()> {
-    use myctx_core::validated::{AgentId, CircleName, ConnectionId, SecretFieldId};
+    use myctx_core::validated::{
+        AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId,
+    };
     use myctx_store::agents::{
         AgentDirectoryEntry, AgentDocumentEntry, AgentDocumentsPage as StoreAgentDocumentsPage,
         AgentTokenEntry,
@@ -551,7 +552,7 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
     );
     assert!(parse_agent_id("not-an-agent-id".to_string()).is_err());
 
-    let doc_id = Uuid::now_v7();
+    let doc_id = DocumentUuid::now_v7();
     let ts: jiff::Timestamp = "2026-12-20T12:00:00Z".parse()?;
 
     let dir_entry = AgentDirectoryEntry {
@@ -601,7 +602,7 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
     assert_eq!(wire_inactive.agent_id, inactive.agent_id);
 
     let approval = SecretApprovalEntry {
-        id: Uuid::now_v7(),
+        id: ApprovalUuid::now_v7(),
         document_id: doc_id,
         title: Some("Home Vault".to_string()),
         space: Some("family".to_string()),

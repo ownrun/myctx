@@ -7,10 +7,9 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
-use myctx_core::validated::UploadFilename;
+use myctx_core::validated::{FileUuid, UploadFilename};
 use myctx_files::StagedUpload;
 use myctx_files::test_support::local_files;
-use uuid::Uuid;
 
 use super::download::gateway_download;
 use super::multipart::verify_capability_multipart_origin;
@@ -356,7 +355,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         request,
         "doc.pdf",
         "application/pdf",
-        Uuid::now_v7(),
+        FileUuid::now_v7(),
         "alice",
     )
     .await;
@@ -383,7 +382,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &range_headers, false).await?,
         "doc.pdf",
         "application/pdf",
-        Uuid::now_v7(),
+        FileUuid::now_v7(),
         "alice",
     )
     .await;
@@ -445,7 +444,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &suffix_hdrs, false).await?,
         "empty.bin",
         "application/octet-stream",
-        Uuid::now_v7(),
+        FileUuid::now_v7(),
         "alice",
     )
     .await;
@@ -467,7 +466,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         Download::get(transfers, &zero_explicit, false).await?,
         "empty.bin",
         "application/octet-stream",
-        Uuid::now_v7(),
+        FileUuid::now_v7(),
         "alice",
     )
     .await;

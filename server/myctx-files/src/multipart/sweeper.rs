@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_core::error::AppError;
+use myctx_core::validated::UploadUuid;
 use myctx_types::MultipartUploadStatus;
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -17,7 +18,7 @@ use super::types::{
 
 /// A failed update leaves the row as it was, so a later sweep retries it.
 fn rows_or_warn(
-    upload_id: Uuid,
+    upload_id: UploadUuid,
     updated: Result<sqlx::postgres::PgQueryResult, sqlx::Error>,
 ) -> u64 {
     match updated {
@@ -128,7 +129,7 @@ impl FileTransfers {
                AND updated_at < now() - interval '15 minutes'
              RETURNING id",
         )
-        .bind(session.id)
+        .bind(session.id.as_uuid())
         .fetch_optional(self.pools.main_pool())
         .await
         {
@@ -180,7 +181,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'completing'",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .bind(&out.etag)
                 .execute(self.pools.main_pool())
                 .await;
@@ -198,7 +199,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'completing'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .bind(etag.as_deref())
                         .execute(self.pools.main_pool())
                         .await;
@@ -211,7 +212,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'completing'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .execute(self.pools.main_pool())
                         .await;
                         stats.completing_aborted += rows_or_warn(session.id, updated);
@@ -231,7 +232,7 @@ impl FileTransfers {
                                  updated_at = now()
                              WHERE id = $1 AND status = 'completing'",
                         )
-                        .bind(session.id)
+                        .bind(session.id.as_uuid())
                         .execute(self.pools.main_pool())
                         .await;
                         stats.completing_quarantined += rows_or_warn(session.id, updated);
@@ -257,7 +258,7 @@ impl FileTransfers {
                          updated_at = now()
                      WHERE id = $1 AND status = 'completing'",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .execute(self.pools.main_pool())
                 .await;
                 stats.completing_aborted += rows_or_warn(session.id, updated);
@@ -307,7 +308,7 @@ impl FileTransfers {
                      WHERE id = $1
                      FOR UPDATE",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .fetch_optional(&mut *tx)
                 .await?;
                 let Some(locked) = locked else {
@@ -325,7 +326,7 @@ impl FileTransfers {
 
                 let is_published: bool =
                     sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
-                        .bind(session.file_id)
+                        .bind(session.file_id.as_uuid())
                         .bind(&external_uri)
                         .fetch_one(&mut *tx)
                         .await?;
@@ -338,7 +339,7 @@ impl FileTransfers {
                              updated_at = now()
                          WHERE id = $1 AND status = 'object_committed'",
                     )
-                    .bind(session.id)
+                    .bind(session.id.as_uuid())
                     .execute(&mut *tx)
                     .await?;
                     tx.commit().await?;
@@ -352,7 +353,7 @@ impl FileTransfers {
                              updated_at = now()
                          WHERE id = $1 AND status = 'object_committed'",
                     )
-                    .bind(session.id)
+                    .bind(session.id.as_uuid())
                     .execute(&mut *tx)
                     .await?;
                     tx.commit().await?;
@@ -455,7 +456,7 @@ impl FileTransfers {
                 let cur_status: Option<String> = sqlx::query_scalar(
                     "SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE",
                 )
-                .bind(session.id)
+                .bind(session.id.as_uuid())
                 .fetch_optional(&mut *tx)
                 .await?;
                 if cur_status
@@ -469,7 +470,7 @@ impl FileTransfers {
 
                 let is_published: bool =
                     sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
-                        .bind(session.file_id)
+                        .bind(session.file_id.as_uuid())
                         .bind(&external_uri)
                         .fetch_one(&mut *tx)
                         .await?;
@@ -481,7 +482,7 @@ impl FileTransfers {
                              updated_at = now()
                          WHERE id = $1 AND status = 'abort_requested'",
                     )
-                    .bind(session.id)
+                    .bind(session.id.as_uuid())
                     .execute(&mut *tx)
                     .await?;
                     tx.commit().await?;
@@ -531,7 +532,7 @@ impl FileTransfers {
                  updated_at = now()
              WHERE id = $1 AND status = 'abort_requested'",
         )
-        .bind(session.id)
+        .bind(session.id.as_uuid())
         .execute(self.pools.main_pool())
         .await
         {
