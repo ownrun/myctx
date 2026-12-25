@@ -16,13 +16,16 @@ SERVER = {"rust"} | LIVE
 def plan(filters):
     # paths-filter reports filter names only. No filenames cross the workflow boundary.
     matches = set(json.loads(filters or "[]"))
-    if "changed" not in matches or "full" in matches:
+    if "changed" not in matches:
         return SUITES
+    if "full" in matches:
+        # Main always builds the release images. Pull requests do so only for packaging files.
+        return SUITES - ({"package"} - matches)
     suites = matches & SUITES
     if "server" in matches:
         suites.update(SERVER)
     if "manifest" in matches:
-        suites.update(SERVER | {"format", "dependencies", "package", "webapp"})
+        suites.update(SERVER | {"format", "dependencies", "webapp"})
     if matches & (LIVE - {"sql"}):
         suites.add("rust")
     return suites
@@ -72,5 +75,7 @@ if __name__ == "__main__":
         requested = plan(os.environ.get("MATCHED_FILTERS"))
         for suite in sorted(SUITES):
             print(f"{suite}={str(suite in requested).lower()}")
-        candidate = release.ci_preflight(event, os.environ["GITHUB_REF"], requested == SUITES)
+        # A version bump skips packaging in a pull request but still needs its release notes checked.
+        full = requested | {"package"} == SUITES
+        candidate = release.ci_preflight(event, os.environ["GITHUB_REF"], full)
         print(f"candidate={str(candidate).lower()}")

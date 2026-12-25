@@ -69,6 +69,7 @@ mcp:
   - .github/actions/validate-mcp/**
   - '.github/workflows/{publish-mcp,release}.yml'
 package:
+  - .dockerignore
   - server.json
   - .github/release.py
   - '.github/workflows/{package,release}.yml'
