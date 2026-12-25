@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
 
-JOBS = {"format", "rust", "dependencies", "webapp", "mcp", "postgres", "package", "demo", "pdf"}
+JOBS = {"lint", "rust", "dependencies", "webapp", "mcp", "postgres", "package", "demo", "pdf"}
 LIVE = {"sql", "api", "operations", "components"}
 SUITES = (JOBS - {"postgres"}) | LIVE | {"preview", "agent"}
 SERVER = {"rust"} | LIVE
@@ -25,7 +25,7 @@ def plan(filters):
     if "server" in matches:
         suites.update(SERVER)
     if "manifest" in matches:
-        suites.update(SERVER | {"format", "dependencies", "webapp"})
+        suites.update(SERVER | {"lint", "dependencies", "webapp"})
     if matches & (LIVE - {"sql"}):
         suites.add("rust")
     return suites

@@ -27,7 +27,7 @@ server:
   - '!postgres/{tests,benchmarks}/**'
   - '!webapp/**'
 manifest: '**/Cargo.toml'
-format:
+lint:
   - .github/ci/dylint.sh
   - dylint.toml
   - '**/*.rs'

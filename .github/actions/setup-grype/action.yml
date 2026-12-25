@@ -13,7 +13,8 @@ runs:
       run: |
         checksum=$(curl -fsSL --retry 3 https://grype.anchore.io/databases/v6/latest.json | jq -er .checksum)
         echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/grype/db
         key: grype-${{ runner.os }}-${{ hashFiles('.github/actions/setup-grype/action.yml') }}-${{ steps.db.outputs.checksum }}
@@ -24,3 +25,8 @@ runs:
         "$GRYPE" db update
         echo "GRYPE=$GRYPE" >> "$GITHUB_ENV"
         echo "GRYPE_DB_AUTO_UPDATE=false" >> "$GITHUB_ENV"
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ~/.cache/grype/db
+        key: ${{ steps.cache.outputs.cache-primary-key }}
