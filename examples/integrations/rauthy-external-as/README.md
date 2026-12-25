@@ -12,7 +12,7 @@ This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use 
 
 Run this on the same computer as your coding agent. The first build can take several minutes.
 
-The [bootstrap job](../../../docs/setup.md#database-bootstrap) initializes a fresh database and checks it on restart. It refuses databases created by the previous demo scripts.
+The [bootstrap job](../../../docs/setup.md#database-bootstrap) initializes a fresh database and checks it on restart. Databases created by the previous demo scripts are not supported.
 
 **Keeping an older demo?** Stop it with `docker compose down` and keep its checkout and `.env` file. In the new checkout, set `COMPOSE_PROJECT_NAME=myctx-agent-fresh` in the demo directory's `.env` before starting. This gives the new demo separate volumes.
 
