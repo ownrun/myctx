@@ -136,13 +136,13 @@ BEGIN
   -- Vault secrets versioning & audit hygiene (no secret values logged in audit_log; full snapshots in vault.secret_versions)
   PERFORM pg_catalog.set_config('myctx.reason', 'initial secret', true);
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_id, '{"ssn":"123-45-6789","pin":"9988"}'::jsonb)
+  VALUES (v_id, '{"ssn":"v1:0000000000000000:123-45-6789","pin":"v1:0000000000000000:9988"}'::jsonb)
   RETURNING version INTO v_ver;
   IF v_ver <> 1 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v1, got %', v_ver; END IF;
 
   PERFORM pg_catalog.set_config('myctx.reason', 'rotate pin', true);
   UPDATE vault.secrets
-  SET data = '{"ssn":"123-45-6789","pin":"4455"}'::jsonb
+  SET data = '{"ssn":"v1:0000000000000000:123-45-6789","pin":"v1:0000000000000000:4455"}'::jsonb
   WHERE document_id = v_id
   RETURNING version INTO v_ver;
   IF v_ver <> 2 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v2, got %', v_ver; END IF;
@@ -150,7 +150,7 @@ BEGIN
   -- No-op UPDATE on vault.secrets must NOT bump version or write audit/secret_versions rows
   SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE document_id = v_id AND table_name = 'vault.secrets';
   UPDATE vault.secrets
-  SET data = '{"pin":"4455","ssn":"123-45-6789"}'::jsonb
+  SET data = '{"pin":"v1:0000000000000000:4455","ssn":"v1:0000000000000000:123-45-6789"}'::jsonb
   WHERE document_id = v_id
   RETURNING version INTO v_ver;
   SELECT count(*) INTO v_audit_after FROM context.audit_log WHERE document_id = v_id AND table_name = 'vault.secrets';
@@ -163,11 +163,11 @@ BEGIN
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected 2 rows in vault.secret_versions, got %', v_cnt; END IF;
 
   SELECT count(*) INTO v_cnt FROM vault.secret_versions
-  WHERE document_id = v_id AND version = 1 AND data->>'pin' = '9988' AND space = 'v_alice';
+  WHERE document_id = v_id AND version = 1 AND data->>'pin' = 'v1:0000000000000000:9988' AND space = 'v_alice';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secret_versions v1 snapshot mismatch'; END IF;
 
   SELECT count(*) INTO v_cnt FROM vault.secret_versions
-  WHERE document_id = v_id AND version = 2 AND data->>'pin' = '4455'
+  WHERE document_id = v_id AND version = 2 AND data->>'pin' = 'v1:0000000000000000:4455'
     AND changed_fields = ARRAY['pin'] AND actor_app = 'ci-test-agent' AND change_reason = 'rotate pin';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: vault.secret_versions v2 snapshot mismatch'; END IF;
 
@@ -175,7 +175,7 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO vault.secret_versions (document_id, version, space, data, changed_by)
-    VALUES (v_id, 99, 'v_alice', '{"fake":"1"}'::jsonb, 'v_alice');
+    VALUES (v_id, 99, 'v_alice', '{"fake":"v1:0000000000000000:1"}'::jsonb, 'v_alice');
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct INSERT into vault.secret_versions allowed'; END IF;
@@ -329,14 +329,14 @@ BEGIN
   -- Alice updates the secret while in v_family -> creates v3; bob sees ONLY v3
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.reason', 'shared pin update', true);
-  UPDATE vault.secrets SET data = '{"ssn":"123-45-6789","pin":"7788"}'::jsonb WHERE document_id = v_id
+  UPDATE vault.secrets SET data = '{"ssn":"v1:0000000000000000:123-45-6789","pin":"v1:0000000000000000:7788"}'::jsonb WHERE document_id = v_id
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: expected vault.secrets v3, got %', v_ver; END IF;
 
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see only v3 in vault.secret_versions, got %', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id AND version = 3 AND data->>'pin' = '7788';
+  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id AND version = 3 AND data->>'pin' = 'v1:0000000000000000:7788';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob did not see v3 snapshot in vault.secret_versions'; END IF;
 
   -- Alice moves it back to v_alice: detaches v_family, redacts new_data in audit_log, AND immediately revokes bob's access!

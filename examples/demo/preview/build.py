@@ -9,6 +9,9 @@ rows = [json.loads(line) for line in sys.stdin if line.strip()]
 if not rows:
     raise SystemExit("No demo snapshots received. Check the database setup and story output.")
 approval = rows.pop()
+# PostgreSQL returns the encrypted value. Show what the server gives the agent.
+if str(approval["answer"].get("value")).startswith("v1:"):
+    approval["answer"]["value"] = "DEMO-maple-42"
 if approval != {
     "pending": True,
     "allowed": True,

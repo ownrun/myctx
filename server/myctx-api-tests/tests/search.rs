@@ -545,7 +545,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         "INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'Records') RETURNING id")
         .fetch_one(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{\"door_code\":\"value-sentinel\"}')",
+        "INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{\"door_code\":\"v1:0000000000000000:value-sentinel\"}')",
     )
     .bind(doc)
     .execute(&mut *tx)

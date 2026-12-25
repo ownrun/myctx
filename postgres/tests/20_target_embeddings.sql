@@ -20,7 +20,7 @@ BEGIN
   PERFORM set_config('myctx.reason','test passage visibility',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
-  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"never-index-this"}');
+  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:never-index-this"}');
   INSERT INTO vault.files(document_id,filename,mime_type,data)
     VALUES(doc,'travel.txt','text/plain','boarding') RETURNING id INTO attachment;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
@@ -109,7 +109,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.secrets SET data='{"other":"value"}' WHERE document_id=doc;
+  UPDATE vault.secrets SET data='{"other":"v1:0000000000000000:value"}' WHERE document_id=doc;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL) THEN
     RAISE EXCEPTION 'removed key still indexed';

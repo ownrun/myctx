@@ -13,7 +13,7 @@
 #       flock -n "${BACKUP_LOCK_FILE}" myctx keys --store local_enc rewrap --all
 #   - CRITICAL: NEVER store private `age` identities inside `blob_dir` or back them up in the same
 #     restic snapshot as encrypted blobs. Keep private `age` identities (including your offline
-#     break-glass recovery key) and `/etc/myctx/sources_key` in a separate secret store
+#     break-glass recovery key), `/etc/myctx/secrets_key` and `/etc/myctx/sources_key` in a separate secret store
 #     outside Postgres, local blob dirs, and S3.
 #     Note: `keys/gen-<N>.age` contains only public-key-encrypted KEK envelopes and MUST be
 #     backed up alongside `blobs/` and `config.toml`.

@@ -3169,13 +3169,16 @@ dependencies = [
 name = "myctx-store"
 version = "0.1.9"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "axum",
+ "base64 0.23.1",
  "hex",
  "jiff",
  "jiff-sqlx",
  "myctx-core",
  "myctx-postgres-tests",
+ "rand",
  "reqwest",
  "rstest",
  "serde",
@@ -3188,6 +3191,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

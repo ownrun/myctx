@@ -91,6 +91,88 @@ pub async fn requests_and_reads(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// PostgreSQL never gets a readable value, and still knows which approvals a save ends.
+pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let alice = env.alice_web().await?;
+    let args = json!({ "title": "Bank login", "body": "Account.", "reason": "test" });
+    let document = env.tool_ok(&jwt, "save_document", args).await?;
+    let id = json_str(&document, "id")?;
+    let reveal = format!("/api/content/documents/{id}/secret/reveal");
+    let first = json!({ "pin": "first-pin", "code": { "digits": [4, 2.5] } });
+    alice.put_secret(id, 0, first.clone()).await?;
+
+    let ask = json!({ "id": id, "key": "code", "reason": "test" });
+    let pending = env.tool_ok(&jwt, "get_secret", ask.clone()).await?;
+    // The person sees that this field holds several values.
+    let approvals = alice.get_json("/api/secret-approvals").await?;
+    assert_eq!(approvals[0]["key"], "code");
+    assert_eq!(approvals[0]["nested"], true);
+    alice.decide_secret(&pending, "always").await?;
+
+    // Neither saving the same values nor changing another field ends the approval.
+    assert_eq!(alice.put_secret(id, 1, first.clone()).await?["version"], 1);
+    let second = json!({ "pin": "second-pin", "code": { "digits": [4, 2.5] } });
+    assert_eq!(alice.put_secret(id, 1, second.clone()).await?["version"], 2);
+    let read = env.tool_ok(&jwt, "get_secret", ask.clone()).await?;
+    assert_eq!(read["value"], json!({ "digits": [4, 2.5] }));
+
+    let revealed = alice.post_json(&reveal, json!({}), StatusCode::OK).await?;
+    assert_eq!(revealed["data"], second);
+    let old = json!({ "version": 1 });
+    let revealed = alice.post_json(&reveal, old, StatusCode::OK).await?;
+    assert_eq!(revealed["data"], first);
+
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(s)::text FROM vault.secrets s
+         UNION ALL SELECT to_jsonb(v)::text FROM vault.secret_versions v
+         UNION ALL SELECT to_jsonb(a)::text FROM context.audit_log a
+         UNION ALL SELECT to_jsonb(l)::text FROM mcp.auth_audit_log l",
+    )
+    .fetch_all(&env.ephemeral_admin_pool)
+    .await?;
+    assert!(stored.iter().any(|row| row.contains("v1:")));
+    assert!(!stored.iter().any(|row| row.contains("first-pin")
+        || row.contains("second-pin")
+        || row.contains("digits")));
+
+    // Someone who can write to the database moves one value to another field.
+    let ask = json!({ "id": id, "key": "pin", "reason": "test" });
+    let mut retry = ask.clone();
+    sqlx::query(
+        "UPDATE vault.secrets SET data = data || jsonb_build_object('pin', data->'code') WHERE document_id = $1::uuid",
+    )
+    .bind(id)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    alice
+        .post_status(&reveal, json!({}), StatusCode::INTERNAL_SERVER_ERROR)
+        .await?;
+    let pending = env.tool_ok(&jwt, "get_secret", ask.clone()).await?;
+    alice.decide_secret(&pending, "once").await?;
+    retry["request_id"] = pending["request_id"].clone();
+    let (failed, ..) = env.call_tool(&jwt, "get_secret", retry).await?;
+    assert!(failed);
+    // The failed read did not use up the approval.
+    let approvals = alice.get_json("/api/secret-approvals").await?;
+    assert!(
+        approvals
+            .as_array()
+            .context("approvals")?
+            .iter()
+            .any(|row| row["key"] == "pin" && row["decision"] == "once"),
+        "{approvals}"
+    );
+    // The person can save the damaged field again.
+    alice.put_secret(id, 3, second.clone()).await?;
+    let revealed = alice.post_json(&reveal, json!({}), StatusCode::OK).await?;
+    assert_eq!(revealed["data"], second);
+    // Encrypted text is longer. The largest accepted value must still fit.
+    let largest = json!({ "note": "x".repeat(65_536 - r#"{"note":""}"#.len()) });
+    alice.put_secret(id, 4, largest).await?;
+    Ok(())
+}
+
 fn rows_skipped(plan: &Value) -> u64 {
     match plan {
         Value::Object(node) => {

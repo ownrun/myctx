@@ -101,7 +101,7 @@ From the repository root, ask the [simulated agent](approval.sql) to request a r
 
 As **Dad**, open [Secrets](http://127.0.0.1:8091/?tab=secrets). Choose **Review** beside the request from `home-agent` for `wifi_password` on **Home Wi-Fi**. Choose **Allow once**.
 
-Run the retry command twice. The first read returns the fictional password. The second is denied.
+Run the retry command twice. The first read is approved. It prints the encrypted value, because this script asks PostgreSQL directly. A real agent asks the server and gets the password. The second read is denied.
 
 ```sh
 ./examples/demo/compose.sh exec -T postgres \

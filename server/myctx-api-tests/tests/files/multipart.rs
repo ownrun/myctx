@@ -7,7 +7,7 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx::blobs_cli::{VerifyBlobsOptions, run_keys_init_encrypted, run_verify_blobs_encrypted};
-use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
+use myctx::config::{Config, S3Credentials, StoreSecrets};
 use myctx::db::TxContext;
 use myctx::error::{AppError, UploadErrorCode};
 use myctx::files::{
@@ -22,7 +22,8 @@ use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_test_support::fixtures::with_fixture;
 use myctx_test_support::fixtures::{
-    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, mint_web_cookie, sha256_hex,
+    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
+    sha256_hex,
 };
 use rstest::rstest;
 use secrecy::SecretString;
@@ -106,7 +107,7 @@ async fn start_s3_server(
             identities_path: None,
         },
     );
-    let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+    let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
     secrets.store_secrets = store_secrets;
 
     let toml = format!(

@@ -89,7 +89,7 @@ BEGIN
   RETURNING id INTO v_document_id;
 
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_document_id, '{"code":"SECRET-777"}'::jsonb);
+  VALUES (v_document_id, '{"code":"v1:0000000000000000:SECRET-777"}'::jsonb);
 
   INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (v_document_id, 'secret.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
@@ -289,7 +289,7 @@ BEGIN
   VALUES ('u7_member_circle', 'Vaulted Circle Doc', 'Owned by vaulted user')
   RETURNING id INTO v_vault_document_c;
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_vault_document_c, '{"pin":"9999"}'::jsonb);
+  VALUES (v_vault_document_c, '{"pin":"v1:0000000000000000:9999"}'::jsonb);
 
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
@@ -453,7 +453,7 @@ BEGIN
   VALUES ('u7_rename_src', 'Rename Vaulted Note', 'Original body before rename', ARRAY['rename'])
   RETURNING id INTO v_rename_document_id;
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_rename_document_id, '{"token":"RENAME-SECRET"}'::jsonb);
+  VALUES (v_rename_document_id, '{"token":"v1:0000000000000000:RENAME-SECRET"}'::jsonb);
   INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (v_rename_document_id, 'doc.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
 

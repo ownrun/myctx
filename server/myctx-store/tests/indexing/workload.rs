@@ -700,7 +700,7 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        r#"INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{"cobalt":"private"}')"#,
+        r#"INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{"cobalt":"v1:0000000000000000:private"}')"#,
     )
     .bind(doc)
     .execute(&mut *tx)

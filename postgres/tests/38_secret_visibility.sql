@@ -92,7 +92,7 @@ BEGIN
   -- Dad reads in the console and is renamed. Then someone else takes the old name.
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
-  INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"pin": "1"}');
+  INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"pin": "v1:0000000000000000:1"}');
   PERFORM set_config('myctx.user_id', v_dad::text, true);
   PERFORM vault.log_secret_read(v_doc, 1, 'v_mom', ARRAY['pin']);
   RESET ROLE;

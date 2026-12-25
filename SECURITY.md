@@ -36,6 +36,8 @@ If either check fails, do not install the binary. A checksum alone cannot authen
 
 ## 4. What the server protects
 
-See [trust boundaries](docs/architecture.md#trust-boundaries), [backups](docs/operations/backup-and-restore.md#back-up-the-instance) and [credential storage](docs/operations/storage.md#protect-store-credentials).
+myctx is not end-to-end encrypted. Whoever runs the server can read everything in it, so use only a server whose operator you trust. In the database, [secret values are encrypted](docs/operations/secrets.md#what-is-encrypted). Notes and extracted text are not.
+
+See [trust boundaries](docs/architecture.md#trust-boundaries), [who can do what](docs/permissions.md), [known weaknesses](docs/research/security-review.md), [backups](docs/operations/backup-and-restore.md#back-up-the-instance) and [credential storage](docs/operations/storage.md#protect-store-credentials).
 
 If credentials leak, [revoke access](docs/operations.md#manage-people-and-sessions) and replace them at the issuing provider.

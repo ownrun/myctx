@@ -76,6 +76,7 @@ services:
       MYCTX_EMBEDDING_DIMENSIONS: "384"
       MYCTX_CONFIG: /etc/myctx/demo.toml
       MYCTX_DB_URL: postgresql://myctx_mcp:demo-runtime@postgres/context
+      MYCTX_SECRETS_KEY: dededededededededededededededededededededededededededededededede
     volumes:
       - ./demo.toml:/etc/myctx/demo.toml:ro
     tmpfs:

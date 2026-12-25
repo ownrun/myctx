@@ -267,10 +267,17 @@ async fn post_api_content_document_secret_reveal(
     let document_id = parse_document_id(&raw_id)?;
     let (requested_version, reason) = parse_secret_reveal_body(&body).map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
+    let cipher = secret_cipher(&state)?;
 
-    let revealed =
-        secrets_domain::reveal_secret(&state.pools, &tx_ctx, document_id, requested_version, false)
-            .await?;
+    let revealed = secrets_domain::reveal_secret(
+        &state.pools,
+        cipher,
+        &tx_ctx,
+        document_id,
+        requested_version,
+        false,
+    )
+    .await?;
     Ok(no_cache_json(&SecretRevealResponse {
         document_id: revealed.document_id,
         space: revealed.space,
@@ -445,9 +452,11 @@ async fn put_api_content_document_secret(
     let (secret_value, expected_version, reason) =
         validate_put_secret_payload(&req).map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
+    let cipher = secret_cipher(&state)?;
 
     let saved = secrets_domain::upsert_secret(
         &state.pools,
+        cipher,
         &tx_ctx,
         UpsertSecretParams {
             document_id,
@@ -715,7 +724,13 @@ async fn get_approvals(
 ) -> ApiResult {
     require_secrets_enabled(&state, "Secrets are disabled.")?;
     let tx = state.read_tx(session.user_id);
-    let rows = secrets_domain::approvals(&state.pools, &tx, filter.document_id).await?;
+    let rows = secrets_domain::approvals(
+        &state.pools,
+        secret_cipher(&state)?,
+        &tx,
+        filter.document_id,
+    )
+    .await?;
     Ok(no_cache_json(&rows))
 }
 
@@ -820,6 +835,10 @@ async fn decide_approval(
         }
     }
     Ok(no_cache_json(&OkResponse::OK))
+}
+
+fn secret_cipher(state: &ConsoleState) -> Result<secrets_domain::SecretCipher, AppError> {
+    secrets_domain::SecretCipher::from_config(&state.config).map_err(AppError::Internal)
 }
 
 fn require_secrets_enabled(state: &ConsoleState, msg: &'static str) -> Result<(), ApiErr> {

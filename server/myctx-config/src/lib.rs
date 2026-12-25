@@ -43,7 +43,8 @@ pub use prereqs::{
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;
 pub use secrets::{
-    RuntimeSecrets, S3Credentials, StoreSecrets, normalize_database_url, parse_32_byte_key,
+    RuntimeSecrets, S3Credentials, StoreSecrets, load_secrets_key_from_env, normalize_database_url,
+    parse_32_byte_key,
 };
 use serde::Deserialize;
 pub use server::{

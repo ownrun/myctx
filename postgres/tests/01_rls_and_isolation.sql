@@ -58,7 +58,7 @@ BEGIN
   RETURNING id INTO v_alice_id;
 
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_alice_id, '{"pin":"1234"}'::jsonb);
+  VALUES (v_alice_id, '{"pin":"v1:0000000000000000:1234"}'::jsonb);
 
   INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (v_alice_id, 'alice.txt', 'text/plain', convert_to('private bytes', 'UTF8'));
@@ -68,7 +68,7 @@ BEGIN
   RETURNING id INTO v_fam_id;
 
   INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_fam_id, '{"wifi_pass":"family-secret"}'::jsonb);
+  VALUES (v_fam_id, '{"wifi_pass":"v1:0000000000000000:family-secret"}'::jsonb);
 
   INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_parents', ARRAY['tax'], 'Parents 2025 Taxes', 'Joint filing details')

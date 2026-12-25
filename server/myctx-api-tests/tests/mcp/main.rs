@@ -46,6 +46,11 @@ async fn secret_requests_and_reads() -> Result<()> {
 }
 
 #[tokio::test]
+async fn secret_values_are_encrypted() -> Result<()> {
+    with_server(async |env| secret_visibility::values_are_encrypted(env).await).await
+}
+
+#[tokio::test]
 async fn secret_requests_skip_old_history() -> Result<()> {
     with_server(async |env| secret_visibility::requests_skip_old_history(env).await).await
 }
