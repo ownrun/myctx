@@ -38,7 +38,8 @@ DECLARE
 BEGIN
   -- 1. Verify static role privilege boundaries via catalog checks
   FOREACH v_tbl IN ARRAY ARRAY['mcp.blob_uploads', 'mcp.blob_upload_parts'] LOOP
-    IF NOT pg_catalog.has_table_privilege('myctx_mcp', v_tbl, 'SELECT, INSERT, UPDATE, DELETE') THEN
+    IF NOT (SELECT bool_and(pg_catalog.has_table_privilege('myctx_mcp', v_tbl, p))
+            FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p) THEN
       RAISE EXCEPTION 'FAIL: myctx_mcp lacks SELECT/INSERT/UPDATE/DELETE on %', v_tbl;
     END IF;
     FOREACH v_role IN ARRAY ARRAY['myctx_user', 'myctx_vault'] LOOP
