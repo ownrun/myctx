@@ -9,6 +9,7 @@
 \set rank_sql `cat server/myctx-store/src/embeddings/rank.sql`
 \endif
 BEGIN;
+SET LOCAL myctx.caller = 'background';
 SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault', current_database()) \gexec
 SET LOCAL jit=off;
 SET LOCAL work_mem='4MB';

@@ -243,6 +243,7 @@ pub async fn begin_role_tx<'a>(
            pg_catalog.set_config('role', $1, true),
            pg_catalog.set_config('myctx.user_id', $2, true),
            pg_catalog.set_config('myctx.scopes', 'console:full', true),
+           pg_catalog.set_config('myctx.caller', 'background', true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
     )
     .bind(role)
