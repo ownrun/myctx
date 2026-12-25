@@ -277,7 +277,7 @@ pub(super) fn FilesMobileFilterbar(
                 </div>
                 <InlineFilterInput
                     value=filter_input
-                    placeholder=Signal::stored("Filter files...".to_string())
+                    placeholder=Signal::stored("Filter...".to_string())
                     aria_label=Signal::stored("Search files".to_string())
                     wrap_class="collection-search-wrap collection-keyword-row"
                     clear_label=Signal::stored("Clear file search".to_string())
@@ -301,7 +301,7 @@ pub(super) fn FilesIntroRow(
             <div class="files-intro-row">
                 <InlineFilterInput
                     value=filter_input
-                    placeholder=Signal::stored("Filter files...".to_string())
+                    placeholder=Signal::stored("Filter...".to_string())
                     aria_label=Signal::stored("Search files".to_string())
                     wrap_class="collection-search-wrap files-inline-filter"
                     clear_label=Signal::stored("Clear file search".to_string())

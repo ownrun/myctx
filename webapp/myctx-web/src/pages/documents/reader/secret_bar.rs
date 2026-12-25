@@ -287,7 +287,7 @@ pub(super) fn InlineSecretSection(
                                                                     .collect();
                                                                 matched.first().cloned().map(|(first_fid, first_ag)| {
                                                                     let text = if matched.len() == 1 {
-                                                                        format!("Your agent: {first_ag}")
+                                                                        format!("Agent: {first_ag}")
                                                                     } else {
                                                                         format!("{} of your agents", matched.len())
                                                                     };

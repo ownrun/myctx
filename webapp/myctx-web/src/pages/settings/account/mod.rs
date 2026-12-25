@@ -417,12 +417,13 @@ pub fn AccountSettingsView(
                     disp_name.clone()
                 };
                 let show_at_user = !disp_name.is_empty();
+                let show_target_space = !target_sp.is_empty() && target_sp != username_str;
                 let avatar_initial = primary_name
                     .chars()
                     .next()
                     .map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
                 view! {
-                    <section class="section-block" aria-label="Account profile and MCP endpoint">
+                    <section class="section-block" aria-label="Account profile and preferences">
                         <div class="surface-box">
                             <div class="list-row account-card-row">
                                 <div class="account-card-id">
@@ -434,9 +435,11 @@ pub fn AccountSettingsView(
                                                 <code class="micro-mono">{format!("@{username_str}")}</code>
                                             })}
                                         </div>
-                                        <div class="row-sub">
-                                            "Personal space: "<code>{target_sp}</code>
-                                        </div>
+                                        {show_target_space.then(|| view! {
+                                            <div class="row-sub">
+                                                "Personal space: "<code>{target_sp}</code>
+                                            </div>
+                                        })}
                                     </div>
                                 </div>
                             </div>
@@ -464,43 +467,38 @@ pub fn AccountSettingsView(
                             </div>
                                 }
                             })}
+
+                            <div class="list-row theme-setting-row">
+                                <div class="row-main">
+                                    <div class="row-title">"Theme"</div>
+                                </div>
+                                <div class="theme-segment" role="radiogroup" aria-label="Color theme">
+                                    {ThemeMode::VARIANTS.iter().copied().map(|mode| {
+                                        let icon = match mode {
+                                            ThemeMode::System => IconName::Monitor,
+                                            ThemeMode::Light => IconName::Sun,
+                                            ThemeMode::Dark => IconName::Moon,
+                                        };
+                                        view! {
+                                            <button
+                                                type="button"
+                                                role="radio"
+                                                aria-checked=move || if theme.get() == mode { "true" } else { "false" }
+                                                class="theme-segment-btn"
+                                                class:theme-segment-btn-active=move || theme.get() == mode
+                                                on:click=move |_| set_theme.set(mode)
+                                            >
+                                                <Icon name=icon size=IconSize::Sm />
+                                                <span>{mode.label()}</span>
+                                            </button>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            </div>
                         </div>
                     </section>
                 }
             }}
-
-            <section class="section-block" aria-label="Appearance">
-                <SectionHead title="Appearance" />
-                <div class="surface-box">
-                    <div class="list-row theme-setting-row">
-                        <div class="row-main">
-                            <div class="row-title">"Theme"</div>
-                        </div>
-                        <div class="theme-segment" role="radiogroup" aria-label="Color theme">
-                            {ThemeMode::VARIANTS.iter().copied().map(|mode| {
-                                let icon = match mode {
-                                    ThemeMode::System => IconName::Monitor,
-                                    ThemeMode::Light => IconName::Sun,
-                                    ThemeMode::Dark => IconName::Moon,
-                                };
-                                view! {
-                                    <button
-                                        type="button"
-                                        role="radio"
-                                        aria-checked=move || if theme.get() == mode { "true" } else { "false" }
-                                        class="theme-segment-btn"
-                                        class:theme-segment-btn-active=move || theme.get() == mode
-                                        on:click=move |_| set_theme.set(mode)
-                                    >
-                                        <Icon name=icon size=IconSize::Sm />
-                                        <span>{mode.label()}</span>
-                                    </button>
-                                }
-                            }).collect_view()}
-                        </div>
-                    </div>
-                </div>
-            </section>
 
             {move || match auth_info.get() {
                 None => {
@@ -765,11 +763,18 @@ pub fn AccountSettingsView(
                                                         s.created_at,
                                                         format_relative_future(&s.absolute_expires_at),
                                                     );
-                                                    let session_meta = format!(
-                                                        "Active {} \u{00B7} Expires {}",
-                                                        format_relative_past(Some(&s.last_seen_at), "Never"),
-                                                        format_relative_future(&s.idle_expires_at),
-                                                    );
+                                                    let session_meta = if is_current {
+                                                        format!(
+                                                            "Expires {}",
+                                                            format_relative_future(&s.idle_expires_at),
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Active {} \u{00B7} Expires {}",
+                                                            format_relative_past(Some(&s.last_seen_at), "Never"),
+                                                            format_relative_future(&s.idle_expires_at),
+                                                        )
+                                                    };
                                                     view! {
                                                         <div class="list-row">
                                                             <div class="row-main">
@@ -848,7 +853,9 @@ pub fn AccountSettingsView(
                                             <Icon name=IconName::Chevron size=IconSize::Sm />
                                         </span>
                                         <span>"Recent activity"</span>
-                                        <span class="micro-mono">{format!("({total_audit})")}</span>
+                                        {(total_audit > 0).then(|| view! {
+                                            <span class="micro-mono">{format!("({total_audit})")}</span>
+                                        })}
                                     </button>
                                 </div>
 

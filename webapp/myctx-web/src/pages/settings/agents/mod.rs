@@ -13,7 +13,8 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::{AgentId, AgentName, CircleName};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
-    Icon, IconName, IconSize, LoadingBox, QuietCheckbox, TimerSlot, consume_spa_click,
+    Icon, IconName, IconSize, InlineFilterInput, LoadingBox, QuietCheckbox, TimerSlot,
+    consume_spa_click, format_relative_future, format_relative_past,
 };
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
@@ -1001,12 +1002,12 @@ pub fn AgentsSettingsView(
                         } else {
                             "Ask first".to_string()
                         };
-                        let sources_notice = (sources_enabled && active_scopes.contains("sources:read"))
+                        let sources_cap_label = (sources_enabled && active_scopes.contains("sources:read"))
                             .then(|| {
                                 if active_scopes.contains("sources:write") {
-                                    "Connected sources can be read and managed."
+                                    "Read and manage"
                                 } else {
-                                    "Connected sources can be read."
+                                    "Read"
                                 }
                             });
                         let scope_summary_text = if empty_selection {
@@ -1036,7 +1037,7 @@ pub fn AgentsSettingsView(
                                     .filter(|d| !d.is_empty())
                                     .map(str::to_string)
                             });
-                        let seen_rel = format_agent_locale_date(&agent.seen);
+                        let seen_rel = format_relative_past(Some(&agent.seen), &agent.seen);
                         let seen_raw = agent.seen.clone();
 
                         return view! {
@@ -1173,8 +1174,14 @@ pub fn AgentsSettingsView(
                                     ().into_any()
                                 }}
 
-                                <details>
-                                    <summary>"Sign-in and permissions"</summary>
+                                <details class="agent-details">
+                                    <summary>
+                                        <span class="agent-details-chevron" aria-hidden="true">
+                                            <Icon name=IconName::Chevron size=IconSize::Sm />
+                                        </span>
+                                        <span>"Sign-in and permissions"</span>
+                                    </summary>
+                                    <div class="agent-details-body">
                                     <p>{format!("{} / {}", agent.issuer, agent.client)}</p>
                                     <p title=seen_raw>
                                         {format!("Last seen {seen_rel}. Based on active tokens until expiry.")}
@@ -1189,7 +1196,7 @@ pub fn AgentsSettingsView(
                                             } else {
                                                 tok.scopes.join(", ")
                                             };
-                                            let exp_rel = format_agent_locale_date(&tok.until);
+                                            let exp_rel = format_relative_future(&tok.until);
                                             let exp_raw = tok.until.clone();
                                             view! {
                                                 <p>
@@ -1199,6 +1206,7 @@ pub fn AgentsSettingsView(
                                             }
                                         })
                                         .collect_view()}
+                                    </div>
                                 </details>
 
                                 {move || if editing.get() {
@@ -1356,7 +1364,7 @@ pub fn AgentsSettingsView(
                                                                 <strong>{docs_cap_label}</strong>
                                                             </div>
                                                             <div>
-                                                                "Ordinary files"
+                                                                "Files"
                                                                 <strong>{files_cap_label}</strong>
                                                             </div>
                                                             {secrets_enabled.then(|| view! {
@@ -1365,8 +1373,13 @@ pub fn AgentsSettingsView(
                                                                     <strong>{sec_lbl}</strong>
                                                                 </div>
                                                             })}
+                                                            {sources_cap_label.map(|lbl| view! {
+                                                                <div>
+                                                                    "Sources"
+                                                                    <strong>{lbl}</strong>
+                                                                </div>
+                                                            })}
                                                         </div>
-                                                        {sources_notice.map(|msg| view! { <p>{msg}</p> })}
                                                     </>
                                                 }.into_any()
                                             }}
@@ -1740,22 +1753,21 @@ pub fn AgentsSettingsView(
                             {if has_directory {
                                 view! {
                                     <>
-                                        <label class="agent-filter-box">
-                                            <Icon name=IconName::Filter size=IconSize::Sm />
-                                            <input
-                                                type="search"
-                                                data-inline-filter="true"
-                                                placeholder="Filter agents..."
-                                                aria-label="Filter agents"
-                                                prop:value=move || dir_query.get()
-                                                on:input=move |ev| set_dir_query.set(event_target_value(&ev))
+                                        <div class="agents-filter-bar">
+                                            <InlineFilterInput
+                                                value=Signal::derive(move || dir_query.get())
+                                                placeholder=Signal::stored("Filter...".to_string())
+                                                aria_label=Signal::stored("Filter agents".to_string())
+                                                wrap_class="collection-search-wrap agents-filter-wrap"
+                                                on_input=Callback::new(move |val| set_dir_query.set(val))
+                                                on_clear=Callback::new(move |()| set_dir_query.set(String::new()))
                                             />
-                                        </label>
+                                        </div>
                                         <table>
                                             <thead>
                                                 <tr>
                                                     <th>"Agent"</th>
-                                                    <th>"Document limit"</th>
+                                                    <th>"Access"</th>
                                                     {secrets_enabled.then(|| view! { <th>"Secrets"</th> })}
                                                     <th class="wide">"Last seen"</th>
                                                 </tr>
@@ -1833,7 +1845,7 @@ pub fn AgentsSettingsView(
                                                                     conn,
                                                                     sub,
                                                                     limit,
-                                                                    format_agent_locale_date(&a.seen),
+                                                                    format_relative_past(Some(&a.seen), &a.seen),
                                                                     a.seen.clone(),
                                                                 )
                                                             }

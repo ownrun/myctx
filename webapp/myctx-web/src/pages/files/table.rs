@@ -69,9 +69,7 @@ pub(super) fn FilesTable(
                         <div class="doc-col-updated" role="columnheader">
                             <span class="col-static-label">"Added"</span>
                         </div>
-                        <div class="files-col-actions" role="columnheader">
-                            <span class="col-static-label">"Actions"</span>
-                        </div>
+                        <div class="files-col-actions" role="columnheader" aria-label="Actions"></div>
                     </div>
 
                     <For

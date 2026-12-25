@@ -1031,16 +1031,12 @@ pub fn SecretApprovalsView(
                                             </Show>
                                             {match subject_row {
                                                 Some(first) => {
-                                                    let is_file = first.file_id.is_some();
                                                     let doc_id = first.document_id;
                                                     let doc_href = format!("/?document={doc_id}");
                                                     let title = first.title.clone();
                                                     let space = first.space.clone().unwrap_or_default();
                                                     view! {
                                                         <div class="subject">
-                                                            <span class="symbol">
-                                                                <Icon name=if is_file { IconName::Paperclip } else { IconName::Key } size=IconSize::Md />
-                                                            </span>
                                                             <div>
                                                                 <h2><bdi class="mono">{secret_label(&first)}</bdi></h2>
                                                                 {match title {
@@ -1195,7 +1191,7 @@ pub fn SecretApprovalsView(
                                             <table aria-label="Granted secret access">
                                                 <thead>
                                                     <tr>
-                                                        <th>{if is_embedded { "Secret" } else { "Your agent" }}</th>
+                                                        <th>{if is_embedded { "Secret" } else { "Agent" }}</th>
                                                         {is_embedded.then(|| view! { <th>"Document"</th> })}
                                                         <th>"Access"</th>
                                                         <th aria-label="Actions"></th>
@@ -1266,7 +1262,7 @@ pub fn SecretApprovalsView(
                                                                                 }
                                                                             }
                                                                         >
-                                                                            <span class="symbol">
+                                                                            <span class="approval-row-icon" aria-hidden="true">
                                                                                 <Icon
                                                                                     name=if is_embedded {
                                                                                         if is_file { IconName::Paperclip } else { IconName::Key }
@@ -1393,8 +1389,8 @@ pub fn SecretApprovalsView(
                                         <div class="section-head-actions">
                                             <InlineFilterInput
                                                 value=Signal::derive(move || search.get())
-                                                placeholder=Signal::derive(move || "Filter shared secrets...".to_string())
-                                                aria_label=Signal::derive(move || "Filter shared secrets".to_string())
+                                                placeholder=Signal::derive(move || "Filter...".to_string())
+                                                aria_label=Signal::derive(move || "Filter approved secrets".to_string())
                                                 wrap_class="collection-search-wrap approval-filter-wrap"
                                                 on_input=Callback::new(move |val| set_search.set(val))
                                                 on_clear=Callback::new(move |()| set_search.set(String::new()))
@@ -1432,7 +1428,7 @@ pub fn SecretApprovalsView(
                                         <tr>
                                             <th>"Secret"</th>
                                             <th>"Document"</th>
-                                            <th>"Your agents"</th>
+                                            <th>"Agents"</th>
                                             <th aria-label="Actions"></th>
                                         </tr>
                                     </thead>
@@ -1484,8 +1480,8 @@ pub fn SecretApprovalsView(
                                                                     ));
                                                                 }
                                                             >
-                                                                <span class="symbol">
-                                                                    <Icon name=if is_file { IconName::Paperclip } else { IconName::Key } size=IconSize::Md />
+                                                                <span class="approval-row-icon" aria-hidden="true">
+                                                                    <Icon name=if is_file { IconName::Paperclip } else { IconName::Key } size=IconSize::Sm />
                                                                 </span>
                                                                 <bdi class="mono">{g.label}</bdi>
                                                             </a>
@@ -1557,6 +1553,7 @@ pub fn SecretApprovalsView(
                                                             <a
                                                                 class="open"
                                                                 href=field_href_open
+                                                                aria-label="View access"
                                                                 on:click=move |ev: ev::MouseEvent| {
                                                                     if !myctx_ui::consume_spa_click(&ev) {
                                                                         return;
@@ -1568,7 +1565,6 @@ pub fn SecretApprovalsView(
                                                                     ));
                                                                 }
                                                             >
-                                                                "View access "
                                                                 <Icon name=IconName::Chevron size=IconSize::Sm />
                                                             </a>
                                                         </td>
@@ -1633,7 +1629,7 @@ fn render_pending_requests(
                                     {(!is_embedded).then(|| view! {
                                         <span class="approval-request-agent"><bdi>{ag}</bdi></span>
                                     })}
-                                    <code class="approval-key-chip"><bdi>{sec}</bdi></code>
+                                    <code class="approval-key-inline"><bdi>{sec}</bdi></code>
                                     <span class="approval-request-doc"><bdi>{title}</bdi></span>
                                 </span>
                                 <span class="approval-request-cta">

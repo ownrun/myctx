@@ -417,7 +417,7 @@ fn AttachmentRow(
                     let granted_agents = file_agents_map.with(|m| m.get(&fid).cloned()).unwrap_or_default();
                     (!granted_agents.is_empty()).then(|| {
                         let label = if granted_agents.len() == 1 {
-                            format!("Your agent: {}", granted_agents[0])
+                            format!("Agent: {}", granted_agents[0])
                         } else {
                             format!("{} of your agents", granted_agents.len())
                         };

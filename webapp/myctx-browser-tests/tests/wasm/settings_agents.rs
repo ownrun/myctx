@@ -619,7 +619,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     )
     .await?;
 
-    // Read-only 3-column capability summary + connected sources notice.
+    // Read-only capability summary includes Sources when sources:read is active.
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
     page.get_by_text(NameMatch::exact("Read and edit"))
@@ -628,7 +628,8 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     page.get_by_text(NameMatch::exact("1 approved"))
         .wait_for()
         .await?;
-    page.get_by_text("Connected sources can be read.")
+    page.locator(".agents .summary")
+        .get_by_text(NameMatch::contains("Sources"))
         .wait_for()
         .await?;
 

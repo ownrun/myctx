@@ -798,27 +798,35 @@ pub fn DocumentsView(
                             on_flash=on_flash
                         />
 
-                        <div class="collection-footer">
-                            <span class="hint tabular">
-                                {move || {
-                                    let shown = items.get().len();
-                                    match total_expected.get() {
-                                        Some(total) if total >= shown as i64 => format!("Showing {shown} of {total}"),
-                                        _ => format!("Showing {shown}"),
+                        {move || {
+                            let shown = items.get().len();
+                            let has_next = next_offset.get().is_some();
+                            let has_more = has_next
+                                || total_expected.get().is_some_and(|total| total > shown as i64);
+                            has_more.then(|| {
+                                let count_label = match total_expected.get() {
+                                    Some(total) if total >= shown as i64 => {
+                                        format!("Showing {shown} of {total}")
                                     }
-                                }}
-                            </span>
-                            {move || next_offset.get().map(|offset| view! {
-                                <button
-                                    type="button"
-                                    class="btn"
-                                    disabled=move || loading_more.get()
-                                    on:click=move |_| fetch_page(Some(offset), true)
-                                >
-                                    {move || if loading_more.get() { "Loading..." } else { "Load more" }}
-                                </button>
-                            })}
-                        </div>
+                                    _ => format!("Showing {shown}"),
+                                };
+                                view! {
+                                    <div class="collection-footer">
+                                        <span class="hint tabular">{count_label}</span>
+                                        {next_offset.get().map(|offset| view! {
+                                            <button
+                                                type="button"
+                                                class="btn"
+                                                disabled=move || loading_more.get()
+                                                on:click=move |_| fetch_page(Some(offset), true)
+                                            >
+                                                {move || if loading_more.get() { "Loading..." } else { "Load more" }}
+                                            </button>
+                                        })}
+                                    </div>
+                                }
+                            })
+                        }}
                     </Show>
                 </Show>
             </div>

@@ -447,7 +447,7 @@ async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()
 
     page.goto(&env.url("/")).await?;
     page.get_by_text("1 expiring in 30d").wait_for().await?;
-    page.get_by_text("Showing 2 of 2").wait_for().await?;
+    page.get_by_text("2 documents").wait_for().await?;
     // Checkboxes are hidden until Select mode is enabled.
     assert_eq!(
         page.locator(r#".doc-table input[type="checkbox"]"#)
@@ -517,7 +517,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     .await?;
 
     page.goto(&env.url("/")).await?;
-    page.get_by_text("Showing 2 of 2").wait_for().await?;
+    page.get_by_text("2 documents").wait_for().await?;
 
     // Enter Select mode: only the owner row gets a checkbox; bulk archive requires confirmation and sends reason.
     page.get_by_role("button", Some(NameMatch::exact("Select")))

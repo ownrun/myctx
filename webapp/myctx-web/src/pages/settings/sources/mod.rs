@@ -513,7 +513,6 @@ pub fn SourcesSettingsView(
                                     <div class="flush-empty-action">
                                         <div class="flush-empty-copy">
                                             <strong>"No connectors yet"</strong>
-                                            <p>"Connect email or Paperless-ngx to import documents."</p>
                                         </div>
                                     </div>
                                 }.into_any();

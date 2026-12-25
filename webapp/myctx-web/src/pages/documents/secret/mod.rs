@@ -805,7 +805,7 @@ pub fn SecretPanel(
                                                     <code>{k}</code>
                                                     {(!sec.is_historical && !granted_to.is_empty()).then(|| {
                                                         let label = if granted_to.len() == 1 {
-                                                            format!("Your agent: {}", granted_to[0])
+                                                            format!("Agent: {}", granted_to[0])
                                                         } else {
                                                             format!("{} of your agents", granted_to.len())
                                                         };
