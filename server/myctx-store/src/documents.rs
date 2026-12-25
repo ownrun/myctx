@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod history;
 pub mod relations;
+pub mod save;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -1239,7 +1240,17 @@ pub async fn patch_document_in_tx(
     if updated.rows_affected() == 1 {
         return Ok(());
     }
+    let conflict = refused_edit(tx, document_id, expected_version).await?;
+    Err(conflict.into_app_error(Some("Reload and try again.")))
+}
 
+/// Why a version-checked edit matched no row. Only a version conflict is returned as `Ok`, so the
+/// caller can add its own recovery advice.
+async fn refused_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: DocumentUuid,
+    expected_version: i32,
+) -> Result<VersionConflictDetails, AppError> {
     let row = fetch_document_diag(tx, document_id).await?;
     if row.get::<i16, _>("my_access") < 2 {
         return Err(AppError::tool(
@@ -1253,7 +1264,7 @@ pub async fn patch_document_in_tx(
             "Document is archived and cannot be edited directly.",
         ));
     }
-    Err(version_conflict(expected_version, &row).into_app_error(Some("Reload and try again.")))
+    Ok(version_conflict(expected_version, &row))
 }
 
 // ============================================================================

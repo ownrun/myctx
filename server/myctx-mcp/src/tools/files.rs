@@ -1,6 +1,5 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_core::RowEntityUuid as _;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
@@ -11,9 +10,9 @@ use myctx_files::{
     DirectUploadRequest, MintUploadRequest, UploadLinkTarget, resolve_file_size,
     store_direct_upload, store_direct_upload_with_registry,
 };
+use myctx_store::files::{UploadDocument, check_upload_document, load_small_inline_file};
 use myctx_store::{FileSearch, browse_files, classify_file_storage, load_active_file_meta};
 use rmcp::model::{CallToolResult, ContentBlock};
-use sqlx::Row;
 use tokio::io::AsyncReadExt;
 
 use super::{ToolDeps, json_success, require_scopes, ro_ctx};
@@ -173,26 +172,8 @@ pub async fn get_file(
                     )
                     .with_credential_id(auth.credential_id.clone());
                     let cap_i32 = max_bytes.min(i32::MAX as usize) as i32;
-                    let data: Option<Vec<u8>> = deps
-                        .pools
-                        .with_file_user_tx(&file_ctx, move |tx| {
-                            Box::pin(async move {
-                                sqlx::query_scalar(
-                                    "SELECT data
-                                     FROM vault.files
-                                     WHERE id = $1::uuid
-                                       AND archived_at IS NULL
-                                       AND data IS NOT NULL
-                                       AND octet_length(data) <= $2::integer",
-                                )
-                                .bind(file_id.as_uuid())
-                                .bind(cap_i32)
-                                .fetch_optional(&mut **tx)
-                                .await
-                                .map_err(AppError::from_sqlx)
-                            })
-                        })
-                        .await?;
+                    let data =
+                        load_small_inline_file(&deps.pools, &file_ctx, file_id, cap_i32).await?;
                     if data.is_none() {
                         skipped_reason = Some("exceeds_inline_image_limit");
                     }
@@ -261,120 +242,16 @@ pub async fn create_upload_link(
 
     let ctx = ro_ctx(deps, auth);
 
-    let (space, document_title, replacing_file) = deps
-        .pools
-        .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                // Q1: Verify vault schema USAGE, vault.files write privileges, and vault:write scope.
-                let priv_row = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault_usage,
-                       pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update,
-                       context.has_scope('vault:write') AS has_vault_write,
-                       context.has_scope('context:read') AS has_context_read",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let has_vault_usage: bool = priv_row.get("has_vault_usage");
-                let can_insert: bool = priv_row.get("can_insert");
-                let can_update: bool = priv_row.get("can_update");
-                let has_vault_write: bool = priv_row.get("has_vault_write");
-                let has_context_read: bool = priv_row.get("has_context_read");
-                if !has_vault_usage
-                    || !has_vault_write
-                    || !can_insert
-                    || (replace_file_id.is_some() && !can_update)
-                {
-                    return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
-                        "Token lacks required `vault.files` write privileges or scope.",
-                    ));
-                }
-
-                // Q2: Verify active parent document & write access via `context.vault_parent_document_meta`
-                // so `vault:read` + `vault:write` tokens work without `context:read`.
-                let meta_row = sqlx::query(
-                    "SELECT space, archived_at IS NOT NULL AS is_archived
-                     FROM context.vault_parent_document_meta($1::uuid, true)",
-                )
-                .bind(document_id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(meta_row) = meta_row else {
-                    let readable = sqlx::query(
-                        "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
-                    )
-                    .bind(document_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    if readable.is_some() {
-                        return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
-                            "You only have read access to this document and cannot upload files to it.",
-                        ));
-                    }
-                    return Err(AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Active document not found.",
-                    ));
-                };
-
-                if meta_row.get::<bool, _>("is_archived") {
-                    return Err(AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Active document not found.",
-                    ));
-                }
-
-                let space: String = meta_row.get("space");
-                let title: Option<String> = if has_context_read {
-                    sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1::uuid")
-                        .bind(document_id.as_uuid())
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                } else {
-                    None
-                };
-
-                // Q3: Optional replacement target must be an active file on the exact same document
-                let replacing = if let Some(rep_id) = replace_file_id {
-                    let rf = sqlx::query(
-                        "SELECT id, filename, mime_type
-                         FROM vault.active_files
-                         WHERE id = $1::uuid AND document_id = $2::uuid",
-                    )
-                    .bind(rep_id.as_uuid())
-                    .bind(document_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            McpErrorCode::NotFound,
-                            "Replacement target `replace_file_id` was not found on this document.",
-                        )
-                    })?;
-
-                    Some(ReplacingFileInfo {
-                        id: rf.entity_uuid("id")?,
-                        filename: rf.get("filename"),
-                        mime_type: rf.get("mime_type"),
-                    })
-                } else {
-                    None
-                };
-
-                Ok((space, title, replacing))
-            })
-        })
-        .await?;
+    let UploadDocument {
+        space,
+        title: document_title,
+        replacing,
+    } = check_upload_document(&deps.pools, &ctx, document_id, replace_file_id).await?;
+    let replacing_file = replacing.map(|file| ReplacingFileInfo {
+        id: file.id,
+        filename: file.filename,
+        mime_type: file.mime_type,
+    });
 
     let (token, expires_at) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
         .mint_upload(MintUploadRequest {
