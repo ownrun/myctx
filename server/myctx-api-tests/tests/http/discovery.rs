@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
+use myctx::self_check::boot_self_check;
 use myctx_api_tests::with_server;
 use myctx_test_support::fixtures::header_str;
 use serde_json::json;
@@ -34,9 +35,7 @@ async fn disabling_user_revokes_existing_token() -> Result<()> {
 #[tokio::test]
 async fn health_and_readiness() -> Result<()> {
     with_server(async |env| {
-        let enabled_users = env
-            .pools
-            .boot_self_check()
+        let enabled_users = boot_self_check(&env.pools)
             .await
             .context("Flow 1: boot_self_check failed")?;
         assert_eq!(
@@ -50,8 +49,7 @@ async fn health_and_readiness() -> Result<()> {
         sqlx::query("LOCK TABLE context.audit_log IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *lock)
             .await?;
-        env.pools
-            .boot_self_check()
+        boot_self_check(&env.pools)
             .await
             .context("the startup check read context.audit_log")?;
         lock.rollback().await?;

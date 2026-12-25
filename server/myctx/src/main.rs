@@ -23,6 +23,7 @@ use myctx::files::{
     open_registry_for_migrate_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
 use myctx::oauth::OAuthState;
+use myctx::self_check::{boot_self_check, verify_ingest_schema};
 use myctx::server::{ServerComponents, build_app};
 use myctx::sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
@@ -623,7 +624,7 @@ impl StartupArgs {
 async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::DbUser>)> {
     let pools = DbPools::connect(config).await?;
     myctx::check_schema_version(pools.main_pool()).await?;
-    let enabled_users = pools.boot_self_check().await?;
+    let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
 }
 
@@ -637,7 +638,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         .wait_for_database(|| async {
             let (pools, enabled_users) = connect_database(&config).await?;
             if config.sources.enabled {
-                pools.verify_ingest_schema().await?;
+                verify_ingest_schema(&pools).await?;
             }
             Ok((pools, enabled_users))
         })
@@ -1425,7 +1426,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         .context("sync-sources requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
-    pools.verify_ingest_schema().await?;
+    verify_ingest_schema(&pools).await?;
 
     let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
     let blobs: Arc<dyn BlobStore> = store_registry.clone();
@@ -1552,7 +1553,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .context("upsert-source requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, enabled_users) = connect_database(&config).await?;
-    pools.verify_ingest_schema().await?;
+    verify_ingest_schema(&pools).await?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {

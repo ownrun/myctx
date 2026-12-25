@@ -18,6 +18,7 @@ use crate::config::{
 };
 use crate::db::DbPools;
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
+use crate::self_check::{boot_self_check, verify_ingest_schema};
 use crate::validated::StoreName;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
@@ -248,9 +249,9 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
         let pools = DbPools::connect(config).await?;
         let check_res = async {
             crate::check_schema_version(pools.main_pool()).await?;
-            let users = pools.boot_self_check().await?;
+            let users = boot_self_check(&pools).await?;
             if config.sources.enabled {
-                pools.verify_ingest_schema().await?;
+                verify_ingest_schema(&pools).await?;
             }
             Ok::<_, anyhow::Error>(users)
         }

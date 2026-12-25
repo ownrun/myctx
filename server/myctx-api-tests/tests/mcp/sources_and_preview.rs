@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
 use myctx::db::TxContext;
 use myctx::files::FilesState;
+use myctx::self_check::verify_ingest_schema;
 use myctx::server::{ServerComponents, build_app};
 use myctx::sources::store::{get_user_source, list_sources_to_sync};
 use myctx::validated::EffectiveScopes;
@@ -51,8 +52,7 @@ pub async fn sources_ui_and_sync(
     mut alice_jwt: String,
     bob_jwt: &str,
 ) -> Result<()> {
-    env.pools
-        .verify_ingest_schema()
+    verify_ingest_schema(&env.pools)
         .await
         .context("Flow 9: verify_ingest_schema failed")?;
 
