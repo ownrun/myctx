@@ -1,6 +1,6 @@
 # Set up the database once, then leave the administrator out
 
-**Accepted.** `roles.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The rest is not built
+**Accepted.** `roles.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. The rest is not built
 
 ## 1. Context
 

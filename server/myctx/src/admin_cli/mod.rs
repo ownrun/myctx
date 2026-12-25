@@ -15,8 +15,8 @@ pub use auth::{
 };
 pub use bootstrap::{
     DatabaseUrlArg, MIGRATOR, ROLES_SQL, RevertArgs, SearchLanguagesArgs, assert_owner_role,
-    cmd_check, cmd_migrate, cmd_revert, cmd_search_languages, cmd_status, connect,
-    normalize_database_url, plan_revert, resolve_owner_database_url, up_migrations,
+    check_schema_version, cmd_check, cmd_migrate, cmd_revert, cmd_search_languages, cmd_status,
+    connect, normalize_database_url, plan_revert, resolve_owner_database_url, up_migrations,
 };
 pub use embedding_models::{ModelAction, run_models};
 pub use embeddings::{EmbeddingsArgs, cmd_embeddings};

@@ -230,6 +230,34 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a database whose applied migrations are not exactly the ones of this binary.
+pub async fn check_schema_version(pool: &PgPool) -> Result<()> {
+    let mut applied: HashMap<i64, (Vec<u8>, bool)> =
+        sqlx::query_as("SELECT version, checksum, success FROM public._sqlx_migrations")
+            .fetch_all(pool)
+            .await
+            .context(
+                "cannot read the schema version. Run `myctx db migrate` as the database owner",
+            )?
+            .into_iter()
+            .map(|(version, checksum, success)| (version, (checksum, success)))
+            .collect();
+    if let Some(missing) = up_migrations().find(|m| {
+        !matches!(applied.remove(&m.version), Some((checksum, true)) if checksum == *m.checksum)
+    }) {
+        anyhow::bail!(
+            "migration {} of this myctx version is missing, failed or differs in the database. Run `myctx db migrate` as the database owner",
+            missing.version
+        );
+    }
+    if let Some(unknown) = applied.keys().max() {
+        anyhow::bail!(
+            "the database has migration {unknown}, which this myctx version does not know. Start the version that applied it, or undo that upgrade first"
+        );
+    }
+    Ok(())
+}
+
 /// Iterator over embedded forward migrations only (excludes paired `.down.sql` entries).
 pub fn up_migrations() -> impl Iterator<Item = &'static sqlx::migrate::Migration> {
     MIGRATOR

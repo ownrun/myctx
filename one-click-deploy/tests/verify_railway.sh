@@ -47,3 +47,16 @@ grep -q -- '--config' manifest.log
 printf '%s\n' "$config" >config.toml
 env -i MYCTX_CONFIG_TOML="$config" "$binary" backup-manifest --config "$scratch/config.toml" >/dev/null
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$port/readyz")" = 404
+
+# A server must not start on the schema of another version.
+kill "$server"
+wait "$server" || true
+server=
+"$engine" exec "$db" psql -XAtq -U postgres -d context \
+    -c 'DELETE FROM public._sqlx_migrations WHERE version = (SELECT max(version) FROM public._sqlx_migrations)'
+if env -i MYCTX_CONFIG_TOML="$config" MYCTX_DB_URL="postgresql://myctx_mcp:$RUNTIME_PASSWORD@$pg/context" \
+    timeout 20 "$binary" serve >server.log 2>&1; then
+    echo "The server started on an outdated schema" >&2
+    exit 1
+fi
+grep -q 'myctx db migrate' server.log

@@ -239,10 +239,15 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
 }
 
 /// `[2]` Connect PostgreSQL pools and run O(1) fail-closed `boot_self_check` (static roles + empty-GUC/empty-scope RLS + `mcp.*` tables).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the schema version belongs to no person"
+)]
 async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(config).await?;
         let check_res = async {
+            crate::check_schema_version(pools.main_pool()).await?;
             let users = pools.boot_self_check().await?;
             if config.sources.enabled {
                 pools.verify_ingest_schema().await?;

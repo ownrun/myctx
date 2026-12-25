@@ -20,6 +20,8 @@ A resumable upload no longer stays blocked for up to five minutes when the conne
 
 Duration settings in `config.toml` now take duration strings (friendly form such as `"500ms"`, `"30s"`, `"5m"`, `"24h"`, `"7d"` or ISO 8601 such as `"PT5M"`, `"P7D"`) under unitless keys instead of integer `*_secs` / `*_ms` keys: `[server]` (`db_statement_timeout`, `db_file_statement_timeout`, `mcp_request_timeout`, `file_request_timeout`), `[auth.sessions]` (`idle_ttl`, `absolute_ttl`, `eligibility_recheck_ttl`, `fresh_auth_ttl`), `[files]` (`download_ttl`, `upload_ttl`, `multipart_session_ttl`), `[files.stores.<name>]` (`request_timeout`, `connect_timeout`), and `[sources]` (`poll_tick`, `default_poll_interval`). Update existing `config.toml` files before upgrading.
 
+The server now starts only if the database has exactly the migrations of its version. Otherwise it names the first one that is missing, failed or changed, or the newest one that it does not know. Run `myctx db migrate` before you start a new version.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.
