@@ -9,10 +9,10 @@ pub use myctx_types::blob::{
 };
 pub use myctx_types::search::{AgentClientIdentity, SearchMatch, SecretFileRef};
 pub use myctx_types::{
-    AclRole, CircleAccess, DocumentLinkDirection, DocumentSortOrder, EmailImportStatus,
-    EnumParseError, FileKind, ImapTlsMode, ImportEmailStatus, MultipartUploadStatus, OriginFilter,
-    PreviewKind, ProviderRegistrationMode, RelatedDocumentKind, SourceKind, SourceStatusFilter,
-    StoreKind, SyncMode,
+    AclRole, CircleAccess, DocumentLinkDirection, DocumentSortOrder, EmailImportStatus, FileKind,
+    ImapTlsMode, ImportEmailStatus, MultipartUploadStatus, OriginFilter, PreviewKind,
+    ProviderRegistrationMode, RelatedDocumentKind, SourceKind, SourceStatusFilter, StoreKind,
+    SyncMode,
 };
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};

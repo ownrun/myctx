@@ -1,0 +1,189 @@
+use serde::{Deserialize, Serialize};
+use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
+
+/// Origin filter for document list and search queries (`email` vs `note`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+pub enum OriginFilter {
+    Email,
+    Note,
+}
+
+impl OriginFilter {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    pub fn parse_case_insensitive(raw: &str) -> Option<Self> {
+        raw.trim().parse().ok()
+    }
+}
+
+/// Sort order for document list, expiring, and search queries.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+pub enum DocumentSortOrder {
+    Updated,
+    Created,
+    Title,
+    Expiring,
+    Version,
+    Relevance,
+}
+
+impl DocumentSortOrder {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    pub fn parse_case_insensitive(raw: &str) -> Option<Self> {
+        raw.trim().parse().ok()
+    }
+}
+
+/// Direction of a document link or body reference relative to the viewed document.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+pub enum DocumentLinkDirection {
+    #[default]
+    Outgoing,
+    Incoming,
+}
+
+impl DocumentLinkDirection {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
+impl<'de> Deserialize<'de> for DocumentLinkDirection {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.trim().parse::<Self>().map_err(|_invalid| {
+            serde::de::Error::custom("Invalid `direction`: expected \"outgoing\" or \"incoming\".")
+        })
+    }
+}
+
+/// Relationship category emitted for automatically discovered related documents.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", ascii_case_insensitive)]
+pub enum RelatedDocumentKind {
+    Predecessor,
+    Reference,
+    SharedTags,
+}
+
+impl RelatedDocumentKind {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// Listing mode returned by document browse, expiring, and search responses.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum ListingMode {
+    Browse,
+    Expiring,
+    Search,
+}
+
+impl ListingMode {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}

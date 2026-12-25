@@ -1,5 +1,198 @@
 use super::*;
-use crate::validated::ValidationError;
+use crate::access::AgentId;
+use crate::error::ValidationError;
+use crate::macros::assert_enum_roundtrip;
+
+#[test]
+fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn std::error::Error>> {
+    let u = Username::try_new("  alice_1  ")?;
+    assert_eq!(u.as_str(), "alice_1");
+    assert_eq!(u.to_string(), "alice_1");
+    assert_eq!(
+        Username::parse_normalized("  Alice_2 ")?.as_str(),
+        "alice_2"
+    );
+
+    let max_len = "a".repeat(Username::MAX_CHARS);
+    assert_eq!(Username::try_new(&max_len)?.as_str(), max_len);
+
+    assert_eq!(Username::try_new("   "), Err(UsernameError::Empty));
+    assert_eq!(
+        Username::try_new("a".repeat(Username::MAX_CHARS + 1)),
+        Err(UsernameError::TooLong {
+            max: Username::MAX_CHARS,
+            actual: Username::MAX_CHARS + 1
+        })
+    );
+    assert_eq!(Username::try_new("Alice"), Err(UsernameError::InvalidStart));
+    assert_eq!(Username::try_new("1bob"), Err(UsernameError::InvalidStart));
+    assert_eq!(
+        Username::try_new("alice-1"),
+        Err(UsernameError::InvalidCharacters)
+    );
+    assert_eq!(
+        Username::try_new("alice_B"),
+        Err(UsernameError::InvalidCharacters)
+    );
+
+    [
+        "postgres",
+        "context",
+        "myctx_mcp",
+        "myctx_user",
+        "myctx_vault",
+        "myctx_app",
+        "public",
+        "space_family",
+        "pg_monitor",
+    ]
+    .into_iter()
+    .for_each(|reserved| {
+        let err = Username::try_new(reserved);
+        assert_eq!(err, Err(UsernameError::Reserved(reserved.to_string())));
+    });
+
+    // Serde roundtrip + rejection
+    let json = serde_json::to_string(&u)?;
+    assert_eq!(json, "\"alice_1\"");
+    let back: Username = serde_json::from_str(&json)?;
+    assert_eq!(back, u);
+    assert!(serde_json::from_str::<Username>("\"postgres\"").is_err());
+
+    // Unified ValidationError conversion
+    let ve: ValidationError = UsernameError::Empty.into();
+    assert_eq!(ve.to_string(), "username must not be empty");
+    Ok(())
+}
+
+#[test]
+fn display_name_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(DisplayName::default().as_str(), "");
+    let dn = DisplayName::try_new("  Alice Smith  ")?;
+    assert_eq!(dn.as_str(), "Alice Smith");
+    assert_eq!(dn.to_string(), "Alice Smith");
+    assert_eq!(
+        DisplayName::try_new("a".repeat(DisplayName::MAX_CHARS))?.len(),
+        DisplayName::MAX_CHARS
+    );
+
+    assert_eq!(
+        DisplayName::try_new("a".repeat(DisplayName::MAX_CHARS + 1)),
+        Err(DisplayNameError::TooLong {
+            max: DisplayName::MAX_CHARS,
+            actual: DisplayName::MAX_CHARS + 1
+        })
+    );
+    assert_eq!(
+        DisplayName::try_new("Alice\nBob"),
+        Err(DisplayNameError::ControlCharacters)
+    );
+    assert_eq!(
+        DisplayName::try_new("Alice\0"),
+        Err(DisplayNameError::ControlCharacters)
+    );
+    assert_eq!(
+        DisplayName::try_new("Alice\x1b[31m"),
+        Err(DisplayNameError::ControlCharacters)
+    );
+
+    let json = serde_json::to_string(&dn)?;
+    let back: DisplayName = serde_json::from_str(&json)?;
+    assert_eq!(back, dn);
+    assert!(serde_json::from_str::<DisplayName>("\"bad\\nname\"").is_err());
+
+    let ve: ValidationError = DisplayNameError::ControlCharacters.into();
+    assert!(ve.to_string().contains("control characters"));
+    Ok(())
+}
+
+#[test]
+fn derive_username_handles_edge_cases() {
+    assert_eq!(
+        Username::derive_candidate(Some("Alice.Smith"), Some("other@example.com"), Some("A")),
+        "alice_smith"
+    );
+    assert_eq!(
+        Username::derive_candidate(Some("alice@corp.example.com"), None, None),
+        "alice"
+    );
+    assert_eq!(
+        Username::derive_candidate(None, Some("Bob.Jones+1@Example.com"), Some("Bob")),
+        "bob_jones_1"
+    );
+    assert_eq!(
+        Username::derive_candidate(Some("   "), None, Some("Jane Doe!")),
+        "jane_doe"
+    );
+    assert_eq!(
+        Username::derive_candidate(Some("postgres"), None, None),
+        "u_postgres"
+    );
+    assert_eq!(
+        Username::derive_candidate(Some("space_home"), None, None),
+        "u_space_home"
+    );
+    assert_eq!(
+        Username::derive_candidate(Some("pg_stat"), None, None),
+        "u_pg_stat"
+    );
+    assert_eq!(
+        Username::derive_candidate(Some("12345"), None, None),
+        "u_12345"
+    );
+    assert_eq!(Username::derive_candidate(None, None, None), "u_user");
+    assert_eq!(
+        Username::derive_candidate(Some("!!!"), Some("@@@"), Some("---")),
+        "u_user"
+    );
+
+    let long = "a".repeat(100);
+    let derived_long = Username::derive_candidate(Some(&long), None, None);
+    assert_eq!(derived_long.len(), Username::MAX_CHARS);
+    assert!(Username::parse(&derived_long).is_ok());
+
+    [
+        (Some("postgres"), None, None),
+        (Some("12345"), None, None),
+        (None, Some("myctx_mcp@example.com"), None),
+        (None, None, Some("___")),
+    ]
+    .into_iter()
+    .for_each(|(p, e, n)| {
+        let candidate = Username::derive_candidate(p, e, n);
+        assert!(
+            Username::parse(&candidate).is_ok(),
+            "invalid derived candidate: {candidate:?}"
+        );
+    });
+}
+
+#[test]
+fn display_name_truncation_keeps_control_rules() -> Result<(), DisplayNameError> {
+    let full = "É".repeat(DisplayName::MAX_CHARS);
+    let long = format!("  {full}x");
+    assert_eq!(DisplayName::try_truncated(&long)?.as_str(), full);
+    assert!(matches!(
+        DisplayName::try_new(long),
+        Err(DisplayNameError::TooLong { .. })
+    ));
+    assert_eq!(
+        DisplayName::try_truncated(format!("{full}\nname")),
+        Err(DisplayNameError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn provider_registration_mode_roundtrips() -> anyhow::Result<()> {
+    assert_enum_roundtrip(ProviderRegistrationMode::VARIANTS)?;
+    assert_eq!(
+        ProviderRegistrationMode::default(),
+        ProviderRegistrationMode::InviteOnly
+    );
+    assert!("invalid".parse::<ProviderRegistrationMode>().is_err());
+    Ok(())
+}
 
 #[test]
 fn oidc_issuer_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error::Error>> {
@@ -63,8 +256,6 @@ fn oidc_issuer_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error:
     let ve: ValidationError = OidcIssuerError::InsecureScheme.into();
     assert!(ve.to_string().contains("https://"));
 
-    // StoredOidcIssuer preserves exact trimmed DB lookup keys (including __legacy__,
-    // trailing slashes, and legacy non-loopback http:// issuers) for unlinking.
     assert_eq!(
         StoredOidcIssuer::try_new("  __legacy__  ")?.as_str(),
         "__legacy__"
@@ -261,7 +452,6 @@ fn oidc_provider_id_email_domain_and_allowed_email_cover_all_variants()
 #[test]
 fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
 -> Result<(), InvalidScopeCombination> {
-    // External parsing accepts canonical scopes and ignores OIDC protocol scopes.
     let ctx_rw = EffectiveScopes::from_external_scope_str(
         "openid profile email groups context:read context:write offline_access",
     )?;
@@ -273,7 +463,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert_eq!(ctx_rw.to_guc_value(), "context:read,context:write");
     assert_eq!(ctx_rw.to_strings(), vec!["context:read", "context:write"]);
 
-    // Vault-only scope is independent from context:* and selects myctx_vault.
     let vault_ro = EffectiveScopes::from_external_scope_str("vault:read")?;
     assert!(vault_ro.has(AuthScope::VaultRead));
     assert!(!vault_ro.has(AuthScope::ContextRead));
@@ -285,7 +474,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(vault_ro.can_request_secrets());
     assert!(!EffectiveScopes::from_external_scope_str("sources:read")?.can_request_secrets());
 
-    // ConsoleFull grants all scopes and vault role, but can NEVER be parsed externally.
     let full = EffectiveScopes::console_full();
     assert!(full.is_console_full());
     assert!(full.has(AuthScope::ContextRead));
@@ -300,7 +488,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
         Err(InvalidScopeCombination::InternalScopeForbidden)
     );
 
-    // Bare write-only combinations MUST be rejected.
     [
         ("context:write", "context:write", "context:read"),
         ("sharing:write", "sharing:write", "context:read"),
@@ -320,7 +507,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
         );
     });
 
-    // Valid write+read combinations succeed.
     let all_ext = EffectiveScopes::from_scopes([
         AuthScope::ContextRead,
         AuthScope::ContextWrite,

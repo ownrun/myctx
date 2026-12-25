@@ -540,7 +540,7 @@ pub enum FooterReconcileOutcome {
 }
 
 pub fn parse_upload_status(raw: &str) -> Result<MultipartUploadStatus, AppError> {
-    raw.parse::<MultipartUploadStatus>().map_err(|err| {
+    raw.trim().parse::<MultipartUploadStatus>().map_err(|err| {
         AppError::Internal(anyhow::anyhow!(
             "unexpected multipart upload status in mcp.blob_uploads: {err}"
         ))

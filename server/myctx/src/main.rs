@@ -1537,10 +1537,12 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     let name = SourceName::try_new(&args.name)?.into_inner();
     let tls_mode = args
         .tls_mode
+        .trim()
         .parse::<ImapTlsMode>()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let sync_mode = args
         .sync_mode
+        .trim()
         .parse::<SyncMode>()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 

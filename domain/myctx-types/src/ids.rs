@@ -133,6 +133,13 @@ macro_rules! non_nil_uuid_type {
 }
 
 non_nil_uuid_type! {
+    /// Validated immutable non-nil user UUID (`context.users.id`).
+    pub struct UserId,
+    error = UserIdError,
+    field = "user_id"
+}
+
+non_nil_uuid_type! {
     /// Validated non-nil document primary key (`context.documents.id`).
     pub struct DocumentUuid,
     error = DocumentUuidError,
@@ -190,79 +197,18 @@ non_nil_uuid_type! {
     field = "auth_tx_id"
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    macro_rules! assert_entity_uuid_roundtrip {
-        ($ty:ident, $err:ident) => {{
-            let generated = $ty::now_v7();
-            assert!(!generated.as_uuid().is_nil());
-            assert_eq!($ty::from_non_nil(generated.into_uuid()), Ok(generated));
-            assert_eq!(Uuid::from(generated), generated.as_uuid());
-            assert_eq!(generated.as_ref(), &generated.as_uuid());
-
-            let padded = format!("  {}  ", generated);
-            assert_eq!($ty::try_new(&padded), Ok(generated));
-            assert_eq!(padded.parse::<$ty>(), Ok(generated));
-            assert_eq!($ty::try_from(padded.as_str()), Ok(generated));
-            assert_eq!($ty::try_from(padded.clone()), Ok(generated));
-            assert_eq!($ty::try_from(generated.as_uuid()), Ok(generated));
-
-            assert_eq!($ty::parse(""), Err($err::Empty));
-            assert_eq!($ty::parse("   "), Err($err::Empty));
-            assert_eq!($ty::parse("not-a-uuid"), Err($err::InvalidUuid));
-            assert_eq!(
-                $ty::parse("00000000-0000-0000-0000-000000000000"),
-                Err($err::NilUuid)
-            );
-            assert_eq!($ty::from_non_nil(Uuid::nil()), Err($err::NilUuid));
-
-            let json = serde_json::to_string(&generated)?;
-            assert_eq!(json, format!("\"{generated}\""));
-            let back: $ty = serde_json::from_str(&json)?;
-            assert_eq!(back, generated);
-            assert!(
-                serde_json::from_str::<$ty>("\"00000000-0000-0000-0000-000000000000\"").is_err()
-            );
-            assert!(serde_json::from_str::<$ty>("\"bad\"").is_err());
-        }};
-    }
-
-    #[test]
-    fn entity_uuid_types_validate_and_roundtrip_strictly() -> anyhow::Result<()> {
-        assert_entity_uuid_roundtrip!(DocumentUuid, DocumentUuidError);
-        assert_entity_uuid_roundtrip!(FileUuid, FileUuidError);
-        assert_entity_uuid_roundtrip!(UploadUuid, UploadUuidError);
-        assert_entity_uuid_roundtrip!(SourceUuid, SourceUuidError);
-        assert_entity_uuid_roundtrip!(SessionUuid, SessionUuidError);
-        assert_entity_uuid_roundtrip!(ApprovalUuid, ApprovalUuidError);
-        assert_entity_uuid_roundtrip!(SecretRequestUuid, SecretRequestUuidError);
-        assert_entity_uuid_roundtrip!(AuthTxUuid, AuthTxUuidError);
-        Ok(())
-    }
-
-    #[test]
-    fn entity_uuid_types_are_distinct_types() {
-        assert_ne!(
-            std::any::TypeId::of::<DocumentUuid>(),
-            std::any::TypeId::of::<FileUuid>()
-        );
-        assert_ne!(
-            std::any::TypeId::of::<ApprovalUuid>(),
-            std::any::TypeId::of::<SecretRequestUuid>()
-        );
-        assert_ne!(
-            std::any::TypeId::of::<UploadUuid>(),
-            std::any::TypeId::of::<FileUuid>()
-        );
-        assert_ne!(
-            std::any::TypeId::of::<SourceUuid>(),
-            std::any::TypeId::of::<SessionUuid>()
-        );
-        assert_ne!(
-            std::any::TypeId::of::<SessionUuid>(),
-            std::any::TypeId::of::<AuthTxUuid>()
-        );
-    }
+#[cfg(feature = "schemars")]
+impl_json_schema_delegate! {
+    UserId => String,
+    DocumentUuid => String,
+    FileUuid => String,
+    UploadUuid => String,
+    SourceUuid => String,
+    SessionUuid => String,
+    ApprovalUuid => String,
+    SecretRequestUuid => String,
+    AuthTxUuid => String,
 }
+
+#[cfg(test)]
+mod tests;

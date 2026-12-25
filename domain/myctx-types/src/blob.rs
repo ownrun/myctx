@@ -5,8 +5,9 @@ use std::str::FromStr;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::validated::{BlobId, Sha256Hex, StoreBlobUri, StoreName};
+use crate::storage::{BlobId, Sha256Hex, StoreBlobUri, StoreName};
 
 /// Convenience boxed future alias for object-safe async traits across `db`, `files`, `oauth`, and `mcp`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -34,12 +35,35 @@ pub enum BlobError {
 }
 
 /// Storage backend classification for a `vault.files` attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum FileStorageKind {
     Blob,
     Inline,
     External,
+}
+
+impl FileStorageKind {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
 }
 
 /// Fixed plaintext chunk size for `LCB2` encrypted records (`2^20` = 1 MiB).
