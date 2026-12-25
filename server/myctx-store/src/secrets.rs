@@ -2,6 +2,7 @@ use std::fmt;
 
 use jiff::Timestamp;
 use myctx_core::RowTimestamp;
+use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::validated::SecretFieldKey;
@@ -372,6 +373,41 @@ pub async fn list_secret_versions(
         .await
 }
 
+/// List who read the document's secrets. Only its owners may see this.
+pub async fn secret_reads(
+    pools: &DbPools,
+    ctx: &TxContext,
+    document_id: Uuid,
+) -> Result<Vec<Value>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let access: i16 = sqlx::query_scalar("SELECT context.my_document_access($1)")
+                    .bind(document_id)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                match access {
+                    0 => Err(AppError::tool(
+                        McpErrorCode::NotFound,
+                        "Document not found.",
+                    )),
+                    1 | 2 => Err(AppError::tool(
+                        McpErrorCode::OwnerAccessRequired,
+                        "Only a document owner can see who read its secrets.",
+                    )),
+                    _ => sqlx::query_scalar("SELECT to_jsonb(r) FROM vault.secret_reads($1,$2) r")
+                        .bind(document_id)
+                        .bind(AUDIT_ACTOR_UI)
+                        .fetch_all(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx),
+                }
+            })
+        })
+        .await
+}
+
 /// Create or update a document's vault secret with write-access check, `FOR SHARE` parent lock,
 /// optional optimistic version check (supporting `expected_version == Some(0)` for create-only),
 /// and metadata-only return value.
@@ -698,7 +734,8 @@ pub async fn approvals(
                 'granted_at', a.granted_at,
                 'expires_at', CASE WHEN a.decision <> 'always' THEN a.request_until END,
                 'available', (f.id IS NOT NULL OR coalesce(s.data ? a.key_name, false)) AND i.archived_at IS NULL,
-                'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'))
+                'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'),
+                'earlier_title', CASE WHEN a.decision = 'pending' THEN nullif(past.title,i.title) END)
                 || CASE WHEN a.reported_name IS NULL THEN '{}'::jsonb
                         ELSE jsonb_build_object('reported_name', a.reported_name) END
              FROM vault.secret_approvals a
@@ -707,6 +744,17 @@ pub async fn approvals(
              LEFT JOIN context.documents i ON i.id = a.document_id
              LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
              LEFT JOIN vault.files f ON f.document_id=i.id AND f.id=a.file_id AND f.is_secret AND f.archived_at IS NULL
+             -- The first change after the secret was saved, or after this person got access, still has
+             -- the title from before it. Later renames cannot hide it or add work.
+             LEFT JOIN LATERAL (
+               SELECT coalesce(l.old_data ->> 'title', l.new_data ->> 'title') AS title
+               FROM context.audit_log l
+               WHERE a.decision = 'pending' AND l.document_id = i.id AND l.table_name = 'context.documents'
+                 AND l.action = 'UPDATE' AND l.changed_at > greatest(context.my_document_added_at(i.id), f.created_at,
+                   (SELECT v.changed_at FROM vault.secret_versions v
+                    WHERE v.document_id = i.id AND v.version = a.secret_version))
+                 AND coalesce(l.old_data ->> 'title', l.new_data ->> 'title') IS NOT NULL
+               ORDER BY l.changed_at, l.id LIMIT 1) past ON true
              WHERE (a.decision = 'always' OR a.request_until > now())
                AND ($1::uuid IS NULL OR (a.document_id = $1 AND a.decision <> 'pending'))
                AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)

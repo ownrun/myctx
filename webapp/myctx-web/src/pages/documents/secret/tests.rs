@@ -40,6 +40,7 @@ fn sample_approval(
         expires_at: None,
         available: true,
         nested: None,
+        earlier_title: None,
     })
 }
 

@@ -401,6 +401,7 @@ An assistant's scopes never open a secret. It needs an approval, described below
 | Change fields | `write` | Console | Row rule |
 | See earlier values, from the start of your access | `read` | Console | Row rule |
 | Read one field or secret file with an approval | `read` | Assistant | Function |
+| See [who read the secrets](#audit-logs), from the start of your access | `owner` | Console | Function |
 
 The console asks for no approval. Anyone who can read the document can see its secrets there.
 
@@ -451,7 +452,9 @@ sequenceDiagram
 | **Always allow** works for the same person, sign-in and client ID on any device. An app without a client ID cannot get it. For a file, it also lets that assistant's searches match the text inside, without showing it. | Function |
 | The number of new requests is limited per person. All their assistants share the limit. | Function |
 
-`read` is enough to approve. The document's owner is not asked, and cannot see or revoke another person's approvals.
+`read` is enough to approve. The document's owner is not asked, and cannot see or revoke another person's approvals. The owner can see each read afterwards.
+
+An assistant can rename a document before it asks. The request therefore also shows the title the document had when the secret was saved, or when the person got access if that was later. No earlier title appears if that rename also moved the document from a personal space to a circle, because the history then hides the old title.
 
 | What ends an approval for good | What only pauses it |
 | --- | --- |
@@ -490,6 +493,7 @@ The [Agents](sharing.md#agent-access) page sets limits per assistant. An assista
 | Limit | Effect | Enforced by |
 | --- | --- | --- |
 | New assistant | No limits until the person sets them | Function |
+| **Limit new agents** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | **Allow ordinary files** off | Loses `vault:read` and `vault:write` | Function |
 | **Only selected documents and circles** | Sees only those. Loses `sharing:write` | Row rule and function |
 | **Only selected documents and circles** | Loses `sources:read` and `sources:write` | Function works out the scopes. Server applies them to sources |
@@ -616,8 +620,9 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 | `ingest.audit_log` | Source changes, syncs and imports | Server | Not shown |
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
-- The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents, files and console reads of secrets.
-- Reading a secret field in the console is recorded in `context.audit_log`. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log, so the document's owner cannot find it. Opening a secret file in the console, or any ordinary file, is not recorded in the database.
+- The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents and files.
+- Reading a secret field in the console is recorded in `context.audit_log`. An approved field read is recorded there and in the person's own log. An approved file download is recorded only in the person's own log. Opening a secret file in the console, or any ordinary file, is not recorded in the database.
+- A document's owners see the latest reads of its secrets under **Vault secret**: who, which field or file, when, and whether it was the console or an assistant, by its default name. A function reads the other person's log for this. The name that person gave the assistant stays private.
 - If writing a sign-in entry fails, the sign-in still goes ahead.
 - Each person who becomes a joint owner has an entry. The creator's own share and the link to the home circle do not.
 

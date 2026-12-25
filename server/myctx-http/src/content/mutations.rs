@@ -18,6 +18,7 @@ use myctx_store::secrets::{
     self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, UpsertSecretParams,
 };
 use myctx_wire::OkResponse;
+use myctx_wire::agents::NewAgentDefaults;
 use myctx_wire::content::DocumentLinkDirection;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -46,6 +47,10 @@ pub fn router() -> ConsoleRouter {
         .route("/api/secret-agents/{agent}/forget", post(forget_agent))
         .route("/api/agents/{agent}/name", put(put_agent_name))
         .route("/api/agents", get(get_agents))
+        .route(
+            "/api/agent-defaults",
+            get(get_agent_defaults).put(put_agent_defaults),
+        )
         .route(
             "/api/agents/{agent}",
             get(get_agent_documents).put(put_agent_access),
@@ -79,6 +84,10 @@ pub fn router() -> ConsoleRouter {
         .route(
             "/api/content/documents/{id}/secret/versions",
             get(get_api_content_document_secret_versions),
+        )
+        .route(
+            "/api/content/documents/{id}/secret/reads",
+            get(get_api_content_document_secret_reads),
         )
         .route(
             "/api/content/documents/{id}/secret/reveal",
@@ -367,6 +376,19 @@ async fn get_api_content_document_secret_versions(
     }))
 }
 
+async fn get_api_content_document_secret_reads(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
+    let document_id = parse_document_id(&raw_id)?;
+    let ctx = state.read_tx(session.user_id);
+    Ok(no_cache_json(
+        &secrets_domain::secret_reads(&state.pools, &ctx, document_id).await?,
+    ))
+}
+
 async fn put_api_content_document_secret(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
@@ -538,6 +560,26 @@ async fn get_agents(
 ) -> ApiResult {
     let ctx = state.read_tx(session.user_id);
     Ok(no_cache_json(&agents::directory(&state.pools, &ctx).await?))
+}
+
+async fn get_agent_defaults(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+) -> ApiResult {
+    let ctx = state.read_tx(session.user_id);
+    let limited = agents::new_agents_limited(&state.pools, &ctx).await?;
+    Ok(no_cache_json(&NewAgentDefaults { limited }))
+}
+
+async fn put_agent_defaults(
+    State(state): State<Arc<ConsoleState>>,
+    Session(session): Session,
+    payload: Result<Json<NewAgentDefaults>, JsonRejection>,
+) -> ApiResult {
+    let limited = parse_json(payload)?.limited;
+    let ctx = state.write_tx(session.user_id, "Update access for new agents".into());
+    agents::limit_new_agents(&state.pools, &ctx, limited).await?;
+    Ok(no_cache_json(&NewAgentDefaults { limited }))
 }
 
 async fn get_agent_documents(

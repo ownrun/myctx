@@ -74,6 +74,41 @@ pub async fn directory(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Value>, A
         .await
 }
 
+pub async fn new_agents_limited(pools: &DbPools, ctx: &TxContext) -> Result<bool, AppError> {
+    pools
+        .with_user_tx(ctx, |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT coalesce(vault.new_agents_limited(),false)")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+}
+
+pub async fn limit_new_agents(
+    pools: &DbPools,
+    ctx: &TxContext,
+    limited: bool,
+) -> Result<(), AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let saved: bool = sqlx::query_scalar("SELECT vault.limit_new_agents($1)")
+                    .bind(limited)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                if !saved {
+                    return Err(AppError::Conflict("The setting was not saved.".into()));
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Browse {

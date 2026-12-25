@@ -22,7 +22,7 @@ The fixes for the high and medium findings were designed against the code and ch
 | --- | --- | --- |
 | Moving a record into a circle shared it without `sharing:write`, and a limited agent could move a selected record out of its selection | high | Fixed in #142 |
 | An on-demand import could write a private mail thread into a record another user planted with the importer's key | high | Key guard in #142. The related thread steering is closed in #145 |
-| An agent can rename a record before asking to read its secret, so the approval card shows a misleading title | medium | Open, see [approval card](#31-approval-card-shows-the-live-title) |
+| An agent can rename a record before asking to read its secret, so the approval card shows a misleading title | medium | The request shows the [earlier title](#31-approval-card-shows-the-live-title). Renames are still allowed |
 | A failed multipart completion locked the upload for 15 minutes and the Console discarded it | medium | Clients keep the upload in #143. The server side is [open](#32-upload-completion-on-the-server) |
 | Unauthenticated `GET /login` writes a row per request | medium | Pruned every minute in #142. Rate limiting is left to the proxy |
 | One download link could hold every transfer permit until restart | medium | Released on stall in #143, HTTP/1.1 only in #145. The [per-user cap](#33-transfer-slots-per-user) is open |
@@ -38,8 +38,8 @@ The fixes for the high and medium findings were designed against the code and ch
 
 The approval card names the record by its current title (`crates/myctx-store/src/secrets.rs:746`). An agent with `context:write` can rename "Bank login" to "Guest Wi-Fi", ask for the password and rename it back.
 
-- **Designed, not built.** Show the title the record had when the requested field was last saved, taken from the viewer's own audit rows. Use the first matching row (`ORDER BY ... LIMIT 1`), anchored on the requested key's version in `vault.secret_versions`. An aggregate over all renames lets an agent push the approvals page to its statement timeout. The saved title is null when the same update moved the record into a circle, so the card needs a wording without it.
-- **Why deferred.** It only discloses: a user who skips the line approves as before, and an honest rename shows a warning until the field is saved again. It also misses a rename made while the secret form is open, because the Console secret save checks the secret's version and not the record's.
+- **Built.** The request shows the title from when the field or file was last saved, or from when the viewer got access if that was later. It comes from the first matching row in the viewer's own history, so many renames can neither hide it nor slow the page down. The history hides the saved title when the same update moved the record from a personal space into a circle, and the request then shows no earlier title.
+- **What it does not do.** It only informs: a user who skips the line approves as before, and an honest rename shows a warning until the field is saved again. It also misses a rename made while the secret form is open, because the Console secret save checks the secret's version and not the record's.
 - **Enforcing fix.** Block agent renames of records that hold a secret. That needs a rename route in the Console first.
 
 ### 3.2 Upload completion on the server

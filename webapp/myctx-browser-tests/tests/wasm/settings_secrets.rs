@@ -52,6 +52,7 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
     )?;
     base_pending.expires_at = Some(short_expiry);
     base_pending.nested = Some(true);
+    base_pending.earlier_title = Some("Bank login".to_string());
 
     let mut shared_grant = secret_approval_view(
         SHARED_GRANT_ID,
@@ -243,6 +244,9 @@ async fn settings_secrets_approval_deep_link_shows_nested_details_allows_once_an
     page.goto(&env.url(&format!("/?tab=secrets#approval-{DEEP_LINK_APPROVAL_ID}")))
         .await?;
     page.get_by_text("This includes all values inside the selected field.")
+        .wait_for()
+        .await?;
+    page.get_by_text(NameMatch::regex(r#"was called "Bank login" when"#))
         .wait_for()
         .await?;
     // Disambiguation details include provider, client ID, reported name, and same-token link.

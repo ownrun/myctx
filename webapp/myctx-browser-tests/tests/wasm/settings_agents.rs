@@ -12,7 +12,7 @@ use myctx_types::{AgentId, CircleName};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentDocumentView, AgentDocumentsPage, AgentLimitsRequest, AgentTokenView, AgentView,
-    ApprovalDecision, InactiveAgentView,
+    ApprovalDecision, InactiveAgentView, NewAgentDefaults,
 };
 use tokio::sync::{Mutex, watch};
 use url::Url;
@@ -34,6 +34,8 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
 
     let agent_1 = AgentId::try_new(AGENT_1)?;
@@ -174,6 +176,8 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
 
     let approval_id = uuid!("88888888-8888-4888-8888-888888888888");
@@ -625,6 +629,49 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     page.get_by_text("Connected sources can be read.")
         .wait_for()
         .await?;
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn settings_agents_directory_limits_new_agents() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.route_json("**/api/me", signed_in_me_builder().build()?)
+        .await?;
+    page.route_json("**/api/content/overview*", empty_overview())
+        .await?;
+    page.route_json("**/api/agents", Vec::<AgentView>::new())
+        .await?;
+    let saved = Arc::new(AtomicBool::new(false));
+    let saved_route = Arc::clone(&saved);
+    page.route("**/api/agent-defaults", move |req| {
+        let saved = Arc::clone(&saved_route);
+        async move {
+            if req.method == "PUT" {
+                if !req.has_csrf("fixture") {
+                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                }
+                match req.post_data_as::<NewAgentDefaults>() {
+                    Ok(body) => saved.store(body.limited, Ordering::Release),
+                    Err(err) => return RouteAction::json_status(400, api_error(err.to_string())),
+                }
+            }
+            RouteAction::json(NewAgentDefaults {
+                limited: saved.load(Ordering::Acquire),
+            })
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=agents")).await?;
+    page.locator("[aria-label='Limit new agents'][aria-checked='false']:enabled")
+        .click()
+        .await?;
+    page.locator("[aria-label='Limit new agents'][aria-checked='true']")
+        .wait_for()
+        .await?;
+    assert!(saved.load(Ordering::Acquire));
 
     page.close().await
 }

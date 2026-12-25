@@ -1,4 +1,5 @@
 mod model;
+mod reads;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,7 @@ use self::model::{
     MAX_KEY_CHARS, MAX_SECRET_FIELDS, SECRET_AUTOHIDE_SECS, SecretFieldRow,
     granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
 };
+use self::reads::SecretReads;
 use crate::routes::FlashMessage;
 
 #[component]
@@ -238,6 +240,15 @@ pub fn SecretPanel(
             set_versions.set(None);
             set_approvals.set(Vec::new());
         }
+    });
+
+    // Load the reads again after a reveal here, which is itself a read.
+    let owned_secret = Memo::new(move |_| {
+        let read_here = revealed.get().map(|r| r.version);
+        doc.with(|d| {
+            (d.has_secret && d.can_reveal_secret && d.my_access == "owner")
+                .then_some((d.id, read_here))
+        })
     });
 
     let do_reveal = move |version: Option<i32>, open_editor_after: bool| {
@@ -981,6 +992,10 @@ pub fn SecretPanel(
                     </section>
                 }.into_any()
             }}
+
+            {move || owned_secret.get().and_then(|(document_id, _)| {
+                api_store.try_get_value().map(|api| view! { <SecretReads api document_id on_auth_err /> })
+            })}
 
             {move || restore_modal_spec.get().map(|spec| view! {
                 <ConfirmModal

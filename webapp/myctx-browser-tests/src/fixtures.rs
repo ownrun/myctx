@@ -439,6 +439,7 @@ pub fn secret_approval_view(
         expires_at: None,
         available: true,
         nested: None,
+        earlier_title: None,
     })
 }
 

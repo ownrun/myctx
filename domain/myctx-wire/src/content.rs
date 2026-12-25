@@ -467,6 +467,16 @@ pub struct SecretVersionsResponse {
     pub versions: Vec<SecretVersionSummary>,
 }
 
+/// One read of a secret. `agent` is empty for a read in the console.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretReadView {
+    pub read_at: String,
+    pub person: String,
+    pub target: String,
+    pub is_file: bool,
+    pub agent: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutSecretRequest {

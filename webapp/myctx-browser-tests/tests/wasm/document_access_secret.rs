@@ -10,7 +10,7 @@ use myctx_browser_tests::fixtures::{
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    PutSecretRequest, PutSecretResponse, SecretRevealRequest, SecretVersionSummary,
+    PutSecretRequest, PutSecretResponse, SecretReadView, SecretRevealRequest, SecretVersionSummary,
     SecretVersionsResponse,
 };
 use serde_json::json;
@@ -220,6 +220,18 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     )
     .await?;
 
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/secret/reads"),
+        vec![SecretReadView {
+            read_at: "2026-12-20T12:00:00Z".to_string(),
+            person: "bob".to_string(),
+            target: "pin".to_string(),
+            is_file: false,
+            agent: Some("Research Bot".to_string()),
+        }],
+    )
+    .await?;
+
     let secret_puts_route = Arc::clone(&secret_puts);
     page.route(
         format!("**/api/content/documents/{doc_id}/secret"),
@@ -316,6 +328,8 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
         .click()
         .await?;
     page.get_by_text("Secret versions").wait_for().await?;
+    page.get_by_text("Who read the secrets").wait_for().await?;
+    page.get_by_text("Research Bot").wait_for().await?;
     page.get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
         .await?;

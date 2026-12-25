@@ -737,6 +737,15 @@ pub fn SecretApprovalsView(
                                         </div>
                                     </div>
 
+                                    {row.earlier_title.clone().map(|title| view! {
+                                        <div class="banner banner-warn">
+                                            <p>
+                                                "This document was called \""<bdi>{title}</bdi>
+                                                "\" when the secret was saved or shared with you."
+                                            </p>
+                                        </div>
+                                    })}
+
                                     {if !row.available {
                                         view! {
                                             <div class="banner banner-warn" role="alert">
