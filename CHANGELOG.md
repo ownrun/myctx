@@ -1,10 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.1.9
 
-**Security:** A user could place a document they could still read in another user's personal space under a chosen `external_key`. The other user's next save under that key then went into the shared document. When unlinking or leaving a circle moves a document into someone else's personal space, it now loses its key while others can still read it, and only the owner of a personal space can set keys there. This needed an account on the same server and a guessed key.
+This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.
 
-The migration leaves existing documents unchanged. As the database owner, list documents in personal spaces that others can still read and whose key someone else may have chosen:
+### Before you upgrade
+
+1. If `files.download_ttl_secs` is above 3600, lower it. Otherwise the new server does not start.
+2. Run the query under **Check document keys** and keep the result. After the upgrade it no longer finds these documents.
+3. Commands for the database owner now need a direct login as `context`. They refuse `postgres`, the administrator of a managed database and `SET ROLE context`. If you connect with a password and `context` has none, set one as the administrator. If you ever ran `myctx db migrate` with another login, the upgrade stops with a permission error. Back up and [restore as `context`](docs/operations/backup-and-restore.md#restore-a-backup) into an empty database first.
+4. Stop every server on an older version, then follow the [upgrade guide](docs/operations.md#upgrade). Take `roles.sql` from this release if you apply it again, and run `myctx db migrate` after it.
+
+Afterwards, sign in again with the assistants that need more permissions than before:
+
+- To manage circles: `sharing:write`.
+- To sync mail or turn on automatic sync: `context:write`, and `vault:write` if the source saves attachments.
+
+If your provider issues only standard scopes, add these to `default_scopes` in `config.toml` instead and restart. `sharing:write` and `context:write` also need `context:read`, and `vault:write` needs `vault:read`. This gives them to every assistant whose token has no myctx scopes.
+
+To go back to v0.1.8, see [undo an upgrade](docs/operations.md#undo-an-upgrade). It reopens the problems fixed here.
+
+#### Check document keys
+
+List documents in personal spaces that others can still read and whose key someone else may have chosen. Run this as the database owner:
 
 ```sql
 SELECT d.id, d.space, d.external_key, d.created_by
@@ -19,49 +37,59 @@ WHERE d.external_key IS NOT NULL
     OR EXISTS (SELECT FROM context.document_circles c WHERE c.document_id = d.id));
 ```
 
-If the owner of the space does not recognize a key, clear `external_key` on that document and check its body and history for text saved there by mistake. Documents of a renamed user can appear even when that user chose the key.
+If the owner of the space does not recognize a key, check the body and history of that document for text saved there by mistake. You do not need to clear the key. The upgrade gives it to the person who last set it, so it no longer affects anyone else's saves. Documents of a renamed user can appear even when that user chose the key.
 
-Each person now has their own document keys, which replaces the key rules above. Nobody else can see your `external_key`, change it or decide where your next save goes. In a circle, a save under a key that another member uses there is refused with the ID of that document. Update it by ID with the same `external_key` to use the key too. A key ends when its document leaves the space, and restoring an archived document no longer fails when a newer one has its key. See [the design](docs/decisions/0008-document-keys.md).
+### Security
 
-A document that never ends now has no end date. The upgrade clears start and end dates after 9999-12-30 22:00 UTC, such as 9999-12-31, and infinite ones. New ones are refused. The audit log keeps the original values.
+- **Document keys.** A user could place a document they could still read in another user's personal space under a chosen `external_key`. The other user's next save under that key then went into the shared document. Keys now belong to the person who set them. This needed an account on the same server and a guessed key.
+- **Former owners.** Someone who was giving up or losing ownership of a document could regain access, even as an owner, by sharing it again at the same moment with themselves or one of their circles. PostgreSQL now checks ownership again after it has locked the document.
+- **File links.** Anyone who saw a link to an ordinary file from an assistant could open the file until the link expired. These links now need a sign-in and access to the file. They hold no token and work for as long as the person can read the file. Links issued before the upgrade stop working. The link for an approved download of a protected file still holds a token. It works once, without a sign-in, until it expires, so keep it private.
+- **Circles.** An assistant limited to selected documents could archive, restore or change the settings of a selected circle that its user owns, which changes who can open the linked documents. This now needs `sharing:write` instead of `context:write`. Inviting, changing or removing members no longer needs `context:write` as well. `context:read` and `sharing:write` are enough.
+- **Database login.** The runtime login could become the database owner through a temporary type. It can no longer create temporary objects. The migration applies this when `context` owns the database, as in every documented setup. Otherwise, run `REVOKE TEMPORARY ON DATABASE <name> FROM PUBLIC` as the database owner.
+- **Database owner.** Someone who controls `context` could become the PostgreSQL administrator when an operator ran `roles.sql` or `myctx db bootstrap` again, or restored a backup as `postgres`. Neither runs code that `context` can change any more. Restore with the [new commands](docs/operations/backup-and-restore.md#restore-a-backup).
+- **Unsaved edits.** Document edits that had not reached the server stayed in the browser tab after sign-out. The next person to sign in in that tab was offered them if they could edit the same document. They now belong to one person and are deleted at sign-out, or when the console finds that the session has ended. Check that your edits are saved before you sign out.
 
-The migration gives each existing key to the user who last set it. It drops a key and logs a warning when it cannot identify that user. Email and Paperless keys stay as they are. Run the query above before you upgrade, because keys leave the documents. Stop servers on older versions first, as they cannot save under a key afterwards.
-
-**Security:** The runtime database login could become the database owner through a temporary type. Runtime roles can no longer create temporary objects. The migration applies this when `context` owns the database, as in every documented setup. Otherwise, run `REVOKE TEMPORARY ON DATABASE <name> FROM PUBLIC` as the database owner.
-
-**Security:** An assistant limited to selected documents could archive, restore or change the settings of a selected circle that its user owns, which changes who can open the linked documents. Updating, archiving and restoring a circle now need `sharing:write` instead of `context:write`, as the sharing guide says. Sign in again with `sharing:write` if an assistant should manage circles. That permission alone is now enough to invite, change or remove members.
-
-**Security:** Someone who controls the database owner `context` could become the PostgreSQL administrator when an operator ran `roles.sql` or `myctx db bootstrap` again, or restored a backup as `postgres`. `roles.sql` and bootstrap no longer run code that `context` can change. Take `roles.sql` from this release before you apply it to an existing database, and restore with the [new commands](docs/operations/backup-and-restore.md#restore-a-backup).
-
-Commands for the database owner now refuse a `postgres` login. Use `context`. `roles.sql` no longer applies object grants, so run `myctx db migrate` after it, as the upgrade steps already say.
+### Secrets and assistants
 
 Inviting someone to a circle or restoring it now asks first when a document in the circle has a secret. Assistants get `SECRET_SHARE_CONFIRMATION_REQUIRED` and repeat the call with `confirm_share_secret` after the person agrees.
 
-An assistant needs `context:write` to sync mail or turn on automatic sync, and `vault:write` if the source saves attachments. Sign in again with these scopes if an assistant should sync mail.
-
 A request to read a secret now also shows the document's earlier title if it was renamed since the secret was saved or shared with you.
 
-Owners of a document now see who read its secrets, when and through which agent. This includes reads from before the upgrade that are still in the logs. Opening a secret file in the console is not recorded.
+Owners of a document now see who read its secrets, when and through which agent. The list shows the latest 50 reads since the owner got access, including reads from before the upgrade that are still in the logs. Opening a secret file in the console is not recorded.
 
 Turn on **Limit new agents** under **Agents** to give agents that connect for the first time no access until you select documents for them.
 
-Each person who becomes a joint owner of a document now has an entry in the audit log.
+An assistant that gives no name and identifies itself with a web address is now listed by its host name, such as `example.com`. The upgrade also renames assistants already listed by their address, except those you named yourself. **Details** in an approval request still shows the full address.
 
-`myctx users merge` keeps the dates on which the old account got access. Before, the merged account could lose sight of older versions.
+Links to approve a secret are shorter and start with `/a/`. Links issued before the upgrade still work until the request expires.
 
-Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.
+### Documents and files
+
+Each person now has their own document keys. Nobody else can see your `external_key` or change it. In a circle, a save under a key that another member uses there is refused with the ID of that document. Update it by ID with the same `external_key` to use the key too. A key ends when its document leaves the space, and restoring an archived document no longer fails when a newer one has its key. See [the design](docs/decisions/0008-document-keys.md).
+
+The migration gives each existing key to the user who last set it. It drops a key and logs a warning when it cannot identify that user. Email and Paperless keys stay as they are.
 
 Saving a document by `external_key` keeps the body, tags and dates that the request leaves out. Send an empty value to clear the body or tags, and use `clear_fields` with the document ID to clear a date. Importing part of a saved email thread is now refused instead of dropping the messages left out.
 
-Semantic search can use DeepInfra, Novita, OpenRouter, OVHcloud or SiliconFlow as well as Cloudflare. They run the same model, so [changing host](docs/operations/search.md#change-host) keeps the stored vectors. `myctx embeddings check` tests a provider first. When a provider fails during a search, the server now logs why.
-
-**Security:** Anyone who saw a file link from an assistant could open the file until the link expired. These links now need a sign-in and access to the file. They hold no token and work for as long as the person can read the file. The confirmation page is gone, and links issued before the upgrade stop working.
-
-The upload form works in Chrome again, which refused it with `403`.
+A document that never ends now has no end date. The upgrade clears start and end dates after 9999-12-30 22:00 UTC, such as 9999-12-31, and infinite ones. New ones are refused. The audit log keeps the original values.
 
 Agents and scripts can download files without a browser, in one request or in chunks. `get_file` now also returns `raw_download_url` and `raw_download_header`. Send the header with the request and keep it private. It works for five minutes, then the agent calls `get_file` again. See [the design](docs/decisions/0009-large-file-delivery.md).
 
-The default `files.download_ttl_secs` is now 300 instead of 900. It also covers approved downloads of protected files. The server refuses to start with a value above 3600, so lower it before you upgrade.
+The default `files.download_ttl_secs` is now 300 instead of 900. It also covers approved downloads of protected files. The highest value is 3600.
+
+The upload form works in Chrome again, which refused it with `403`.
+
+### Search, accounts and console
+
+Semantic search can use DeepInfra, Novita, OpenRouter, OVHcloud or SiliconFlow as well as Cloudflare. They run the same model, so [changing host](docs/operations/search.md#change-host) keeps the stored vectors. `myctx embeddings check` tests a provider first. When a provider fails during a search, the server now logs why.
+
+`myctx users merge` keeps the dates on which the old account got access. Before, the merged account could lose sight of older versions. Earlier merges are not repaired, but the versions are still in the audit log.
+
+Each person who becomes a joint owner of a document now has an entry in the audit log.
+
+Startup no longer reads the whole audit log, which could stop a server with a long history from restarting.
+
+The console now stops you from leaving circles, connectors or agent settings with unsaved changes. Long result lists in the command palette no longer overlap, and menus on phones no longer open behind other bars. Menus and side panels work better with a keyboard and screen reader. **Email Feed** is now always called **Feed**.
 
 ## v0.1.8
 
