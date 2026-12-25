@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, api_error, empty_overview, empty_secret_approvals, future_expiry_iso,
-    secret_approval_view, signed_in_me_builder, signed_in_secrets_me,
+    AGENT_1, AGENT_2, api_error, empty_overview, empty_secret_approvals, future_expiry,
+    secret_approval_view, signed_in_me_builder, signed_in_secrets_me, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, CircleName};
@@ -40,21 +40,21 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
 
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let family_circle = CircleName::try_new("family")?;
-    let future_expiry = future_expiry_iso(3_600);
+    let expiry = future_expiry(3_600);
 
     let agent = Arc::new(Mutex::new(AgentView {
         id: agent_1,
         name: "Research Bot".to_string(),
         client: "dyn$bot".to_string(),
         issuer: "https://idp.example.com".to_string(),
-        seen: "2026-12-20T12:00:00Z".to_string(),
+        seen: utc_ts(2026, 12, 20, 12, 0, 0),
         revision: 3,
         selected: false,
         files: true,
         documents: Vec::new(),
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
-            until: future_expiry,
+            until: expiry,
             scopes: vec!["context:read".to_string(), "context:write".to_string()],
         }],
     }));
@@ -184,7 +184,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     let doc_id = uuid!("99999999-9999-4999-8999-999999999999");
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let agent_2 = AgentId::try_new(AGENT_2)?;
-    let future_expiry = future_expiry_iso(3_600);
+    let expiry = future_expiry(3_600);
 
     let approvals_get_count = Arc::new(AtomicUsize::new(0));
     let agents_get_count = Arc::new(AtomicUsize::new(0));
@@ -249,7 +249,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     page.route("**/api/agents", move |_| {
         let agents_get_count_route = Arc::clone(&agents_get_count_route);
         let mut delayed_rx = delayed_refresh_rx.clone();
-        let future_expiry = future_expiry.clone();
+        let expiry = expiry;
         let agent_1 = agent_1.clone();
         let agent_2 = agent_2.clone();
         async move {
@@ -263,14 +263,14 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                     name: "Connected Bot".to_string(),
                     client: "dyn$bot".to_string(),
                     issuer: "https://idp.example.com".to_string(),
-                    seen: "2026-12-20T12:00:00Z".to_string(),
+                    seen: utc_ts(2026, 12, 20, 12, 0, 0),
                     revision: if count >= 2 { 2 } else { 1 },
                     selected: false,
                     files: true,
                     documents: Vec::new(),
                     circles: Vec::new(),
                     tokens: vec![AgentTokenView {
-                        until: future_expiry,
+                        until: expiry,
                         scopes: vec!["context:read".to_string()],
                     }],
                 },
@@ -279,7 +279,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                     name: "Offline Bot".to_string(),
                     client: "dyn$offline".to_string(),
                     issuer: "https://idp.example.com".to_string(),
-                    seen: "2026-12-19T12:00:00Z".to_string(),
+                    seen: utc_ts(2026, 12, 19, 12, 0, 0),
                     revision: 1,
                     selected: false,
                     files: true,
@@ -542,7 +542,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     let page = env.new_page().await?;
     let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
     let agent_1 = AgentId::try_new(AGENT_1)?;
-    let future_expiry = future_expiry_iso(3_600);
+    let expiry = future_expiry(3_600);
 
     let me = signed_in_me_builder()
         .with_secrets()
@@ -561,7 +561,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     )?;
     pending.space = Some("family".to_string());
     pending.reported_name = Some("codex-mcp-client".to_string());
-    pending.expires_at = Some(future_expiry.clone());
+    pending.expires_at = Some(expiry);
     pending.nested = Some(false);
 
     let mut granted = secret_approval_view(
@@ -573,8 +573,8 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     )?;
     granted.space = Some("family".to_string());
     granted.reported_name = None;
-    granted.requested_at = "2026-12-20T11:00:00Z".to_string();
-    granted.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    granted.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
+    granted.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
     granted.nested = Some(false);
 
     page.route_json("**/api/secret-approvals*", vec![pending, granted])
@@ -586,14 +586,14 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
             name: "Research Bot".to_string(),
             client: "dyn$bot".to_string(),
             issuer: "https://idp.example.com".to_string(),
-            seen: "2026-12-20T12:00:00Z".to_string(),
+            seen: utc_ts(2026, 12, 20, 12, 0, 0),
             revision: 1,
             selected: false,
             files: true,
             documents: Vec::new(),
             circles: Vec::new(),
             tokens: vec![AgentTokenView {
-                until: future_expiry,
+                until: expiry,
                 scopes: vec![
                     "context:read".to_string(),
                     "context:write".to_string(),

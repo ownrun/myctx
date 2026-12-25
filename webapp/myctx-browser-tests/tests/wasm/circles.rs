@@ -255,14 +255,16 @@ async fn circles_crud_creates_circle_archives_toggles_archived_list_and_restores
                 );
                 created.auto_co_own = payload.auto_co_own.unwrap_or(false);
                 created.document_count = 0;
-                created.created_at = "2026-12-20T10:00:00Z".to_string();
+                created.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                 circles_route.lock().await.push(created.clone());
                 return RouteAction::json_status(201, CircleEnvelope { circle: created });
             }
             if req.method == "POST" && path == "/api/circles/cabin/archive" {
                 let mut guard = circles_route.lock().await;
                 if let Some(circle) = guard.iter_mut().find(|c| c.name == "cabin") {
-                    circle.archived_at = Some("2026-12-20T12:00:00Z".to_string());
+                    circle.archived_at = Some(myctx_browser_tests::fixtures::utc_ts(
+                        2026, 12, 20, 12, 0, 0,
+                    ));
                     return RouteAction::json(CircleEnvelope {
                         circle: circle.clone(),
                     });

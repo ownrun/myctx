@@ -22,7 +22,7 @@ fn version_summary(
 ) -> ContentVersionSummary {
     ContentVersionSummary {
         version: detail.version,
-        changed_at: detail.changed_at.clone(),
+        changed_at: detail.changed_at,
         changed_by: detail.changed_by.clone(),
         actor_app: detail.actor_app.clone(),
         change_reason: detail.change_reason.clone(),
@@ -30,9 +30,9 @@ fn version_summary(
         space: detail.space.clone(),
         title: detail.title.clone(),
         tags: detail.tags.clone(),
-        starts_on: detail.starts_on.clone(),
-        ends_on: detail.ends_on.clone(),
-        archived_at: detail.archived_at.clone(),
+        starts_on: detail.starts_on,
+        ends_on: detail.ends_on,
+        archived_at: detail.archived_at,
         body_chars,
     }
 }
@@ -45,10 +45,10 @@ fn boiler_guide_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
         "Line one\nLine two updated\n",
     );
     doc.tags = vec!["home".to_string()];
-    doc.starts_on = Some("2026-02-01".to_string());
+    doc.starts_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 2, 1, 0, 0, 0));
     doc.version = 2;
-    doc.created_at = "2026-12-20T00:00:00Z".to_string();
-    doc.updated_at = "2026-12-21T00:00:00Z".to_string();
+    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     doc.members = vec![owner_member("alice")];
     doc
 }
@@ -63,7 +63,7 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
     let v1 = ContentVersionDetailResponse {
         document_id: doc_id,
         version: 1,
-        changed_at: "2026-12-20T00:00:00Z".to_string(),
+        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: Some("Initial".to_string()),
@@ -77,13 +77,13 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
         next_body_offset: None,
         tags: Vec::new(),
         starts_on: None,
-        ends_on: Some("2026-01-01".to_string()),
+        ends_on: Some(myctx_browser_tests::fixtures::utc_ts(2026, 1, 1, 0, 0, 0)),
         archived_at: None,
     };
     let v2 = ContentVersionDetailResponse {
         document_id: doc_id,
         version: 2,
-        changed_at: "2026-12-21T00:00:00Z".to_string(),
+        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0),
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: Some("Updated body".to_string()),
@@ -100,9 +100,9 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
         body_truncated: false,
         next_body_offset: None,
         tags: vec!["home".to_string()],
-        starts_on: Some("2026-02-01".to_string()),
+        starts_on: Some(myctx_browser_tests::fixtures::utc_ts(2026, 2, 1, 0, 0, 0)),
         ends_on: None,
-        archived_at: Some("2026-12-21T01:00:00Z".to_string()),
+        archived_at: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 1, 0, 0)),
     };
     let versions_resp = ContentDocumentVersionsResponse {
         document_id: doc_id,
@@ -186,7 +186,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     let mut candidate = document_summary(doc2_id, "alice", "Plumber Invoice");
     candidate.snippet = "Paid receipt".to_string();
     candidate.tags = vec!["home".to_string()];
-    candidate.updated_at = "2026-12-21T00:00:00Z".to_string();
+    candidate.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     let mut candidates_resp = empty_documents_response();
     candidates_resp.documents = vec![candidate];
 
@@ -236,14 +236,16 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                         relation: "custom_dossier".to_string(),
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
-                        created_at: "2026-12-22T00:00:00Z".to_string(),
+                        created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
                         document: ContentDocumentLinkTarget {
                             id: doc2_id,
                             space: "alice".to_string(),
                             title: "Plumber Invoice".to_string(),
                             external_key: None,
                             version: 1,
-                            updated_at: "2026-12-21T00:00:00Z".to_string(),
+                            updated_at: myctx_browser_tests::fixtures::utc_ts(
+                                2026, 12, 21, 0, 0, 0,
+                            ),
                             archived_at: None,
                         },
                     }];
@@ -254,7 +256,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                         relation: "custom_dossier".to_string(),
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
-                        created_at: "2026-12-22T00:00:00Z".to_string(),
+                        created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
                     });
                 }
                 if req.method == "DELETE" {
@@ -335,7 +337,7 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
         actor_app: None,
         change_reason: Some("Updated deductible".to_string()),
         changed_fields: vec!["body".to_string()],
-        changed_at: "2026-12-22T00:00:00Z".to_string(),
+        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
     };
     let v1 = ContentVersionDetailResponse {
         document_id: doc_id,
@@ -355,7 +357,7 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
         actor_app: None,
         change_reason: Some("Initial import".to_string()),
         changed_fields: vec!["body".to_string()],
-        changed_at: "2026-12-20T00:00:00Z".to_string(),
+        changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
     };
     let versions_resp = ContentDocumentVersionsResponse {
         document_id: doc_id,
@@ -367,8 +369,8 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
-    doc.created_at = "2026-12-20T00:00:00Z".to_string();
-    doc.updated_at = "2026-12-22T00:00:00Z".to_string();
+    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())
@@ -413,8 +415,8 @@ async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<
     let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
-    doc.created_at = "2026-12-20T00:00:00Z".to_string();
-    doc.updated_at = "2026-12-22T00:00:00Z".to_string();
+    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview())

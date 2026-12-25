@@ -62,7 +62,7 @@ pub fn SecretApprovalsView(
         let cur_now = now_ms.get();
         rows.with(|list| {
             list.iter()
-                .filter(|r| !is_expired_iso(r.expires_at.as_deref(), cur_now))
+                .filter(|r| !is_expired_ts(r.expires_at, cur_now))
                 .map(|r| r.id)
                 .collect::<Vec<_>>()
         })
@@ -79,8 +79,7 @@ pub fn SecretApprovalsView(
                 .filter(|a| {
                     a.decision == ApprovalDecision::Pending
                         && a.expires_at
-                            .as_deref()
-                            .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                            .is_none_or(|ts| (ts.as_millisecond() as f64) > now)
                 })
                 .count();
             let _ = cb.try_run(pending);
@@ -168,8 +167,8 @@ pub fn SecretApprovalsView(
             timer_slot.clear();
             let deadlines: Vec<f64> = list
                 .iter()
-                .filter_map(|r| r.expires_at.as_deref())
-                .map(js_sys::Date::parse)
+                .filter_map(|r| r.expires_at)
+                .map(|ts| ts.as_millisecond() as f64)
                 .collect();
             if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
                 timer_slot.schedule(delay, move || {
@@ -177,14 +176,12 @@ pub fn SecretApprovalsView(
                     // Check if a currently focused approval just expired.
                     if let Some(fid) = route.get_untracked().focus_approval {
                         let had_live = own_rows.with_untracked(|rs| {
-                            rs.iter().any(|r| {
-                                r.id == fid && !is_expired_iso(r.expires_at.as_deref(), cur_now)
-                            })
+                            rs.iter()
+                                .any(|r| r.id == fid && !is_expired_ts(r.expires_at, cur_now))
                         });
                         let still_live = own_rows.with_untracked(|rs| {
-                            rs.iter().any(|r| {
-                                r.id == fid && !is_expired_iso(r.expires_at.as_deref(), next_now)
-                            })
+                            rs.iter()
+                                .any(|r| r.id == fid && !is_expired_ts(r.expires_at, next_now))
                         });
                         if had_live && !still_live {
                             let _ = set_expired_focus_id.try_set(Some(fid));
@@ -212,9 +209,8 @@ pub fn SecretApprovalsView(
                 {
                     let cur_now = js_sys::Date::now();
                     let found = own_rows.with_untracked(|rs| {
-                        rs.iter().any(|r| {
-                            r.id == fid && !is_expired_iso(r.expires_at.as_deref(), cur_now)
-                        })
+                        rs.iter()
+                            .any(|r| r.id == fid && !is_expired_ts(r.expires_at, cur_now))
                     });
                     if !found {
                         load_own_approvals();
@@ -244,7 +240,7 @@ pub fn SecretApprovalsView(
                     .find(|r| {
                         r.id == grant_id
                             && !r.decision.is_pending()
-                            && !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                            && !is_expired_ts(r.expires_at, cur_now)
                     })
                     .map(|r| r.field_id.clone())
             });
@@ -405,10 +401,7 @@ pub fn SecretApprovalsView(
                                                 rs.iter()
                                                     .find(|r| {
                                                         r.id == focus_id
-                                                            && !is_expired_iso(
-                                                                r.expires_at.as_deref(),
-                                                                cur_now,
-                                                            )
+                                                            && !is_expired_ts(r.expires_at, cur_now)
                                                     })
                                                     .map(secret_label)
                                             })
@@ -438,7 +431,7 @@ pub fn SecretApprovalsView(
                                             .with(|rs| {
                                                 rs.iter()
                                                     .find(|r| {
-                                                        !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                                                        !is_expired_ts(r.expires_at, cur_now)
                                                             && r.field_id == fid
                                                     })
                                                     .map(secret_label)
@@ -620,7 +613,7 @@ pub fn SecretApprovalsView(
                         );
                         let label = agent_label(&row);
                         let key_label = field_label(&row.key);
-                        let expires_at_for_head = row.expires_at.clone();
+                        let expires_at_for_head = row.expires_at;
                         let download_href = row
                             .file_id
                             .map(|fid| build_file_download_url(fid, false, None));
@@ -648,8 +641,7 @@ pub fn SecretApprovalsView(
                                         }}
                                         {move || {
                                             expires_at_for_head
-                                                .as_deref()
-                                                .and_then(|ts| time_left_iso(ts, now_ms.get()))
+                                                .and_then(|ts| time_left_ts(ts, now_ms.get()))
                                                 .map(|left| view! {
                                                     <span class="approval-expiry tabular">
                                                         {format!("{left} left")}
@@ -832,15 +824,16 @@ pub fn SecretApprovalsView(
                                             <span>"Details"</span>
                                         </summary>
                                         <div class="approval-detail-grid">
-                                            {row.expires_at.clone().map(|exp| {
-                                                let formatted = format_deadline_iso(&exp);
+                                            {row.expires_at.map(|exp| {
+                                                let formatted = format_deadline_ts(exp);
+                                                let exp_iso = myctx_ui::format_ts_iso(exp);
                                                 view! {
                                                     <div class="approval-detail-row">
                                                         <span class="approval-detail-key">
                                                             {if pending_read { "Request expires" } else { "Access expires" }}
                                                         </span>
                                                         <span class="approval-detail-val">
-                                                            <time datetime=exp>{formatted}</time>
+                                                            <time datetime=exp_iso>{formatted}</time>
                                                         </span>
                                                     </div>
                                                 }
@@ -868,13 +861,14 @@ pub fn SecretApprovalsView(
                                                 <span class="approval-detail-key">"Provider"</span>
                                                 <span class="approval-detail-val mono-wrap"><bdi>{row.issuer.clone()}</bdi></span>
                                             </div>
-                                            {row.granted_at.clone().map(|g| {
-                                                let formatted = format_deadline_iso(&g);
+                                            {row.granted_at.map(|g| {
+                                                let formatted = format_deadline_ts(g);
+                                                let g_iso = myctx_ui::format_ts_iso(g);
                                                 view! {
                                                     <div class="approval-detail-row">
                                                         <span class="approval-detail-key">"Approved"</span>
                                                         <span class="approval-detail-val">
-                                                            <time datetime=g>{formatted}</time>
+                                                            <time datetime=g_iso>{formatted}</time>
                                                         </span>
                                                     </div>
                                                 }
@@ -882,8 +876,8 @@ pub fn SecretApprovalsView(
                                             <div class="approval-detail-row">
                                                 <span class="approval-detail-key">"Requested"</span>
                                                 <span class="approval-detail-val">
-                                                    <time datetime=row.requested_at.clone()>
-                                                        {format_deadline_iso(&row.requested_at)}
+                                                    <time datetime=myctx_ui::format_ts_iso(row.requested_at)>
+                                                        {format_deadline_ts(row.requested_at)}
                                                     </time>
                                                 </span>
                                             </div>
@@ -1200,7 +1194,7 @@ pub fn SecretApprovalsView(
                                                 <tbody>
                                                     <For
                                                         each=move || visible_grants.get()
-                                                        key=|g| (g.id, g.decision, g.expires_at.clone(), g.available)
+                                                        key=|g| (g.id, g.decision, g.expires_at, g.available)
                                                         children=move |g| {
                                                             let gid = g.id;
                                                             let doc_id = g.document_id;
@@ -1213,7 +1207,7 @@ pub fn SecretApprovalsView(
                                                                 format!("/?tab=agents&agent={}", agent_id_link.as_str())
                                                             };
                                                             let status_href = format!("/?tab=secrets#approval-{gid}");
-                                                            let exp_opt = g.expires_at.clone();
+                                                            let exp_opt = g.expires_at;
                                                             let doc_title = g.title.clone();
                                                             let doc_space = g.space.clone().unwrap_or_default();
                                                             let sec_label = secret_label(&g);
@@ -1321,14 +1315,14 @@ pub fn SecretApprovalsView(
                                                                         >
                                                                             {if is_once { "One read" } else { "Always" }}
                                                                         </a>
-                                                                        {exp_opt.map(|exp_raw| {
-                                                                            let exp_title = format_deadline_iso(&exp_raw);
-                                                                            let exp_for_tick = exp_raw.clone();
+                                                                        {exp_opt.map(|exp_ts| {
+                                                                            let exp_title = format_deadline_ts(exp_ts);
+                                                                            let exp_iso = myctx_ui::format_ts_iso(exp_ts);
                                                                             view! {
                                                                                 <small>
-                                                                                    <time datetime=exp_raw title=exp_title>
+                                                                                    <time datetime=exp_iso title=exp_title>
                                                                                         {move || {
-                                                                                            let l = time_left_iso(&exp_for_tick, now_ms.get())
+                                                                                            let l = time_left_ts(exp_ts, now_ms.get())
                                                                                                 .unwrap_or_else(|| "No time".to_string());
                                                                                             format!("{l} left")
                                                                                         }}

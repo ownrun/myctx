@@ -1,3 +1,4 @@
+use myctx_wire::Timestamp;
 use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
 
@@ -7,7 +8,7 @@ use super::model::{
     expiry_group_label, is_archivable_row, resolve_effective_sort, toggle_tag_list,
 };
 
-fn sample_summary(my_access: AclRole, archived_at: Option<&str>) -> ContentDocumentSummary {
+fn sample_summary(my_access: AclRole, archived_at: Option<Timestamp>) -> ContentDocumentSummary {
     ContentDocumentSummary {
         id: Uuid::from_u128(1),
         space: "alice".to_string(),
@@ -20,8 +21,8 @@ fn sample_summary(my_access: AclRole, archived_at: Option<&str>) -> ContentDocum
         ends_on: None,
         days_left: None,
         version: 1,
-        updated_at: "2026-01-01T00:00:00Z".to_string(),
-        archived_at: archived_at.map(str::to_string),
+        updated_at: Timestamp::UNIX_EPOCH,
+        archived_at,
         file_count: 0,
         has_secret: false,
         my_access,
@@ -38,7 +39,7 @@ fn is_archivable_row_requires_active_owner() {
     assert!(!is_archivable_row(&sample_summary(AclRole::Read, None)));
     assert!(!is_archivable_row(&sample_summary(
         AclRole::Owner,
-        Some("2026-01-02T00:00:00Z"),
+        Some(Timestamp::UNIX_EPOCH),
     )));
 }
 
@@ -147,16 +148,20 @@ fn toggle_tag_list_adds_removes_and_caps_at_max_filter_tags() {
 }
 
 #[test]
-fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() {
+fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() -> anyhow::Result<()>
+{
+    let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
+    let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
+
     let mut doc_a = sample_summary(AclRole::Owner, None);
     doc_a.id = Uuid::from_u128(10);
     doc_a.days_left = Some(5);
-    doc_a.updated_at = "today".to_string();
+    doc_a.updated_at = today_ts;
 
     let mut doc_b = sample_summary(AclRole::Owner, None);
     doc_b.id = Uuid::from_u128(20);
     doc_b.days_left = Some(-2);
-    doc_b.updated_at = "earlier".to_string();
+    doc_b.updated_at = earlier_ts;
 
     let by_expiry = build_doc_table_entries_with(
         vec![doc_a.clone(), doc_b.clone()],
@@ -205,11 +210,12 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
         }
     ));
 
-    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, 9, |s| {
-        if s == "today" { "Today" } else { "Earlier" }
+    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, 9, |ts| {
+        if ts == today_ts { "Today" } else { "Earlier" }
     });
     assert_eq!(by_date[0].key(), DocTableKey::Group("Today"));
     assert_eq!(by_date[2].key(), DocTableKey::Group("Earlier"));
+    Ok(())
 }
 
 #[test]

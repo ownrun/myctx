@@ -13,7 +13,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, FlashError, GenCounter, Icon,
-    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_relative_past,
+    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_relative_past_ts,
+    format_ts_iso,
 };
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::{
@@ -927,7 +928,8 @@ pub fn SecretPanel(
                                         {vresp.versions.into_iter().map(|v| {
                                             let ver = v.version;
                                             let is_current = Some(ver) == current_v;
-                                            let when_rel = format_relative_past(Some(&v.changed_at), &v.changed_at);
+                                            let when_rel = format_relative_past_ts(v.changed_at);
+                                            let when_iso = format_ts_iso(v.changed_at);
                                             view! {
                                                 <div class="flush-row">
                                                     <div class="row-main">
@@ -937,7 +939,7 @@ pub fn SecretPanel(
                                                                 <span class="micro-label">"Current"</span>
                                                             })}
                                                         </div>
-                                                        <div class="row-sub tabular" title=v.changed_at>
+                                                        <div class="row-sub tabular" title=when_iso>
                                                             {format!("{when_rel} \u{00B7} {}", v.changed_by)}
                                                         </div>
                                                     </div>

@@ -398,7 +398,7 @@ mod tests {
                 size_bytes: Some(128),
                 downloadable: true,
                 preview_kind: Some("pdf".to_string()),
-                created_at: "2026-12-20T00:00:00Z".to_string(),
+                created_at: myctx_wire::Timestamp::from_second(1_797_724_800).unwrap_or_default(),
             },
             history_of,
         )

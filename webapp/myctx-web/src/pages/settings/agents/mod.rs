@@ -14,7 +14,7 @@ use myctx_types::{AgentId, AgentName, CircleName};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, EmptyState, FlashError, FlushRadioRow, GenCounter,
     Icon, IconName, IconSize, InlineFilterInput, LoadingBox, QuietCheckbox, TimerSlot,
-    consume_spa_click, format_relative_future, format_relative_past,
+    consume_spa_click, format_relative_future_ts, format_relative_past_ts, format_ts_iso,
 };
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
@@ -26,7 +26,7 @@ use self::defaults::NewAgentLimit;
 use self::model::*;
 use super::approvals::{
     SecretApprovalsView, SharedApprovals, access_agent_id, agent_label, group_approvals_by_agent,
-    is_expired_iso, next_deadline_delay_ms,
+    is_expired_ts, next_deadline_delay_ms,
 };
 use crate::app::{AppOverlayState, ShellContext};
 use crate::components::{SidebarExpandButton, TopbarSearchButton};
@@ -78,8 +78,7 @@ pub fn AgentsSettingsView(
                 .filter(|a| {
                     a.decision == ApprovalDecision::Pending
                         && a.expires_at
-                            .as_deref()
-                            .is_none_or(|iso| js_sys::Date::parse(iso) > now)
+                            .is_none_or(|ts| (ts.as_millisecond() as f64) > now)
                 })
                 .count();
             let _ = cb.try_run(pending);
@@ -395,12 +394,12 @@ pub fn AgentsSettingsView(
         timer_slot.clear();
         let deadlines = ag_list
             .iter()
-            .flat_map(|a| a.tokens.iter().map(|t| js_sys::Date::parse(&t.until)))
+            .flat_map(|a| a.tokens.iter().map(|t| t.until.as_millisecond() as f64))
             .chain(
                 ap_list
                     .iter()
-                    .filter_map(|r| r.expires_at.as_deref())
-                    .map(js_sys::Date::parse),
+                    .filter_map(|r| r.expires_at)
+                    .map(|ts| ts.as_millisecond() as f64),
             );
         if let Some(delay) = next_deadline_delay_ms(deadlines, cur_now, 10_000) {
             timer_slot.schedule(delay, move || {
@@ -687,7 +686,7 @@ pub fn AgentsSettingsView(
         let cur_now = now_ms.get();
         approvals.with(|list| {
             list.iter().any(|r| {
-                !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                !is_expired_ts(r.expires_at, cur_now)
                     && (access_agent_id(r) == &sel_id || r.agent_id == sel_id)
             })
         })
@@ -699,7 +698,7 @@ pub fn AgentsSettingsView(
         let cur_now = now_ms.get();
         approvals.with(|list| {
             list.iter()
-                .filter(|r| !is_expired_iso(r.expires_at.as_deref(), cur_now))
+                .filter(|r| !is_expired_ts(r.expires_at, cur_now))
                 .map(|r| r.id)
                 .collect::<Vec<_>>()
         })
@@ -760,7 +759,7 @@ pub fn AgentsSettingsView(
                                                 approvals.with(|rows| {
                                                     rows.iter()
                                                         .find(|r| {
-                                                            !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                                                            !is_expired_ts(r.expires_at, cur_now)
                                                                 && (access_agent_id(r) == &sel_id || r.agent_id == sel_id)
                                                         })
                                                         .map(agent_label)
@@ -1037,8 +1036,8 @@ pub fn AgentsSettingsView(
                                     .filter(|d| !d.is_empty())
                                     .map(str::to_string)
                             });
-                        let seen_rel = format_relative_past(Some(&agent.seen), &agent.seen);
-                        let seen_raw = agent.seen.clone();
+                        let seen_rel = format_relative_past_ts(agent.seen);
+                        let seen_raw = format_ts_iso(agent.seen);
 
                         return view! {
                             <>
@@ -1189,15 +1188,15 @@ pub fn AgentsSettingsView(
                                     {agent
                                         .tokens
                                         .iter()
-                                        .filter(|t| js_sys::Date::parse(&t.until) > cur_now)
+                                        .filter(|t| (t.until.as_millisecond() as f64) > cur_now)
                                         .map(|tok| {
                                             let scope_line = if tok.scopes.is_empty() {
                                                 "No permissions".to_string()
                                             } else {
                                                 tok.scopes.join(", ")
                                             };
-                                            let exp_rel = format_relative_future(&tok.until);
-                                            let exp_raw = tok.until.clone();
+                                            let exp_rel = format_relative_future_ts(tok.until);
+                                            let exp_raw = format_ts_iso(tok.until);
                                             view! {
                                                 <p>
                                                     <code>{scope_line}</code>
@@ -1783,7 +1782,7 @@ pub fn AgentsSettingsView(
                                                         let rev_seen = entry.agent.as_ref().map(|a| {
                                                             (
                                                                 a.revision,
-                                                                a.seen.clone(),
+                                                                a.seen,
                                                                 a.selected,
                                                                 !a.documents.is_empty()
                                                                     || !a.circles.is_empty(),
@@ -1845,8 +1844,8 @@ pub fn AgentsSettingsView(
                                                                     conn,
                                                                     sub,
                                                                     limit,
-                                                                    format_relative_past(Some(&a.seen), &a.seen),
-                                                                    a.seen.clone(),
+                                                                    format_relative_past_ts(a.seen),
+                                                                    format_ts_iso(a.seen),
                                                                 )
                                                             }
                                                             None => (

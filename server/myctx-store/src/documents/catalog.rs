@@ -14,7 +14,7 @@ use super::{
     ExpiringDocumentsQuery, ExpiringSearchFilter, SearchDocumentsQuery,
     load_documents_vault_counts,
 };
-use crate::{MyCircleRow, can_read_vault, format_opt_ts, load_my_circles, load_whoami};
+use crate::{MyCircleRow, can_read_vault, load_my_circles, load_whoami};
 
 const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: i64 = 20;
@@ -37,7 +37,7 @@ pub struct DocumentOverview {
 pub struct SpaceSummary {
     pub space: String,
     pub document_count: i64,
-    pub latest_updated_at: Option<String>,
+    pub latest_updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -143,7 +143,7 @@ pub async fn overview(
             SpaceSummary {
                 space: sp,
                 document_count,
-                latest_updated_at: format_opt_ts(latest),
+                latest_updated_at: latest,
             }
         })
         .collect();

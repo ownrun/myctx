@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use myctx_http_client::build_file_download_url;
 use myctx_ui::{
     EmptyState, Icon, IconName, IconSize, LoadingBox, MascotScene, PreviewTarget, format_bytes,
-    format_file_type_label, format_relative_past,
+    format_file_type_label, format_relative_past_ts, format_ts_iso,
 };
 use myctx_wire::content::FileListEntry;
 use uuid::Uuid;
@@ -93,8 +93,8 @@ pub(super) fn FilesTable(
                                 entry.file.external_uri.is_some(),
                             );
                             let size = entry.file.size_bytes.map_or_else(|| "-".to_string(), format_bytes);
-                            let added_rel = format_relative_past(Some(&entry.file.created_at), &entry.file.created_at);
-                            let added_iso = entry.file.created_at.clone();
+                            let added_rel = format_relative_past_ts(entry.file.created_at);
+                            let added_iso = format_ts_iso(entry.file.created_at);
                             let fname_title = entry.file.filename.clone();
                             let fname_aria = entry.file.filename.clone();
                             let fname_dl_aria = entry.file.filename.clone();

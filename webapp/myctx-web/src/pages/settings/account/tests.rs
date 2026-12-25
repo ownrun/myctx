@@ -120,7 +120,7 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
         subject: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,
-        created_at: "2026-12-20T00:00:00Z".to_string(),
+        created_at: "2026-12-20T00:00:00Z".parse()?,
         last_login_at: None,
     }];
     let linkable = linkable_providers(&providers, &identities);
@@ -129,7 +129,7 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
 
     let login_entry = AuthAuditEntryView {
         id: 1,
-        occurred_at: "2026-12-20T00:00:00Z".to_string(),
+        occurred_at: "2026-12-20T00:00:00Z".parse()?,
         action: "session_revoked".to_string(),
         actor: "alice".to_string(),
         provider_id: Some("dex".to_string()),
@@ -138,7 +138,7 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
     };
     let link_entry = AuthAuditEntryView {
         id: 2,
-        occurred_at: "2026-12-20T00:00:00Z".to_string(),
+        occurred_at: "2026-12-20T00:00:00Z".parse()?,
         action: "identity_linked".to_string(),
         actor: "alice".to_string(),
         provider_id: Some("github".to_string()),
@@ -165,7 +165,7 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
 
     let invite_entry = AuthAuditEntryView {
         id: 3,
-        occurred_at: "2026-12-20T00:00:00Z".to_string(),
+        occurred_at: "2026-12-20T00:00:00Z".parse()?,
         action: "invite.redeemed".to_string(),
         actor: "alice".to_string(),
         provider_id: None,
@@ -174,7 +174,7 @@ fn filters_linkable_providers_and_audit_entries() -> anyhow::Result<()> {
     };
     let provisioned_entry = AuthAuditEntryView {
         id: 4,
-        occurred_at: "2026-12-20T00:00:00Z".to_string(),
+        occurred_at: "2026-12-20T00:00:00Z".parse()?,
         action: "user.provisioned".to_string(),
         actor: "alice".to_string(),
         provider_id: Some("dex".to_string()),

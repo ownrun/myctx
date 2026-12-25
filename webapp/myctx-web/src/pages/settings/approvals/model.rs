@@ -4,7 +4,8 @@ use std::hash::Hash;
 use leptos::prelude::*;
 use myctx_http_client::ApiClientError;
 use myctx_types::{AgentId, SecretFieldId};
-use myctx_ui::ConfirmDialogSpec;
+use myctx_ui::{ConfirmDialogSpec, format_ts_iso};
+use myctx_wire::Timestamp;
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::ApprovalAction;
 use uuid::Uuid;
@@ -339,9 +340,10 @@ pub(super) fn format_deadline_from_ms(
     format_locale(ms).unwrap_or_else(|| raw.to_string())
 }
 
-pub(super) fn format_deadline_iso(raw: &str) -> String {
-    let ms = js_sys::Date::parse(raw);
-    format_deadline_from_ms(raw, ms, |valid_ms| {
+pub(super) fn format_deadline_ts(ts: Timestamp) -> String {
+    let raw = format_ts_iso(ts);
+    let ms = ts.as_millisecond() as f64;
+    format_deadline_from_ms(&raw, ms, |valid_ms| {
         let date = js_sys::Date::new(&JsValue::from_f64(valid_ms));
         let opts = js_sys::Object::new();
         [("dateStyle", "medium"), ("timeStyle", "medium")]
@@ -360,8 +362,8 @@ pub fn is_expired_from_ms(target_ms: Option<f64>, now_ms: f64) -> bool {
     target_ms.is_some_and(|ms| ms.is_finite() && now_ms.is_finite() && ms <= now_ms)
 }
 
-pub fn is_expired_iso(expires_at: Option<&str>, now_ms: f64) -> bool {
-    is_expired_from_ms(expires_at.map(js_sys::Date::parse), now_ms)
+pub fn is_expired_ts(expires_at: Option<Timestamp>, now_ms: f64) -> bool {
+    is_expired_from_ms(expires_at.map(|ts| ts.as_millisecond() as f64), now_ms)
 }
 
 pub(super) fn time_left_from_ms(target_ms: f64, now_ms: f64) -> Option<String> {
@@ -371,8 +373,8 @@ pub(super) fn time_left_from_ms(target_ms: f64, now_ms: f64) -> Option<String> {
     format_time_left_ms(target_ms - now_ms)
 }
 
-pub(super) fn time_left_iso(expires_at: &str, now_ms: f64) -> Option<String> {
-    time_left_from_ms(js_sys::Date::parse(expires_at), now_ms)
+pub(super) fn time_left_ts(expires_at: Timestamp, now_ms: f64) -> Option<String> {
+    time_left_from_ms(expires_at.as_millisecond() as f64, now_ms)
 }
 
 /// Build the exact action name and confirmation copy for bulk secret-grant revocation.

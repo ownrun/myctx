@@ -5,7 +5,7 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, LoadingBox,
-    format_relative_past,
+    format_relative_past_ts, format_ts_iso,
 };
 use myctx_wire::content::FileVersionsResponse;
 use uuid::Uuid;
@@ -340,15 +340,14 @@ pub(super) fn FileHistoryAndModals(
                                                     false,
                                                     Some(root_fid),
                                                 ));
-                                                let added_rel = format_relative_past(
-                                                    Some(&v.created_at),
-                                                    &v.created_at,
-                                                );
+                                                let added_rel =
+                                                    format_relative_past_ts(v.created_at);
+                                                let added_iso = format_ts_iso(v.created_at);
                                                 view! {
                                                     <tr>
                                                         <td class="mono">{format!("rev {rev_num}")}</td>
-                                                        <td>{v.filename.clone()}</td>
-                                                        <td class="muted u-text-12" title=v.created_at>{added_rel}</td>
+                                                        <td>{v.filename}</td>
+                                                        <td class="muted u-text-12" title=added_iso>{added_rel}</td>
                                                         <td>
                                                             <div class="pill-group">
                                                                 <Show when=move || can_access_vault.get()>

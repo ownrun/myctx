@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, EmailThreadMemberView, GetEmailOutcomeView,
     PaperlessPreviewOutcomeView, SourceKindWire,
@@ -23,7 +24,7 @@ fn sample_hit(
         from: "\"Lee\" <lee@example.com>".to_string(),
         to: "alice@example.com".to_string(),
         subject: "Invoice".to_string(),
-        date: Some("2026-12-20T09:00:00Z".to_string()),
+        date: Some(Timestamp::UNIX_EPOCH),
         message_id: None,
         size_bytes: 1024,
         unseen: false,
@@ -307,7 +308,10 @@ fn default_attachment_selection_skips_inline_and_non_importable_attachments() {
 }
 
 #[test]
-fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
+fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -> anyhow::Result<()>
+{
+    let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
+    let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
     let src = Uuid::from_u128(1);
     let mut first = sample_hit(
         SourceKindWire::Imap,
@@ -315,25 +319,28 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
         10,
         EmailImportStatusWire::New,
     );
-    first.date = Some("today".to_string());
+    first.date = Some(today_ts);
     let mut second = sample_hit(
         SourceKindWire::Imap,
         "INBOX",
         11,
         EmailImportStatusWire::Imported,
     );
-    second.date = Some("today".to_string());
+    second.date = Some(today_ts);
     let mut third = sample_hit(
         SourceKindWire::Imap,
         "Receipts",
         10,
         EmailImportStatusWire::New,
     );
-    third.date = Some("earlier".to_string());
+    third.date = Some(earlier_ts);
 
-    let entries = build_feed_list_entries_with(vec![first, second, third], |date| match date {
-        Some("today") => "Today",
-        _ => "Earlier",
+    let entries = build_feed_list_entries_with(vec![first, second, third], |date| {
+        if date == Some(today_ts) {
+            "Today"
+        } else {
+            "Earlier"
+        }
     });
     let keys: Vec<FeedListKey> = entries.iter().map(FeedListEntry::key).collect();
     assert_eq!(
@@ -376,35 +383,42 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() {
             },
         ]
     );
+    Ok(())
 }
 
 #[test]
-fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() {
+fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() -> anyhow::Result<()>
+{
+    let today_ts: Timestamp = "2026-12-20T12:00:00Z".parse()?;
+    let earlier_ts: Timestamp = "2026-01-01T00:00:00Z".parse()?;
     let mut first = sample_hit(
         SourceKindWire::Imap,
         "INBOX",
         10,
         EmailImportStatusWire::New,
     );
-    first.date = Some("today".to_string());
+    first.date = Some(today_ts);
     let mut second = sample_hit(
         SourceKindWire::Imap,
         "INBOX",
         11,
         EmailImportStatusWire::New,
     );
-    second.date = Some("earlier".to_string());
+    second.date = Some(earlier_ts);
     let mut third = sample_hit(
         SourceKindWire::Imap,
         "INBOX",
         12,
         EmailImportStatusWire::New,
     );
-    third.date = Some("today".to_string());
+    third.date = Some(today_ts);
 
-    let entries = build_feed_list_entries_with(vec![first, second, third], |date| match date {
-        Some("today") => "Today",
-        _ => "Earlier",
+    let entries = build_feed_list_entries_with(vec![first, second, third], |date| {
+        if date == Some(today_ts) {
+            "Today"
+        } else {
+            "Earlier"
+        }
     });
     let group_keys: Vec<FeedListKey> = entries
         .iter()
@@ -419,6 +433,7 @@ fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() 
             FeedListKey::Group("Today", 1),
         ]
     );
+    Ok(())
 }
 
 #[test]

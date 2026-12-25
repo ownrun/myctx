@@ -10,7 +10,7 @@ use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
 use myctx_types::{SecretFieldId, SpaceName};
 use myctx_ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
-    consume_spa_click, format_bytes, format_relative_past, format_short_date_with_year,
+    consume_spa_click, format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
 };
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::content::ContentDocumentDetailResponse;
@@ -229,7 +229,7 @@ pub(super) fn ReaderInspector(
             .collect()
     });
 
-    let format_iso_date = |iso: &str| -> String { format_short_date_with_year(iso, None) };
+    let format_iso_date = |ts| -> String { format_short_date_ts(ts, None) };
 
     view! {
         <InspectorDrawerShell
@@ -323,8 +323,9 @@ pub(super) fn ReaderInspector(
                             let space_str = doc.space.clone();
                             let space_for_nav = SpaceName::try_new(doc.space.clone()).ok();
                             let ver_str = format!("v{}", doc.version);
-                            let updated_rel = format_relative_past(Some(&doc.updated_at), &doc.updated_at);
-                            let date_range = match (&doc.starts_on, &doc.ends_on) {
+                            let updated_rel = format_relative_past_ts(doc.updated_at);
+                            let updated_iso = format_ts_iso(doc.updated_at);
+                            let date_range = match (doc.starts_on, doc.ends_on) {
                                 (Some(s), Some(e)) if s == e => Some(format_iso_date(s)),
                                 (Some(s), Some(e)) => Some(format!("{} - {}", format_iso_date(s), format_iso_date(e))),
                                 (None, Some(e)) => Some(format_iso_date(e)),
@@ -388,7 +389,7 @@ pub(super) fn ReaderInspector(
                                 "View all"
                             };
                             let tags_list = doc.tags.clone();
-                            let ext_key = doc.external_key.clone();
+                            let ext_key = doc.external_key;
                             let src_prefix = ext_key
                                 .as_deref()
                                 .and_then(source_prefix_from_external_key);
@@ -496,7 +497,7 @@ pub(super) fn ReaderInspector(
                                             })}
                                             <div class="insp-prop-row">
                                                 <span class="insp-prop-key">"Updated"</span>
-                                                <span class="insp-prop-val insp-prop-muted tabular" title=doc.updated_at>{updated_rel}</span>
+                                                <span class="insp-prop-val insp-prop-muted tabular" title=updated_iso>{updated_rel}</span>
                                             </div>
                                             <div class="insp-prop-row">
                                                 <span class="insp-prop-key">"Version"</span>

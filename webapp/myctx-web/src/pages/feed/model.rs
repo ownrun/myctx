@@ -7,6 +7,7 @@ use myctx_types::{
     DocumentTitle, DocumentTitleError, ExternalKey, LinkRelation, LinkRelationError,
     ShortDescription, ShortDescriptionError, SpaceName, SpaceNameError,
 };
+use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailImportStatusWire, EmailPreviewPayload,
     EmailThreadMemberView, EmailTriagePayload, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
@@ -57,14 +58,11 @@ pub(super) fn feed_date_group_label_from_ms(ts_ms: f64, start_of_today_ms: f64) 
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn format_thread_member_date(iso: Option<&str>) -> String {
-    let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
+pub(super) fn format_thread_member_date(ts: Option<Timestamp>) -> String {
+    let Some(ts) = ts else {
         return "Unknown".to_string();
     };
-    let ts_ms = js_sys::Date::parse(raw);
-    if ts_ms.is_nan() {
-        return raw.to_string();
-    }
+    let ts_ms = ts.as_millisecond() as f64;
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts_ms));
     let mon = myctx_ui::SHORT_MONTHS
         .get(d.get_month() as usize)
@@ -82,24 +80,20 @@ pub(super) fn format_thread_member_date(iso: Option<&str>) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn format_thread_member_date(iso: Option<&str>) -> String {
-    iso.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Unknown")
-        .to_string()
+pub(super) fn format_thread_member_date(ts: Option<Timestamp>) -> String {
+    ts.map_or_else(|| "Unknown".to_string(), myctx_ui::format_ts_iso)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn feed_date_group_label(iso: Option<&str>) -> &'static str {
-    let Some(raw) = iso.map(str::trim).filter(|s| !s.is_empty()) else {
+pub(super) fn feed_date_group_label(ts: Option<Timestamp>) -> &'static str {
+    let Some(ts) = ts else {
         return "EARLIER";
     };
-    let ts_ms = js_sys::Date::parse(raw);
-    feed_date_group_label_from_ms(ts_ms, myctx_ui::start_of_today_ms())
+    feed_date_group_label_from_ms(ts.as_millisecond() as f64, myctx_ui::start_of_today_ms())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn feed_date_group_label(_iso: Option<&str>) -> &'static str {
+pub(super) fn feed_date_group_label(_ts: Option<Timestamp>) -> &'static str {
     "EARLIER"
 }
 
@@ -160,13 +154,13 @@ impl FeedListEntry {
 
 pub(super) fn build_feed_list_entries_with(
     rows: Vec<EmailFeedHitView>,
-    group_for_date: impl Fn(Option<&str>) -> &'static str,
+    group_for_date: impl Fn(Option<Timestamp>) -> &'static str,
 ) -> Vec<FeedListEntry> {
     let mut last_group: Option<&'static str> = None;
     let mut group_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut out = Vec::with_capacity(rows.len() + 3);
     rows.into_iter().for_each(|hit| {
-        let grp = group_for_date(hit.date.as_deref());
+        let grp = group_for_date(hit.date);
         if last_group != Some(grp) {
             last_group = Some(grp);
             let occ = group_counts.entry(grp).or_insert(0);

@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::routing::get;
-use myctx_core::format_ts;
 use myctx_store::RawFileRow;
 
 use self::dto::ContentFileView;
@@ -50,6 +49,6 @@ fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
         size_bytes,
         downloadable,
         preview_kind,
-        created_at: format_ts(f.created_at),
+        created_at: f.created_at,
     }
 }

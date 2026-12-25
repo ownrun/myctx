@@ -1,6 +1,8 @@
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_ui::{Icon, IconName, IconSize, LoadingBox, QuietCheckbox, format_relative_past};
+use myctx_ui::{
+    Icon, IconName, IconSize, LoadingBox, QuietCheckbox, format_opt_relative_past_ts, format_ts_iso,
+};
 use myctx_wire::sources::{EmailFeedHitView, EmailImportStatusWire, SourceKindWire, SyncModeWire};
 
 use super::model::{
@@ -288,12 +290,8 @@ fn FeedTableRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
         EmailImportStatusWire::Archived => Some("Archived"),
         EmailImportStatusWire::New => None,
     };
-    let time_label = hit
-        .date
-        .as_deref()
-        .map(|d| format_relative_past(Some(d), d))
-        .unwrap_or_else(|| "-".to_string());
-    let date_title = hit.date.clone().unwrap_or_default();
+    let time_label = format_opt_relative_past_ts(hit.date, "-");
+    let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
     let is_pl = hit.kind == SourceKindWire::Paperless;
     let src_name = hit.source_name.clone();
     let src_name_col = hit.source_name.clone();
@@ -506,13 +504,9 @@ fn FeedSplitRow(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
         EmailImportStatusWire::Imported => "Imported".to_string(),
         EmailImportStatusWire::Dismissed => "Skipped".to_string(),
         EmailImportStatusWire::Archived => "Archived".to_string(),
-        EmailImportStatusWire::New => hit
-            .date
-            .as_deref()
-            .map(|d| format_relative_past(Some(d), d))
-            .unwrap_or_else(|| "-".to_string()),
+        EmailImportStatusWire::New => format_opt_relative_past_ts(hit.date, "-"),
     };
-    let date_title = hit.date.clone().unwrap_or_default();
+    let date_title = hit.date.map(format_ts_iso).unwrap_or_default();
     let is_pl = hit.kind == SourceKindWire::Paperless;
     let src_name = hit.source_name.clone();
     let has_att = hit.has_attachments;

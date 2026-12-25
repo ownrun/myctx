@@ -6,7 +6,7 @@ use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_types::SpaceName;
 use myctx_ui::{
     AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
-    clean_browse_snippet, format_relative_past, restore_focus_deferred, trap_dialog_tab,
+    clean_browse_snippet, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
 };
 use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
 use uuid::Uuid;
@@ -898,7 +898,7 @@ pub fn CommandPalette(
                                                     None
                                                 };
                                                 let space = doc.space.clone();
-                                                let updated = format_relative_past(Some(&doc.updated_at), "");
+                                                let updated = format_relative_past_ts(doc.updated_at);
                                                 view! {
                                                     <button
                                                         id=opt_id
@@ -1039,6 +1039,7 @@ pub fn CommandPalette(
 
 #[cfg(test)]
 mod tests {
+    use myctx_wire::Timestamp;
     use myctx_wire::content::{AclRole, CircleSummary, SpaceSummary};
 
     use super::*;
@@ -1056,7 +1057,7 @@ mod tests {
             ends_on: None,
             days_left: None,
             version: 1,
-            updated_at: "2026-12-20T00:00:00Z".to_string(),
+            updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
             file_count: 0,
             has_secret: false,

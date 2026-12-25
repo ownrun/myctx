@@ -4,8 +4,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_browser_tests::fixtures::{
-    AGENT_2, FIELD_1, api_error, empty_overview, future_expiry_iso, secret_approval_view,
-    signed_in_secrets_me,
+    AGENT_2, FIELD_1, api_error, empty_overview, future_expiry, secret_approval_view,
+    signed_in_secrets_me, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::AgentId;
@@ -40,8 +40,7 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
         .await?;
 
     let short_expiry = Timestamp::from_millisecond(FIXED_NOW_MS + 4_000)
-        .context("build fixed expiry timestamp")?
-        .to_string();
+        .context("build fixed expiry timestamp")?;
 
     let mut base_pending = secret_approval_view(
         DEEP_LINK_APPROVAL_ID,
@@ -62,8 +61,8 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
         ApprovalDecision::Always,
     )?;
     shared_grant.reported_name = None;
-    shared_grant.requested_at = "2026-12-20T11:00:00Z".to_string();
-    shared_grant.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    shared_grant.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
+    shared_grant.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
     shared_grant.nested = Some(false);
 
     let decision = Arc::new(Mutex::new(ApprovalDecision::Pending));
@@ -79,7 +78,7 @@ async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApproval
             let current_decision = *decision_get.lock().await;
             pending.decision = current_decision;
             pending.granted_at =
-                (!current_decision.is_pending()).then(|| "2026-12-20T12:01:00Z".to_string());
+                (!current_decision.is_pending()).then_some(utc_ts(2026, 12, 20, 12, 1, 0));
             RouteAction::json(vec![pending, shared])
         }
     })
@@ -131,7 +130,7 @@ async fn setup_secret_decisions_routes(
     initial_allow_decision: ApprovalDecision,
 ) -> Result<Arc<Mutex<Vec<ApprovalDecisionRequest>>>> {
     let agent_2 = AgentId::try_new(AGENT_2)?;
-    let future_expiry = future_expiry_iso(3_600);
+    let expiry = future_expiry(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -149,9 +148,7 @@ async fn setup_secret_decisions_routes(
     )?;
     row_allow.default_name = Some("Helper Bot".to_string());
     row_allow.reported_name = None;
-    row_allow.expires_at = initial_allow_decision
-        .is_pending()
-        .then(|| future_expiry.clone());
+    row_allow.expires_at = initial_allow_decision.is_pending().then_some(expiry);
     row_allow.nested = Some(false);
 
     let mut row_backup = secret_approval_view(
@@ -166,8 +163,8 @@ async fn setup_secret_decisions_routes(
     row_backup.access_agent_id = Some(agent_2);
     row_backup.default_name = Some("Backup Bot".to_string());
     row_backup.reported_name = None;
-    row_backup.requested_at = "2026-12-20T11:00:00Z".to_string();
-    row_backup.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    row_backup.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
+    row_backup.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
     row_backup.nested = Some(false);
 
     let mut row_deny = secret_approval_view(
@@ -179,8 +176,8 @@ async fn setup_secret_decisions_routes(
     )?;
     row_deny.default_name = Some("Helper Bot".to_string());
     row_deny.reported_name = None;
-    row_deny.requested_at = "2026-12-20T12:01:00Z".to_string();
-    row_deny.expires_at = Some(future_expiry);
+    row_deny.requested_at = utc_ts(2026, 12, 20, 12, 1, 0);
+    row_deny.expires_at = Some(expiry);
     row_deny.nested = Some(false);
 
     let rows = Arc::new(Mutex::new(vec![row_allow, row_backup, row_deny]));
@@ -211,7 +208,7 @@ async fn setup_secret_decisions_routes(
                     ApprovalAction::Always => {
                         if let Some(r) = guard.iter_mut().find(|r| r.id == REQ_ALLOW_ID) {
                             r.decision = ApprovalDecision::Always;
-                            r.granted_at = Some("2026-12-20T12:02:00Z".to_string());
+                            r.granted_at = Some(utc_ts(2026, 12, 20, 12, 2, 0));
                             r.expires_at = None;
                         }
                     }
@@ -326,7 +323,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = uuid!("01950000-0000-7000-8000-00000000e201");
-    let future_expiry = future_expiry_iso(3_600);
+    let expiry = future_expiry(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -342,7 +339,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
     )?;
     pending.space = Some("family".to_string());
     pending.reported_name = Some("codex-mcp-client".to_string());
-    pending.expires_at = Some(future_expiry);
+    pending.expires_at = Some(expiry);
     pending.nested = Some(false);
 
     let mut granted = secret_approval_view(
@@ -354,8 +351,8 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
     )?;
     granted.space = Some("family".to_string());
     granted.reported_name = None;
-    granted.requested_at = "2026-12-20T11:00:00Z".to_string();
-    granted.granted_at = Some("2026-12-20T11:01:00Z".to_string());
+    granted.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
+    granted.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
     granted.nested = Some(false);
 
     page.route_json("**/api/secret-approvals*", vec![pending, granted])
@@ -478,7 +475,7 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
     cimd_row.client_id = cimd_url.to_string();
     cimd_row.default_name = Some(cimd_url.to_string());
     cimd_row.reported_name = None;
-    cimd_row.expires_at = Some(future_expiry_iso(600));
+    cimd_row.expires_at = Some(future_expiry(600));
     cimd_row.nested = Some(false);
 
     let decision = Arc::new(Mutex::new(ApprovalDecision::Pending));
@@ -490,7 +487,7 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
             let current = *decision_get.lock().await;
             row.decision = current;
             if !current.is_pending() {
-                row.granted_at = Some("2026-12-20T12:05:00Z".to_string());
+                row.granted_at = Some(utc_ts(2026, 12, 20, 12, 5, 0));
                 row.expires_at = None;
             }
             RouteAction::json(vec![row])

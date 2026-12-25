@@ -45,8 +45,8 @@ fn router_setup_email_doc(doc_id: Uuid) -> ContentDocumentDetailResponse {
     doc.tags = vec!["network".to_string()];
     doc.external_key = Some("email:abc:42".to_string());
     doc.version = 2;
-    doc.created_at = "2026-12-20T09:00:00Z".to_string();
-    doc.updated_at = "2026-12-20T10:00:00Z".to_string();
+    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
     doc.has_secret = true;
     doc.secret_version = Some(1);
     doc.can_reveal_secret = true;
@@ -62,7 +62,7 @@ fn travel_dossier_doc(
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
     file.size_bytes = Some(21);
     file.preview_kind = Some("text".to_string());
-    file.created_at = "2026-12-20T00:00:00Z".to_string();
+    file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
     let mut doc = document_detail(
         doc_id,
@@ -72,8 +72,8 @@ fn travel_dossier_doc(
     );
     doc.tags = vec!["travel".to_string()];
     doc.external_key = Some("email:0194F0A01111:42".to_string());
-    doc.created_at = "2026-12-20T00:00:00Z".to_string();
-    doc.updated_at = "2026-12-20T00:00:00Z".to_string();
+    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.has_secret = true;
     doc.secret_version = Some(1);
     doc.can_reveal_secret = true;
@@ -125,22 +125,22 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
                 let mut tail = document_detail(doc_id, "alice", "Truncated Doc", " + full tail");
                 tail.body_total_chars = 24;
                 tail.body_offset = 12;
-                tail.created_at = "2026-12-20T00:00:00Z".to_string();
-                tail.updated_at = "2026-12-20T00:00:00Z".to_string();
+                tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+                tail.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 return RouteAction::json(tail);
             }
 
             let mut file = content_file_view(file_id, "notes.txt", "text/plain");
             file.size_bytes = Some(26);
             file.preview_kind = Some("text".to_string());
-            file.created_at = "2026-12-20T00:00:00Z".to_string();
+            file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
             let mut head = document_detail(doc_id, "alice", "Truncated Doc", "Initial head");
             head.body_total_chars = 24;
             head.body_truncated = true;
             head.next_body_offset = Some(12);
-            head.created_at = "2026-12-20T00:00:00Z".to_string();
-            head.updated_at = "2026-12-20T00:00:00Z".to_string();
+            head.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+            head.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.files = vec![file];
             RouteAction::json(head)
         }
@@ -291,7 +291,9 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
                 RouteAction::json(ContentDocumentMutationResponse {
                     id: doc_id,
                     version: 3,
-                    archived_at: Some("2026-12-20T11:00:00Z".to_string()),
+                    archived_at: Some(myctx_browser_tests::fixtures::utc_ts(
+                        2026, 12, 20, 11, 0, 0,
+                    )),
                     changed: true,
                 })
             }
@@ -362,8 +364,8 @@ async fn setup_policy_notes_editor(
     let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line");
     initial_doc.tags = vec!["home".to_string()];
     initial_doc.version = 2;
-    initial_doc.created_at = "2026-12-20T00:00:00Z".to_string();
-    initial_doc.updated_at = "2026-12-21T00:00:00Z".to_string();
+    initial_doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
+    initial_doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
     initial_doc.members = vec![owner_member("alice")];
 
     let server_doc = Arc::new(Mutex::new(initial_doc));

@@ -12,7 +12,8 @@ use myctx_types::{LinkRelation, ShortDescription};
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DocPickerOption, DocumentSearchPicker,
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
-    GenCounter, Icon, IconName, IconSize, LoadingBox, SectionHead, TimerSlot, format_relative_past,
+    GenCounter, Icon, IconName, IconSize, LoadingBox, SectionHead, TimerSlot,
+    format_relative_past_ts, format_ts_iso,
 };
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
@@ -568,16 +569,14 @@ pub fn RelationsPanel(
                                                     .as_deref()
                                                     .is_some_and(|k| k.starts_with("email:"));
                                                 let is_archived = link.document.archived_at.is_some();
-                                                let updated_rel = format_relative_past(
-                                                    Some(&link.document.updated_at),
-                                                    &link.document.updated_at,
-                                                );
-                                                let updated_iso = link.document.updated_at;
+                                                let updated_rel =
+                                                    format_relative_past_ts(link.document.updated_at);
+                                                let updated_iso = format_ts_iso(link.document.updated_at);
                                                 let ver = link.document.version;
                                                 let sp = link.document.space;
                                                 let note_text = link.note;
                                                 let created_by = link.created_by;
-                                                let created_at = link.created_at;
+                                                let created_at = format_ts_iso(link.created_at);
                                                 view! {
                                                     <div class="flush-row related-row doc-link-row">
                                                         <button
@@ -717,7 +716,8 @@ fn render_related_group(
                         None
                     };
                     let ver = r.version;
-                    let updated = format_relative_past(Some(&r.updated_at), "");
+                    let updated = format_relative_past_ts(r.updated_at);
+                    let updated_iso = format_ts_iso(r.updated_at);
                     let shared_tags = r.shared_tags;
                     view! {
                         <div class="flush-row related-row">
@@ -744,7 +744,7 @@ fn render_related_group(
                                         {dir_label.map(|dl| view! {
                                             <span class="relation-dir">{dl}</span>
                                         })}
-                                        <span class="item-updated" title=r.updated_at>
+                                        <span class="item-updated" title=updated_iso>
                                             {format!("v{ver} \u{00B7} {updated}")}
                                         </span>
                                     </span>

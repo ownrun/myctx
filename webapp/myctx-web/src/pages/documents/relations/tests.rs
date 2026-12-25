@@ -1,3 +1,4 @@
+use myctx_wire::Timestamp;
 use myctx_wire::content::RelatedDocumentView;
 use uuid::Uuid;
 
@@ -11,7 +12,7 @@ fn related(id: u128, kind: &str) -> RelatedDocumentView {
         tags: Vec::new(),
         external_key: None,
         version: 1,
-        updated_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
         relation_kind: kind.to_string(),
         direction: Some("outgoing".to_string()),

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use jiff::Timestamp;
+use jiff::civil::Date;
 use myctx_types::ExternalKey;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
@@ -21,6 +23,23 @@ where
 {
     let opt = Option::deserialize(deserializer)?;
     Ok(opt.unwrap_or_default())
+}
+
+fn deserialize_opt_iso_date<'de, D>(deserializer: D) -> Result<Option<Date>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    let Some(raw) = opt else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Date::strptime("%Y-%m-%d", trimmed)
+        .map(Some)
+        .map_err(|_not_a_date| serde::de::Error::custom("expected ISO date YYYY-MM-DD"))
 }
 
 #[derive(
@@ -284,10 +303,10 @@ pub struct EmailSearchPayload {
     pub from: Option<String>,
     #[serde(default)]
     pub subject: Option<String>,
-    #[serde(default)]
-    pub since: Option<String>,
-    #[serde(default)]
-    pub before: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
+    pub since: Option<Date>,
+    #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
+    pub before: Option<Date>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub unseen_only: bool,
     #[serde(default)]
@@ -378,8 +397,8 @@ pub struct EmailFeedPayload {
     pub folder: Option<String>,
     #[serde(default)]
     pub query: Option<String>,
-    #[serde(default)]
-    pub before: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
+    pub before: Option<Date>,
     #[serde(default)]
     pub limit: Option<usize>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -479,9 +498,9 @@ pub struct SourceView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_pdf: Option<bool>,
     pub enabled: bool,
-    pub last_sync_at: Option<String>,
-    pub last_success_at: Option<String>,
-    pub next_sync_at: Option<String>,
+    pub last_sync_at: Option<Timestamp>,
+    pub last_success_at: Option<Timestamp>,
+    pub next_sync_at: Option<Timestamp>,
     pub last_sync_count: i32,
     pub consecutive_errors: i16,
     pub last_error: Option<String>,
@@ -653,7 +672,7 @@ pub struct EmailThreadMemberView {
     pub from: String,
     pub subject: String,
     #[serde(default)]
-    pub date: Option<String>,
+    pub date: Option<Timestamp>,
     #[serde(default)]
     pub has_attachments: bool,
     #[serde(default)]
@@ -686,7 +705,7 @@ pub struct EmailFeedHitView {
     #[serde(default)]
     pub subject: String,
     #[serde(default)]
-    pub date: Option<String>,
+    pub date: Option<Timestamp>,
     #[serde(default)]
     pub message_id: Option<String>,
     #[serde(default)]
@@ -733,7 +752,7 @@ pub struct EmailFeedResponse {
     pub counts: EmailFeedCountsView,
     pub messages: Vec<EmailFeedHitView>,
     #[serde(default)]
-    pub next_before: Option<String>,
+    pub next_before: Option<Date>,
     pub has_more: bool,
 }
 
@@ -763,7 +782,7 @@ pub struct GetEmailOutcomeView {
     pub reply_to: Option<String>,
     pub subject: String,
     #[serde(default)]
-    pub date: Option<String>,
+    pub date: Option<Timestamp>,
     #[serde(default)]
     pub message_id: Option<String>,
     pub external_key: String,
@@ -792,7 +811,7 @@ pub struct PaperlessPreviewOutcomeView {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
-    pub created: Option<String>,
+    pub created: Option<Timestamp>,
     #[serde(default)]
     pub archive_serial_number: Option<i64>,
     #[serde(default)]

@@ -276,7 +276,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
 }
 
 #[test]
-fn formats_paperless_and_imap_source_subtitles() {
+fn formats_paperless_and_imap_source_subtitles() -> anyhow::Result<()> {
     let id = Uuid::from_u128(1);
 
     // Paperless variants: PDF copy, reference only with port, empty/invalid base URL, paused, synced.
@@ -307,7 +307,7 @@ fn formats_paperless_and_imap_source_subtitles() {
     );
 
     pl.base_url = Some("https://paperless.example.com".to_string());
-    pl.last_sync_at = Some("2026-01-05T10:05:00Z".to_string());
+    pl.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
         format_source_subtitle(&pl),
         "paperless.example.com \u{00B7} Synced Jan 5, 2026"
@@ -350,7 +350,7 @@ fn formats_paperless_and_imap_source_subtitles() {
         "alice@example.com \u{00B7} INBOX \u{00B7} Auto-import pending"
     );
 
-    imap.last_sync_at = Some("2026-01-05T10:05:00Z".to_string());
+    imap.last_sync_at = Some("2026-01-05T10:05:00Z".parse()?);
     assert_eq!(
         format_source_subtitle(&imap),
         "alice@example.com \u{00B7} INBOX \u{00B7} Synced Jan 5, 2026"
@@ -360,4 +360,5 @@ fn formats_paperless_and_imap_source_subtitles() {
     imap.folders.clear();
     imap.enabled = false;
     assert_eq!(format_source_subtitle(&imap), "Paused");
+    Ok(())
 }

@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use leptos::prelude::*;
 use myctx_http_client::{ApiClientError, ConsoleApi};
 use myctx_ui::{AliveGuard, GenCounter, TimerSlot};
+use myctx_wire::Date;
 use myctx_wire::content::ContentDocumentSummary;
 use myctx_wire::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedSourceStatusView, GetEmailOutcomeView,
@@ -54,8 +55,8 @@ pub(super) struct FeedState {
     pub set_all_messages: WriteSignal<Vec<EmailFeedHitView>>,
     pub source_statuses: ReadSignal<Vec<EmailFeedSourceStatusView>>,
     pub set_source_statuses: WriteSignal<Vec<EmailFeedSourceStatusView>>,
-    pub next_before: ReadSignal<Option<String>>,
-    pub set_next_before: WriteSignal<Option<String>>,
+    pub next_before: ReadSignal<Option<Date>>,
+    pub set_next_before: WriteSignal<Option<Date>>,
     pub has_more: ReadSignal<bool>,
     pub set_has_more: WriteSignal<bool>,
     pub loading: ReadSignal<bool>,
@@ -191,7 +192,7 @@ impl FeedState {
         let (all_messages, set_all_messages) = signal(Vec::<EmailFeedHitView>::new());
         let (source_statuses, set_source_statuses) =
             signal(Vec::<EmailFeedSourceStatusView>::new());
-        let (next_before, set_next_before) = signal(Option::<String>::None);
+        let (next_before, set_next_before) = signal(Option::<Date>::None);
         let (has_more, set_has_more) = signal(false);
         let (loading, set_loading) = signal(false);
         let (refreshing, set_refreshing) = signal(false);

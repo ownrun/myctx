@@ -31,7 +31,7 @@ fn sample_approval(
         field_id: SecretFieldId::try_new(field_id)?,
         can_remember: true,
         decision,
-        requested_at: "2026-12-20T00:00:00Z".to_string(),
+        requested_at: "2026-12-20T00:00:00Z".parse()?,
         granted_at: None,
         expires_at: None,
         available: true,

@@ -176,8 +176,8 @@ fn email_search_payload_debug_redacts_query_from_subject() {
         query: Some("secret passport number".to_string()),
         from: Some("private-bank@example.com".to_string()),
         subject: Some("Confidential statement".to_string()),
-        since: Some("2026-01-01".to_string()),
-        before: Some("2026-12-31".to_string()),
+        since: Some(date(2026, 1, 1)),
+        before: Some(date(2026, 12, 31)),
         unseen_only: true,
         limit: Some(10),
     };
@@ -261,24 +261,20 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
-    // Invalid date strings & inverted date range -> 400
+    // Invalid date strings rejected at JSON deserialization; inverted date range -> 400
     ["2026/01/01", "not-a-date", "2026-02-30"]
         .into_iter()
         .try_for_each(|bad_date| {
-            let p = EmailSearchPayload {
-                since: Some(bad_date.to_string()),
-                ..Default::default()
-            };
-            let Err(err) = parse_email_search_payload(&p) else {
-                anyhow::bail!("expected 400 for invalid date {bad_date}");
-            };
-            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+            let json = format!(r#"{{"since":"{bad_date}"}}"#);
+            if serde_json::from_str::<EmailSearchPayload>(&json).is_ok() {
+                anyhow::bail!("expected deserialization error for invalid date {bad_date}");
+            }
             anyhow::Ok(())
         })?;
 
     let inverted = EmailSearchPayload {
-        since: Some("2026-06-01".to_string()),
-        before: Some("2026-06-01".to_string()),
+        since: Some(date(2026, 6, 1)),
+        before: Some(date(2026, 6, 1)),
         ..Default::default()
     };
     let Err(err) = parse_email_search_payload(&inverted) else {
@@ -302,7 +298,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
             kind: None,
             folder: Some("INBOX".to_string()),
             query: Some("super-secret-tax-id".to_string()),
-            before: Some("2026-12-10".to_string()),
+            before: Some(date(2026, 12, 10)),
             limit: Some(25),
             refresh: true,
         }
@@ -339,14 +335,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
         Err(err) if err.status_code() == StatusCode::BAD_REQUEST
     ));
 
-    let bad_date = EmailFeedPayload {
-        before: Some("2026-13-40".to_string()),
-        ..Default::default()
-    };
-    assert!(matches!(
-        parse_email_feed_payload(&bad_date),
-        Err(err) if err.status_code() == StatusCode::BAD_REQUEST
-    ));
+    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"before":"2026-13-40"}"#).is_err());
 
     let crlf_folder = EmailFeedPayload {
         folder: Some("INBOX\r\nNOOP".to_string()),

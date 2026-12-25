@@ -9,12 +9,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::AppError;
-use myctx_core::format_ts;
 use myctx_core::validated::{AgentName, SecretFieldKey, UploadFilename, Username};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents;
 use myctx_store::documents as documents_domain;
-use myctx_store::format_opt_ts;
 use myctx_store::secrets::{
     self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretRead,
     UpsertSecretParams,
@@ -209,7 +207,7 @@ async fn mutate_document_archive_state(
         &ContentDocumentMutationResponse {
             id: res.id,
             version: res.version,
-            archived_at: format_opt_ts(res.archived_at),
+            archived_at: res.archived_at,
             changed: res.changed,
         },
     ))
@@ -278,7 +276,7 @@ async fn post_api_content_document_secret_reveal(
         latest_version: revealed.latest_version,
         is_historical: revealed.is_historical,
         updated_by: revealed.updated_by,
-        updated_at: format_ts(revealed.updated_at),
+        updated_at: revealed.updated_at,
         data: revealed.data,
     }))
 }
@@ -372,7 +370,7 @@ async fn get_api_content_document_secret_versions(
             .map(|v| SecretVersionSummary {
                 version: v.version,
                 changed_by: v.changed_by,
-                changed_at: format_ts(v.changed_at),
+                changed_at: v.changed_at,
             })
             .collect(),
     }))
@@ -461,7 +459,7 @@ async fn put_api_content_document_secret(
         document_id: saved.document_id,
         version: saved.version,
         updated_by: saved.updated_by,
-        updated_at: format_ts(saved.updated_at),
+        updated_at: saved.updated_at,
     }))
 }
 
@@ -566,7 +564,7 @@ async fn post_api_content_document_link(
             relation: saved.relation,
             note: saved.note,
             created_by: saved.created_by,
-            created_at: format_ts(saved.created_at),
+            created_at: saved.created_at,
         },
     ))
 }

@@ -274,7 +274,7 @@ async fn settings_sources_fix_button_opens_edit_focuses_password_and_warns_on_se
 
     let mut source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
     source.host = "imap.gmail.com".to_string();
-    source.last_sync_at = Some("2026-12-20T09:00:00Z".to_string());
+    source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     source.consecutive_errors = 1;
     source.last_error = Some("Authentication failed".to_string());
 

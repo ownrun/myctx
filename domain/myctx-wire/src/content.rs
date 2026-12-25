@@ -130,7 +130,7 @@ pub struct CircleSummary {
 pub struct SpaceSummary {
     pub space: String,
     pub document_count: i64,
-    pub latest_updated_at: Option<String>,
+    pub latest_updated_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,12 +186,12 @@ pub struct ContentDocumentSummary {
     pub snippet_segments: Option<Vec<SnippetSegment>>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
     pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
     pub file_count: i64,
     pub has_secret: bool,
     pub my_access: AclRole,
@@ -230,13 +230,13 @@ pub struct ContentDocumentDetailResponse {
     pub next_body_offset: Option<i64>,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
     pub days_left: Option<i32>,
     pub version: i32,
-    pub created_at: String,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
     pub has_secret: bool,
     pub secret_version: Option<i32>,
     pub can_reveal_secret: bool,
@@ -273,7 +273,7 @@ pub struct ContentDocumentMutationRequest {
 pub struct ContentDocumentMutationResponse {
     pub id: Uuid,
     pub version: i32,
-    pub archived_at: Option<String>,
+    pub archived_at: Option<Timestamp>,
     pub changed: bool,
 }
 
@@ -310,7 +310,7 @@ pub struct ContentDocumentLinkMutationResponse {
     pub relation: String,
     pub note: String,
     pub created_by: String,
-    pub created_at: String,
+    pub created_at: Timestamp,
 }
 
 #[derive(
@@ -381,7 +381,7 @@ pub struct SecretRevealResponse {
     pub latest_version: i32,
     pub is_historical: bool,
     pub updated_by: String,
-    pub updated_at: String,
+    pub updated_at: Timestamp,
     pub data: serde_json::Value,
 }
 
@@ -404,7 +404,7 @@ impl fmt::Debug for SecretRevealResponse {
 pub struct SecretVersionSummary {
     pub version: i32,
     pub changed_by: String,
-    pub changed_at: String,
+    pub changed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,7 +466,7 @@ pub struct PutSecretResponse {
     pub document_id: Uuid,
     pub version: i32,
     pub updated_by: String,
-    pub updated_at: String,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,7 +481,7 @@ pub struct ContentFileView {
     pub size_bytes: Option<u64>,
     pub downloadable: bool,
     pub preview_kind: Option<String>,
-    pub created_at: String,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,7 +590,7 @@ pub struct ContentDocumentVersionsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentVersionSummary {
     pub version: i32,
-    pub changed_at: String,
+    pub changed_at: Timestamp,
     pub changed_by: String,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
@@ -598,9 +598,9 @@ pub struct ContentVersionSummary {
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
-    pub archived_at: Option<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub archived_at: Option<Timestamp>,
     pub body_chars: i32,
 }
 
@@ -608,7 +608,7 @@ pub struct ContentVersionSummary {
 pub struct ContentVersionDetailResponse {
     pub document_id: Uuid,
     pub version: i32,
-    pub changed_at: String,
+    pub changed_at: Timestamp,
     pub changed_by: String,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
@@ -621,9 +621,9 @@ pub struct ContentVersionDetailResponse {
     pub body_truncated: bool,
     pub next_body_offset: Option<i64>,
     pub tags: Vec<String>,
-    pub starts_on: Option<String>,
-    pub ends_on: Option<String>,
-    pub archived_at: Option<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,7 +640,7 @@ pub struct ContentDocumentLinkView {
     pub relation: String,
     pub note: String,
     pub created_by: String,
-    pub created_at: String,
+    pub created_at: Timestamp,
     pub document: ContentDocumentLinkTarget,
 }
 
@@ -651,8 +651,8 @@ pub struct ContentDocumentLinkTarget {
     pub title: String,
     pub external_key: Option<String>,
     pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -669,8 +669,8 @@ pub struct RelatedDocumentView {
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub version: i32,
-    pub updated_at: String,
-    pub archived_at: Option<String>,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
     pub relation_kind: String,
     pub direction: Option<String>,
     pub shared_tags: Vec<String>,
@@ -711,7 +711,7 @@ pub struct MultipartInitResponse {
     pub total_parts: u32,
     pub chunks_per_part: u32,
     pub next_part_number: u32,
-    pub expires_at: String,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -749,9 +749,9 @@ pub struct MultipartStatusResponse {
     pub resolved_mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computed_sha256: Option<Sha256Hex>,
-    pub created_at: String,
-    pub updated_at: String,
-    pub expires_at: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -771,7 +771,7 @@ pub struct UploadedFileView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_file_id: Option<Uuid>,
     pub created_by: String,
-    pub created_at: String,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

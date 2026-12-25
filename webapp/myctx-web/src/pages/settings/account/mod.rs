@@ -12,7 +12,8 @@ use myctx_types::OidcProviderId;
 use myctx_ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, DropdownAlign,
     DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError, GenCounter, Icon,
-    IconName, IconSize, LoadingBox, SectionHead, format_relative_future, format_relative_past,
+    IconName, IconSize, LoadingBox, SectionHead, format_relative_future_ts,
+    format_relative_past_ts, format_ts_iso,
 };
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
@@ -645,15 +646,15 @@ pub fn AccountSettingsView(
                                                     if !ident.email.trim().is_empty() {
                                                         meta_parts.push(ident.email.clone());
                                                     }
-                                                    if let Some(last_login) = ident.last_login_at.as_deref() {
+                                                    if let Some(last_login) = ident.last_login_at {
                                                         meta_parts.push(format!(
                                                             "Last sign-in {}",
-                                                            format_relative_past(Some(last_login), "-")
+                                                            format_relative_past_ts(last_login)
                                                         ));
                                                     } else {
                                                         meta_parts.push(format!(
                                                             "Linked {}",
-                                                            format_relative_past(Some(&ident.created_at), "-")
+                                                            format_relative_past_ts(ident.created_at)
                                                         ));
                                                     }
                                                     let meta_line = meta_parts.join(" \u{00B7} ");
@@ -760,19 +761,19 @@ pub fn AccountSettingsView(
                                                     );
                                                     let session_tooltip = format!(
                                                         "{prov_name} | Created {} | Max {}",
-                                                        s.created_at,
-                                                        format_relative_future(&s.absolute_expires_at),
+                                                        format_ts_iso(s.created_at),
+                                                        format_relative_future_ts(s.absolute_expires_at),
                                                     );
                                                     let session_meta = if is_current {
                                                         format!(
                                                             "Expires {}",
-                                                            format_relative_future(&s.idle_expires_at),
+                                                            format_relative_future_ts(s.idle_expires_at),
                                                         )
                                                     } else {
                                                         format!(
                                                             "Active {} \u{00B7} Expires {}",
-                                                            format_relative_past(Some(&s.last_seen_at), "Never"),
-                                                            format_relative_future(&s.idle_expires_at),
+                                                            format_relative_past_ts(s.last_seen_at),
+                                                            format_relative_future_ts(s.idle_expires_at),
                                                         )
                                                     };
                                                     view! {
@@ -903,8 +904,8 @@ pub fn AccountSettingsView(
                                                         {entries.into_iter().map(|entry| {
                                                             let failed = is_audit_error(&entry);
                                                             let sentence = format_activity_sentence(&entry);
-                                                            let rel_time = format_relative_past(Some(&entry.occurred_at), "-");
-                                                            let raw_time = entry.occurred_at.clone();
+                                                            let rel_time = format_relative_past_ts(entry.occurred_at);
+                                                            let raw_time = format_ts_iso(entry.occurred_at);
                                                             let actor = entry.actor.clone();
                                                             let prov = entry.provider_id;
                                                             view! {

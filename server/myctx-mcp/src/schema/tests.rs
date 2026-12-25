@@ -572,7 +572,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         import_status: "new",
         existing_document_id: None,
         existing_space: None,
-        date: Some("2026-12-12T10:00:00Z".to_string()),
+        date: Some("2026-12-12T10:00:00Z".parse()?),
         folder: Some("INBOX".to_string()),
         uidvalidity: Some(9001),
         uid: Some(10),
@@ -615,7 +615,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 folder: "INBOX".to_string(),
                 from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
                 subject: "Well-Visit".to_string(),
-                date: Some("2026-12-10T09:00:00Z".to_string()),
+                date: Some("2026-12-10T09:00:00Z".parse()?),
                 has_attachments: true,
                 external_key: Some(format!(
                     "email:{}:000000000000000000000001",
@@ -632,7 +632,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                 folder: "INBOX".to_string(),
                 from: "Lee <lee@example.com>".to_string(),
                 subject: "Re: Well-Visit".to_string(),
-                date: Some("2026-12-12T10:00:00Z".to_string()),
+                date: Some("2026-12-12T10:00:00Z".parse()?),
                 has_attachments: false,
                 external_key: Some(format!(
                     "email:{}:000000000000000000000002",

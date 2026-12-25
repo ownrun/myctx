@@ -48,7 +48,7 @@ fn secret_and_source_debug_redacts_sensitive_fields() -> TestResult {
         latest_version: 1,
         is_historical: false,
         updated_by: "alice".to_string(),
-        updated_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: "2026-01-01T00:00:00Z".parse()?,
         data: serde_json::json!({ "password": "super-secret-value" }),
     };
     let debug = format!("{reveal:?}");
@@ -846,5 +846,78 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
         }))
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult {
+    use crate::sources::{EmailFeedPayload, EmailSearchPayload};
+    use crate::{Date, Timestamp};
+
+    let search: EmailSearchPayload = serde_json::from_value(serde_json::json!({
+        "since": "2026-05-01",
+        "before": "  2026-06-15  "
+    }))?;
+    assert_eq!(search.since, Some(Date::constant(2026, 5, 1)));
+    assert_eq!(search.before, Some(Date::constant(2026, 6, 15)));
+
+    // Blank strings deserialize cleanly to None.
+    let blank_search: EmailSearchPayload = serde_json::from_value(serde_json::json!({
+        "since": "",
+        "before": "   "
+    }))?;
+    assert_eq!(blank_search.since, None);
+    assert_eq!(blank_search.before, None);
+
+    let blank_feed: EmailFeedPayload = serde_json::from_value(serde_json::json!({
+        "before": "   "
+    }))?;
+    assert_eq!(blank_feed.before, None);
+
+    // Invalid ISO dates are rejected at wire deserialization.
+    assert!(
+        serde_json::from_value::<EmailSearchPayload>(serde_json::json!({ "since": "2026/05/01" }))
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EmailSearchPayload>(serde_json::json!({ "before": "2026-02-30" }))
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<EmailFeedPayload>(serde_json::json!({ "before": "not-a-date" }))
+            .is_err()
+    );
+
+    // Invalid RFC 3339 timestamps are rejected on wire views.
+    let id = Uuid::now_v7();
+    assert!(
+        serde_json::from_value::<SecretRevealResponse>(serde_json::json!({
+            "document_id": id,
+            "space": "alice",
+            "version": 1,
+            "latest_version": 1,
+            "is_historical": false,
+            "updated_by": "alice",
+            "updated_at": "not-a-timestamp",
+            "data": {}
+        }))
+        .is_err()
+    );
+
+    let ts: Timestamp = "2026-12-20T12:34:56Z".parse()?;
+    let reveal = SecretRevealResponse {
+        document_id: id,
+        space: "alice".to_string(),
+        version: 1,
+        latest_version: 1,
+        is_historical: false,
+        updated_by: "alice".to_string(),
+        updated_at: ts,
+        data: serde_json::json!({}),
+    };
+    let encoded = serde_json::to_value(&reveal)?;
+    assert_eq!(encoded["updated_at"], "2026-12-20T12:34:56Z");
+    let decoded: SecretRevealResponse = serde_json::from_value(encoded)?;
+    assert_eq!(decoded.updated_at, ts);
     Ok(())
 }

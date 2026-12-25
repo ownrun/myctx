@@ -1,3 +1,4 @@
+use jiff::Timestamp;
 pub use myctx_types::{AclRole, CircleAccess};
 use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,7 @@ pub struct CircleEnvelope {
 pub struct CircleMemberView {
     pub member: String,
     pub role: AclRole,
-    pub joined_at: String,
+    pub joined_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,8 +38,8 @@ pub struct CircleView {
     pub my_role: AclRole,
     pub document_count: i64,
     pub members: Vec<CircleMemberView>,
-    pub created_at: String,
-    pub archived_at: Option<String>,
+    pub created_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +163,7 @@ pub struct MoveDocumentSpaceResponse {
     pub document_id: Uuid,
     pub space: String,
     pub version: i32,
-    pub updated_at: String,
+    pub updated_at: Timestamp,
     pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,

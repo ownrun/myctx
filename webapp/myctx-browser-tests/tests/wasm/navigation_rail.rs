@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     auth_info_response, auth_provider_view, auth_providers_response, circle_summary,
     document_detail, empty_documents_response, empty_overview, empty_relations_response,
-    future_expiry_iso, secret_approval_view, signed_in_me, signed_in_secrets_me, space_summary,
-    tag_summary,
+    future_expiry, secret_approval_view, signed_in_me, signed_in_secrets_me, space_summary,
+    tag_summary, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_wire::agents::ApprovalDecision;
@@ -24,7 +24,7 @@ fn demo_auth_info(session_id: Uuid) -> Result<myctx_wire::auth::AuthInfoResponse
     let mut info = auth_info_response(session_id)?;
     info.audit_log.push(AuthAuditEntryView {
         id: 1,
-        occurred_at: "2026-12-20T00:00:00Z".to_string(),
+        occurred_at: utc_ts(2026, 12, 20, 0, 0, 0),
         action: "session.login".to_string(),
         actor: "alice".to_string(),
         provider_id: Some("dex".to_string()),
@@ -279,7 +279,7 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
     let approval_id = uuid!("01950000-0000-7000-8000-000000000777");
     let doc_id = uuid!("01950000-0000-7000-8000-000000000888");
     let session_id = uuid!("01950000-0000-7000-8000-000000000100");
-    let future_expiry = future_expiry_iso(3_600);
+    let expiry = future_expiry(3_600);
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
@@ -314,8 +314,8 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
     approval.client_id = "dyn$claude".to_string();
     approval.default_name = Some("Claude".to_string());
     approval.reported_name = None;
-    approval.requested_at = "2026-12-20T10:00:00Z".to_string();
-    approval.expires_at = Some(future_expiry);
+    approval.requested_at = utc_ts(2026, 12, 20, 10, 0, 0);
+    approval.expires_at = Some(expiry);
     approval.nested = Some(false);
     page.route_json("**/api/secret-approvals", vec![approval])
         .await?;

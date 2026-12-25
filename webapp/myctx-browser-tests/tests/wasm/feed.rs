@@ -84,7 +84,7 @@ fn imap_feed_hit(
         from: from.to_string(),
         to: "alice@example.com".to_string(),
         subject: subject.to_string(),
-        date: Some("2026-12-20T09:00:00Z".to_string()),
+        date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
         message_id: Some(format!("<msg-{uid}@example.com>")),
         size_bytes: 2048,
         unseen: true,
@@ -126,7 +126,9 @@ fn paperless_feed_hit(
         from: correspondent.to_string(),
         to: String::new(),
         subject: subject.to_string(),
-        date: Some("2026-12-19T12:00:00Z".to_string()),
+        date: Some(myctx_browser_tests::fixtures::utc_ts(
+            2026, 12, 19, 12, 0, 0,
+        )),
         message_id: None,
         size_bytes: 0,
         unseen: false,
@@ -198,8 +200,8 @@ async fn setup_paperless_clinic_routes(
         Arc::new(Mutex::new(Vec::new()));
 
     let mut pl_source = paperless_source_view(src_pl, "Home Paperless", true);
-    pl_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
-    pl_source.last_success_at = Some("2026-12-22T09:00:00Z".to_string());
+    pl_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    pl_source.last_success_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
     pl_source.last_sync_count = 1;
     let me = signed_in_me_builder()
         .with_defaults(default_source_defaults())
@@ -231,7 +233,7 @@ async fn setup_paperless_clinic_routes(
     );
     pl_hit.folder = "paperless".to_string();
     pl_hit.uid = 0;
-    pl_hit.date = Some("2026-12-21T00:00:00Z".to_string());
+    pl_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0));
     pl_hit.original_file_name = Some("clinic-lab-summary.pdf".to_string());
 
     page.route_json(
@@ -269,7 +271,7 @@ async fn setup_paperless_clinic_routes(
             correspondent: Some("Riverview Clinic".to_string()),
             document_type: Some("Lab Report".to_string()),
             tags: vec!["health".to_string(), "insurance".to_string()],
-            created: Some("2026-12-21T00:00:00Z".to_string()),
+            created: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0)),
             archive_serial_number: None,
             original_file_name: Some("clinic-lab-summary.pdf".to_string()),
             external_key: "paperless:doc/99".to_string(),
@@ -399,7 +401,7 @@ async fn setup_imap_and_paperless_feed_routes(
             cc: None,
             reply_to: None,
             subject: "Quarterly dental receipt".to_string(),
-            date: Some("2026-12-20T09:00:00Z".to_string()),
+            date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
             message_id: Some("<m1@example.com>".to_string()),
             external_key: "email:42".to_string(),
             import_status: EmailImportStatusWire::New,
@@ -732,7 +734,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
         "Archive Message 42 No Key",
         None,
     );
-    archive_hit.date = Some("2026-12-19T09:00:00Z".to_string());
+    archive_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 9, 0, 0));
     archive_hit.message_id = None;
     archive_hit.unseen = false;
 
@@ -786,7 +788,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                     } else {
                         "Inbox Message 42".to_string()
                     },
-                    date: Some("2026-12-20T09:00:00Z".to_string()),
+                    date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
                     message_id: None,
                     external_key: if is_archive {
                         "email:archive-42".to_string()
@@ -941,7 +943,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
             cc: None,
             reply_to: None,
             subject: "Inbox Message 42".to_string(),
-            date: Some("2026-12-20T09:00:00Z".to_string()),
+            date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
             message_id: None,
             external_key: "email:inbox-42".to_string(),
             import_status: EmailImportStatusWire::New,
@@ -1059,7 +1061,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
 
     let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
     imap_source.host = "imap.gmail.com".to_string();
-    imap_source.last_sync_at = Some("2026-12-20T09:00:00Z".to_string());
+    imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     imap_source.consecutive_errors = 1;
     imap_source.last_error = Some("Authentication failed".to_string());
 
@@ -1080,7 +1082,9 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
         Some("email:10"),
     );
     hit_alpha.uidvalidity = 1;
-    hit_alpha.date = Some("2026-12-20T10:00:00Z".to_string());
+    hit_alpha.date = Some(myctx_browser_tests::fixtures::utc_ts(
+        2026, 12, 20, 10, 0, 0,
+    ));
     hit_alpha.message_id = Some("<a@example.com>".to_string());
     hit_alpha.size_bytes = 1024;
     hit_alpha.unseen = true;
@@ -1096,7 +1100,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
         Some("email:11"),
     );
     hit_beta.uidvalidity = 1;
-    hit_beta.date = Some("2026-12-20T09:00:00Z".to_string());
+    hit_beta.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     hit_beta.message_id = Some("<b@example.com>".to_string());
     hit_beta.size_bytes = 1024;
     hit_beta.unseen = false;
@@ -1166,7 +1170,9 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
                 cc: None,
                 reply_to: Some("billing@example.com".to_string()),
                 subject: subject.to_string(),
-                date: Some("2026-12-20T10:00:00Z".to_string()),
+                date: Some(myctx_browser_tests::fixtures::utc_ts(
+                    2026, 12, 20, 10, 0, 0,
+                )),
                 message_id: Some("<a@example.com>".to_string()),
                 external_key: format!("email:{uid}"),
                 import_status: EmailImportStatusWire::New,
@@ -1229,8 +1235,9 @@ async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox()
     let src_id = uuid!("01950000-0000-7000-8000-00000000f501");
 
     let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX"]);
-    imap_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
-    imap_source.last_success_at = Some("2026-12-22T09:00:00Z".to_string());
+    imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    imap_source.last_success_at =
+        Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
     imap_source.last_sync_count = 1;
     let me = signed_in_me_builder()
         .with_sources(vec![imap_source])
@@ -1248,7 +1255,7 @@ async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox()
         "Dental receipt",
         Some("email:42"),
     );
-    dental_hit.date = Some("2026-12-23T09:00:00Z".to_string());
+    dental_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 9, 0, 0));
     page.route_json(
         "**/api/sources/feed*",
         EmailFeedResponse {
@@ -1306,8 +1313,9 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
     let src_id = uuid!("01950000-0000-7000-8000-00000000f599");
 
     let mut imap_source = imap_source_view(src_id, "Personal Mail", vec!["INBOX", "Receipts"]);
-    imap_source.last_sync_at = Some("2026-12-22T09:00:00Z".to_string());
-    imap_source.last_success_at = Some("2026-12-22T09:00:00Z".to_string());
+    imap_source.last_sync_at = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
+    imap_source.last_success_at =
+        Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 9, 0, 0));
     imap_source.last_sync_count = 1;
     let me = signed_in_me_builder()
         .with_sources(vec![imap_source])
@@ -1325,7 +1333,7 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
         "Dental receipt",
         Some("email:42"),
     );
-    dental_hit.date = Some("2026-12-23T09:00:00Z".to_string());
+    dental_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 9, 0, 0));
     page.route_json(
         "**/api/sources/feed*",
         EmailFeedResponse {

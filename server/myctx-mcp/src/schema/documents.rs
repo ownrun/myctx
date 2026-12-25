@@ -208,7 +208,7 @@ pub struct OrientSourceSummary {
     pub enabled: bool,
     pub imported_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_sync_at: Option<String>,
+    pub last_sync_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }

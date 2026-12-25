@@ -65,7 +65,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                     hit.subject.clone()
                 };
                 let hit_source_name = hit.source_name.clone();
-                let hit_date_fallback = hit.date.clone();
+                let hit_date_fallback = hit.date;
                 let feed_heading_label = "Feed";
 
                 let render_reader_nav = {
@@ -358,7 +358,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                                 state=state
                                                 pl=pl
                                                 hit_source_name=hit_source_name.clone()
-                                                hit_date_fallback=hit_date_fallback.clone()
+                                                hit_date_fallback=hit_date_fallback
                                                 is_already_saved=is_already_saved
                                             />
                                         }
@@ -378,7 +378,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                             state=state
                                             prev=prev
                                             hit_source_name=hit_source_name.clone()
-                                            hit_date_fallback=hit_date_fallback.clone()
+                                            hit_date_fallback=hit_date_fallback
                                             is_already_saved=is_already_saved
                                         />
                                     }
