@@ -23,21 +23,6 @@ pub struct DrainUploadsReport {
     pub remaining_non_terminal: u64,
 }
 
-enum PostDrainS3Action {
-    None,
-    AbortMultipart {
-        s3_key: String,
-        s3_upload_id: String,
-    },
-    DeleteObject {
-        s3_key: String,
-    },
-    AbortAndDeleteObject {
-        s3_key: String,
-        s3_upload_id: Option<String>,
-    },
-}
-
 /// Drain and abort all non-terminal `mcp.blob_uploads` rows scoped by `store_id` (and optional
 /// `gen_filter`), reconciling any `object_committed` sessions via `mcp.check_file_published` under
 /// the exact Phase 2 per-`file_id` transaction advisory lock.
@@ -146,17 +131,18 @@ pub async fn run_keys_drain_uploads(
         let next_part_number: i32 = locked.get("next_part_number");
         let total_parts: i32 = locked.get("total_parts");
 
-        let s3_action = match status.as_str() {
+        let (abort_upload, delete_object) = match status.as_str() {
             "published" | "aborted" => {
                 skipped_terminal = skipped_terminal.saturating_add(1);
-                PostDrainS3Action::None
+                (None, false)
             }
-            "object_committed" | "completing" | "abort_requested" => {
+            "initializing" | "open" | "object_committed" | "completing" | "abort_requested" => {
                 // Reconcile against `vault.files` under the advisory lock for ALL states that
                 // could have completed S3 assembly or published a row (matching Phase 2 sweeper).
+                let may_have_assembled = !matches!(status.as_str(), "initializing" | "open");
                 let expected_uri = format!("store:{row_store_name}/v1/{row_blob_id}");
-                let is_published: bool =
-                    sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
+                let is_published = may_have_assembled
+                    && sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1, $2)")
                         .bind(file_id)
                         .bind(&expected_uri)
                         .fetch_one(&mut *tx)
@@ -178,7 +164,7 @@ pub async fn run_keys_drain_uploads(
                     .await
                     .context("failed marking reconciled upload as published")?;
                     reconciled_published = reconciled_published.saturating_add(1);
-                    PostDrainS3Action::None
+                    (None, false)
                 } else {
                     sqlx::query(
                         "UPDATE mcp.blob_uploads
@@ -196,45 +182,11 @@ pub async fn run_keys_drain_uploads(
                     .context("failed marking unpublished upload as aborted")?;
                     aborted = aborted.saturating_add(1);
                     if status == "object_committed" {
-                        PostDrainS3Action::DeleteObject { s3_key }
-                    } else if s3_etag.is_some() || next_part_number > total_parts {
-                        PostDrainS3Action::AbortAndDeleteObject {
-                            s3_key,
-                            s3_upload_id,
-                        }
+                        (None, true)
                     } else {
-                        match s3_upload_id {
-                            Some(uid) => PostDrainS3Action::AbortMultipart {
-                                s3_key,
-                                s3_upload_id: uid,
-                            },
-                            None => PostDrainS3Action::None,
-                        }
+                        let all_parts_sent = s3_etag.is_some() || next_part_number > total_parts;
+                        (s3_upload_id, may_have_assembled && all_parts_sent)
                     }
-                }
-            }
-            "initializing" | "open" => {
-                sqlx::query(
-                    "UPDATE mcp.blob_uploads
-                     SET status = 'aborted',
-                         encrypted_dek = NULL,
-                         in_flight_part = NULL,
-                         in_flight_attempt_id = NULL,
-                         in_flight_until = NULL,
-                         updated_at = now()
-                     WHERE id = $1",
-                )
-                .bind(upload_id)
-                .execute(&mut *tx)
-                .await
-                .context("failed aborting non-terminal upload row")?;
-                aborted = aborted.saturating_add(1);
-                match s3_upload_id {
-                    Some(uid) => PostDrainS3Action::AbortMultipart {
-                        s3_key,
-                        s3_upload_id: uid,
-                    },
-                    None => PostDrainS3Action::None,
                 }
             }
             other => {
@@ -246,12 +198,8 @@ pub async fn run_keys_drain_uploads(
             .await
             .context("failed committing drain-uploads transaction")?;
 
-        match s3_action {
-            PostDrainS3Action::None => {}
-            PostDrainS3Action::AbortMultipart {
-                s3_key,
-                s3_upload_id,
-            } => match client.abort_multipart_upload(&s3_key, &s3_upload_id).await {
+        if let Some(s3_upload_id) = abort_upload {
+            match client.abort_multipart_upload(&s3_key, &s3_upload_id).await {
                 Ok(()) => s3_aborted_mpus = s3_aborted_mpus.saturating_add(1),
                 Err(err) => {
                     s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);
@@ -262,50 +210,19 @@ pub async fn run_keys_drain_uploads(
                         "best-effort AbortMultipartUpload failed during drain-uploads"
                     );
                 }
-            },
-            PostDrainS3Action::DeleteObject { s3_key } => {
-                match client.delete_object(&s3_key).await {
-                    Ok(()) => s3_deleted_objects = s3_deleted_objects.saturating_add(1),
-                    Err(err) => {
-                        s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);
-                        tracing::warn!(
-                            upload_id = %upload_id,
-                            key = %s3_key,
-                            error = %err,
-                            "best-effort DeleteObject failed during drain-uploads"
-                        );
-                    }
-                }
             }
-            PostDrainS3Action::AbortAndDeleteObject {
-                s3_key,
-                s3_upload_id,
-            } => {
-                if let Some(uid) = s3_upload_id {
-                    match client.abort_multipart_upload(&s3_key, &uid).await {
-                        Ok(()) => s3_aborted_mpus = s3_aborted_mpus.saturating_add(1),
-                        Err(err) => {
-                            s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);
-                            tracing::warn!(
-                                upload_id = %upload_id,
-                                key = %s3_key,
-                                error = %err,
-                                "best-effort AbortMultipartUpload failed during drain-uploads"
-                            );
-                        }
-                    }
-                }
-                match client.delete_object(&s3_key).await {
-                    Ok(()) => s3_deleted_objects = s3_deleted_objects.saturating_add(1),
-                    Err(err) => {
-                        s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);
-                        tracing::warn!(
-                            upload_id = %upload_id,
-                            key = %s3_key,
-                            error = %err,
-                            "best-effort DeleteObject failed during drain-uploads"
-                        );
-                    }
+        }
+        if delete_object {
+            match client.delete_object(&s3_key).await {
+                Ok(()) => s3_deleted_objects = s3_deleted_objects.saturating_add(1),
+                Err(err) => {
+                    s3_cleanup_errors = s3_cleanup_errors.saturating_add(1);
+                    tracing::warn!(
+                        upload_id = %upload_id,
+                        key = %s3_key,
+                        error = %err,
+                        "best-effort DeleteObject failed during drain-uploads"
+                    );
                 }
             }
         }

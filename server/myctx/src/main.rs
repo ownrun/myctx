@@ -1264,6 +1264,14 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
 
             let report = report?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            // Checked first: these uploads are already `aborted`, so another run skips them.
+            if report.s3_cleanup_errors > 0 {
+                anyhow::bail!(
+                    "keys drain-uploads failed {} S3 cleanup request(s) in store {:?} and will not retry them; remove the data at the keys in the warnings above by hand",
+                    report.s3_cleanup_errors,
+                    report.store_name
+                );
+            }
             if report.remaining_non_terminal > 0 {
                 anyhow::bail!(
                     "keys drain-uploads finished with {} remaining non-terminal upload(s) in store {:?}",

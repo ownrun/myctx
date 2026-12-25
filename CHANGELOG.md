@@ -73,6 +73,8 @@ Mail and Paperless sources and sign-in endpoints now also refuse four newer or r
 
 The server now also refuses to start when it holds only some of the table permissions it needs. Before, one of them was enough to pass the check, and saving or signing in could fail later.
 
+`myctx keys drain-uploads` now fails if it could not remove an upload's data from S3. Before, it only logged a warning, and a script that followed the key compromise guide went on. A second run does not retry the removal, so remove the data at the listed keys by hand.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.
