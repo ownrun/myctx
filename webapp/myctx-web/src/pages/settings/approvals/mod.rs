@@ -10,8 +10,8 @@ use leptos::task::spawn_local;
 use myctx_http_client::{ApiClientError, ConsoleApi, build_file_download_url};
 use myctx_types::{AgentId, SecretFieldId};
 use myctx_ui::{
-    AliveGuard, ConfirmModal, FlashError, GenCounter, Icon, IconName, IconSize, LoadingBox,
-    TimerSlot, consume_spa_click,
+    AliveGuard, ConfirmModal, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
+    InlineFilterInput, LoadingBox, SectionHead, TimerSlot, consume_spa_click,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::{ApprovalAction, ApprovalDecisionRequest};
@@ -398,45 +398,78 @@ pub fn SecretApprovalsView(
                                 />
                             })}
                             <nav class="topbar-breadcrumbs topbar-breadcrumbs-primary" aria-label="Secret access scope">
-                                {move || match route.get().field {
-                                    Some(fid) => {
+                                {move || {
+                                    let cur_route = route.get();
+                                    if let Some(focus_id) = cur_route.focus_approval {
                                         let cur_now = now_ms.get();
-                                        let crumb_label = rows.with(|rs| {
-                                            rs.iter()
-                                                .find(|r| {
-                                                    !is_expired_iso(r.expires_at.as_deref(), cur_now)
-                                                        && r.field_id == fid
-                                                })
-                                                .map(secret_label)
-                                        });
-                                        match crumb_label {
-                                            Some(lbl) => view! {
-                                                <>
-                                                    <a
-                                                        class="topbar-crumb-btn"
-                                                        href="/?tab=secrets"
-                                                        on:click=move |ev: ev::MouseEvent| {
-                                                            if !consume_spa_click(&ev) {
-                                                                return;
-                                                            }
-                                                            set_search.set(String::new());
-                                                            let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
+                                        let focus_title = rows
+                                            .with(|rs| {
+                                                rs.iter()
+                                                    .find(|r| {
+                                                        r.id == focus_id
+                                                            && !is_expired_iso(
+                                                                r.expires_at.as_deref(),
+                                                                cur_now,
+                                                            )
+                                                    })
+                                                    .map(secret_label)
+                                            })
+                                            .unwrap_or_else(|| "Review".to_string());
+                                        view! {
+                                            <>
+                                                <a
+                                                    class="topbar-crumb-btn"
+                                                    href="/?tab=secrets"
+                                                    on:click=move |ev: ev::MouseEvent| {
+                                                        if !consume_spa_click(&ev) {
+                                                            return;
                                                         }
-                                                    >
-                                                        "Secret access"
-                                                    </a>
-                                                    <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                                                    <span class="topbar-crumb-title">{lbl}</span>
-                                                </>
-                                            }.into_any(),
-                                            None => view! {
-                                                <span class="topbar-title-crumb">"Secret access"</span>
-                                            }.into_any(),
-                                        }
+                                                        set_search.set(String::new());
+                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
+                                                    }
+                                                >
+                                                    "Secret access"
+                                                </a>
+                                                <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                                <span class="topbar-crumb-title">{focus_title}</span>
+                                            </>
+                                        }.into_any()
+                                    } else if let Some(fid) = cur_route.field {
+                                        let cur_now = now_ms.get();
+                                        let crumb_label = rows
+                                            .with(|rs| {
+                                                rs.iter()
+                                                    .find(|r| {
+                                                        !is_expired_iso(r.expires_at.as_deref(), cur_now)
+                                                            && r.field_id == fid
+                                                    })
+                                                    .map(secret_label)
+                                            })
+                                            .unwrap_or_else(|| "Secret".to_string());
+                                        view! {
+                                            <>
+                                                <a
+                                                    class="topbar-crumb-btn"
+                                                    href="/?tab=secrets"
+                                                    on:click=move |ev: ev::MouseEvent| {
+                                                        if !consume_spa_click(&ev) {
+                                                            return;
+                                                        }
+                                                        set_search.set(String::new());
+                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
+                                                    }
+                                                >
+                                                    "Secret access"
+                                                </a>
+                                                <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                                <span class="topbar-crumb-title">{crumb_label}</span>
+                                            </>
+                                        }.into_any()
+                                    } else {
+                                        view! {
+                                            <span class="topbar-title-crumb">"Secret access"</span>
+                                        }.into_any()
                                     }
-                                    None => view! {
-                                        <span class="topbar-title-crumb">"Secret access"</span>
-                                    }.into_any(),
                                 }}
                             </nav>
                         </div>
@@ -446,18 +479,16 @@ pub fn SecretApprovalsView(
                         })}
 
                         <div class="canvas-topbar-right">
-                            <Show when=move || !is_focused() || load_error.get().is_some()>
-                                <button
-                                    type="button"
-                                    class="rail-icon-btn"
-                                    aria-label="Refresh secret access"
-                                    title="Refresh"
-                                    disabled=move || loading.get() || busy.get()
-                                    on:click=move |_| trigger_refresh()
-                                >
-                                    <Icon name=IconName::Refresh size=IconSize::Sm />
-                                </button>
-                            </Show>
+                            <button
+                                type="button"
+                                class="rail-icon-btn"
+                                aria-label="Refresh secret access"
+                                title="Refresh"
+                                disabled=move || loading.get() || busy.get()
+                                on:click=move |_| trigger_refresh()
+                            >
+                                <Icon name=IconName::Refresh size=IconSize::Sm />
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -469,7 +500,10 @@ pub fn SecretApprovalsView(
                 class:embedded=is_embedded
                 aria-label="Secret approvals"
             >
-                {(!is_embedded).then(|| view! {
+                <Show when=move || {
+                    !is_embedded
+                        && (!is_desktop_rail() || (!is_focused() && route.get().field.is_none()))
+                }>
                     <header>
                         <div class="heading-copy">
                             <h1>"Secret access"</h1>
@@ -479,7 +513,7 @@ pub fn SecretApprovalsView(
                                 </p>
                             })}
                         </div>
-                        <Show when=move || !is_desktop_rail() && (!is_focused() || load_error.get().is_some())>
+                        <Show when=move || !is_desktop_rail()>
                             <button
                                 type="button"
                                 class="icon-btn"
@@ -492,7 +526,7 @@ pub fn SecretApprovalsView(
                             </button>
                         </Show>
                     </header>
-                })}
+                </Show>
 
                 {move || load_error.get().map(|err| view! {
                     <FlashError
@@ -543,16 +577,21 @@ pub fn SecretApprovalsView(
                         && let Some(focus_id) = cur_route.focus_approval
                     {
                         let Some(row) = all_rows.iter().find(|r| r.id == focus_id).cloned() else {
-                            let expired_msg = if expired_focus_id.get() == Some(focus_id) {
+                            let is_expired_now = expired_focus_id.get() == Some(focus_id);
+                            let empty_title = if is_expired_now {
+                                "Request expired"
+                            } else {
+                                "Request unavailable"
+                            };
+                            let expired_msg = if is_expired_now {
                                 "This request or approval expired."
                             } else {
                                 "This request expired, was already handled or belongs to another account."
                             };
                             return view! {
-                                <>
-                                    <p class="notice">{expired_msg}</p>
+                                <EmptyState title=empty_title description=expired_msg>
                                     <a
-                                        class="back"
+                                        class="btn btn-sm"
                                         href="/?tab=secrets"
                                         on:click=move |ev: ev::MouseEvent| {
                                             if !myctx_ui::consume_spa_click(&ev) {
@@ -564,7 +603,7 @@ pub fn SecretApprovalsView(
                                         <Icon name=IconName::ArrowLeft size=IconSize::Sm />
                                         " All secrets"
                                     </a>
-                                </>
+                                </EmptyState>
                             }.into_any();
                         };
 
@@ -575,6 +614,8 @@ pub fn SecretApprovalsView(
                         let agent_href = format!("/?tab=agents&agent={}", agent_id_link.as_str());
                         let field_id_link = row.field_id.clone();
                         let field_href = format!("/?tab=secrets&field={}", field_id_link.as_str());
+                        let field_id_grants = field_id_link.clone();
+                        let field_href_grants = field_href.clone();
                         let doc_href = format!("/?document={doc_id}");
                         let conn_agent_link = access_agent_id(&row).clone();
                         let conn_id_link = row.connection_id.clone();
@@ -585,7 +626,7 @@ pub fn SecretApprovalsView(
                         );
                         let label = agent_label(&row);
                         let key_label = field_label(&row.key);
-                        let expires_at_for_origin = row.expires_at.clone();
+                        let expires_at_for_head = row.expires_at.clone();
                         let download_href = row
                             .file_id
                             .map(|fid| build_file_download_url(fid, false, None));
@@ -600,18 +641,38 @@ pub fn SecretApprovalsView(
 
                         return view! {
                             <>
-                                <article class="focused">
-                                    {(!pending_read).then(|| view! {
-                                        <strong>
-                                            {if row.decision == ApprovalDecision::Once {
-                                                "One read available"
-                                            } else {
-                                                "Always allowed"
-                                            }}
-                                        </strong>
-                                    })}
-                                    <p>
+                                <article class="focused approval-review-card">
+                                    <div class="approval-review-head">
+                                        <span class="symbol">
+                                            <Icon
+                                                name=if is_file { IconName::Paperclip } else { IconName::Lock }
+                                                size=IconSize::Md
+                                            />
+                                        </span>
+                                        {if pending_read && row.available {
+                                            view! { <span class="status status-pending">"Approval required"</span> }.into_any()
+                                        } else if pending_read {
+                                            view! { <span class="status status-err">"Unavailable"</span> }.into_any()
+                                        } else if row.decision == ApprovalDecision::Once {
+                                            view! { <span class="status once">"One read available"</span> }.into_any()
+                                        } else {
+                                            view! { <span class="status">"Always allowed"</span> }.into_any()
+                                        }}
+                                        {move || {
+                                            expires_at_for_head
+                                                .as_deref()
+                                                .and_then(|ts| time_left_iso(ts, now_ms.get()))
+                                                .map(|left| view! {
+                                                    <span class="approval-expiry-pill tabular">
+                                                        {format!("{left} left")}
+                                                    </span>
+                                                })
+                                        }}
+                                    </div>
+
+                                    <p class="approval-headline">
                                         <a
+                                            class="approval-agent-link"
                                             href=agent_href
                                             on:click=move |ev: ev::MouseEvent| {
                                                 if !myctx_ui::consume_spa_click(&ev) {
@@ -630,7 +691,7 @@ pub fn SecretApprovalsView(
                                             " can read "
                                         }}
                                         {if pending_read {
-                                            view! { <code><bdi>{key_label}</bdi></code> }.into_any()
+                                            view! { <code class="approval-key-chip"><bdi>{key_label}</bdi></code> }.into_any()
                                         } else {
                                             view! {
                                                 <a
@@ -645,59 +706,80 @@ pub fn SecretApprovalsView(
                                                         ));
                                                     }
                                                 >
-                                                    <code><bdi>{key_label}</bdi></code>
+                                                    <code class="approval-key-chip"><bdi>{key_label}</bdi></code>
                                                 </a>
                                             }.into_any()
                                         }}
                                     </p>
 
-                                    <div class="origin">
-                                        {match row.title.clone() {
-                                            Some(title) => {
-                                                let sp = row.space.clone();
-                                                view! {
-                                                    <a
-                                                        href=doc_href
-                                                        on:click=move |ev: ev::MouseEvent| {
-                                                            if !consume_spa_click(&ev) {
-                                                                return;
-                                                            }
-                                                            let _ = on_open_doc.try_run(doc_id);
-                                                        }
-                                                    >
-                                                        <bdi>{title}</bdi>
-                                                        {sp.map(|s| view! { <>" / "<bdi>{s}</bdi></> })}
-                                                    </a>
-                                                }.into_any()
-                                            }
-                                            None => view! { <span>"Document unavailable"</span> }.into_any(),
-                                        }}
-                                        {move || {
-                                            expires_at_for_origin
-                                                .as_deref()
-                                                .and_then(|ts| time_left_iso(ts, now_ms.get()))
-                                                .map(|left| format!(" \u{00B7} {left} left"))
-                                        }}
+                                    <div class="approval-summary-box">
+                                        <div class="approval-origin-row">
+                                            <Icon name=IconName::FileText size=IconSize::Sm />
+                                            {match row.title.clone() {
+                                                Some(title) => {
+                                                    let sp = row.space.clone();
+                                                    view! {
+                                                        <>
+                                                            <a
+                                                                class="approval-doc-link"
+                                                                href=doc_href
+                                                                on:click=move |ev: ev::MouseEvent| {
+                                                                    if !consume_spa_click(&ev) {
+                                                                        return;
+                                                                    }
+                                                                    let _ = on_open_doc.try_run(doc_id);
+                                                                }
+                                                            >
+                                                                <bdi>{title}</bdi>
+                                                            </a>
+                                                            {sp.filter(|s| !s.trim().is_empty()).map(|s| view! {
+                                                                <code class="approval-space-chip"><bdi>{s}</bdi></code>
+                                                            })}
+                                                        </>
+                                                    }.into_any()
+                                                }
+                                                None => view! { <span>"Document unavailable"</span> }.into_any(),
+                                            }}
+                                        </div>
                                     </div>
 
                                     {if !row.available {
                                         view! {
-                                            <p class="warning">"This secret is missing, changed or inaccessible."</p>
+                                            <div class="banner banner-warn" role="alert">
+                                                "This secret is missing, changed or inaccessible."
+                                            </div>
                                         }.into_any()
                                     } else if pending_read && is_file {
                                         download_href.map(|href| view! {
-                                            <p>
+                                            <div class="banner">
                                                 "The agent can keep a copy. "
                                                 <a href=href download=file_download_name>"Download to review"</a>
-                                            </p>
+                                            </div>
                                         }).into_any()
                                     } else if pending_read && is_nested {
                                         view! {
-                                            <p class="warning">"This includes all values inside the selected field."</p>
+                                            <div class="banner banner-warn">
+                                                "This includes all values inside the selected field."
+                                            </div>
                                         }.into_any()
                                     } else {
                                         ().into_any()
                                     }}
+
+                                    {(!pending_read && row.available).then(|| view! {
+                                        <div class="approval-next-step">
+                                            <span class="approval-next-icon" aria-hidden="true">
+                                                <Icon name=IconName::Check size=IconSize::Sm />
+                                            </span>
+                                            <p>
+                                                {if row.decision == ApprovalDecision::Once {
+                                                    "Approved for one read. Return to your agent and reply to continue."
+                                                } else {
+                                                    "Always allowed for this agent on all devices using this account. Return to your agent and reply to continue."
+                                                }}
+                                            </p>
+                                        </div>
+                                    })}
 
                                     <div class="actions">
                                         {if pending_read {
@@ -737,91 +819,156 @@ pub fn SecretApprovalsView(
                                             }.into_any()
                                         } else {
                                             view! {
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm btn-danger"
-                                                    disabled=move || busy.get()
-                                                    on:click=move |_| decide(row_id, ApprovalAction::Revoke)
-                                                >
-                                                    "Revoke access"
-                                                </button>
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm btn-danger"
+                                                        disabled=move || busy.get()
+                                                        on:click=move |_| decide(row_id, ApprovalAction::Revoke)
+                                                    >
+                                                        "Revoke access"
+                                                    </button>
+                                                    <a
+                                                        class="btn btn-sm btn-ghost"
+                                                        href=field_href_grants
+                                                        on:click=move |ev: ev::MouseEvent| {
+                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                                return;
+                                                            }
+                                                            let _ = on_select_route.try_run(SettingsRoute::secrets(
+                                                                Some(field_id_grants.clone()),
+                                                                None,
+                                                            ));
+                                                        }
+                                                    >
+                                                        "View all grants"
+                                                    </a>
+                                                </>
                                             }.into_any()
                                         }}
                                     </div>
 
-                                    {(row.decision == ApprovalDecision::Always || (pending_read && row.available && row.can_remember)).then(|| view! {
-                                        <small class="scope-note">
-                                            {format!(
-                                                "Always allow applies to this agent on all devices using this account. It ends if you revoke it, {} changes or you lose document access.",
-                                                if is_file { "this file" } else { "this field" }
-                                            )}
-                                        </small>
-                                    })}
+                                    {if pending_read && row.available && row.can_remember {
+                                        view! {
+                                            <small class="scope-note">
+                                                {format!(
+                                                    "Always allow applies to this agent on all devices using this account. It ends if you revoke it, {} changes or you lose document access.",
+                                                    if is_file { "this file" } else { "this field" }
+                                                )}
+                                            </small>
+                                        }.into_any()
+                                    } else if row.decision == ApprovalDecision::Always {
+                                        view! {
+                                            <small class="scope-note">
+                                                {format!(
+                                                    "Access ends if you revoke it, {} changes or you lose document access.",
+                                                    if is_file { "this file" } else { "this field" }
+                                                )}
+                                            </small>
+                                        }.into_any()
+                                    } else {
+                                        ().into_any()
+                                    }}
 
-                                    <details>
-                                        <summary>"Details"</summary>
-                                        {row.expires_at.clone().map(|exp| {
-                                            let formatted = format_deadline_iso(&exp);
-                                            view! {
-                                                <div>
-                                                    {if pending_read { "Request expires " } else { "Access expires " }}
-                                                    <time datetime=exp>{formatted}</time>
-                                                </div>
-                                            }
-                                        })}
-                                        {(pending_read && row.available && !row.can_remember).then(|| view! {
-                                            <div>"Only one read is available because the provider did not identify a unique OAuth client."</div>
-                                        })}
-                                        {row.reported_name.clone().filter(|s| !s.trim().is_empty()).map(|rep| view! {
-                                            <div>"Reported name "<bdi>{rep}</bdi></div>
-                                        })}
-                                        {row.can_remember.then(|| view! {
-                                            <div>"Client ID "<bdi>{row.client_id.clone()}</bdi></div>
-                                        })}
-                                        <div>"Provider "<bdi>{row.issuer.clone()}</bdi></div>
-                                        {row.granted_at.clone().map(|g| {
-                                            let formatted = format_deadline_iso(&g);
-                                            view! {
-                                                <div>"Approved "<time datetime=g>{formatted}</time></div>
-                                            }
-                                        })}
-                                        <div>
-                                            "Requested "
-                                            <time datetime=row.requested_at.clone()>
-                                                {format_deadline_iso(&row.requested_at)}
-                                            </time>
-                                        </div>
-                                        {has_same_token_siblings.then(|| view! {
-                                            <a
-                                                href=conn_href
-                                                on:click=move |ev: ev::MouseEvent| {
-                                                    if !myctx_ui::consume_spa_click(&ev) {
-                                                        return;
-                                                    }
-                                                    let _ = on_select_route.try_run(SettingsRoute::agents_connection(
-                                                        conn_agent_link.clone(),
-                                                        conn_id_link.clone(),
-                                                    ));
+                                    <details class="disclosure approval-details">
+                                        <summary>
+                                            <span class="disclosure-chevron" aria-hidden="true">
+                                                <Icon name=IconName::Chevron size=IconSize::Sm />
+                                            </span>
+                                            <span>"Details"</span>
+                                        </summary>
+                                        <div class="disclosure-body approval-detail-grid">
+                                            {row.expires_at.clone().map(|exp| {
+                                                let formatted = format_deadline_iso(&exp);
+                                                view! {
+                                                    <div class="approval-detail-row">
+                                                        <span class="approval-detail-key">
+                                                            {if pending_read { "Request expires" } else { "Access expires" }}
+                                                        </span>
+                                                        <span class="approval-detail-val">
+                                                            <time datetime=exp>{formatted}</time>
+                                                        </span>
+                                                    </div>
                                                 }
-                                            >
-                                                "View requests from the same token"
-                                            </a>
-                                        })}
+                                            })}
+                                            {(pending_read && row.available && !row.can_remember).then(|| view! {
+                                                <div class="approval-detail-note">
+                                                    "Only one read is available because the provider did not identify a unique OAuth client."
+                                                </div>
+                                            })}
+                                            {row.reported_name.clone().filter(|s| !s.trim().is_empty()).map(|rep| view! {
+                                                <div class="approval-detail-row">
+                                                    <span class="approval-detail-key">"Reported name"</span>
+                                                    <span class="approval-detail-val"><bdi>{rep}</bdi></span>
+                                                </div>
+                                            })}
+                                            {row.can_remember.then(|| view! {
+                                                <div class="approval-detail-row">
+                                                    <span class="approval-detail-key">"Client ID"</span>
+                                                    <span class="approval-detail-val">
+                                                        <code class="mono-wrap"><bdi>{row.client_id.clone()}</bdi></code>
+                                                    </span>
+                                                </div>
+                                            })}
+                                            <div class="approval-detail-row">
+                                                <span class="approval-detail-key">"Provider"</span>
+                                                <span class="approval-detail-val mono-wrap"><bdi>{row.issuer.clone()}</bdi></span>
+                                            </div>
+                                            {row.granted_at.clone().map(|g| {
+                                                let formatted = format_deadline_iso(&g);
+                                                view! {
+                                                    <div class="approval-detail-row">
+                                                        <span class="approval-detail-key">"Approved"</span>
+                                                        <span class="approval-detail-val">
+                                                            <time datetime=g>{formatted}</time>
+                                                        </span>
+                                                    </div>
+                                                }
+                                            })}
+                                            <div class="approval-detail-row">
+                                                <span class="approval-detail-key">"Requested"</span>
+                                                <span class="approval-detail-val">
+                                                    <time datetime=row.requested_at.clone()>
+                                                        {format_deadline_iso(&row.requested_at)}
+                                                    </time>
+                                                </span>
+                                            </div>
+                                            {has_same_token_siblings.then(|| view! {
+                                                <div class="approval-detail-link-row">
+                                                    <a
+                                                        href=conn_href
+                                                        on:click=move |ev: ev::MouseEvent| {
+                                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                                return;
+                                                            }
+                                                            let _ = on_select_route.try_run(SettingsRoute::agents_connection(
+                                                                conn_agent_link.clone(),
+                                                                conn_id_link.clone(),
+                                                            ));
+                                                        }
+                                                    >
+                                                        "View requests from the same token"
+                                                    </a>
+                                                </div>
+                                            })}
+                                        </div>
                                     </details>
                                 </article>
-                                <a
-                                    class="back"
-                                    href="/?tab=secrets"
-                                    on:click=move |ev: ev::MouseEvent| {
-                                        if !myctx_ui::consume_spa_click(&ev) {
-                                            return;
+                                <Show when=move || !is_desktop_rail()>
+                                    <a
+                                        class="back"
+                                        href="/?tab=secrets"
+                                        on:click=move |ev: ev::MouseEvent| {
+                                            if !myctx_ui::consume_spa_click(&ev) {
+                                                return;
+                                            }
+                                            let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                         }
-                                        let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
-                                    }
-                                >
-                                    <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                    " All secrets"
-                                </a>
+                                    >
+                                        <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                        " All secrets"
+                                    </a>
+                                </Show>
                             </>
                         }.into_any();
                     }
@@ -868,7 +1015,6 @@ pub fn SecretApprovalsView(
                             .iter()
                             .map(|r| (r.agent_id.clone(), agent_label(r)))
                             .collect();
-                        let active_grants_for_revoke = active_grants.clone();
 
                         return view! {
                             <>
@@ -897,62 +1043,28 @@ pub fn SecretApprovalsView(
                                     }
                                 })}
 
-                                {has_pending.then(|| view! {
-                                    <>
-                                        <h3>"Pending requests"</h3>
-                                        {pending_rows.into_iter().map(|r| {
-                                            let rid = r.id;
-                                            let href = format!("/?tab=secrets#approval-{rid}");
-                                            let ag = agent_label(&r);
-                                            let sec = secret_label(&r);
-                                            let title = r.title.unwrap_or_else(|| "Unavailable document".to_string());
-                                            view! {
-                                                <a
-                                                    class="request"
-                                                    href=href
-                                                    on:click=move |ev: ev::MouseEvent| {
-                                                        if !myctx_ui::consume_spa_click(&ev) {
-                                                            return;
-                                                        }
-                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(rid)));
-                                                    }
-                                                >
-                                                    <span class="request-summary">
-                                                        {(!is_embedded).then(|| view! {
-                                                            <><bdi>{ag}</bdi>" \u{00B7} "</>
-                                                        })}
-                                                        <bdi>{sec}</bdi>
-                                                        " \u{00B7} "
-                                                        {title}
-                                                    </span>
-                                                    <strong>
-                                                        "Review "
-                                                        <Icon name=IconName::Chevron size=IconSize::Sm />
-                                                    </strong>
-                                                </a>
-                                            }
-                                        }).collect_view()}
-                                    </>
-                                })}
+                                {has_pending.then(|| render_pending_requests(pending_rows, is_embedded, on_select_route))}
 
                                 {(!is_embedded).then(|| {
                                     let subject_row = revoke_target.clone();
                                     view! {
                                         <>
-                                            <a
-                                                class="back"
-                                                href="/?tab=secrets"
-                                                on:click=move |ev: ev::MouseEvent| {
-                                                    if !myctx_ui::consume_spa_click(&ev) {
-                                                        return;
+                                            <Show when=move || !is_desktop_rail()>
+                                                <a
+                                                    class="back"
+                                                    href="/?tab=secrets"
+                                                    on:click=move |ev: ev::MouseEvent| {
+                                                        if !myctx_ui::consume_spa_click(&ev) {
+                                                            return;
+                                                        }
+                                                        set_search.set(String::new());
+                                                        let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
                                                     }
-                                                    set_search.set(String::new());
-                                                    let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
-                                                }
-                                            >
-                                                <Icon name=IconName::ArrowLeft size=IconSize::Sm />
-                                                " All secrets"
-                                            </a>
+                                                >
+                                                    <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                                    " All secrets"
+                                                </a>
+                                            </Show>
                                             {match subject_row {
                                                 Some(first) => {
                                                     let is_file = first.file_id.is_some();
@@ -992,7 +1104,22 @@ pub fn SecretApprovalsView(
                                                     }.into_any()
                                                 }
                                                 None => view! {
-                                                    <p>"None of your agents have access to this secret."</p>
+                                                    <EmptyState title="None of your agents have access to this secret.">
+                                                        <a
+                                                            class="btn btn-sm"
+                                                            href="/?tab=secrets"
+                                                            on:click=move |ev: ev::MouseEvent| {
+                                                                if !myctx_ui::consume_spa_click(&ev) {
+                                                                    return;
+                                                                }
+                                                                set_search.set(String::new());
+                                                                let _ = on_select_route.try_run(SettingsRoute::secrets(None, None));
+                                                            }
+                                                        >
+                                                            <Icon name=IconName::ArrowLeft size=IconSize::Sm />
+                                                            " All secrets"
+                                                        </a>
+                                                    </EmptyState>
                                                 }.into_any(),
                                             }}
                                         </>
@@ -1000,12 +1127,19 @@ pub fn SecretApprovalsView(
                                 })}
 
                                 {(is_embedded && scoped_rows.is_empty() && !busy.get() && load_error.get().is_none()).then(|| view! {
-                                    <p>"No secret approvals or pending requests."</p>
+                                    <EmptyState title="No secret approvals or pending requests." />
                                 })}
 
                                 {(active_count > 0).then(|| {
                                     let active_grants_store = StoredValue::new(active_grants);
                                     let disambiguate_store = StoredValue::new(disambiguate_source);
+                                    let revoke_all_store = StoredValue::new(
+                                        can_revoke_all
+                                            .then_some(revoke_target)
+                                            .flatten()
+                                            .map(|target| (target, revoke_ids)),
+                                    );
+                                    let has_revoke_all = revoke_all_store.with_value(Option::is_some);
                                     let visible_grants = Memo::new(move |_| {
                                         let query = search.get();
                                         active_grants_store.with_value(|grants| {
@@ -1022,69 +1156,68 @@ pub fn SecretApprovalsView(
                                     view! {
                                     <>
                                         <Show when=move || { is_embedded || active_count > 1 || has_pending || !search.get().is_empty() }>
-                                            <div class="heading">
-                                                <h3>{if is_embedded { "Approved secrets" } else { "Your agents with access" }}</h3>
-                                                <Show when=move || { active_count > 1 || !search.get().is_empty() }>
-                                                    {
-                                                        let lbl = if is_embedded { "Filter secrets..." } else { "Filter agents..." };
-                                                        view! {
-                                                            <label class="search">
-                                                                <Icon name=IconName::Filter size=IconSize::Sm />
-                                                                <input
-                                                                    type="search"
-                                                                    data-inline-filter="true"
-                                                                    aria-label=lbl
-                                                                    placeholder=lbl
-                                                                    prop:value=move || search.get()
-                                                                    on:input=move |ev| set_search.set(event_target_value(&ev))
-                                                                />
-                                                            </label>
-                                                        }
-                                                    }
-                                                </Show>
-                                                {(can_revoke_all && revoke_target.is_some()).then(|| {
-                                                    let target = revoke_target.clone();
-                                                    let ids = revoke_ids.clone();
-                                                    let grants_ref = active_grants_for_revoke.clone();
-                                                    view! {
-                                                        <button
-                                                            type="button"
-                                                            class="btn btn-sm btn-danger"
-                                                            disabled=move || busy.get()
-                                                            on:click=move |_| {
-                                                                let Some(ref first) = target else { return; };
-                                                                let q = search.get_untracked();
-                                                                let vis = grants_ref
-                                                                    .iter()
-                                                                    .filter(|r| approval_matches_query(r, &q))
-                                                                    .count();
-                                                                let (action, spec) = build_revoke_all_spec(
-                                                                    is_embedded,
-                                                                    has_connection,
-                                                                    first,
-                                                                    active_count,
-                                                                    vis,
-                                                                );
-                                                                open_revoke_all(PendingRevokeAll {
-                                                                    spec,
-                                                                    target_id: first.id,
-                                                                    action,
-                                                                    expected_ids: ids.clone(),
-                                                                });
+                                            <div class="section-block approval-grants-head">
+                                                <SectionHead title=if is_embedded { "Approved secrets" } else { "Your agents with access" }>
+                                                    <div class="section-head-actions approval-grants-actions">
+                                                        <Show when=move || { active_count > 1 || !search.get().is_empty() }>
+                                                            {
+                                                                let placeholder = if is_embedded { "Filter secrets..." } else { "Filter agents..." };
+                                                                let aria = if is_embedded { "Filter secrets" } else { "Filter agents" };
+                                                                view! {
+                                                                    <InlineFilterInput
+                                                                        value=Signal::derive(move || search.get())
+                                                                        placeholder=Signal::derive(move || placeholder.to_string())
+                                                                        aria_label=Signal::derive(move || aria.to_string())
+                                                                        wrap_class="collection-search-wrap approval-filter-wrap"
+                                                                        on_input=Callback::new(move |val| set_search.set(val))
+                                                                        on_clear=Callback::new(move |()| set_search.set(String::new()))
+                                                                    />
+                                                                }
                                                             }
-                                                        >
-                                                            "Revoke all"
-                                                        </button>
-                                                    }
-                                                })}
+                                                        </Show>
+                                                        {has_revoke_all.then(|| view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-danger"
+                                                                disabled=move || busy.get()
+                                                                on:click=move |_| {
+                                                                    let Some((first, ids)) = revoke_all_store.get_value() else {
+                                                                        return;
+                                                                    };
+                                                                    let q = search.get_untracked();
+                                                                    let vis = active_grants_store.with_value(|grants| {
+                                                                        grants
+                                                                            .iter()
+                                                                            .filter(|r| approval_matches_query(r, &q))
+                                                                            .count()
+                                                                    });
+                                                                    let (action, spec) = build_revoke_all_spec(
+                                                                        is_embedded,
+                                                                        has_connection,
+                                                                        &first,
+                                                                        active_count,
+                                                                        vis,
+                                                                    );
+                                                                    open_revoke_all(PendingRevokeAll {
+                                                                        spec,
+                                                                        target_id: first.id,
+                                                                        action,
+                                                                        expected_ids: ids,
+                                                                    });
+                                                                }
+                                                            >
+                                                                "Revoke all"
+                                                            </button>
+                                                        })}
+                                                    </div>
+                                                </SectionHead>
                                             </div>
                                         </Show>
 
                                         <Show
                                             when=move || has_visible_grants.get()
                                             fallback=move || view! {
-                                                <p>
-                                                    "No matches. "
+                                                <EmptyState title="No matches.">
                                                     <button
                                                         type="button"
                                                         class="btn btn-ghost btn-sm"
@@ -1092,7 +1225,7 @@ pub fn SecretApprovalsView(
                                                     >
                                                         "Clear search"
                                                     </button>
-                                                </p>
+                                                </EmptyState>
                                             }
                                         >
                                             <table aria-label="Granted secret access">
@@ -1286,85 +1419,50 @@ pub fn SecretApprovalsView(
 
                     view! {
                         <>
-                            {(!pending_rows.is_empty()).then(|| view! {
-                                <>
-                                    <h3>"Pending requests"</h3>
-                                    {pending_rows.into_iter().map(|r| {
-                                        let rid = r.id;
-                                        let href = format!("/?tab=secrets#approval-{rid}");
-                                        let ag = agent_label(&r);
-                                        let sec = secret_label(&r);
-                                        let title = r.title.unwrap_or_else(|| "Unavailable document".to_string());
-                                        view! {
-                                            <a
-                                                class="request"
-                                                href=href
-                                                on:click=move |ev: ev::MouseEvent| {
-                                                    if !myctx_ui::consume_spa_click(&ev) {
-                                                        return;
-                                                    }
-                                                    let _ = on_select_route.try_run(SettingsRoute::secrets(None, Some(rid)));
-                                                }
-                                            >
-                                                <span class="request-summary">
-                                                    <bdi>{ag}</bdi>
-                                                    " \u{00B7} "
-                                                    <bdi>{sec}</bdi>
-                                                    " \u{00B7} "
-                                                    {title}
-                                                </span>
-                                                <strong>
-                                                    "Review "
-                                                    <Icon name=IconName::Chevron size=IconSize::Sm />
-                                                </strong>
-                                            </a>
-                                        }
-                                    }).collect_view()}
-                                </>
+                            {(!pending_rows.is_empty()).then(|| {
+                                render_pending_requests(pending_rows, false, on_select_route)
                             })}
 
-                            <div class="toolbar">
-                                <h3>"Secrets shared with your agents"</h3>
-                                <Show when=move || has_groups || !search.get().is_empty()>
-                                    <label class="search">
-                                        <Icon name=IconName::Filter size=IconSize::Sm />
-                                        <input
-                                            type="search"
-                                            data-inline-filter="true"
-                                            placeholder="Filter shared secrets..."
-                                            aria-label="Filter shared secrets"
-                                            prop:value=move || search.get()
-                                            on:input=move |ev| set_search.set(event_target_value(&ev))
-                                        />
-                                    </label>
-                                </Show>
-                            </div>
+                            <div class="section-block">
+                                <SectionHead title="Secrets shared with your agents">
+                                    <Show when=move || has_groups || !search.get().is_empty()>
+                                        <div class="section-head-actions">
+                                            <InlineFilterInput
+                                                value=Signal::derive(move || search.get())
+                                                placeholder=Signal::derive(move || "Filter shared secrets...".to_string())
+                                                aria_label=Signal::derive(move || "Filter shared secrets".to_string())
+                                                wrap_class="collection-search-wrap approval-filter-wrap"
+                                                on_input=Callback::new(move |val| set_search.set(val))
+                                                on_clear=Callback::new(move |()| set_search.set(String::new()))
+                                            />
+                                        </div>
+                                    </Show>
+                                </SectionHead>
 
-                            <Show
-                                when=move || has_matched_groups.get()
-                                fallback=move || {
-                                    if has_groups {
-                                        view! {
-                                            <p>
-                                                "No matches. "
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-ghost btn-sm"
-                                                    on:click=move |_| set_search.set(String::new())
-                                                >
-                                                    "Clear search"
-                                                </button>
-                                            </p>
-                                        }.into_any()
-                                    } else if !busy.get() && loaded.get() && load_error.get().is_none() {
-                                        view! {
-                                            <p>"None of your agents have approved access to a secret."</p>
-                                        }.into_any()
-                                    } else {
-                                        ().into_any()
+                                <Show
+                                    when=move || has_matched_groups.get()
+                                    fallback=move || {
+                                        if has_groups {
+                                            view! {
+                                                <EmptyState title="No matches.">
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-ghost btn-sm"
+                                                        on:click=move |_| set_search.set(String::new())
+                                                    >
+                                                        "Clear search"
+                                                    </button>
+                                                </EmptyState>
+                                            }.into_any()
+                                        } else if !busy.get() && loaded.get() && load_error.get().is_none() {
+                                            view! {
+                                                <EmptyState title="None of your agents have approved access to a secret." />
+                                            }.into_any()
+                                        } else {
+                                            ().into_any()
+                                        }
                                     }
-                                }
-                            >
+                                >
                                 <table class="directory" aria-label="Secrets shared with your agents">
                                     <thead>
                                         <tr>
@@ -1516,7 +1614,8 @@ pub fn SecretApprovalsView(
                                         />
                                     </tbody>
                                 </table>
-                            </Show>
+                                </Show>
+                            </div>
                         </>
                     }.into_any()
                 }}
@@ -1531,5 +1630,57 @@ pub fn SecretApprovalsView(
                 })}
             </section>
         </>
+    }
+}
+
+fn render_pending_requests(
+    pending_rows: Vec<SecretApprovalView>,
+    is_embedded: bool,
+    on_select_route: Callback<SettingsRoute>,
+) -> impl IntoView {
+    view! {
+        <div class="section-block">
+            <SectionHead title="Pending requests" />
+            <div class="approval-request-list">
+                {pending_rows
+                    .into_iter()
+                    .map(|r| {
+                        let rid = r.id;
+                        let href = format!("/?tab=secrets#approval-{rid}");
+                        let ag = agent_label(&r);
+                        let sec = secret_label(&r);
+                        let title = r
+                            .title
+                            .unwrap_or_else(|| "Unavailable document".to_string());
+                        view! {
+                            <a
+                                class="request"
+                                href=href
+                                on:click=move |ev: ev::MouseEvent| {
+                                    if !myctx_ui::consume_spa_click(&ev) {
+                                        return;
+                                    }
+                                    let _ = on_select_route
+                                        .try_run(SettingsRoute::secrets(None, Some(rid)));
+                                }
+                            >
+                                <span class="approval-request-dot" aria-hidden="true"></span>
+                                <span class="approval-request-body">
+                                    {(!is_embedded).then(|| view! {
+                                        <span class="approval-request-agent"><bdi>{ag}</bdi></span>
+                                    })}
+                                    <code class="approval-key-chip"><bdi>{sec}</bdi></code>
+                                    <span class="approval-request-doc"><bdi>{title}</bdi></span>
+                                </span>
+                                <span class="approval-request-cta">
+                                    "Review "
+                                    <Icon name=IconName::Chevron size=IconSize::Sm />
+                                </span>
+                            </a>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        </div>
     }
 }

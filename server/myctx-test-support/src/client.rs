@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::fixtures::{TestServer, json_str};
 
@@ -22,12 +23,19 @@ impl<'a> WebClient<'a> {
         .await
     }
 
+    pub fn approval_id_from_url(url: &str) -> Result<&str> {
+        let (_, id) = url.split_once("/a/").context("approval URL")?;
+        anyhow::ensure!(
+            !id.contains(['/', '?', '#']),
+            "approval URL has trailing path, query, or fragment: {url}"
+        );
+        Uuid::parse_str(id).context("approval URL review ID")?;
+        Ok(id)
+    }
+
     pub async fn decide_secret(&self, pending: &Value, action: &str) -> Result<()> {
         assert_eq!(pending["status"], "pending");
-        let id = json_str(pending, "approval_url")?
-            .split_once("#approval-")
-            .context("approval URL")?
-            .1;
+        let id = Self::approval_id_from_url(json_str(pending, "approval_url")?)?;
         let path = format!("/api/secret-approvals/{id}");
         self.post_json(&path, json!({"action":action}), StatusCode::OK)
             .await?;
@@ -156,5 +164,34 @@ impl<'a> WebClient<'a> {
             .json(&body)
             .send()
             .await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_id_from_url_validates_short_link_format() -> Result<()> {
+        let id = "01960000-0000-7000-8000-000000000001";
+        assert_eq!(
+            WebClient::approval_id_from_url(&format!("https://ctx.example.com/a/{id}"))?,
+            id
+        );
+        [
+            "https://ctx.example.com/?tab=secrets#approval-01960000-0000-7000-8000-000000000001",
+            "https://ctx.example.com/a/not-a-uuid",
+            "https://ctx.example.com/a/01960000-0000-7000-8000-000000000001/",
+            "https://ctx.example.com/a/01960000-0000-7000-8000-000000000001?x=1",
+            "https://ctx.example.com/a/01960000-0000-7000-8000-000000000001#frag",
+        ]
+        .into_iter()
+        .for_each(|bad| {
+            assert!(
+                WebClient::approval_id_from_url(bad).is_err(),
+                "expected error for {bad}"
+            );
+        });
+        Ok(())
     }
 }

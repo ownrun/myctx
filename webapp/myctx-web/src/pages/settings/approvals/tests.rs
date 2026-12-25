@@ -214,3 +214,67 @@ fn evaluates_expiry_time_left_and_deadline_formatting_from_ms() {
         "2026-12-20T00:00:00Z"
     );
 }
+
+#[test]
+fn formats_cimd_urls_as_clean_hosts_and_preserves_precedence() -> anyhow::Result<()> {
+    assert_eq!(
+        format_client_id_display("https://client.example.com/oauth/client-metadata.json"),
+        "client.example.com"
+    );
+    assert_eq!(
+        format_client_id_display("HTTPS://WWW.Client.Example.com/meta.json"),
+        "client.example.com"
+    );
+    assert_eq!(
+        format_client_id_display("  http://www.example.com:8080/oauth  "),
+        "example.com"
+    );
+    assert_eq!(format_client_id_display("https://www."), "www.");
+    assert_eq!(format_client_id_display("dyn$abc"), "dyn$abc");
+    assert_eq!(format_client_id_display("external-as"), "external-as");
+    assert_eq!(
+        format_client_id_display("ftp://client.example.com/meta.json"),
+        "ftp://client.example.com/meta.json"
+    );
+    assert_eq!(
+        format_client_id_display("https://not a valid url"),
+        "https://not a valid url"
+    );
+
+    // Raw CIMD URL default_name == client_id falls back to cleaned host when no reported name.
+    let mut cimd = sample_approval(20, ApprovalDecision::Pending, FIELD_1)?;
+    cimd.client_id = "https://www.client.example.com/oauth/client-metadata.json".to_string();
+    cimd.default_name = Some(cimd.client_id.clone());
+    cimd.custom_name = None;
+    cimd.reported_name = None;
+    assert_eq!(agent_label(&cimd), "client.example.com");
+
+    // Reported name takes precedence over raw CIMD URL default_name fallback.
+    cimd.reported_name = Some("Desktop Assistant".to_string());
+    assert_eq!(agent_label(&cimd), "Desktop Assistant");
+    assert_eq!(
+        agent_label_with_reported(&cimd, Some("  Reported App  ")),
+        "Reported App"
+    );
+
+    // Custom name is always preserved as-is even when default_name == client_id is a raw URL.
+    cimd.custom_name = Some("  Home Mac  ".to_string());
+    assert_eq!(agent_label(&cimd), "Home Mac");
+
+    // When default_name is absent and reported is absent, client_id URL still formats to host.
+    cimd.custom_name = None;
+    cimd.default_name = None;
+    cimd.reported_name = None;
+    assert_eq!(agent_label(&cimd), "client.example.com");
+
+    // Non-URL client_id fallback returns the raw client_id string.
+    cimd.client_id = "oauth-client-42".to_string();
+    assert_eq!(agent_label(&cimd), "oauth-client-42");
+
+    // Friendly default_name not matching client_id is preserved directly.
+    cimd.client_id = "https://client.example.com/oauth/client-metadata.json".to_string();
+    cimd.default_name = Some("Research Assistant".to_string());
+    cimd.reported_name = Some("Desktop Assistant".to_string());
+    assert_eq!(agent_label(&cimd), "Research Assistant");
+    Ok(())
+}

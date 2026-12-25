@@ -5,7 +5,7 @@ use myctx_ui::ConfirmDialogSpec;
 use myctx_wire::agents::{AgentDocumentView, AgentDocumentsPage, AgentView, SecretApprovalView};
 use uuid::Uuid;
 
-use super::super::approvals::group_approvals_by_agent;
+use super::super::approvals::{format_client_id_display, group_approvals_by_agent};
 
 pub(super) const AGENTS_PER_PAGE: u32 = 50;
 
@@ -173,6 +173,15 @@ pub(super) fn format_edit_inclusion(
     }
 }
 
+pub(super) fn display_agent_name(agent: &AgentView) -> String {
+    let trimmed = agent.name.trim();
+    if trimmed == agent.client.trim() {
+        format_client_id_display(trimmed)
+    } else {
+        agent.name.clone()
+    }
+}
+
 pub(super) fn merge_directory_entries(
     agents: &[AgentView],
     live_approvals: &[SecretApprovalView],
@@ -182,7 +191,7 @@ pub(super) fn merge_directory_entries(
         .iter()
         .map(|a| DirectoryEntry {
             id: a.id.clone(),
-            name: a.name.clone(),
+            name: display_agent_name(a),
             agent: Some(a.clone()),
         })
         .collect();

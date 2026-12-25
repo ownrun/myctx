@@ -82,6 +82,36 @@ pub fn normalized_reported_name(row: &SecretApprovalView) -> Option<&str> {
     Some(reported)
 }
 
+fn is_http_url(value: &str) -> bool {
+    value
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || value
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+pub fn format_client_id_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_http_url(trimmed)
+        && let Ok(parsed) = url::Url::parse(trimmed)
+        && let Some(host) = parsed.host_str()
+        && !host.is_empty()
+    {
+        let display_host = if host
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("www."))
+            && host.len() > 4
+        {
+            &host[4..]
+        } else {
+            host
+        };
+        return display_host.to_string();
+    }
+    raw.to_string()
+}
+
 pub fn agent_label_with_reported(row: &SecretApprovalView, reported: Option<&str>) -> String {
     if let Some(custom) = row
         .custom_name
@@ -91,15 +121,22 @@ pub fn agent_label_with_reported(row: &SecretApprovalView, reported: Option<&str
     {
         return custom.to_string();
     }
+    let clean_reported = reported.map(str::trim).filter(|s| !s.is_empty());
     if let Some(default) = row
         .default_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        if is_http_url(default) && default == row.client_id.trim() {
+            if let Some(name) = clean_reported {
+                return name.to_string();
+            }
+            return format_client_id_display(default);
+        }
         return default.to_string();
     }
-    if let Some(name) = reported.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(name) = clean_reported {
         return name.to_string();
     }
     if row.client_id == "external-as" {
@@ -107,7 +144,7 @@ pub fn agent_label_with_reported(row: &SecretApprovalView, reported: Option<&str
     } else if row.client_id.starts_with("dyn$") {
         "Registered app".to_string()
     } else {
-        row.client_id.clone()
+        format_client_id_display(&row.client_id)
     }
 }
 
