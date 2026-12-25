@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -140,7 +140,7 @@ impl EmbeddingBackend {
         }
         if let Some(names) = lookup("MYCTX_EMBEDDING_PROFILES") {
             names.split(',').map(str::trim).try_for_each(|name| {
-                ensure!(
+                anyhow::ensure!(
                     name.len() <= 63
                         && name.starts_with(|c: char| c.is_ascii_lowercase())
                         && name
@@ -169,7 +169,7 @@ impl EmbeddingBackend {
         let local_url = lookup("MYCTX_LOCAL_EMBEDDING_URL");
         let trusted_local = local_url.is_some();
         let endpoint = lookup("MYCTX_EMBEDDING_URL");
-        ensure!(
+        anyhow::ensure!(
             !trusted_local || endpoint.is_none(),
             "configure only one embedding URL"
         );
@@ -178,11 +178,11 @@ impl EmbeddingBackend {
         let dimensions = lookup("MYCTX_EMBEDDING_DIMENSIONS");
         let key = lookup("MYCTX_EMBEDDING_TOKEN_FILE");
         let backend = if let Some(host) = lookup("MYCTX_EMBEDDING_PROVIDER") {
-            ensure!(
+            anyhow::ensure!(
                 account.is_none() && file.is_none() && endpoint.is_none(),
                 "configure only one embedding provider"
             );
-            ensure!(
+            anyhow::ensure!(
                 model.is_none() && dimensions.is_none(),
                 "MYCTX_EMBEDDING_PROVIDER sets the model and its dimensions"
             );
@@ -191,17 +191,17 @@ impl EmbeddingBackend {
                 token_file: key.context("missing MYCTX_EMBEDDING_TOKEN_FILE")?.into(),
             }
         } else if endpoint.is_some() || model.is_some() || dimensions.is_some() || key.is_some() {
-            ensure!(
+            anyhow::ensure!(
                 account.is_none() && file.is_none(),
                 "configure only one embedding provider"
             );
             let endpoint = url::Url::parse(&endpoint.context("missing MYCTX_EMBEDDING_URL")?)?;
             let local = loopback(&endpoint);
-            ensure!(
+            anyhow::ensure!(
                 !trusted_local || local,
                 "MYCTX_LOCAL_EMBEDDING_URL must be a loopback endpoint"
             );
-            ensure!(
+            anyhow::ensure!(
                 (endpoint.scheme() == "https" || (endpoint.scheme() == "http" && local))
                     && endpoint.username().is_empty()
                     && endpoint.password().is_none()
@@ -215,7 +215,7 @@ impl EmbeddingBackend {
             let dimensions = dimensions
                 .context("missing MYCTX_EMBEDDING_DIMENSIONS")?
                 .parse()?;
-            ensure!(
+            anyhow::ensure!(
                 (2..=4096).contains(&dimensions),
                 "invalid embedding dimensions"
             );
@@ -228,7 +228,7 @@ impl EmbeddingBackend {
             }
         } else if account.is_some() || file.is_some() {
             let account_id = account.context("missing MYCTX_CLOUDFLARE_ACCOUNT_ID")?;
-            ensure!(
+            anyhow::ensure!(
                 account_id.len() == 32 && account_id.bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid MYCTX_CLOUDFLARE_ACCOUNT_ID"
             );
@@ -239,7 +239,7 @@ impl EmbeddingBackend {
         } else {
             return Ok(None);
         };
-        ensure!(
+        anyhow::ensure!(
             backend.token_file().is_none_or(Path::is_absolute),
             "embedding token file must have an absolute path"
         );

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_types::validated::is_loopback_url;
 use serde::Deserialize;
 use url::Url;
@@ -140,13 +140,13 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     let public_url = Url::parse(&raw.public_base_url)
         .with_context(|| format!("invalid server.public_base_url: {}", raw.public_base_url))?;
     if !matches!(public_url.scheme(), "https" | "http") || public_url.host_str().is_none() {
-        bail!(
+        anyhow::bail!(
             "server.public_base_url must be http(s) with a host: {}",
             raw.public_base_url
         );
     }
     if public_url.scheme() == "http" && !is_loopback_url(&public_url) {
-        bail!(
+        anyhow::bail!(
             "server.public_base_url must use https:// for non-loopback hosts: {}",
             raw.public_base_url
         );
@@ -209,13 +209,13 @@ pub fn sanitize_actor(raw: &str) -> String {
 fn canonicalize_origin(raw: &str) -> Result<String> {
     let parsed = Url::parse(raw).with_context(|| format!("invalid origin {raw:?}"))?;
     if !matches!(parsed.scheme(), "https" | "http") {
-        bail!("origin must use http or https scheme: {raw:?}");
+        anyhow::bail!("origin must use http or https scheme: {raw:?}");
     }
     if parsed.path() != "/" && !parsed.path().is_empty() {
-        bail!("origin must not include a path: {raw:?}");
+        anyhow::bail!("origin must not include a path: {raw:?}");
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        bail!("origin must not include query or fragment: {raw:?}");
+        anyhow::bail!("origin must not include query or fragment: {raw:?}");
     }
     let host = parsed.host_str().context("origin missing host")?;
     let scheme = parsed.scheme();

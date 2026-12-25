@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use anyhow::anyhow;
 use chrono::{DateTime, NaiveDate, Utc};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
@@ -448,7 +447,7 @@ impl SourceSyncEngine {
             resolve_search_folder(filters.folder.as_deref().unwrap_or(""), &imap_cfg.folders);
         let creds = match src
             .endpoint_binding()
-            .ok_or_else(|| anyhow!("missing binding"))
+            .ok_or_else(|| anyhow::anyhow!("missing binding"))
             .and_then(|binding| {
                 self.cipher.decrypt_for_endpoint(
                     &binding,
@@ -559,7 +558,7 @@ impl SourceSyncEngine {
     ) -> (EmailFeedSourceStatus, Vec<RawFeedHit>, bool) {
         let creds = match src
             .paperless_endpoint_binding()
-            .ok_or_else(|| anyhow!("missing binding"))
+            .ok_or_else(|| anyhow::anyhow!("missing binding"))
             .and_then(|binding| {
                 self.cipher.decrypt_paperless_for_endpoint(
                     &binding,
@@ -755,7 +754,7 @@ impl SourceSyncEngine {
             parse_rfc5322_with_summary(&raw_bytes, false, max_attachment_bytes)
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))?;
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))?;
 
         let Some((parsed, att_summaries)) = parsed_opt else {
             return Err(AppError::UnprocessableEntity(

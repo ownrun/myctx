@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_blobs::blob_store::{BlobStoreAdmin, LocalFsBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedAdminStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3AdminStore;
@@ -71,7 +71,7 @@ pub async fn assert_db_owner_context(pool: &PgPool) -> Result<()> {
         .await
         .context("failed querying PostgreSQL current_user")?;
     if current_usr != "context" {
-        bail!(
+        anyhow::bail!(
             "operation MUST run as DB table owner 'context' (connected as {current_usr:?}); \
              refusing to run under an RLS-filtered or proxy role to prevent data loss"
         );
@@ -228,14 +228,14 @@ pub async fn run_gc_blobs_with_options(
     opts: GcBlobsOptions,
 ) -> Result<GcBlobsReport> {
     if opts.store.is_some() && opts.all_stores {
-        bail!("gc-blobs options cannot specify both a single store and all_stores");
+        anyhow::bail!("gc-blobs options cannot specify both a single store and all_stores");
     }
 
     // Enforce safe minimum grace floor (`max(24h, multipart_session_ttl_secs)`) unless explicitly overridden.
     let min_safe_grace = min_safe_gc_grace_period(&config.files);
     let effective_grace = opts.grace_period.unwrap_or(min_safe_grace);
     if effective_grace < min_safe_grace && !opts.allow_short_grace {
-        bail!(
+        anyhow::bail!(
             "gc-blobs refused: requested grace period ({}s) is below the minimum safe grace floor \
              ({}s = max(24h, files.multipart_session_ttl_secs)); pass --allow-short-grace ONLY \
              after quiescing live uploads, migrate-blobs, and rotate-gen",
@@ -254,7 +254,7 @@ pub async fn run_gc_blobs_with_options(
     let target_stores: Vec<StoreName> = match &opts.store {
         Some(name) => {
             if !config.files.stores.contains_key(name) {
-                bail!("gc-blobs target store {name:?} is not configured in [files.stores]");
+                anyhow::bail!("gc-blobs target store {name:?} is not configured in [files.stores]");
             }
             vec![name.clone()]
         }
@@ -264,7 +264,7 @@ pub async fn run_gc_blobs_with_options(
     // 1. Prepare ALL targeted least-privilege admin handles BEFORE connecting to PostgreSQL.
     let prepared = target_stores.iter().map(|store_name| {
         let Some(store_cfg) = config.files.stores.get(store_name) else {
-            bail!("gc-blobs target store {store_name:?} not found in config");
+            anyhow::bail!("gc-blobs target store {store_name:?} not found in config");
         };
         let admin = match store_cfg {
             StoreConfig::LocalCas(local_cfg) => {
@@ -364,7 +364,7 @@ pub async fn run_gc_blobs_with_options(
             HashMap::with_capacity(target_stores.len());
         for store_name in &target_stores {
             let Some(store_cfg) = config.files.stores.get(store_name) else {
-                bail!("gc-blobs target store {store_name:?} disappeared from config");
+                anyhow::bail!("gc-blobs target store {store_name:?} disappeared from config");
             };
             let refs = if let Some(enc) = store_cfg.encryption() {
                 let expected_store_id = enc.require_store_id()?;
@@ -480,13 +480,13 @@ async fn validate_referenced_stores_against_config(
 
     all_store_uris.iter().try_for_each(|uri| {
         let Some(BlobRef::StoreV1 { store, .. }) = BlobRef::parse_uri(uri) else {
-            bail!(
+            anyhow::bail!(
                 "gc-blobs encountered invalid or unparseable store external_uri {uri:?} in \
                  vault.files; refusing to sweep to prevent data loss"
             );
         };
         if config.files.encrypted_store(&store).is_none() {
-            bail!(
+            anyhow::bail!(
                 "gc-blobs refused: vault.files references encrypted store {store:?} (via {uri:?}) \
                  which is not configured as an encrypted store in [files.stores]; refusing to sweep \
                  to prevent wiping a renamed or repointed store"
@@ -513,14 +513,14 @@ async fn validate_referenced_stores_against_config(
             )
         })?;
         let Some(enc_cfg) = config.files.encrypted_store(&parsed_name) else {
-            bail!(
+            anyhow::bail!(
                 "gc-blobs refused: non-terminal mcp.blob_uploads references store {parsed_name:?} \
                  which is not configured as an encrypted store in [files.stores]; refusing to sweep"
             );
         };
         let cfg_store_id = enc_cfg.require_store_id()?;
         if cfg_store_id.as_uuid() != raw_store_id {
-            bail!(
+            anyhow::bail!(
                 "gc-blobs refused: non-terminal mcp.blob_uploads for store {parsed_name:?} pins \
                  store_id {raw_store_id}, which does not match configured store_id {cfg_store_id}; \
                  refusing to sweep a mismatched or repointed store"
@@ -549,7 +549,7 @@ async fn load_local_live_references(
         .map(|uri| match BlobRef::parse_uri(uri) {
             Some(blob_ref @ BlobRef::LocalSha256(_)) => Ok(blob_ref),
             _ => {
-                bail!(
+                anyhow::bail!(
                     "gc-blobs encountered invalid local external_uri {uri:?} in vault.files; \
                      refusing to sweep to prevent data loss"
                 );
@@ -599,7 +599,7 @@ async fn load_encrypted_store_live_references(
             Ok(BlobRef::StoreV1 { store, blob_id })
         }
         _ => {
-            bail!(
+            anyhow::bail!(
                 "gc-blobs encountered invalid S3 external_uri {uri:?} for store {store_name:?} \
                      in vault.files; refusing to sweep to prevent data loss"
             );
@@ -610,7 +610,7 @@ async fn load_encrypted_store_live_references(
         let raw_id: Uuid = row.try_get("blob_id")?;
         let raw_store_id: Uuid = row.try_get("store_id")?;
         if raw_store_id != expected_store_id.as_uuid() {
-            bail!(
+            anyhow::bail!(
                 "gc-blobs encountered mismatched store_id {raw_store_id} (expected {expected_store_id}) \
                  on mcp.blob_uploads for store {store_name:?}; refusing to sweep"
             );
@@ -680,7 +680,9 @@ async fn sweep_unreferenced_blobs_with_limits(
     loop {
         pages_fetched += 1;
         if pages_fetched > max_pages {
-            bail!("gc-blobs aborted pagination after exceeding safety cap of {max_pages} pages");
+            anyhow::bail!(
+                "gc-blobs aborted pagination after exceeding safety cap of {max_pages} pages"
+            );
         }
 
         let page = store
@@ -744,7 +746,7 @@ async fn sweep_unreferenced_blobs_with_limits(
                     || cursor.as_deref() == Some(next.as_str())
                     || !seen_cursors.insert(next.clone())
                 {
-                    bail!(
+                    anyhow::bail!(
                         "gc-blobs detected stuck or cyclic pagination cursor ({next:?}); \
                          aborting sweep"
                     );
@@ -987,19 +989,19 @@ mod tests {
             blob_id: old_id, ..
         } = old_orphan.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let BlobRef::StoreV1 {
             blob_id: fresh_id, ..
         } = fresh_orphan.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let BlobRef::StoreV1 {
             blob_id: skew_id, ..
         } = skew_orphan.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
 
         let old_key = store_cfg.blob_object_key(old_id);
@@ -1112,13 +1114,13 @@ mod tests {
         drop(writer);
 
         let BlobRef::StoreV1 { blob_id: ok_id, .. } = ok_orphan.blob_ref else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let BlobRef::StoreV1 {
             blob_id: err_id, ..
         } = err_orphan.blob_ref
         else {
-            bail!("expected StoreV1");
+            anyhow::bail!("expected StoreV1");
         };
         let ok_key = store_cfg.blob_object_key(ok_id);
         let err_key = store_cfg.blob_object_key(err_id);

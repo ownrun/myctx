@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
@@ -309,7 +309,7 @@ impl DbPools {
             .fetch_one(&main)
             .await?;
             if !ready {
-                bail!("quota enforcement requires the usage quotas migration");
+                anyhow::bail!("quota enforcement requires the usage quotas migration");
             }
             Arc::from(serde_json::to_string(quotas)?)
         };
@@ -1162,22 +1162,22 @@ impl DbPools {
         let has_mcp: bool = row.get("has_mcp");
 
         if current_usr != "myctx_mcp" {
-            bail!(
+            anyhow::bail!(
                 "boot self-check failed: expected current_user = 'myctx_mcp', got {current_usr:?}"
             );
         }
         if rolsuper || rolbypassrls || rolinherit {
-            bail!(
+            anyhow::bail!(
                 "boot self-check failed: proxy role must be NOSUPERUSER, NOBYPASSRLS, NOINHERIT (got super={rolsuper}, bypassrls={rolbypassrls}, inherit={rolinherit})"
             );
         }
         if has_context || has_vault {
-            bail!(
+            anyhow::bail!(
                 "boot self-check failed: proxy role must have ZERO grants on context/vault schemas (has_context={has_context}, has_vault={has_vault})"
             );
         }
         if !has_mcp {
-            bail!("boot self-check failed: proxy role lacks USAGE on schema mcp");
+            anyhow::bail!("boot self-check failed: proxy role lacks USAGE on schema mcp");
         }
 
         for tbl in [
@@ -1195,7 +1195,7 @@ impl DbPools {
             .await
             .with_context(|| format!("boot self-check failed checking {tbl} privileges"))?;
             if !ok {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: proxy role lacks SELECT/INSERT/UPDATE/DELETE on {tbl}"
                 );
             }
@@ -1211,7 +1211,7 @@ impl DbPools {
             )
             .await?;
         if !mcp_can_check_pub {
-            bail!(
+            anyhow::bail!(
                 "boot self-check failed: proxy role lacks EXECUTE on mcp.check_file_published(uuid, text)"
             );
         }
@@ -1225,7 +1225,7 @@ impl DbPools {
             )
             .await?;
         if mcp_can_assert_pub {
-            bail!(
+            anyhow::bail!(
                 "boot self-check failed: proxy role must NOT have EXECUTE on context.assert_upload_publishable(uuid, text)"
             );
         }
@@ -1244,7 +1244,7 @@ impl DbPools {
             let can_si: bool = privs.get("can_si");
             let can_ud = privs.get::<bool, _>("can_update") || privs.get::<bool, _>("can_delete");
             if !can_si || can_ud {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: myctx_mcp must have SELECT/INSERT ONLY on mcp.auth_audit_log (si={can_si}, ud={can_ud})"
                 );
             }
@@ -1269,7 +1269,7 @@ impl DbPools {
                 || privs.get::<bool, _>("can_update")
                 || privs.get::<bool, _>("can_delete");
             if !can_select || can_write {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: myctx_mcp must have SELECT ONLY on {tbl} (select={can_select}, write={can_write})"
                 );
             }
@@ -1323,28 +1323,28 @@ impl DbPools {
             let target_has_ingest: bool = target.get("has_ingest");
 
             if target_super || target_bypass || target_login {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} must be NOSUPERUSER, NOBYPASSRLS, NOLOGIN (super={target_super}, bypassrls={target_bypass}, login={target_login})"
                 );
             }
             if !can_set {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: myctx_mcp lacks SET membership on static role {role_name:?}"
                 );
             }
             if !target_has_context {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} lacks USAGE on schema context"
                 );
             }
             if target_has_mcp || target_has_ingest {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} must NOT have USAGE on mcp/ingest (mcp={target_has_mcp}, ingest={target_has_ingest})"
                 );
             }
             let expect_vault = role_name == "myctx_vault";
             if target_has_vault != expect_vault {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} vault USAGE mismatch (expected={expect_vault}, actual={target_has_vault})"
                 );
             }
@@ -1355,7 +1355,7 @@ impl DbPools {
                     .role_has_table_priv_oid(role_name, "context", "users", priv_name)
                     .await?
                 {
-                    bail!(
+                    anyhow::bail!(
                         "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on context.users"
                     );
                 }
@@ -1369,7 +1369,7 @@ impl DbPools {
                         .role_has_table_priv_oid(role_name, "mcp", tbl, priv_name)
                         .await?
                     {
-                        bail!(
+                        anyhow::bail!(
                             "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on mcp.{tbl}"
                         );
                     }
@@ -1385,7 +1385,7 @@ impl DbPools {
                 )
                 .await?
             {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} must NOT have EXECUTE on mcp.check_file_published(uuid, text)"
                 );
             }
@@ -1401,7 +1401,7 @@ impl DbPools {
                 )
                 .await?
             {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} lacks EXECUTE on context.assert_upload_publishable(uuid, text)"
                 );
             }
@@ -1420,7 +1420,7 @@ impl DbPools {
                     .role_has_table_priv_oid(role_name, "context", "user_directory", "DELETE")
                     .await?;
             if !dir_sel || dir_write {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: static role {role_name:?} must have SELECT ONLY on context.user_directory (select={dir_sel}, write={dir_write})"
                 );
             }
@@ -1435,7 +1435,7 @@ impl DbPools {
                 .role_has_table_priv_oid("myctx_user", "context", tbl, "DELETE")
                 .await?;
             if !rw || del {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: myctx_user must have SELECT/INSERT/UPDATE and NO DELETE on context.{tbl} (rw={rw}, del={del})"
                 );
             }
@@ -1455,7 +1455,7 @@ impl DbPools {
                 )
                 .await?;
             if !rw {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: myctx_user lacks SELECT/INSERT/UPDATE/DELETE on context.{tbl}"
                 );
             }
@@ -1473,7 +1473,9 @@ impl DbPools {
             .role_has_table_priv_oid("myctx_user", "context", "audit_log", "DELETE")
             .await?;
         if !audit_sel || audit_ins || audit_upd || audit_del {
-            bail!("boot self-check failed: myctx_user must have SELECT ONLY on context.audit_log");
+            anyhow::bail!(
+                "boot self-check failed: myctx_user must have SELECT ONLY on context.audit_log"
+            );
         }
 
         // Verify `myctx_vault` vault table grants (OID overloads).
@@ -1485,7 +1487,7 @@ impl DbPools {
                 .role_has_table_priv_oid("myctx_vault", "vault", tbl, "DELETE")
                 .await?;
             if !rw || del {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: myctx_vault must have SELECT/INSERT/UPDATE and NO DELETE on vault.{tbl} (rw={rw}, del={del})"
                 );
             }
@@ -1503,7 +1505,7 @@ impl DbPools {
             .role_has_table_priv_oid("myctx_vault", "vault", "secret_versions", "DELETE")
             .await?;
         if !sv_sel || sv_ins || sv_upd || sv_del {
-            bail!(
+            anyhow::bail!(
                 "boot self-check failed: myctx_vault must have SELECT ONLY on vault.secret_versions"
             );
         }
@@ -1620,7 +1622,7 @@ impl DbPools {
                 .context("boot self-check empty-GUC probe failed calling context.acting_user()")?;
             if acting_id.is_some() || acting.is_some() {
                 roll_back(tx).await;
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: context.acting_user_id()/acting_user() must return NULL when GUC is unset (got id={acting_id:?}, user={acting:?})"
                 );
             }
@@ -1641,7 +1643,7 @@ impl DbPools {
                 || !whoami_scopes.is_empty()
             {
                 roll_back(tx).await;
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: context.whoami() must return (NULL, NULL, {{}}, {{}}) with unset GUC (got id={whoami_id:?}, user={whoami_user:?}, spaces={whoami_spaces:?}, scopes={whoami_scopes:?})"
                 );
             }
@@ -1662,7 +1664,7 @@ impl DbPools {
             let circles_cnt: i64 = counts.get("circles_cnt");
             if dir_cnt != 0 || documents_cnt != 0 || circles_cnt != 0 {
                 roll_back(tx).await;
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: empty-GUC SELECT as myctx_user leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, circles={circles_cnt})"
                 );
             }
@@ -1703,7 +1705,7 @@ impl DbPools {
                 || cleared_documents != 0
             {
                 roll_back(tx).await;
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: cleared GUC must fail closed (uid={cleared_uid:?}, uname={cleared_uname:?}, has_read={cleared_has_read}, user_directory={cleared_dir}, documents={cleared_documents})"
                 );
             }
@@ -1734,7 +1736,7 @@ impl DbPools {
                 || invalid_dir != 0
                 || invalid_documents != 0
             {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: invalid myctx.user_id GUC must fail closed (uid={invalid_uid:?}, uname={invalid_uname:?}, user_directory={invalid_dir}, documents={invalid_documents})"
                 );
             }
@@ -1771,7 +1773,7 @@ impl DbPools {
                 )?;
             if has_ctx_read {
                 roll_back(tx).await;
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: context.has_scope('context:read') must return false for scopes={scopes_val:?}"
                 );
             }
@@ -1799,7 +1801,7 @@ impl DbPools {
                 || files_cnt != 0
                 || sv_cnt != 0
             {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as myctx_vault leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
                 );
             }
@@ -1833,12 +1835,12 @@ impl DbPools {
             roll_back(tx).await;
 
             match insert_res {
-                Ok(_) => bail!(
+                Ok(_) => anyhow::bail!(
                     "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.documents unexpectedly succeeded"
                 ),
                 Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42501") => {
                 }
-                Err(err) => bail!(
+                Err(err) => anyhow::bail!(
                     "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.documents returned unexpected error: {err}"
                 ),
             }
@@ -1871,12 +1873,12 @@ impl DbPools {
             roll_back(tx).await;
 
             match insert_res {
-                Ok(_) => bail!(
+                Ok(_) => anyhow::bail!(
                     "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.circles unexpectedly succeeded"
                 ),
                 Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("42501") => {
                 }
-                Err(err) => bail!(
+                Err(err) => anyhow::bail!(
                     "boot self-check failed: bad-GUC ({bad_guc:?}) INSERT into context.circles returned unexpected error: {err}"
                 ),
             }
@@ -1905,7 +1907,7 @@ impl DbPools {
                 let table: String = row.get("table_name");
                 let rls_enabled: bool = row.get("relrowsecurity");
                 if !rls_enabled {
-                    bail!(
+                    anyhow::bail!(
                         "boot self-check failed: Row-Level Security is disabled on {schema}.{table}"
                     );
                 }
@@ -1913,7 +1915,7 @@ impl DbPools {
             })?;
             let checked = rls_rows.len();
             if checked < 10 {
-                bail!(
+                anyhow::bail!(
                     "boot self-check failed: expected at least 10 RLS-protected tables in context/vault, found {checked}"
                 );
             }
@@ -1932,7 +1934,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking USAGE on schema ingest (run `myctx db migrate` and `myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`)")?;
         if !has_ingest {
-            bail!("ingest self-check failed: myctx_mcp lacks USAGE on schema ingest");
+            anyhow::bail!("ingest self-check failed: myctx_mcp lacks USAGE on schema ingest");
         }
 
         let public_has_ingest: bool = sqlx::query_scalar(
@@ -1942,7 +1944,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking PUBLIC privilege on schema ingest")?;
         if public_has_ingest {
-            bail!("ingest self-check failed: PUBLIC must NOT have USAGE on schema ingest");
+            anyhow::bail!("ingest self-check failed: PUBLIC must NOT have USAGE on schema ingest");
         }
 
         for tbl in ["ingest.sources", "ingest.imap_cursors"] {
@@ -1954,7 +1956,7 @@ impl DbPools {
             .await
             .with_context(|| format!("ingest self-check failed checking privileges on {tbl}"))?;
             if !ok {
-                bail!("ingest self-check failed: myctx_mcp lacks rw privileges on {tbl}");
+                anyhow::bail!("ingest self-check failed: myctx_mcp lacks rw privileges on {tbl}");
             }
         }
 
@@ -1965,7 +1967,9 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking SELECT/INSERT privileges on ingest.audit_log")?;
         if !audit_select_insert {
-            bail!("ingest self-check failed: myctx_mcp lacks SELECT/INSERT on ingest.audit_log");
+            anyhow::bail!(
+                "ingest self-check failed: myctx_mcp lacks SELECT/INSERT on ingest.audit_log"
+            );
         }
 
         let audit_can_update: bool = sqlx::query_scalar(
@@ -1981,7 +1985,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking DELETE privilege on ingest.audit_log")?;
         if audit_can_update || audit_can_delete {
-            bail!(
+            anyhow::bail!(
                 "ingest self-check failed: myctx_mcp must have SELECT/INSERT ONLY (no UPDATE/DELETE) on ingest.audit_log"
             );
         }
@@ -1993,7 +1997,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking SELECT/INSERT/DELETE privileges on ingest.email_triage")?;
         if !triage_privs {
-            bail!(
+            anyhow::bail!(
                 "ingest self-check failed: myctx_mcp lacks SELECT/INSERT/DELETE on ingest.email_triage"
             );
         }
@@ -2005,7 +2009,7 @@ impl DbPools {
         .await
         .context("ingest self-check failed checking UPDATE privilege on ingest.email_triage")?;
         if triage_can_update {
-            bail!(
+            anyhow::bail!(
                 "ingest self-check failed: myctx_mcp must have SELECT/INSERT/DELETE ONLY (no UPDATE) on ingest.email_triage"
             );
         }
@@ -2020,7 +2024,7 @@ impl DbPools {
                         format!("ingest self-check failed inspecting role {role_name:?}")
                     })?;
             if role_has_ingest {
-                bail!(
+                anyhow::bail!(
                     "ingest self-check failed: static role {role_name:?} must NOT have USAGE on schema ingest"
                 );
             }

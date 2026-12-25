@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::Result;
 use myctx_core::config::{BgeM3Host, EmbeddingBackend, check_owner_only_file_mode};
 use reqwest::Client;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ pub(super) const BATCH_SIZE: usize = 8;
 /// Serde can quote the response, which may repeat the input. Keep the position only.
 fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|e| {
-        anyhow!(
+        anyhow::anyhow!(
             "invalid embedding response ({:?} error at line {} column {})",
             e.classify(),
             e.line(),
@@ -40,11 +40,11 @@ struct Vectors {
 fn decode(bytes: &[u8], expected: usize) -> Result<Vec<Embedding>> {
     let reply: Reply = parse(bytes)?;
     let data = reply.result.data;
-    ensure!(
+    anyhow::ensure!(
         reply.success && data.len() == expected,
         "incomplete embedding response"
     );
-    ensure!(
+    anyhow::ensure!(
         data.iter().all(|v| v.as_slice().len() == DIMENSIONS),
         "wrong Cloudflare vector size"
     );
@@ -64,7 +64,7 @@ struct IndexedEmbedding {
 
 fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result<Vec<Embedding>> {
     let mut reply: IndexedReply = parse(bytes)?;
-    ensure!(
+    anyhow::ensure!(
         reply.data.len() == expected,
         "incomplete embedding response"
     );
@@ -74,7 +74,7 @@ fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result
         .into_iter()
         .enumerate()
         .map(|(n, row)| {
-            ensure!(
+            anyhow::ensure!(
                 n == row.index && row.embedding.as_slice().len() == dimensions,
                 "invalid embedding index or dimensions"
             );
@@ -221,7 +221,7 @@ async fn send(
     } else {
         &REMOTE
     };
-    ensure!(
+    anyhow::ensure!(
         !texts.is_empty() && texts.len() <= BATCH_SIZE,
         "invalid batch size"
     );
@@ -258,14 +258,14 @@ async fn send(
         let token = tokio::task::spawn_blocking(move || -> Result<String> {
             check_owner_only_file_mode(&path, "embedding token")?;
             let metadata = std::fs::metadata(&path)?;
-            ensure!(
+            anyhow::ensure!(
                 metadata.is_file() && metadata.len() <= 16384,
                 "invalid token file"
             );
             Ok(std::fs::read_to_string(path)?)
         })
         .await??;
-        ensure!(!token.trim().is_empty(), "empty embedding token");
+        anyhow::ensure!(!token.trim().is_empty(), "empty embedding token");
         request = request.bearer_auth(token.trim());
     }
     // The URL can hold an account ID, and this error is logged.
@@ -275,10 +275,10 @@ async fn send(
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(reqwest::Error::without_url)?;
-    ensure!(response.status().is_success(), "embedding request failed");
+    anyhow::ensure!(response.status().is_success(), "embedding request failed");
     let mut bytes = Vec::new();
     while let Some(part) = response.chunk().await? {
-        ensure!(
+        anyhow::ensure!(
             bytes.len() + part.len() <= 128 * 1024 * texts.len(),
             "oversized embedding response"
         );

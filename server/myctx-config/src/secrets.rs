@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use myctx_types::validated::StoreName;
 use secrecy::{ExposeSecret, SecretString};
@@ -232,7 +232,7 @@ where
             return anyhow::Ok(());
         }
         let Some(ref env_name) = provider.client_secret_env else {
-            bail!(
+            anyhow::bail!(
                 "provider {:?} requires client_secret_env when client_auth != \"none\"",
                 provider.id
             );
@@ -241,7 +241,7 @@ where
         let (secret, path) =
             load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
         let Some(secret) = secret else {
-            bail!(
+            anyhow::bail!(
                 "provider {:?} uses client_auth = {:?} but neither {env_name} nor {file_env_name} is set",
                 provider.id,
                 provider.client_auth
@@ -259,7 +259,7 @@ where
         .introspect
     {
         let Some(ref env_name) = auth.external_as.introspection_client_secret_env else {
-            bail!(
+            anyhow::bail!(
                 "auth.external_as.introspection_client_secret_env is required when introspect = true"
             );
         };
@@ -267,7 +267,7 @@ where
         let (secret, path) =
             load_optional_var_or_file_with(env_name, &file_env_name, &lookup_var, &read_file)?;
         let Some(secret) = secret else {
-            bail!(
+            anyhow::bail!(
                 "auth.external_as.introspect = true requires {env_name} or {file_env_name} to be set"
             );
         };
@@ -391,7 +391,7 @@ where
             read_file(path).with_context(|| format!("failed to read {file_var_name} at {path}"))?;
         let trimmed = contents.trim().to_string();
         if trimmed.is_empty() {
-            bail!("{file_var_name} at {path} is empty");
+            anyhow::bail!("{file_var_name} at {path} is empty");
         }
         return Ok((Some(SecretString::from(trimmed)), Some(PathBuf::from(path))));
     }
@@ -472,12 +472,12 @@ where
 
         if per_ak.is_some() || per_sk.is_some() || per_st.is_some() {
             let Some(access_key_id) = per_ak else {
-                bail!(
+                anyhow::bail!(
                     "incomplete per-store S3 credentials for store {store_name:?}: missing {per_ak_var}(_FILE)"
                 );
             };
             let Some(secret_access_key) = per_sk else {
-                bail!(
+                anyhow::bail!(
                     "incomplete per-store S3 credentials for store {store_name:?}: missing {per_sk_var}(_FILE)"
                 );
             };
@@ -510,12 +510,12 @@ where
             )?;
             if fb_ak.is_some() || fb_sk.is_some() || fb_st.is_some() {
                 let Some(access_key_id) = fb_ak else {
-                    bail!(
+                    anyhow::bail!(
                         "incomplete S3 credentials for store {store_name:?}: missing MYCTX_S3_ACCESS_KEY_ID(_FILE)"
                     );
                 };
                 let Some(secret_access_key) = fb_sk else {
-                    bail!(
+                    anyhow::bail!(
                         "incomplete S3 credentials for store {store_name:?}: missing MYCTX_S3_SECRET_ACCESS_KEY(_FILE)"
                     );
                 };
@@ -562,7 +562,7 @@ where
     if let Some(ref id_secret) = identities
         && id_secret.expose_secret().len() > MAX_IDENTITIES_BYTES
     {
-        bail!(
+        anyhow::bail!(
             "age identities for store {store_name:?} exceed maximum size of {MAX_IDENTITIES_BYTES} bytes"
         );
     }

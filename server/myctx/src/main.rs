@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
 use myctx::blobs_cli::{
     DEFAULT_ROTATE_GEN_CONCURRENCY, RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions,
@@ -842,7 +842,7 @@ async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
             .iter()
             .filter_map(|s| s.tmp_orphans.as_ref().map(|t| t.failed))
             .fold(0u64, u64::saturating_add);
-        bail!(
+        anyhow::bail!(
             "gc-blobs reported failed deletion(s) across {} store(s) (totals.failed={}, tmp_orphans.failed={tmp_failed})",
             report.stores.len(),
             report.totals.failed
@@ -886,7 +886,7 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
     let report = report?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if report.failed > 0 {
-        bail!(
+        anyhow::bail!(
             "migrate-blobs failed for {} of {} candidate(s) ({} -> {})",
             report.failed,
             report.total_candidates,
@@ -951,7 +951,7 @@ fn cmd_local_qualify(args: LocalQualifyArgs) -> Result<()> {
         }))?
     );
     if !report.passed {
-        bail!(
+        anyhow::bail!(
             "local-qualify failed for store {:?} at {}",
             bundle.store_name,
             bundle.blob_dir.display()
@@ -1003,7 +1003,7 @@ async fn cmd_healthcheck(addr: Option<SocketAddr>) -> Result<()> {
         .with_context(|| format!("healthcheck request to {url} failed"))?;
 
     if !resp.status().is_success() {
-        bail!("healthcheck returned HTTP {}", resp.status());
+        anyhow::bail!("healthcheck returned HTTP {}", resp.status());
     }
     Ok(())
 }
@@ -1012,7 +1012,7 @@ async fn cmd_doctor() -> Result<()> {
     let report = run_doctor().await;
     print!("{}", report.format_report());
     if !report.all_passed() {
-        bail!("doctor found {} failing check(s)", report.failed_count());
+        anyhow::bail!("doctor found {} failing check(s)", report.failed_count());
     }
     Ok(())
 }
@@ -1209,7 +1209,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             let report = report?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             if report.failed > 0 {
-                bail!(
+                anyhow::bail!(
                     "keys rotate-gen failed for {} blob(s) in store {:?} (gen {} -> {})",
                     report.failed,
                     report.store_name,
@@ -1240,7 +1240,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             let report = report?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             if report.remaining_non_terminal > 0 {
-                bail!(
+                anyhow::bail!(
                     "keys drain-uploads finished with {} remaining non-terminal upload(s) in store {:?}",
                     report.remaining_non_terminal,
                     report.store_name
@@ -1281,7 +1281,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         let report = report?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         if report.failed > 0 {
-            bail!(
+            anyhow::bail!(
                 "verify-blobs failed for {} of {} blob(s) in store {:?}",
                 report.failed,
                 report.checked,
@@ -1333,7 +1333,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         }))?
     );
     if total_failed > 0 {
-        bail!(
+        anyhow::bail!(
             "verify-blobs --all-stores failed for {total_failed} of {total_checked} blob(s) across {} store(s)",
             reports.len()
         );
@@ -1448,7 +1448,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
                 };
                 let Some(u) = db_user else {
                     pools.close().await;
-                    bail!("user {:?} not found in mcp.users_ro", raw.trim());
+                    anyhow::bail!("user {:?} not found in mcp.users_ro", raw.trim());
                 };
                 Some(u.user_id)
             }
@@ -1477,14 +1477,14 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
 
     pools.close().await;
     if failed > 0 {
-        bail!("{failed} email source sync(s) failed");
+        anyhow::bail!("{failed} email source sync(s) failed");
     }
     Ok(())
 }
 
 async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     if !args.password_stdin {
-        bail!("--password-stdin is required");
+        anyhow::bail!("--password-stdin is required");
     }
 
     let raw_user = args.user.trim().to_string();
@@ -1505,7 +1505,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .context("failed to read IMAP password from stdin")?;
     let raw_password = raw_password.trim_end_matches(['\n', '\r']);
     if raw_password.is_empty() {
-        bail!("IMAP password read from stdin must not be empty");
+        anyhow::bail!("IMAP password read from stdin must not be empty");
     }
 
     let creds = ImapCredentials {
@@ -1516,7 +1516,9 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
 
     let config = Arc::new(Config::load_from_env()?);
     if !config.sources.enabled {
-        bail!("sources.enabled is false in config.toml; enable [sources] before adding sources");
+        anyhow::bail!(
+            "sources.enabled is false in config.toml; enable [sources] before adding sources"
+        );
     }
     let key = config
         .secrets
@@ -1537,7 +1539,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         }
     }) else {
         pools.close().await;
-        bail!("user {raw_user:?} is not an enabled user in mcp.users_ro");
+        anyhow::bail!("user {raw_user:?} is not an enabled user in mcp.users_ro");
     };
     let owner_user_id = owner_user.user_id;
     let owner_role = owner_user.username.clone();
@@ -1595,7 +1597,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     let (record, created) = if let Some(prev) = existing {
         let Some(prev_imap) = prev.imap_config() else {
             pools.close().await;
-            bail!(
+            anyhow::bail!(
                 "source {:?} already exists as a non-IMAP connector ({})",
                 prev.name,
                 prev.kind.as_str()

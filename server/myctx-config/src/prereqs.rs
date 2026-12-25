@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_types::validated::StoreName;
 use secrecy::ExposeSecret;
 
@@ -15,7 +15,7 @@ impl Config {
     pub fn verify_runtime_prereqs(&self) -> Result<()> {
         if self.embeddings.mode != crate::EmbeddingMode::Off {
             if self.secrets.embedding_profiles.is_empty() {
-                bail!("embeddings require a provider in the service environment");
+                anyhow::bail!("embeddings require a provider in the service environment");
             }
             self.secrets
                 .embedding_profiles
@@ -34,7 +34,7 @@ impl Config {
                     .oidc_client_secret(provider.id_str())
                     .filter(|s| !s.expose_secret().trim().is_empty());
                 if secret.is_none() {
-                    bail!(
+                    anyhow::bail!(
                         "provider {:?} uses client_auth = {:?} but its client secret is missing or empty",
                         provider.id,
                         provider.client_auth
@@ -50,7 +50,7 @@ impl Config {
                 .introspection_client_secret()
                 .filter(|s| !s.expose_secret().trim().is_empty());
             if secret.is_none() {
-                bail!(
+                anyhow::bail!(
                     "auth.external_as.introspect = true requires a non-empty introspection client secret"
                 );
             }
@@ -73,7 +73,7 @@ impl Config {
         if self.sources.enabled {
             let key = self.secrets.parse_sources_key()?;
             if key.is_none() {
-                bail!(
+                anyhow::bail!(
                     "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY"
                 );
             }
@@ -150,7 +150,7 @@ pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
     [LOCAL_STORE_MARKER_FILE, "keys", "blobs"].into_iter().try_for_each(|forbidden| {
         let sentinel = root.join(forbidden);
         if path_exists_lstat(&sentinel)? {
-            bail!(
+            anyhow::bail!(
                 "refusing to open plaintext local CAS store at {}: found encrypted-store entry {forbidden:?}; restore [encryption] config or use a separate directory",
                 root.display()
             );
@@ -165,7 +165,7 @@ pub fn check_local_cas_no_encrypted_artifacts(root: &Path) -> Result<()> {
 /// (including as a dangling symlink).
 pub fn check_local_encrypted_no_cas_artifacts(root: &Path) -> Result<()> {
     if path_exists_lstat(&root.join("sha256"))? {
-        bail!(
+        anyhow::bail!(
             "refusing to open or initialize encrypted local store at {}: found plaintext CAS entry \"sha256\"; encrypted local stores must use a dedicated directory",
             root.display()
         );
@@ -190,7 +190,7 @@ fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -
     let root_meta = match fs::symlink_metadata(blob_dir) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            bail!(
+            anyhow::bail!(
                 "encrypted local store {store_name:?} directory {} does not exist (run `myctx keys --store {store_name} init` first or check volume mount)",
                 blob_dir.display()
             );
@@ -205,13 +205,13 @@ fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -
         }
     };
     if root_meta.file_type().is_symlink() {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {store_name:?} directory {} must not be a symlink",
             blob_dir.display()
         );
     }
     if !root_meta.is_dir() {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {store_name:?} path {} is not a directory",
             blob_dir.display()
         );
@@ -221,7 +221,7 @@ fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -
         use std::os::unix::fs::PermissionsExt;
         let mode = root_meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
-            bail!(
+            anyhow::bail!(
                 "encrypted local store {store_name:?} directory {} has overly permissive mode {:04o}; expected 0700",
                 blob_dir.display(),
                 mode
@@ -235,7 +235,7 @@ fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -
     let marker_meta = match fs::symlink_metadata(&marker_path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            bail!(
+            anyhow::bail!(
                 "encrypted local store {store_name:?} at {} is missing {LOCAL_STORE_MARKER_FILE} marker (run `myctx keys --store {store_name} init` first or check volume mount)",
                 blob_dir.display()
             );
@@ -250,7 +250,7 @@ fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -
         }
     };
     if marker_meta.file_type().is_symlink() || !marker_meta.is_file() {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {store_name:?} marker {} must be a regular file (not a symlink or directory)",
             marker_path.display()
         );
@@ -260,7 +260,7 @@ fn check_local_encrypted_pre_mutation(store_name: &StoreName, blob_dir: &Path) -
         use std::os::unix::fs::PermissionsExt;
         let mode = marker_meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
-            bail!(
+            anyhow::bail!(
                 "encrypted local store {store_name:?} marker {} has overly permissive mode {:04o}; expected 0600 or stricter",
                 marker_path.display(),
                 mode
@@ -311,7 +311,7 @@ fn check_private_key_file_mode(path: &Path, label: &str) -> Result<()> {
         fs::metadata(path).with_context(|| format!("failed to stat {label} {}", path.display()))?;
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        bail!(
+        anyhow::bail!(
             "{label} {} has overly permissive mode {:04o}; expected 0600 or stricter",
             path.display(),
             mode

@@ -1,0 +1,6 @@
+[qualified_macros]
+macros = [
+  "anyhow::anyhow",
+  "anyhow::bail",
+  "anyhow::ensure",
+]

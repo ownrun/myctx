@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_blobs::{
     BlobStore as _, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo,
     decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
@@ -30,7 +30,7 @@ struct AtomicNoClobberFile {
 impl AtomicNoClobberFile {
     fn create(output_path: &Path) -> Result<Self> {
         if output_path.exists() {
-            bail!(
+            anyhow::bail!(
                 "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
                 output_path.display()
             );
@@ -140,7 +140,7 @@ pub struct RecoverBlobOfflineOptions {
 /// - Removes the temp file on EVERY error path (including decrypt, flush, sync, or rename).
 pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
-        bail!(
+        anyhow::bail!(
             "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
             opts.output_path.display()
         );
@@ -157,7 +157,7 @@ pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<Reco
     let key_meta = fs::metadata(&opts.key_file)
         .with_context(|| format!("failed to stat key file {}", opts.key_file.display()))?;
     if key_meta.len() as usize > MAX_GEN_ENVELOPE_BYTES {
-        bail!(
+        anyhow::bail!(
             "key file {} exceeds maximum size of {MAX_GEN_ENVELOPE_BYTES} bytes",
             opts.key_file.display()
         );
@@ -194,7 +194,7 @@ pub fn run_recover_blob_offline(opts: &RecoverBlobOfflineOptions) -> Result<Reco
         opts.blob_id,
         move |footer_gen_id| {
             if footer_gen_id != key_gen_id {
-                bail!(
+                anyhow::bail!(
                     "blob requires generation {footer_gen_id}, but key file {} contains generation {key_gen_id}",
                     opts.key_file.display()
                 );
@@ -229,7 +229,7 @@ pub async fn run_recover_blob_from_store(
     opts: &RecoverBlobFromStoreOptions,
 ) -> Result<RecoveredBlobInfo> {
     if opts.output_path.exists() {
-        bail!(
+        anyhow::bail!(
             "output file {} already exists; refusing to overwrite (remove it or choose a new --output path)",
             opts.output_path.display()
         );
@@ -311,14 +311,14 @@ pub async fn run_recover_blob_from_store(
         written = written.saturating_add(n as u64);
     }
     if written != footer.plaintext_len {
-        bail!(
+        anyhow::bail!(
             "recovered plaintext length mismatch: wrote {written} bytes, expected {}",
             footer.plaintext_len
         );
     }
     let digest_hex = encode_hex_lower(&hasher.finalize());
     if digest_hex != footer.plaintext_sha256_hex {
-        bail!(
+        anyhow::bail!(
             "recovered plaintext SHA-256 mismatch: got {digest_hex}, expected {}",
             footer.plaintext_sha256_hex
         );

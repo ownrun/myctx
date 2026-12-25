@@ -25,6 +25,7 @@ def path_cases():
     return [
         ("docs/setup.md", set()),
         ("rustfmt.toml", {"format"}),
+        ("dylint.toml", {"format"}),
         ("scripts/fmt.sh", {"format"}),
         ("server/myctx/src/main.rs", server | {"format"}),
         ("webapp/myctx-web/src/main.rs", {"format", "webapp", "demo"}),

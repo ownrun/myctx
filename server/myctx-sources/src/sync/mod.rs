@@ -12,7 +12,7 @@ mod types;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::{BlobStore, StoreRegistry};
@@ -72,9 +72,9 @@ impl SourceSyncEngine {
         &self,
         source: &SourceRecord,
     ) -> Result<PaperlessCredentials, AppError> {
-        let binding = source
-            .paperless_endpoint_binding()
-            .ok_or_else(|| AppError::Internal(anyhow!("missing Paperless endpoint binding")))?;
+        let binding = source.paperless_endpoint_binding().ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!("missing Paperless endpoint binding"))
+        })?;
         self
             .cipher
             .decrypt_paperless_for_endpoint(
@@ -85,14 +85,14 @@ impl SourceSyncEngine {
             )
             .map_err(|e| {
                 tracing::error!(error = %e, source_id = %source.id, "failed decrypting Paperless credentials");
-                AppError::Internal(anyhow!("Failed decrypting Paperless credentials."))
+                AppError::Internal(anyhow::anyhow!("Failed decrypting Paperless credentials."))
             })
     }
 
     fn imap_credentials(&self, source: &SourceRecord) -> Result<ImapCredentials, AppError> {
         let binding = source
             .endpoint_binding()
-            .ok_or_else(|| AppError::Internal(anyhow!("missing IMAP endpoint binding")))?;
+            .ok_or_else(|| AppError::Internal(anyhow::anyhow!("missing IMAP endpoint binding")))?;
         self
             .cipher
             .decrypt_for_endpoint(
@@ -103,7 +103,7 @@ impl SourceSyncEngine {
             )
             .map_err(|e| {
                 tracing::error!(error = %e, source_id = %source.id, "failed decrypting source credentials");
-                AppError::Internal(anyhow!("Failed decrypting source credentials."))
+                AppError::Internal(anyhow::anyhow!("Failed decrypting source credentials."))
             })
     }
 

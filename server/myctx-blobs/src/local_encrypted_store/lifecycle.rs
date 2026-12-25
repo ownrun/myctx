@@ -1,7 +1,7 @@
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use chrono::Utc;
 use myctx_config::LOCAL_STORE_MARKER_FILE;
 use myctx_types::validated::{GenerationCommitment, StoreId, StoreName};
@@ -140,14 +140,14 @@ pub async fn init_local_encrypted_store(
 
     // Recheck all preconditions under exclusive lock.
     if root_dir.child_exists_lstat("sha256")? {
-        bail!(
+        anyhow::bail!(
             "refusing to initialize encrypted local store {:?} at {}: plaintext sha256 entry exists",
             store_name,
             root.display()
         );
     }
     if root_dir.child_exists_lstat(LOCAL_STORE_MARKER_FILE)? {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {:?} at {} is already initialized ({} exists); \
              never overwriting existing store (use `keys --store {} inspect` to view config snippet)",
             store_name,
@@ -157,7 +157,7 @@ pub async fn init_local_encrypted_store(
         );
     }
     if keys_dir.child_exists_lstat("gen-1.age")? {
-        bail!(
+        anyhow::bail!(
             "encrypted local store {:?} at {} already contains keys/gen-1.age without {} \
              (interrupted init); refusing to regenerate or overwrite existing KEK envelope \
              -- run `myctx keys --store {} init --recover-existing --identity <path>`",
@@ -250,7 +250,7 @@ pub async fn recover_existing_local_encrypted_store(
     .map_err(|e| anyhow::anyhow!("keys init --recover-existing failed acquiring lock: {e}"))?;
 
     if root_dir.child_exists_lstat("sha256")? {
-        bail!(
+        anyhow::bail!(
             "refusing to recover encrypted local store {:?} at {}: plaintext sha256 entry exists",
             store_name,
             root.display()
@@ -271,7 +271,7 @@ pub async fn recover_existing_local_encrypted_store(
 
     if let Some(existing_marker) = read_marker_from_dir(&root_dir)? {
         if existing_marker.store_id != envelope.store_id {
-            bail!(
+            anyhow::bail!(
                 "corrupted local store at {}: marker store_id {} does not match keys/gen-1.age store_id {}",
                 root.display(),
                 existing_marker.store_id,
@@ -332,7 +332,7 @@ pub async fn inspect_local_encrypted_store(
     if let Some(ref m) = marker
         && m.store_id != envelope.store_id
     {
-        bail!(
+        anyhow::bail!(
             "marker store_id {} in {} does not match keys/gen-{gen_id}.age store_id {}",
             m.store_id,
             root.display(),
@@ -409,7 +409,7 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
                     .is_some_and(|e| e.raw_os_error() == Some(Errno::XDEV.raw_os_error())) =>
             {
                 g_dst.disarm();
-                bail!(
+                anyhow::bail!(
                     "cross-device link (EXDEV) publishing from {} into {}: staging and \
                      destination directories must reside on the same filesystem mount",
                     src_dir.path().display(),
@@ -463,7 +463,7 @@ fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> L
                 src_dir.path().display(),
                 dst_dir.path().display()
             )),
-            other => bail!("expected AlreadyExists collision error, got {other:?}"),
+            other => anyhow::bail!("expected AlreadyExists collision error, got {other:?}"),
         }
     })();
 
@@ -590,7 +590,7 @@ pub fn run_local_filesystem_qualification(
         g_target.disarm();
         match res {
             Err(_) => Ok("openat(O_NOFOLLOW) rejected symlink as required".to_string()),
-            Ok(_) => bail!("openat(O_NOFOLLOW) unexpectedly followed symlink"),
+            Ok(_) => anyhow::bail!("openat(O_NOFOLLOW) unexpectedly followed symlink"),
         }
     })();
     checks.push(LocalQualifyCheck::from_result(
@@ -613,7 +613,9 @@ pub fn run_local_filesystem_qualification(
         match f2.try_lock() {
             Err(std::fs::TryLockError::WouldBlock) => {}
             other => {
-                bail!("expected WouldBlock for exclusive lock while shared held, got {other:?}")
+                anyhow::bail!(
+                    "expected WouldBlock for exclusive lock while shared held, got {other:?}"
+                )
             }
         }
         drop(f1);
@@ -624,7 +626,9 @@ pub fn run_local_filesystem_qualification(
         match f4.try_lock_shared() {
             Err(std::fs::TryLockError::WouldBlock) => {}
             other => {
-                bail!("expected WouldBlock for shared lock while exclusive held, got {other:?}")
+                anyhow::bail!(
+                    "expected WouldBlock for shared lock while exclusive held, got {other:?}"
+                )
             }
         }
         drop(f2);

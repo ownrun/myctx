@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use http::StatusCode;
 use myctx_types::blob::LCB2_FULL_RECORD_BYTES;
@@ -79,7 +79,7 @@ pub async fn run_s3_provider_qualification(
                     .err()
                     .context("qualification: provider ignored If-None-Match: * on existing key!")?;
                 if !dup_err.is_precondition_failed() {
-                    bail!(
+                    anyhow::bail!(
                         "qualification: expected 412 PreconditionFailed for If-None-Match: *, got {dup_err}"
                     );
                 }
@@ -96,7 +96,7 @@ pub async fn run_s3_provider_qualification(
                     .err()
                     .context("qualification: provider ignored stale If-Match on PutObject!")?;
                 if !stale_err.is_precondition_failed() {
-                    bail!(
+                    anyhow::bail!(
                         "qualification: expected 412 PreconditionFailed for stale If-Match, got {stale_err}"
                     );
                 }
@@ -151,20 +151,20 @@ pub async fn run_s3_provider_qualification(
             .await
             .context("qualification: GetObject Range + If-Match failed")?;
         if got_range.status != StatusCode::PARTIAL_CONTENT {
-            bail!("qualification: expected 206, got {}", got_range.status);
+            anyhow::bail!("qualification: expected 206, got {}", got_range.status);
         }
         let cr = got_range
             .content_range
             .context("qualification: Range GET missing Content-Range")?;
         if cr.start != 2 || cr.end_inclusive != 5 || cr.total != 16 {
-            bail!("qualification: unexpected Content-Range {cr:?}");
+            anyhow::bail!("qualification: unexpected Content-Range {cr:?}");
         }
         let slice = got_range
             .into_bytes_bounded(64)
             .await
             .context("qualification: reading Range slice failed")?;
         if slice.as_ref() != b"2345" {
-            bail!("qualification: unexpected Range bytes {slice:?}");
+            anyhow::bail!("qualification: unexpected Range bytes {slice:?}");
         }
 
         // 6. GetObject Range + stale If-Match -> 412
@@ -174,7 +174,7 @@ pub async fn run_s3_provider_qualification(
             .err()
             .context("qualification: provider ignored stale If-Match on GetObject!")?;
         if !get_stale.is_precondition_failed() {
-            bail!("qualification: expected 412 for GetObject stale If-Match, got {get_stale}");
+            anyhow::bail!("qualification: expected 412 for GetObject stale If-Match, got {get_stale}");
         }
 
         // 7. GetObject out-of-bounds Range -> 416
@@ -184,7 +184,7 @@ pub async fn run_s3_provider_qualification(
             .err()
             .context("qualification: provider did not return 416 for OOB range!")?;
         if !get_oob.is_range_not_satisfiable() {
-            bail!("qualification: expected 416 for OOB range, got {get_oob}");
+            anyhow::bail!("qualification: expected 416 for OOB range, got {get_oob}");
         }
 
         // 8. HeadObject existing & missing
@@ -194,7 +194,7 @@ pub async fn run_s3_provider_qualification(
             .context("qualification: HeadObject failed")?
             .context("qualification: HeadObject returned None for existing key")?;
         if head.content_length != 16 {
-            bail!(
+            anyhow::bail!(
                 "qualification: HeadObject content_length {} != 16",
                 head.content_length
             );
@@ -205,7 +205,7 @@ pub async fn run_s3_provider_qualification(
             .context("qualification: HeadObject missing key failed")?
             .is_some()
         {
-            bail!("qualification: HeadObject returned Some for missing key");
+            anyhow::bail!("qualification: HeadObject returned Some for missing key");
         }
 
         // 9. Equal-size non-final multipart upload (K = 5 LCB2 records = 5_243_080 B >= 5 MiB)
@@ -243,7 +243,7 @@ pub async fn run_s3_provider_qualification(
             .context("qualification: completed MPU missing")?;
         let expected_mpu_len = (non_final_len as u64) * 2 + 256;
         if mpu_head.content_length != expected_mpu_len {
-            bail!(
+            anyhow::bail!(
                 "qualification: completed MPU length {} != {expected_mpu_len}",
                 mpu_head.content_length
             );
@@ -283,14 +283,14 @@ pub async fn run_s3_provider_qualification(
             }
             cursor = page.next_continuation_token;
             if cursor.is_none() || pages > 10 {
-                bail!("qualification: ListObjectsV2 truncated without valid continuation token");
+                anyhow::bail!("qualification: ListObjectsV2 truncated without valid continuation token");
             }
         }
         listed_keys.sort();
         let mut expected_keys = vec![cas_key.clone(), mpu_key.clone()];
         expected_keys.sort();
         if listed_keys != expected_keys {
-            bail!(
+            anyhow::bail!(
                 "qualification: ListObjectsV2 keys mismatch: got {listed_keys:?}, expected {expected_keys:?}"
             );
         }
@@ -301,14 +301,14 @@ pub async fn run_s3_provider_qualification(
             .await
             .context("qualification: DeleteObjects failed")?;
         if !del.errors.is_empty() {
-            bail!(
+            anyhow::bail!(
                 "qualification: DeleteObjects reported errors: {:?}",
                 del.errors
             );
         }
         for k in &expected_keys {
             if client.head_object(k).await?.is_some() {
-                bail!("qualification: key {k} still exists after DeleteObjects");
+                anyhow::bail!("qualification: key {k} still exists after DeleteObjects");
             }
         }
         Ok(S3QualificationReport { conditional_put })

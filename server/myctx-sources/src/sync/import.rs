@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use anyhow::anyhow;
 use chrono::{DateTime, Utc};
 use myctx_blobs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
@@ -105,7 +104,7 @@ impl SourceSyncEngine {
             )
         })
         .await
-        .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))??;
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))??;
 
         let prepared = prepare_email_document_for_import(
             EmailSource {
@@ -271,7 +270,7 @@ impl SourceSyncEngine {
                 Ok::<_, AppError>(out)
             })
             .await
-            .map_err(|e| AppError::Internal(anyhow!("email parser task failed: {e}")))??;
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("email parser task failed: {e}")))??;
 
         sorted_messages.sort_by(|(_, uid_a, a), (_, uid_b, b)| {
             cmp_opt_dates_oldest_first(a.date, b.date).then_with(|| uid_a.cmp(uid_b))

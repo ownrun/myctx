@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 #[cfg(unix)]
 use myctx_types::validated::StoreName;
 
@@ -96,7 +96,7 @@ fn check_dir_pair_no_overlap(
     let a_id = a_dir.identity();
     let b_id = b_dir.identity();
     if b_id == a_id {
-        bail!(
+        anyhow::bail!(
             "local stores {:?} ({}) and {:?} ({}) resolve to the same physical directory {:?}",
             b_name,
             b_dir.path().display(),
@@ -106,7 +106,7 @@ fn check_dir_pair_no_overlap(
         );
     }
     if a_ancestors.contains(&b_id) {
-        bail!(
+        anyhow::bail!(
             "local store {:?} ({}) is nested inside local store {:?} ({})",
             a_name,
             a_dir.path().display(),
@@ -115,7 +115,7 @@ fn check_dir_pair_no_overlap(
         );
     }
     if b_ancestors.contains(&a_id) {
-        bail!(
+        anyhow::bail!(
             "local store {:?} ({}) is nested inside local store {:?} ({})",
             b_name,
             b_dir.path().display(),
@@ -156,7 +156,7 @@ pub fn validate_local_store_dirfd_overlaps(stores: &[(StoreName, PathBuf)]) -> R
     opened.iter().try_for_each(|(name, dir, _)| {
         if let Some((other_name, other_path)) = root_ids.insert(dir.identity(), (*name, dir.path()))
         {
-            bail!(
+            anyhow::bail!(
                 "local stores {:?} ({}) and {:?} ({}) resolve to the same physical directory {:?}",
                 other_name,
                 other_path.display(),
@@ -171,7 +171,7 @@ pub fn validate_local_store_dirfd_overlaps(stores: &[(StoreName, PathBuf)]) -> R
     opened.iter().try_for_each(|(name, dir, ancestors)| {
         ancestors.iter().try_for_each(|anc| {
             if let Some((parent_name, parent_path)) = root_ids.get(anc) {
-                bail!(
+                anyhow::bail!(
                     "local store {:?} ({}) is nested inside local store {:?} ({})",
                     name,
                     dir.path().display(),
@@ -200,7 +200,7 @@ pub fn validate_pre_create_local_store_dirfd_overlaps(
     if let Ok(lmeta) = fs::symlink_metadata(target_root)
         && lmeta.file_type().is_symlink()
     {
-        bail!(
+        anyhow::bail!(
             "local encrypted store {target_store:?} root {} must not be a symlink",
             target_root.display()
         );
@@ -231,7 +231,7 @@ pub fn validate_pre_create_local_store_dirfd_overlaps(
                 return anyhow::Ok(());
             };
             if nearest_ids.contains(&other_dir.identity()) {
-                bail!(
+                anyhow::bail!(
                     "refusing to initialize local encrypted store {target_store:?} at {}: \
                      existing ancestor {} resolves inside configured local store {other_name:?} at {}",
                     target_root.display(),
@@ -307,7 +307,7 @@ pub fn validate_opened_local_store_dirfd_overlaps(
                         "Stage 2 post-open overlap check",
                     )?;
                     if anc_ids.contains(&target_id) {
-                        bail!(
+                        anyhow::bail!(
                             "configured sibling local store {:?} ({}) has existing ancestor {} resolving to or inside local store {:?} ({})",
                             other_name,
                             other_path.display(),

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{FutureExt, StreamExt, TryStreamExt};
@@ -452,7 +452,7 @@ impl Page {
             .cdp_send("Page.navigate", json!({ "url": url }))
             .await?;
         if let Some(err) = res.get("errorText").and_then(Value::as_str) {
-            bail!("Page.navigate to {url} failed: {err}");
+            anyhow::bail!("Page.navigate to {url} failed: {err}");
         }
         wait_for_dom_content_loaded(&self.inner.session_id, &mut rx, self.default_timeout()).await
     }
@@ -489,7 +489,7 @@ impl Page {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!(
+                anyhow::bail!(
                     "Timed out after {}ms waiting for URL predicate (last URL: {last_url})",
                     limit.as_millis()
                 );
@@ -515,7 +515,7 @@ impl Page {
                 .or_else(|| exc.get("text"))
                 .and_then(Value::as_str)
                 .unwrap_or("Runtime.evaluate exception");
-            bail!("JS exception in Runtime.evaluate: {text}");
+            anyhow::bail!("JS exception in Runtime.evaluate: {text}");
         }
         Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
@@ -538,7 +538,7 @@ impl Page {
                 .or_else(|| exc.get("text"))
                 .and_then(Value::as_str)
                 .unwrap_or("Runtime.callFunctionOn exception");
-            bail!("JS exception in locator.evaluate: {text}");
+            anyhow::bail!("JS exception in locator.evaluate: {text}");
         }
         Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
@@ -571,7 +571,7 @@ impl Page {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("Timed out waiting for JS function condition: {fn_expr}");
+                anyhow::bail!("Timed out waiting for JS function condition: {fn_expr}");
             }
             tokio::time::sleep(polling).await;
         }
@@ -591,7 +591,7 @@ impl Page {
             loop {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    bail!("Timed out waiting for matching HTTP request");
+                    anyhow::bail!("Timed out waiting for matching HTTP request");
                 }
                 match tokio::time::timeout(remaining, rx.recv()).await {
                     Ok(Ok(evt)) => {
@@ -618,9 +618,9 @@ impl Page {
                     }
                     Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                     Ok(Err(broadcast::error::RecvError::Closed)) => {
-                        bail!("CDP event channel closed while waiting for request");
+                        anyhow::bail!("CDP event channel closed while waiting for request");
                     }
-                    Err(_) => bail!("Timed out waiting for matching HTTP request"),
+                    Err(_) => anyhow::bail!("Timed out waiting for matching HTTP request"),
                 }
             }
         }
@@ -645,7 +645,7 @@ impl Page {
             loop {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    bail!("Timed out waiting for matching HTTP response");
+                    anyhow::bail!("Timed out waiting for matching HTTP response");
                 }
                 match tokio::time::timeout(remaining, rx.recv()).await {
                     Ok(Ok(evt)) => {
@@ -680,7 +680,9 @@ impl Page {
                                     .get("errorText")
                                     .and_then(Value::as_str)
                                     .unwrap_or("request failed");
-                                bail!("Matched HTTP response failed for {url_str}: {err_text}");
+                                anyhow::bail!(
+                                    "Matched HTTP response failed for {url_str}: {err_text}"
+                                );
                             }
                             if evt.method != "Network.loadingFinished" {
                                 continue;
@@ -714,9 +716,9 @@ impl Page {
                     }
                     Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                     Ok(Err(broadcast::error::RecvError::Closed)) => {
-                        bail!("CDP event channel closed while waiting for response");
+                        anyhow::bail!("CDP event channel closed while waiting for response");
                     }
-                    Err(_) => bail!("Timed out waiting for matching HTTP response"),
+                    Err(_) => anyhow::bail!("Timed out waiting for matching HTTP response"),
                 }
             }
         }
@@ -734,7 +736,7 @@ impl Page {
             loop {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
-                    bail!("Timed out waiting for browser download");
+                    anyhow::bail!("Timed out waiting for browser download");
                 }
                 match tokio::time::timeout(remaining, rx.recv()).await {
                     Ok(Ok(evt)) => match evt.method.as_str() {
@@ -767,9 +769,9 @@ impl Page {
                     },
                     Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
                     Ok(Err(broadcast::error::RecvError::Closed)) => {
-                        bail!("CDP event channel closed while waiting for download");
+                        anyhow::bail!("CDP event channel closed while waiting for download");
                     }
-                    Err(_) => bail!("Timed out waiting for browser download"),
+                    Err(_) => anyhow::bail!("Timed out waiting for browser download"),
                 }
             }
         }
@@ -1049,7 +1051,7 @@ async fn wait_for_dom_content_loaded(
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            bail!("Timed out waiting for Page.domContentEventFired");
+            anyhow::bail!("Timed out waiting for Page.domContentEventFired");
         }
         match tokio::time::timeout(remaining, rx.recv()).await {
             Ok(Ok(evt)) => {
@@ -1062,9 +1064,9 @@ async fn wait_for_dom_content_loaded(
             }
             Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(broadcast::error::RecvError::Closed)) => {
-                bail!("CDP event channel closed during navigation");
+                anyhow::bail!("CDP event channel closed during navigation");
             }
-            Err(_) => bail!("Timed out waiting for Page.domContentEventFired"),
+            Err(_) => anyhow::bail!("Timed out waiting for Page.domContentEventFired"),
         }
     }
 }
@@ -1266,7 +1268,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use anyhow::{Result, anyhow};
+    use anyhow::Result;
     use serde_json::{Value, json};
     use tokio::sync::Mutex;
 
@@ -1328,19 +1330,21 @@ mod tests {
 
     #[test]
     fn detects_transient_navigation_errors() {
-        assert!(is_transient_nav_error(&anyhow!(
+        assert!(is_transient_nav_error(&anyhow::anyhow!(
             "CDP error: Execution context was destroyed."
         )));
-        assert!(is_transient_nav_error(&anyhow!(
+        assert!(is_transient_nav_error(&anyhow::anyhow!(
             "Cannot find context with specified id"
         )));
-        assert!(is_transient_nav_error(&anyhow!(
+        assert!(is_transient_nav_error(&anyhow::anyhow!(
             "Inspected target navigated or closed"
         )));
-        assert!(is_transient_nav_error(&anyhow!(
+        assert!(is_transient_nav_error(&anyhow::anyhow!(
             "Execution context with given id not found"
         )));
-        assert!(!is_transient_nav_error(&anyhow!("Timed out waiting")));
+        assert!(!is_transient_nav_error(&anyhow::anyhow!(
+            "Timed out waiting"
+        )));
     }
 
     #[test]

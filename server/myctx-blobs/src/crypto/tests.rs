@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_config::{MAX_IDENTITIES_BYTES, RecipientPolicy};
 use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx_types::validated::{
@@ -250,7 +250,7 @@ fn lcb2_roundtrip_and_offline_recover_sizes(#[case] size: usize) -> Result<()> {
             if g == gen_id {
                 Ok(Zeroizing::new(gen_kek))
             } else {
-                bail!("unexpected gen {g}")
+                anyhow::bail!("unexpected gen {g}")
             }
         })?;
     assert_eq!(recovered, plaintext);

@@ -1,7 +1,7 @@
 use std::env;
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use myctx_postgres_tests::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
 
@@ -17,12 +17,12 @@ fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> 
         String::from_utf8(result.stdout)?,
         String::from_utf8(result.stderr)?
     );
-    ensure!(
+    anyhow::ensure!(
         result.status.success() == error.is_none(),
         "{args:?}: {output}"
     );
     if let Some(expected) = error {
-        ensure!(
+        anyhow::ensure!(
             output.contains(expected),
             "{args:?}: expected {expected}, got {output}"
         );
@@ -37,7 +37,7 @@ async fn cli_lifecycle() -> Result<()> {
         let run = |args: &[&str]| cli(db, args, None);
         let check_failure = |reason: &str| -> Result<()> {
             let message = cli(db, &["db", "check"], Some(reason))?;
-            ensure!(message.contains("Database check failed"), "{message}");
+            anyhow::ensure!(message.contains("Database check failed"), "{message}");
             Ok(())
         };
         check_failure("missing table context.users")?;

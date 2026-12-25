@@ -2,7 +2,7 @@ use std::fmt;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use rand::RngExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ impl TryFrom<i16> for CredentialKeyVersion {
         match value {
             1 => Ok(Self::V1Legacy),
             2 => Ok(Self::V2EndpointBound),
-            other => Err(anyhow!(
+            other => Err(anyhow::anyhow!(
                 "unsupported credentials key_version {other} (expected 1 or 2)"
             )),
         }
@@ -78,10 +78,10 @@ impl PaperlessCredentials {
     pub fn validate(&self) -> Result<()> {
         let trimmed = self.api_token.trim();
         if trimmed.is_empty() {
-            return Err(anyhow!("API token must not be empty"));
+            return Err(anyhow::anyhow!("API token must not be empty"));
         }
         if trimmed.len() > 1024 || trimmed.chars().any(char::is_control) {
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "API token contains invalid control characters or is too long"
             ));
         }
@@ -108,13 +108,13 @@ impl fmt::Debug for ImapCredentials {
 impl ImapCredentials {
     pub fn validate(&self) -> Result<()> {
         if self.username.trim().is_empty() {
-            return Err(anyhow!("username must not be empty"));
+            return Err(anyhow::anyhow!("username must not be empty"));
         }
         if self.username.len() > 254 || self.username.chars().any(char::is_control) {
-            return Err(anyhow!("username is invalid or too long"));
+            return Err(anyhow::anyhow!("username is invalid or too long"));
         }
         if self.password.is_empty() {
-            return Err(anyhow!("password must not be empty"));
+            return Err(anyhow::anyhow!("password must not be empty"));
         }
         if self.password.len() > 1024
             || self
@@ -122,7 +122,7 @@ impl ImapCredentials {
                 .chars()
                 .any(|c| matches!(c, '\r' | '\n' | '\0'))
         {
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "password contains invalid control characters or is too long"
             ));
         }
@@ -149,7 +149,7 @@ pub struct SourceCipher {
 impl SourceCipher {
     pub fn new(key: &[u8; 32]) -> Result<Self> {
         let cipher = Aes256Gcm::new_from_slice(key)
-            .map_err(|e| anyhow!("failed to initialize AES-256-GCM cipher: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("failed to initialize AES-256-GCM cipher: {e}"))?;
         let mut hasher = Sha256::new();
         hasher.update(b"myctx:sources-key-id:v1:");
         hasher.update(key);
@@ -224,7 +224,7 @@ impl SourceCipher {
                     aad: aad.as_bytes(),
                 },
             )
-            .map_err(|_| anyhow!("failed to encrypt source credentials"))?;
+            .map_err(|_| anyhow::anyhow!("failed to encrypt source credentials"))?;
 
         Ok(EncryptedCredentials {
             ciphertext,
@@ -242,7 +242,7 @@ impl SourceCipher {
         nonce: &[u8],
     ) -> Result<ImapCredentials> {
         if key_version != CredentialKeyVersion::V1Legacy {
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "unsupported credentials key_version {} for v1 decrypt",
                 key_version.as_i16()
             ));
@@ -290,7 +290,7 @@ impl SourceCipher {
     ) -> Result<T> {
         let nonce_arr: [u8; 12] = nonce
             .try_into()
-            .map_err(|_| anyhow!("invalid AES-256-GCM nonce length {}", nonce.len()))?;
+            .map_err(|_| anyhow::anyhow!("invalid AES-256-GCM nonce length {}", nonce.len()))?;
 
         let plaintext = Zeroizing::new(
             self.cipher
@@ -302,7 +302,7 @@ impl SourceCipher {
                     },
                 )
                 .map_err(|_| {
-                    anyhow!(
+                    anyhow::anyhow!(
                         "failed to decrypt credentials for source {source_id} (key mismatch or tampered row)"
                     )
                 })?,

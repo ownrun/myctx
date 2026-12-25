@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use myctx_config::{RecipientPolicy, S3StoreConfig, StoreEncryptionConfig};
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
@@ -208,7 +208,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
             loop {
                 pages += 1;
                 if pages > MAX_KEY_LIST_PAGES {
-                    bail!(
+                    anyhow::bail!(
                         "S3 ListObjectsV2 on s3://{}/{prefix} exceeded {MAX_KEY_LIST_PAGES} pages",
                         self.store_config.bucket
                     );
@@ -230,13 +230,13 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                 });
                 if page.is_truncated {
                     let Some(next) = page.next_continuation_token else {
-                        bail!(
+                        anyhow::bail!(
                             "S3 ListObjectsV2 on s3://{}/{prefix} returned IsTruncated=true without NextContinuationToken",
                             self.store_config.bucket
                         );
                     };
                     if next.is_empty() || !seen_tokens.insert(next.clone()) {
-                        bail!(
+                        anyhow::bail!(
                             "S3 ListObjectsV2 on s3://{}/{prefix} returned empty or duplicate continuation token",
                             self.store_config.bucket
                         );
@@ -328,7 +328,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                         })?
                         .is_some()
                     {
-                        bail!(
+                        anyhow::bail!(
                             "generation {gen_id} KEK envelope {key:?} already exists in s3://{} (refusing to overwrite existing key)",
                             self.store_config.bucket
                         );
@@ -371,7 +371,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
         let payload = Bytes::copy_from_slice(bytes);
         Box::pin(async move {
             let EnvelopeVersion::S3Etag(Some(expected_etag)) = expected else {
-                bail!(
+                anyhow::bail!(
                     "S3KeyEnvelopeBackend::replace_envelope_cas requires EnvelopeVersion::S3Etag(Some(etag))"
                 );
             };
@@ -410,7 +410,7 @@ impl KeyEnvelopeBackend for S3KeyEnvelopeBackend {
                             )
                         })?;
                     if head.etag.as_deref() != Some(expected_etag.as_str()) {
-                        bail!(
+                        anyhow::bail!(
                             "generation {gen_id} ({key:?}) ETag changed concurrently (expected {expected_etag}, observed {:?}); refusing to overwrite",
                             head.etag
                         );

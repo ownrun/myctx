@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use myctx_core::config::EmbeddingBackend;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
@@ -104,10 +104,10 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         result = tokio::time::timeout(Duration::from_secs(15), race) => {
             result.context("indexer did not finish the publication race")?
         }
-        () = worker => bail!("indexer stopped early"),
+        () = worker => anyhow::bail!("indexer stopped early"),
         result = axum::serve(listener,app).into_future() => {
             result?;
-            bail!("fixture encoder stopped")
+            anyhow::bail!("fixture encoder stopped")
         }
     }
 }

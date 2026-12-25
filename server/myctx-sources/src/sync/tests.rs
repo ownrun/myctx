@@ -211,11 +211,11 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
 
     let alice_cached = cache
         .get(&alice_k, t0 + Duration::from_secs(10))
-        .ok_or_else(|| anyhow!("missing alice cache entry"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing alice cache entry"))?;
     assert_eq!(alice_cached.sources[0].source_name, "alice-src");
     let bob_cached = cache
         .get(&bob_k, t0 + Duration::from_secs(10))
-        .ok_or_else(|| anyhow!("missing bob cache entry"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing bob cache entry"))?;
     assert_eq!(bob_cached.sources[0].source_name, "bob-src");
 
     // 2. TTL expiry: returns None at/after 45s and removes stale entry
@@ -385,7 +385,7 @@ fn sanitize_feed_source_error_never_leaks_secrets_ips_or_sql() {
         ),
         AppError::BadGateway("IMAP login failed for alice@gmail.com password=secret-pw".into()),
         AppError::BadGateway("IMAP TLS handshake failed: invalid cert".into()),
-        AppError::Internal(anyhow!(
+        AppError::Internal(anyhow::anyhow!(
             "sqlx: relation ingest.sources password leak 192.168.1.5"
         )),
     ];
@@ -544,14 +544,14 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     let noisy_status = sources
         .iter()
         .find(|s| s.source_id == noisy_id)
-        .ok_or_else(|| anyhow!("missing noisy source status"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing noisy source status"))?;
     assert_eq!(noisy_status.hit_count, 8);
     assert_eq!(noisy_status.new_count, 6);
 
     let quiet_status = sources
         .iter()
         .find(|s| s.source_id == quiet_id)
-        .ok_or_else(|| anyhow!("missing quiet source status"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing quiet source status"))?;
     assert_eq!(quiet_status.hit_count, 2);
     assert_eq!(quiet_status.new_count, 2);
 
@@ -1063,7 +1063,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     let well_visit = annotated
         .iter()
         .find(|h| h.source_id == src_a && h.subject.contains("Well-Visit"))
-        .ok_or_else(|| anyhow!("missing well-visit chain"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing well-visit chain"))?;
     assert_eq!(well_visit.thread_count, 3);
     assert!(
         well_visit
@@ -1094,7 +1094,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     let lease = annotated
         .iter()
         .find(|h| h.source_id == src_a && h.subject.contains("Lease Renewal"))
-        .ok_or_else(|| anyhow!("missing lease chain"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing lease chain"))?;
     assert_eq!(lease.thread_count, 2);
     assert_eq!(
         lease
@@ -1109,7 +1109,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     let soccer = annotated
         .iter()
         .find(|h| h.source_id == src_a && h.subject.contains("Soccer"))
-        .ok_or_else(|| anyhow!("missing soccer chain"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing soccer chain"))?;
     assert_eq!(soccer.thread_count, 2);
 
     // > 30 days without Re: MUST stay 2 separate standalone hits
@@ -1285,11 +1285,11 @@ fn thread_aware_import_status_bubbles_new_replies_and_tracks_imported_threads() 
     )?;
 
     let k1 = compute_external_key_from_message_id(src_id, "tax-1@example.com")
-        .ok_or_else(|| anyhow!("missing k1"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing k1"))?;
     let k2 = compute_external_key_from_message_id(src_id, "tax-2@firm.example")
-        .ok_or_else(|| anyhow!("missing k2"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing k2"))?;
     let k3 = compute_external_key_from_message_id(src_id, "tax-3@example.com")
-        .ok_or_else(|| anyhow!("missing k3"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing k3"))?;
 
     let grouped_two = group_email_threads(vec![m1.clone(), m2.clone()], None);
     let thread_id = match &grouped_two[0].payload {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
@@ -72,7 +72,7 @@ pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
             .with_context(|| format!("failed to read DATABASE_URL_FILE at {}", path.trim()))?;
         let trimmed = contents.trim();
         if trimmed.is_empty() {
-            bail!("DATABASE_URL_FILE at {} is empty", path.trim());
+            anyhow::bail!("DATABASE_URL_FILE at {} is empty", path.trim());
         }
         return Ok(normalize_database_url(trimmed));
     }
@@ -81,7 +81,7 @@ pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
     {
         return Ok(normalize_database_url(raw.trim()));
     }
-    bail!("missing --database-url, DATABASE_URL, or DATABASE_URL_FILE")
+    anyhow::bail!("missing --database-url, DATABASE_URL, or DATABASE_URL_FILE")
 }
 
 pub async fn connect(database_url: &str) -> Result<PgPool> {
@@ -116,7 +116,7 @@ pub async fn assert_owner_role(pool: &PgPool) -> Result<String> {
         .await
         .context("failed querying current_user")?;
     if usr != "context" && usr != "postgres" {
-        bail!(
+        anyhow::bail!(
             "this command must run as database owner `context` (or `postgres`), got current_user = {usr:?}"
         );
     }
@@ -237,15 +237,15 @@ pub fn plan_revert(
     to: Option<i64>,
 ) -> Result<(i64, Vec<i64>)> {
     if steps.is_some() && to.is_some() {
-        bail!("--steps and --to are mutually exclusive");
+        anyhow::bail!("--steps and --to are mutually exclusive");
     }
     if let Some(0) = steps {
-        bail!("--steps must be >= 1");
+        anyhow::bail!("--steps must be >= 1");
     }
     if let Some(target) = to
         && target < 0
     {
-        bail!("--to must be >= 0");
+        anyhow::bail!("--to must be >= 0");
     }
     if applied_versions_asc.is_empty() {
         return Ok((0, Vec::new()));
@@ -253,7 +253,7 @@ pub fn plan_revert(
 
     if let Some(target) = to {
         if target > 0 && !applied_versions_asc.contains(&target) {
-            bail!(
+            anyhow::bail!(
                 "target version {target} is not in applied migrations (pass 0 to revert all, or an applied version from `myctx db status`)"
             );
         }
@@ -305,7 +305,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         let ver: i64 = row.get("version");
         let ok: bool = row.get("success");
         if !ok {
-            bail!(
+            anyhow::bail!(
                 "cannot revert while migration {ver} is recorded as FAILED in _sqlx_migrations; resolve it manually first"
             );
         }
@@ -326,7 +326,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
 
     to_revert.iter().try_for_each(|&ver| {
         if !down_by_version.contains_key(&ver) {
-            bail!(
+            anyhow::bail!(
                 "cannot revert migration {ver}: no paired .down.sql migration is embedded in this binary"
             );
         }
@@ -346,7 +346,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
     }
 
     if !args.yes {
-        bail!(
+        anyhow::bail!(
             "Refusing to revert without --yes. Take a pg_dump backup first, then re-run with --yes."
         );
     }
@@ -515,7 +515,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         });
     }
     if !missing.is_empty() || !identity_issues.is_empty() {
-        bail!("Database check failed");
+        anyhow::bail!("Database check failed");
     }
     Ok(())
 }

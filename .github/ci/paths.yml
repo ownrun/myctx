@@ -15,7 +15,7 @@ server:
   - '**'
   - '!**/*.[mM][dD]'
   - '!docs/assets/**'
-  - '!{LICENSE,deny.toml,rustfmt.toml,server.json}'
+  - '!{LICENSE,deny.toml,dylint.toml,rustfmt.toml,server.json}'
   - '!scripts/{fmt.sh,docs.py,build-web.sh}'
   - '!.github/{ci,docker,actions}/**'
   - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
@@ -29,6 +29,7 @@ server:
 manifest: '**/Cargo.toml'
 format:
   - .github/ci/dylint.sh
+  - dylint.toml
   - '**/*.rs'
   - rustfmt.toml
   - scripts/fmt.sh

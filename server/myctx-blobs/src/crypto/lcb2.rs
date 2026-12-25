@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
@@ -96,7 +96,7 @@ pub fn encrypt_lcb2_record_with_nonce(
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
     if plaintext.len() > LCB2_CHUNK_BYTES as usize {
-        bail!(
+        anyhow::bail!(
             "LCB2 record plaintext length {} exceeds maximum chunk size {LCB2_CHUNK_BYTES}",
             plaintext.len()
         );
@@ -136,13 +136,13 @@ pub fn decrypt_lcb2_record(
     record: &[u8],
 ) -> Result<Vec<u8>> {
     if record.len() < LCB2_RECORD_OVERHEAD_BYTES as usize {
-        bail!(
+        anyhow::bail!(
             "LCB2 record too short ({} bytes, minimum {LCB2_RECORD_OVERHEAD_BYTES})",
             record.len()
         );
     }
     if record.len() > LCB2_FULL_RECORD_BYTES as usize {
-        bail!(
+        anyhow::bail!(
             "LCB2 record exceeds maximum length ({} bytes, maximum {LCB2_FULL_RECORD_BYTES})",
             record.len()
         );
@@ -207,29 +207,29 @@ impl AuthenticatedLcb2Footer {
 /// Parse and structurally validate a 160-byte `LCB2` EOF footer prefix/suffix (before AEAD open).
 pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader> {
     if footer_bytes.len() != LCB2_FOOTER_BYTES as usize {
-        bail!(
+        anyhow::bail!(
             "LCB2 footer must be exactly {LCB2_FOOTER_BYTES} bytes (got {})",
             footer_bytes.len()
         );
     }
     if &footer_bytes[0..4] != LCB2_MAGIC {
-        bail!("invalid LCB2 footer leading magic");
+        anyhow::bail!("invalid LCB2 footer leading magic");
     }
     if &footer_bytes[156..160] != LCB2_FOOTER_MAGIC {
-        bail!("invalid LCB2 footer trailing magic");
+        anyhow::bail!("invalid LCB2 footer trailing magic");
     }
     let version = u16::from_be_bytes([footer_bytes[4], footer_bytes[5]]);
     if version != LCB2_VERSION {
-        bail!("unsupported LCB2 version {version} (expected {LCB2_VERSION})");
+        anyhow::bail!("unsupported LCB2 version {version} (expected {LCB2_VERSION})");
     }
     if footer_bytes[6] != LCB2_CHUNK_LOG2 {
-        bail!(
+        anyhow::bail!(
             "unsupported LCB2 chunk_log2 {} (expected {LCB2_CHUNK_LOG2})",
             footer_bytes[6]
         );
     }
     if footer_bytes[7] != LCB2_FLAGS {
-        bail!(
+        anyhow::bail!(
             "unsupported LCB2 flags 0x{:02x} (expected 0x00)",
             footer_bytes[7]
         );
@@ -247,7 +247,7 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
         footer_bytes[27],
     ]);
     if gen_id == 0 {
-        bail!("invalid gen_id 0 in LCB2 footer");
+        anyhow::bail!("invalid gen_id 0 in LCB2 footer");
     }
 
     let mut blob_bytes = [0u8; 16];
@@ -266,7 +266,7 @@ pub fn parse_lcb2_footer_header(footer_bytes: &[u8]) -> Result<Lcb2FooterHeader>
         footer_bytes[51],
     ]);
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        bail!("LCB2 footer plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        anyhow::bail!("LCB2 footer plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
     }
 
     Ok(Lcb2FooterHeader {
@@ -292,10 +292,10 @@ pub fn seal_lcb2_footer_with_nonce(
         plaintext_len,
     } = header;
     if gen_id == 0 {
-        bail!("LCB2 gen_id must be >= 1");
+        anyhow::bail!("LCB2 gen_id must be >= 1");
     }
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        bail!("plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        anyhow::bail!("plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
     }
 
     let mut footer = [0u8; LCB2_FOOTER_BYTES as usize];
@@ -325,7 +325,7 @@ pub fn seal_lcb2_footer_with_nonce(
         )
         .map_err(|_| anyhow::anyhow!("XChaCha20-Poly1305 footer encryption failed"))?;
     if wrapped.len() != LCB2_WRAPPED_DEK_AND_HASH_BYTES {
-        bail!(
+        anyhow::bail!(
             "unexpected wrapped_dek_and_hash length {} (expected {LCB2_WRAPPED_DEK_AND_HASH_BYTES})",
             wrapped.len()
         );
@@ -373,14 +373,14 @@ where
 {
     let header = parse_lcb2_footer_header(footer_bytes)?;
     if header.store_id != expected_store_id {
-        bail!(
+        anyhow::bail!(
             "LCB2 footer store_id mismatch: expected {}, got {}",
             expected_store_id,
             header.store_id
         );
     }
     if header.blob_id != expected_blob_id {
-        bail!(
+        anyhow::bail!(
             "LCB2 footer blob_id mismatch: expected {}, got {}",
             expected_blob_id,
             header.blob_id
@@ -403,7 +403,7 @@ where
             .map_err(|_| anyhow::anyhow!("LCB2 EOF footer authentication failed"))?,
     );
     if decrypted.len() != 64 {
-        bail!(
+        anyhow::bail!(
             "LCB2 footer decrypted payload length {} != 64",
             decrypted.len()
         );
@@ -483,7 +483,7 @@ pub fn lcb2_num_chunks(plaintext_len: u64) -> Result<u64> {
         return Ok(1);
     }
     if plaintext_len > LCB2_MAX_PLAINTEXT_BYTES {
-        bail!("plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
+        anyhow::bail!("plaintext_len {plaintext_len} exceeds LCB2_MAX_PLAINTEXT_BYTES");
     }
     Ok(((plaintext_len - 1) / LCB2_CHUNK_BYTES) + 1)
 }
@@ -511,7 +511,7 @@ pub fn plan_lcb2_range(
 
     if plaintext_len == 0 {
         if start != 0 || end_inclusive.is_some() {
-            bail!("invalid byte range for 0-byte LCB2 blob");
+            anyhow::bail!("invalid byte range for 0-byte LCB2 blob");
         }
         return Ok(Lcb2RangePlan {
             plaintext_len: 0,
@@ -532,13 +532,13 @@ pub fn plan_lcb2_range(
     }
 
     if start >= plaintext_len {
-        bail!("range start {start} >= plaintext_len {plaintext_len}");
+        anyhow::bail!("range start {start} >= plaintext_len {plaintext_len}");
     }
     let end = end_inclusive
         .unwrap_or(plaintext_len - 1)
         .min(plaintext_len - 1);
     if end < start {
-        bail!("range end {end} < start {start}");
+        anyhow::bail!("range end {end} < start {start}");
     }
     let content_length = end - start + 1;
     let c_first = start / LCB2_CHUNK_BYTES;
@@ -639,7 +639,7 @@ pub fn decrypt_lcb2_bytes(
 ) -> Result<(Vec<u8>, AuthenticatedLcb2Footer)> {
     let total_ct_len = ciphertext.len() as u64;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
-        bail!("LCB2 ciphertext too short ({total_ct_len} bytes, minimum 200)");
+        anyhow::bail!("LCB2 ciphertext too short ({total_ct_len} bytes, minimum 200)");
     }
 
     let footer_offset = ciphertext.len() - LCB2_FOOTER_BYTES as usize;
@@ -648,19 +648,21 @@ pub fn decrypt_lcb2_bytes(
     let expected_ct_len = lcb2_ciphertext_len(plaintext_len)
         .context("LCB2 footer plaintext_len exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
     if total_ct_len != expected_ct_len {
-        bail!(
+        anyhow::bail!(
             "LCB2 ciphertext length mismatch: expected {expected_ct_len} for plaintext_len {plaintext_len}, got {total_ct_len}"
         );
     }
     if let Some(exp_size) = expected_external_size
         && plaintext_len != exp_size
     {
-        bail!("LCB2 plaintext_len mismatch: footer has {plaintext_len}, expected {exp_size}");
+        anyhow::bail!(
+            "LCB2 plaintext_len mismatch: footer has {plaintext_len}, expected {exp_size}"
+        );
     }
     if let Some(exp_sha) = expected_sha256
         && !footer.matches_sha256_hex(exp_sha)
     {
-        bail!("LCB2 footer plaintext_sha256 does not match expected vault.files checksum");
+        anyhow::bail!("LCB2 footer plaintext_sha256 does not match expected vault.files checksum");
     }
 
     let num_chunks = lcb2_num_chunks(plaintext_len)?;
@@ -681,7 +683,7 @@ pub fn decrypt_lcb2_bytes(
         };
         let end = offset + rec_len;
         if end > footer_offset {
-            bail!("LCB2 record {chunk_idx} overruns EOF footer");
+            anyhow::bail!("LCB2 record {chunk_idx} overruns EOF footer");
         }
         let aad = build_record_aad(
             footer.header.store_id,
@@ -698,10 +700,10 @@ pub fn decrypt_lcb2_bytes(
     })?;
 
     if offset != footer_offset {
-        bail!("LCB2 payload trailing bytes before footer");
+        anyhow::bail!("LCB2 payload trailing bytes before footer");
     }
     if plaintext.len() as u64 != plaintext_len {
-        bail!(
+        anyhow::bail!(
             "LCB2 decrypted plaintext length {} != footer plaintext_len {plaintext_len}",
             plaintext.len()
         );
@@ -709,12 +711,12 @@ pub fn decrypt_lcb2_bytes(
 
     let computed_sha: [u8; 32] = hasher.finalize().into();
     if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
-        bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
+        anyhow::bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
     }
     if let Some(exp_sha) = expected_sha256 {
         let computed_hex = encode_hex_lower(&computed_sha);
         if !bool::from(computed_hex.as_bytes().ct_eq(exp_sha.as_bytes())) {
-            bail!("LCB2 whole-object SHA-256 mismatch against expected checksum");
+            anyhow::bail!("LCB2 whole-object SHA-256 mismatch against expected checksum");
         }
     }
 
@@ -753,7 +755,7 @@ where
         .seek(SeekFrom::End(0))
         .context("failed seeking to end of LCB2 input")?;
     if total_ct_len < LCB2_RECORD_OVERHEAD_BYTES + LCB2_FOOTER_BYTES {
-        bail!("LCB2 input too short ({total_ct_len} bytes, minimum 200)");
+        anyhow::bail!("LCB2 input too short ({total_ct_len} bytes, minimum 200)");
     }
 
     let footer_offset = total_ct_len - LCB2_FOOTER_BYTES;
@@ -771,7 +773,7 @@ where
     let expected_ct_len = lcb2_ciphertext_len(plaintext_len)
         .context("LCB2 footer plaintext_len exceeds LCB2_MAX_PLAINTEXT_BYTES")?;
     if total_ct_len != expected_ct_len {
-        bail!(
+        anyhow::bail!(
             "LCB2 file length mismatch: expected {expected_ct_len} for plaintext_len {plaintext_len}, got {total_ct_len}"
         );
     }
@@ -816,13 +818,13 @@ where
 
         if is_final {
             if written_bytes != plaintext_len {
-                bail!(
+                anyhow::bail!(
                     "LCB2 decrypted byte count {written_bytes} != footer plaintext_len {plaintext_len}"
                 );
             }
             let computed_sha: [u8; 32] = std::mem::take(&mut hasher).finalize().into();
             if !bool::from(computed_sha.ct_eq(&footer.plaintext_sha256)) {
-                bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
+                anyhow::bail!("LCB2 whole-object SHA-256 mismatch against authenticated EOF footer");
             }
             if !pt_chunk.is_empty() {
                 writer

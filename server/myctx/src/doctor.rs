@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_blobs::{
     KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
     S3KeyEnvelopeBackend, SafeDir, check_local_cas_no_encrypted_artifacts,
@@ -123,7 +123,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                     .client_secret_env
                     .as_deref()
                     .unwrap_or("MYCTX_OIDC_CLIENT_SECRET");
-                bail!(
+                anyhow::bail!(
                     "OIDC provider {pid:?} uses client_auth={:?} but {env_name} / {env_name}_FILE is not set",
                     provider.client_auth
                 );
@@ -152,7 +152,9 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                     .introspection_client_secret_env
                     .as_deref()
                     .unwrap_or("MYCTX_INTROSPECTION_CLIENT_SECRET");
-                bail!("auth.external_as.introspect = true requires {env_name} or {env_name}_FILE");
+                anyhow::bail!(
+                    "auth.external_as.introspect = true requires {env_name} or {env_name}_FILE"
+                );
             }
             if let Some(ref path) = config.secrets.introspection_client_secret_path {
                 let perm = check_key_file_permissions(path, "introspection client secret file")?;
@@ -166,7 +168,7 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
         if config.sources.enabled {
             let key = config.secrets.parse_sources_key()?;
             if key.is_none() {
-                bail!(
+                anyhow::bail!(
                     "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY"
                 );
             }
@@ -221,7 +223,7 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
         use std::os::unix::fs::PermissionsExt;
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
-            bail!(
+            anyhow::bail!(
                 "{label} {} has mode {:04o}; expected 0600 or 0400 (no group/world permissions)",
                 path.display(),
                 mode

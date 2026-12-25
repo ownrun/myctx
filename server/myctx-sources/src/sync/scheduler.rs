@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
@@ -95,7 +95,7 @@ impl SourceSyncEngine {
     ) -> Result<Vec<SyncOutcome>> {
         let due = list_due_sources(self.pools.main_pool())
             .await
-            .map_err(|e| anyhow!("failed listing due email sources: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("failed listing due email sources: {e}"))?;
 
         // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
         // so one slow/tarpit IMAP server cannot starve other users.
@@ -171,7 +171,7 @@ impl SourceSyncEngine {
     ) -> Result<Vec<(SourceRecord, Result<SyncOutcome>)>> {
         let sources = list_all_enabled_sources(self.pools.main_pool(), owner_filter)
             .await
-            .map_err(|e| anyhow!("failed listing enabled email sources: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("failed listing enabled email sources: {e}"))?;
 
         let mut results = Vec::with_capacity(sources.len());
         for source in sources {
@@ -185,8 +185,8 @@ impl SourceSyncEngine {
     pub async fn sync_source_by_id(&self, source_id: Uuid) -> Result<SyncOutcome> {
         let source = get_enabled_source_for_sync(self.pools.main_pool(), source_id)
             .await
-            .map_err(|e| anyhow!("failed loading source {source_id}: {e}"))?
-            .ok_or_else(|| anyhow!("source {source_id} not found or owner is disabled"))?;
+            .map_err(|e| anyhow::anyhow!("failed loading source {source_id}: {e}"))?
+            .ok_or_else(|| anyhow::anyhow!("source {source_id} not found or owner is disabled"))?;
         self.sync_source_record(&source).await
     }
 
@@ -211,7 +211,7 @@ impl SourceSyncEngine {
     ) -> Result<SyncOutcome> {
         self.sync_source_record_with_shutdown(source, None, audit)
             .await?
-            .ok_or_else(|| anyhow!("Source is disabled or no longer available"))
+            .ok_or_else(|| anyhow::anyhow!("Source is disabled or no longer available"))
     }
 
     async fn sync_source_record_with_shutdown(
@@ -225,7 +225,7 @@ impl SourceSyncEngine {
             if scheduled {
                 return Ok(None);
             }
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "sync is already in progress for source {:?}",
                 source.name
             ));
@@ -236,7 +236,7 @@ impl SourceSyncEngine {
             if scheduled {
                 return Ok(None);
             }
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "sync is already in progress for source {:?} in another process",
                 source.name
             ));
@@ -267,7 +267,7 @@ impl SourceSyncEngine {
         if matches!(audit.actor, SourceAuditActor::McpClient(_))
             && current.config.sync_mode() == crate::store::SyncMode::Manual
         {
-            return Err(anyhow!("Source is configured for on-demand access"));
+            return Err(anyhow::anyhow!("Source is configured for on-demand access"));
         }
         let source = &current;
         let owner_user = self
@@ -275,7 +275,7 @@ impl SourceSyncEngine {
             .lookup_user_by_id(source.owner_user_id)
             .await
             .map_err(|e| {
-                anyhow!(
+                anyhow::anyhow!(
                     "failed looking up source owner {}: {e}",
                     source.owner_user_id
                 )
@@ -290,7 +290,7 @@ impl SourceSyncEngine {
                 self.sync_source_inner(source, u.username.as_str(), shutdown)
                     .await
             }
-            None => Err(anyhow!(
+            None => Err(anyhow::anyhow!(
                 "source {:?} owner {} is disabled or not registered",
                 source.name,
                 source.owner_user_id
@@ -355,16 +355,16 @@ impl SourceSyncEngine {
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
         let SourceConfig::Imap(imap_cfg) = &source.config else {
-            return Err(anyhow!(
+            return Err(anyhow::anyhow!(
                 "source {:?} ({}) operates on-demand and does not support background IMAP sync",
                 source.name,
                 source.kind.as_str()
             ));
         };
 
-        let binding = source
-            .endpoint_binding()
-            .ok_or_else(|| anyhow!("missing IMAP endpoint binding for source {:?}", source.name))?;
+        let binding = source.endpoint_binding().ok_or_else(|| {
+            anyhow::anyhow!("missing IMAP endpoint binding for source {:?}", source.name)
+        })?;
         let creds = self.cipher.decrypt_for_endpoint(
             &binding,
             source.key_version,
@@ -400,7 +400,7 @@ impl SourceSyncEngine {
 
             let mut cursor = get_imap_cursor(self.pools.main_pool(), source.id, folder)
                 .await
-                .map_err(|e| anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
+                .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
 
             let fetched = self
                 .transport
@@ -605,7 +605,7 @@ impl SourceSyncEngine {
                 })
             })
             .await
-            .map_err(|e| anyhow!("database email preflight failed: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("database email preflight failed: {e}"))?;
 
         let can_access_vault = match preflight {
             EmailPreflight::AlreadyExists => {
@@ -628,7 +628,7 @@ impl SourceSyncEngine {
             can_access_vault,
         )
         .await
-        .map_err(|e| anyhow!("failed writing attachment blob: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("failed writing attachment blob: {e}"))?;
 
         let triage_clear_key = document.external_key.clone();
         let payload = AtomicEmailInsert {

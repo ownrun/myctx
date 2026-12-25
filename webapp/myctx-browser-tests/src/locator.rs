@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 
@@ -275,7 +275,7 @@ impl Locator {
                             if let Some(strict_err) =
                                 info.get("strictError").and_then(Value::as_str)
                             {
-                                bail!("{strict_err} for locator {:?}", self.steps);
+                                anyhow::bail!("{strict_err} for locator {:?}", self.steps);
                             }
                             if info.get("found").and_then(Value::as_bool) == Some(true)
                                 && info.get("visible").and_then(Value::as_bool) == Some(true)
@@ -323,7 +323,7 @@ impl Locator {
                 }
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!(
+                anyhow::bail!(
                     "Timed out after {}ms waiting for locator {:?} to become {state:?}",
                     limit.as_millis(),
                     self.steps
@@ -350,7 +350,7 @@ impl Locator {
             {
                 Ok(res) => {
                     if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
-                        bail!("{strict_err} for locator {:?}", self.steps);
+                        anyhow::bail!("{strict_err} for locator {:?}", self.steps);
                     }
                     if res.get("ok").and_then(Value::as_bool) == Some(true) {
                         let x = res.get("x").and_then(Value::as_f64).unwrap_or(0.0);
@@ -378,7 +378,7 @@ impl Locator {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!(
+                anyhow::bail!(
                     "Timed out clicking locator {:?} (last reason: {last_reason})",
                     self.steps
                 );
@@ -403,7 +403,7 @@ impl Locator {
             {
                 Ok(res) => {
                     if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
-                        bail!("{strict_err} for locator {:?}", self.steps);
+                        anyhow::bail!("{strict_err} for locator {:?}", self.steps);
                     }
                     if res.get("ok").and_then(Value::as_bool) == Some(true) {
                         return Ok(());
@@ -418,7 +418,7 @@ impl Locator {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!(
+                anyhow::bail!(
                     "Timed out filling locator {:?} (last reason: {last_reason})",
                     self.steps
                 );
@@ -441,7 +441,7 @@ impl Locator {
             {
                 Ok(res) => {
                     if let Some(strict_err) = res.get("strictError").and_then(Value::as_str) {
-                        bail!("{strict_err} for locator {:?}", self.steps);
+                        anyhow::bail!("{strict_err} for locator {:?}", self.steps);
                     }
                     if res.get("ok").and_then(Value::as_bool) == Some(true) {
                         return Ok(());
@@ -451,7 +451,7 @@ impl Locator {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("Timed out focusing locator {:?}", self.steps);
+                anyhow::bail!("Timed out focusing locator {:?}", self.steps);
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -521,7 +521,7 @@ impl Locator {
             {
                 Ok(info) => {
                     if let Some(strict_err) = info.get("strictError").and_then(Value::as_str) {
-                        bail!("{strict_err} for locator {:?}", self.steps);
+                        anyhow::bail!("{strict_err} for locator {:?}", self.steps);
                     }
                     if info.get("found").and_then(Value::as_bool) == Some(true) {
                         return Ok(info);
@@ -531,7 +531,7 @@ impl Locator {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("Timed out querying locator {:?}", self.steps);
+                anyhow::bail!("Timed out querying locator {:?}", self.steps);
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -655,7 +655,7 @@ impl Locator {
                             .or_else(|| exc.get("text"))
                             .and_then(Value::as_str)
                             .unwrap_or("locator evaluation exception");
-                        bail!("{text}");
+                        anyhow::bail!("{text}");
                     }
                     if let Some(obj_id) = res.pointer("/result/objectId").and_then(Value::as_str) {
                         return Ok(obj_id.to_string());
@@ -665,7 +665,7 @@ impl Locator {
                 Err(err) => return Err(err),
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("Timed out resolving element for locator {:?}", self.steps);
+                anyhow::bail!("Timed out resolving element for locator {:?}", self.steps);
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

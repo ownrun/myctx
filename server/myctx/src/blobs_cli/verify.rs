@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_blobs::EncryptedStore;
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
@@ -82,7 +82,7 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
 
     if !malformed.is_empty() {
         let samples: Vec<&str> = malformed.iter().take(5).map(String::as_str).collect();
-        bail!(
+        anyhow::bail!(
             "verify-blobs --all-stores refused: vault.files contains {} malformed store:* external_uri(s) (e.g. {:?})",
             malformed.len(),
             samples
@@ -90,7 +90,7 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
     }
     if !unconfigured.is_empty() {
         let names: Vec<&str> = unconfigured.iter().map(String::as_str).collect();
-        bail!(
+        anyhow::bail!(
             "verify-blobs --all-stores refused: vault.files references encrypted store(s) not configured in [files.stores]: {} (restore or configure all referenced stores before verifying)",
             names.join(", ")
         );
@@ -108,7 +108,7 @@ pub async fn run_verify_blobs_encrypted(
     opts: VerifyBlobsOptions,
 ) -> Result<VerifyBlobsReport> {
     if let Some(0) = opts.sample {
-        bail!("--sample must be >= 1");
+        anyhow::bail!("--sample must be >= 1");
     }
 
     // Strict RLS guard: verify-blobs must run as table owner `context` so RLS never hides rows.

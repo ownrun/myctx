@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use myctx_types::validated::{
     AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, is_loopback_url,
 };
@@ -327,7 +327,7 @@ fn validate_env_var_name(raw: &str, label: &str) -> Result<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
-        bail!(
+        anyhow::bail!(
             "invalid {label} {trimmed:?}: must be an ASCII environment variable name (not a secret value)"
         );
     }
@@ -342,7 +342,7 @@ fn validate_and_build_oidc_provider(
     let raw_id = match raw.id {
         Some(id) => id,
         None if require_explicit_id => {
-            bail!("{label}.id is required when configuring multiple OIDC providers");
+            anyhow::bail!("{label}.id is required when configuring multiple OIDC providers");
         }
         None => DEFAULT_OIDC_PROVIDER_ID.to_string(),
     };
@@ -362,7 +362,7 @@ fn validate_and_build_oidc_provider(
                 let parsed = Url::parse(trimmed)
                     .with_context(|| format!("invalid {label}.internal_url: {trimmed}"))?;
                 if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    bail!("{label}.internal_url must be http(s) with a host: {trimmed}");
+                    anyhow::bail!("{label}.internal_url must be http(s) with a host: {trimmed}");
                 }
                 if !parsed.username().is_empty()
                     || parsed.password().is_some()
@@ -370,7 +370,7 @@ fn validate_and_build_oidc_provider(
                     || parsed.fragment().is_some()
                     || (parsed.path() != "/" && !parsed.path().is_empty())
                 {
-                    bail!(
+                    anyhow::bail!(
                         "{label}.internal_url must be an origin (scheme + host[:port]) without path, userinfo, query, or fragment: {trimmed}"
                     );
                 }
@@ -382,7 +382,7 @@ fn validate_and_build_oidc_provider(
 
     let client_id = raw.client_id.trim().to_string();
     if client_id.is_empty() {
-        bail!("{label}.client_id must not be empty");
+        anyhow::bail!("{label}.client_id must not be empty");
     }
 
     let client_secret_env = match raw.client_secret_env {
@@ -396,12 +396,12 @@ fn validate_and_build_oidc_provider(
     match raw.client_auth {
         ClientAuthMethod::None => {
             if client_secret_env.is_some() {
-                bail!("{label}.client_secret_env is forbidden when client_auth = \"none\"");
+                anyhow::bail!("{label}.client_secret_env is forbidden when client_auth = \"none\"");
             }
         }
         ClientAuthMethod::ClientSecretBasic | ClientAuthMethod::ClientSecretPost => {
             if client_secret_env.is_none() {
-                bail!("{label}.client_secret_env is required when client_auth != \"none\"");
+                anyhow::bail!("{label}.client_secret_env is required when client_auth != \"none\"");
             }
         }
     }
@@ -416,7 +416,7 @@ fn validate_and_build_oidc_provider(
                 .bytes()
                 .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\')
         {
-            bail!("invalid {label}.scopes entry: {scope:?}");
+            anyhow::bail!("invalid {label}.scopes entry: {scope:?}");
         }
         if seen_scopes.insert(trimmed.to_string()) {
             normalized_scopes.push(trimmed.to_string());
@@ -424,12 +424,12 @@ fn validate_and_build_oidc_provider(
         anyhow::Ok(())
     })?;
     if !normalized_scopes.iter().any(|s| s == "openid") {
-        bail!("{label}.scopes must include \"openid\"");
+        anyhow::bail!("{label}.scopes must include \"openid\"");
     }
 
     let trimmed_display = raw.display_name.trim().to_string();
     if trimmed_display.len() > 64 || trimmed_display.chars().any(char::is_control) {
-        bail!("{label}.display_name must be <= 64 chars without control characters");
+        anyhow::bail!("{label}.display_name must be <= 64 chars without control characters");
     }
     let display_name = if trimmed_display.is_empty() {
         default_oidc_display_name()
@@ -447,7 +447,7 @@ fn validate_and_build_oidc_provider(
                 || trimmed.ends_with('.')
                 || trimmed.contains("..")
             {
-                bail!("invalid {label}.groups_claim: {raw_claim:?}");
+                anyhow::bail!("invalid {label}.groups_claim: {raw_claim:?}");
             }
             trimmed.to_string()
         }
@@ -459,7 +459,7 @@ fn validate_and_build_oidc_provider(
     raw.allowed_groups.iter().try_for_each(|raw_group| {
         let trimmed = raw_group.trim();
         if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
-            bail!("invalid {label}.allowed_groups entry: {raw_group:?}");
+            anyhow::bail!("invalid {label}.allowed_groups entry: {raw_group:?}");
         }
         if seen_groups.insert(trimmed.to_string()) {
             allowed_groups.push(trimmed.to_string());
@@ -470,12 +470,14 @@ fn validate_and_build_oidc_provider(
     match raw.registration {
         ProviderRegistrationMode::Group => {
             if allowed_groups.is_empty() {
-                bail!("{label}.allowed_groups must be non-empty when registration = \"group\"");
+                anyhow::bail!(
+                    "{label}.allowed_groups must be non-empty when registration = \"group\""
+                );
             }
         }
         ProviderRegistrationMode::Anyone => {
             if is_public_consumer_issuer(&issuer) {
-                bail!(
+                anyhow::bail!(
                     "{label}: registration = \"anyone\" is forbidden for public consumer issuer {issuer:?}; use registration = \"invite_only\" or \"group\""
                 );
             }
@@ -534,12 +536,12 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
     raw_scopes.iter().try_for_each(|scope| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
-            bail!("{label} must never include internal-only scope \"console:full\"");
+            anyhow::bail!("{label} must never include internal-only scope \"console:full\"");
         }
         if AuthScope::parse_external(trimmed).is_none()
             && !AuthScope::is_oidc_protocol_scope(trimmed)
         {
-            bail!(
+            anyhow::bail!(
                 "invalid {label} entry {scope:?}: must be a canonical external scope (context:read, context:write, sharing:write, vault:read, vault:write, sources:read, sources:write) or OIDC protocol scope (openid, profile, email, groups, offline_access)"
             );
         }
@@ -549,7 +551,7 @@ fn validate_external_as_scope_list(raw_scopes: &[String], label: &str) -> Result
         anyhow::Ok(())
     })?;
     if normalized.is_empty() {
-        bail!("{label} must contain at least one scope");
+        anyhow::bail!("{label} must contain at least one scope");
     }
     Ok(normalized)
 }
@@ -561,12 +563,12 @@ fn validate_external_as_default_scopes(raw_scopes: &[String]) -> Result<Effectiv
     let parsed = raw_scopes.iter().map(|scope| {
         let trimmed = scope.trim();
         if trimmed == AuthScope::ConsoleFull.as_str() {
-            bail!(
+            anyhow::bail!(
                 "auth.external_as.default_scopes must never include internal-only scope \"console:full\""
             );
         }
         let Some(canonical) = AuthScope::parse_external(trimmed) else {
-            bail!(
+            anyhow::bail!(
                 "invalid auth.external_as.default_scopes entry {scope:?}: must be a canonical external capability scope (context:read, context:write, sharing:write, vault:read, vault:write, sources:read, sources:write)"
             );
         };
@@ -597,7 +599,7 @@ fn validate_and_build_external_as(
             if providers.len() == 1 {
                 &providers[0]
             } else {
-                bail!(
+                anyhow::bail!(
                     "auth.external_as.provider is required when multiple OIDC providers are configured"
                 );
             }
@@ -613,7 +615,7 @@ fn validate_and_build_external_as(
 
     required_scopes.iter().try_for_each(|req| {
         if !scopes_supported.iter().any(|s| s == req) {
-            bail!(
+            anyhow::bail!(
                 "auth.external_as.required_scopes entry {req:?} must also be listed in auth.external_as.scopes_supported"
             );
         }
@@ -634,10 +636,12 @@ fn validate_and_build_external_as(
                 format!("invalid auth.external_as.introspection_url: {trimmed}")
             })?;
             if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
-                bail!("auth.external_as.introspection_url must be http(s) with a host: {trimmed}");
+                anyhow::bail!(
+                    "auth.external_as.introspection_url must be http(s) with a host: {trimmed}"
+                );
             }
             if parsed.scheme() == "http" && !is_loopback_url(&parsed) {
-                bail!(
+                anyhow::bail!(
                     "auth.external_as.introspection_url must use https:// for non-loopback hosts: {trimmed}"
                 );
             }
@@ -645,7 +649,7 @@ fn validate_and_build_external_as(
                 || parsed.password().is_some()
                 || parsed.fragment().is_some()
             {
-                bail!(
+                anyhow::bail!(
                     "auth.external_as.introspection_url must not contain userinfo or fragment: {trimmed}"
                 );
             }
@@ -669,10 +673,12 @@ fn validate_and_build_external_as(
 
     if raw.introspect {
         if introspection_client_id.is_none() {
-            bail!("auth.external_as.introspection_client_id is required when introspect = true");
+            anyhow::bail!(
+                "auth.external_as.introspection_client_id is required when introspect = true"
+            );
         }
         if introspection_client_secret_env.is_none() {
-            bail!(
+            anyhow::bail!(
                 "auth.external_as.introspection_client_secret_env is required when introspect = true"
             );
         }
@@ -680,7 +686,9 @@ fn validate_and_build_external_as(
         || introspection_client_id.is_some()
         || introspection_client_secret_env.is_some()
     {
-        bail!("auth.external_as.introspection_* fields require auth.external_as.introspect = true");
+        anyhow::bail!(
+            "auth.external_as.introspection_* fields require auth.external_as.introspect = true"
+        );
     }
 
     Ok(ExternalAsConfig {
@@ -698,10 +706,10 @@ fn validate_and_build_external_as(
 
 fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> {
     if sessions.absolute_ttl_secs == 0 {
-        bail!("auth.sessions.absolute_ttl_secs must be > 0");
+        anyhow::bail!("auth.sessions.absolute_ttl_secs must be > 0");
     }
     if sessions.idle_ttl_secs == 0 || sessions.idle_ttl_secs > sessions.absolute_ttl_secs {
-        bail!(
+        anyhow::bail!(
             "auth.sessions.idle_ttl_secs ({}) must be in 1..=absolute_ttl_secs ({})",
             sessions.idle_ttl_secs,
             sessions.absolute_ttl_secs
@@ -710,7 +718,7 @@ fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> 
     if sessions.fresh_auth_ttl_secs == 0
         || sessions.fresh_auth_ttl_secs > sessions.absolute_ttl_secs
     {
-        bail!(
+        anyhow::bail!(
             "auth.sessions.fresh_auth_ttl_secs ({}) must be in 1..=absolute_ttl_secs ({})",
             sessions.fresh_auth_ttl_secs,
             sessions.absolute_ttl_secs
@@ -719,7 +727,7 @@ fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> 
     if sessions.eligibility_recheck_ttl_secs == 0
         || sessions.eligibility_recheck_ttl_secs > sessions.absolute_ttl_secs
     {
-        bail!(
+        anyhow::bail!(
             "auth.sessions.eligibility_recheck_ttl_secs ({}) must be in 1..=absolute_ttl_secs ({})",
             sessions.eligibility_recheck_ttl_secs,
             sessions.absolute_ttl_secs
@@ -731,12 +739,12 @@ fn validate_sessions_config(sessions: SessionsConfig) -> Result<SessionsConfig> 
 pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
     let providers = match (raw.provider, raw.providers) {
         (Some(_), Some(_)) => {
-            bail!(
+            anyhow::bail!(
                 "conflicting OIDC configuration: [auth.provider] cannot be combined with [[auth.providers]]"
             );
         }
         (None, None) => {
-            bail!(
+            anyhow::bail!(
                 "missing OIDC provider configuration: configure [auth.provider] or [[auth.providers]]"
             );
         }
@@ -749,7 +757,7 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
         }
         (None, Some(list)) => {
             if list.is_empty() {
-                bail!("[[auth.providers]] must configure at least one OIDC provider");
+                anyhow::bail!("[[auth.providers]] must configure at least one OIDC provider");
             }
             let require_explicit_id = list.len() > 1;
 
@@ -767,10 +775,10 @@ pub fn resolve_raw_auth(raw: RawAuthConfig) -> Result<AuthConfig> {
     let mut seen_issuers = HashSet::with_capacity(providers.len());
     providers.iter().try_for_each(|provider| {
         if !seen_ids.insert(provider.id.clone()) {
-            bail!("duplicate OIDC provider id: {}", provider.id);
+            anyhow::bail!("duplicate OIDC provider id: {}", provider.id);
         }
         if !seen_issuers.insert(provider.issuer_trimmed().to_string()) {
-            bail!(
+            anyhow::bail!(
                 "duplicate OIDC provider issuer: {}",
                 provider.issuer_trimmed()
             );
