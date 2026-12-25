@@ -374,6 +374,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     Ok(())
 }
 
+#[expect(clippy::disallowed_methods, reason = "link cleanup runs in mcp.*")]
 async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Result<()> {
     use myctx_test_support::fixtures::{json_str, json_uuid};
     use serde_json::json;

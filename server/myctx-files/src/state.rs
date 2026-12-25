@@ -110,6 +110,7 @@ impl FilesState {
         self.claim_upload(token, cap).await
     }
 
+    #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
     async fn claim_upload(
         &self,
         token: &str,
@@ -206,6 +207,7 @@ impl ReservedUpload<'_> {
         self.run_with_progress(action, || false).await
     }
 
+    #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
     pub async fn run_with_progress<T>(
         &self,
         action: impl Future<Output = Result<T, AppError>>,

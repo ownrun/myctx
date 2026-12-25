@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -79,6 +79,10 @@ pub struct FileLinks<'a> {
 }
 
 impl<'a> FileLinks<'a> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "upload and download links live in mcp.*"
+    )]
     pub fn new(pools: &'a DbPools, config: &'a FilesConfig) -> Self {
         Self {
             pool: pools.main_pool(),

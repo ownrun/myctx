@@ -617,6 +617,10 @@ impl StartupArgs {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sign-in state and connected sources live in mcp.* and ingest.*"
+)]
 async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     init_tracing();
 
@@ -1482,6 +1486,10 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "sign-in state and connected sources live in mcp.* and ingest.*"
+)]
 async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     if !args.password_stdin {
         anyhow::bail!("--password-stdin is required");

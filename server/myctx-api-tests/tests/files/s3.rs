@@ -45,6 +45,10 @@ use uuid::Uuid;
 /// - `verify-blobs` passes intact, fails on 1-byte tamper, and streaming full `GET` aborts short of `Content-Length`
 /// - Standalone offline `recover-blob` decrypts raw S3 ciphertext + `gen-1.age` + offline recovery key with zero DB/S3
 /// - `doctor` check `[3]` passes on valid store and warns on unlisted `gen-99.age`
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test expects this role to be rejected"
+)]
 pub async fn s3_files(env: &TestServer) -> Result<()> {
     let mock_s3 = MockS3Server::start("myctx-api-blobs").await?;
     let store_name = StoreName::parse_strict("myb2")?;

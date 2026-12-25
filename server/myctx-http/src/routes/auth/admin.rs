@@ -179,6 +179,10 @@ async fn delete_api_auth_identity(
     Ok(api_json(StatusCode::OK, &OkResponse::OK))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the sign-in audit log lives in mcp.*"
+)]
 async fn get_api_auth_activity(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,

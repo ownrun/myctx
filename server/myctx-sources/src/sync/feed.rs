@@ -114,6 +114,10 @@ enum FeedSourceSelection {
 
 /// Batch-lookup caller-visible `context.documents` (1 `with_user_tx`) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
 pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
@@ -308,6 +312,10 @@ impl SourceSyncEngine {
         })
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "connected sources live in ingest.*"
+    )]
     async fn resolve_feed_sources(
         &self,
         auth: &AuthUser,

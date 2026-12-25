@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "myctx_core::db::DbPools::main_pool", reason = "it carries no user identity: use with_user_tx for context.* and vault.*" },
+]

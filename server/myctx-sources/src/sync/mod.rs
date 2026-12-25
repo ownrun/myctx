@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "connected sources live in ingest.*"
+)]
+
 mod cache;
 mod feed;
 mod import;

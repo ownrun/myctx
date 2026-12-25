@@ -145,6 +145,10 @@ impl MemberScope<'_> {
 }
 
 /// Sorted, deduplicated list of enabled usernames from `mcp.users_ro` (deterministic Rust ordering).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "usernames come from mcp.users_ro"
+)]
 pub async fn list_known_users(pools: &DbPools) -> Result<Vec<String>, AppError> {
     let mut users: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT username FROM mcp.users_ro WHERE enabled = TRUE ORDER BY username ASC",

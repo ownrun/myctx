@@ -486,6 +486,10 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
 
 // The extractor signalled only its own process. Abandon a committed claim
 // on a second connection, then let a fresh indexer discover the work by polling.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the embedding queue lives in mcp.*"
+)]
 async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend) -> Result<()> {
     let mut worker = PgConnection::connect(&env.proxy_url).await?;
     let (model, _) = model_identity(&backend);
