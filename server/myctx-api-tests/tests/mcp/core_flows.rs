@@ -4,7 +4,7 @@ use myctx::types::parse_blob_sha256_uri;
 use myctx::validated::UserId;
 use myctx_postgres_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
-    TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
+    TestServer, WebClient, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
 };
 use myctx_test_support::mocks::TINY_PNG;
 use serde_json::{Value, json};
@@ -345,7 +345,20 @@ pub async fn tools_and_rls(
     let named = alice.get_json("/api/secret-approvals").await?;
     assert_eq!(named[0]["custom_name"], "My laptop");
     assert_eq!(named[0]["decision"], "pending");
-    assert!(json_str(&pending, "approval_url")?.contains("/?tab=secrets#approval-"));
+    let approval_url = json_str(&pending, "approval_url")?;
+    assert!(approval_url.contains("/a/"));
+    let review_id = WebClient::approval_id_from_url(approval_url)?;
+    let redirect = env.http.get(approval_url).send().await?;
+    assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        header_str(&redirect, &header::LOCATION)?,
+        format!("/?tab=secrets#approval-{review_id}")
+    );
+    assert_eq!(header_str(&redirect, &header::CACHE_CONTROL)?, "no-store");
+    assert_eq!(
+        header_str(&redirect, &header::REFERRER_POLICY)?,
+        "no-referrer"
+    );
     assert!(!rows.to_string().contains("first"));
     let path = format!("/api/secret-approvals/{}", json_str(&rows[0], "id")?);
     let decision = json!({"action":"once"});
@@ -482,11 +495,7 @@ pub async fn tools_and_rls(
         )
         .await?;
     let handle = |request: &Value| -> Result<String> {
-        Ok(json_str(request, "approval_url")?
-            .split_once("#approval-")
-            .context("approval handle")?
-            .1
-            .into())
+        Ok(WebClient::approval_id_from_url(json_str(request, "approval_url")?)?.into())
     };
     let id = handle(&pending)?;
     let once_id = handle(&once)?;

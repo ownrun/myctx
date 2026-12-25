@@ -364,5 +364,29 @@ BEGIN
   IF EXISTS (SELECT FROM vault.agent_hints WHERE user_id = uid AND agent_id = vault.secret_agent_id(uid,client)) THEN
     RAISE EXCEPTION 'forgotten name hint retained';
   END IF;
+  -- CIMD URL client IDs resolve to their normalized host and still upgrade on initialize.
+  SET LOCAL ROLE myctx_vault;
+  PERFORM set_config('myctx.user_id',uid::text,true);
+  SET LOCAL myctx.scopes = 'vault:read';
+  client := '{"issuer":"https://accounts.example","subject":"reader","client_id":"https://client.example.com/oauth/client-metadata.json","binding":"cimd-1"}';
+  PERFORM set_config('myctx.secret_client',client::text,true);
+  review := (vault.request_secret_key(doc,'cimd',NULL)->>'review_id')::uuid;
+  SET LOCAL myctx.scopes = 'console:full';
+  IF NOT EXISTS (SELECT FROM vault.agents
+                 WHERE agent_id = vault.secret_agent_id(uid,client)
+                   AND default_name = 'client.example.com'
+                   AND fallback_name) THEN
+    RAISE EXCEPTION 'CIMD URL client_id did not resolve to host fallback';
+  END IF;
+  SET LOCAL myctx.scopes = 'vault:read';
+  PERFORM vault.remember_agent_name('My CIMD App');
+  SET LOCAL myctx.scopes = 'console:full';
+  IF NOT EXISTS (SELECT FROM vault.agents
+                 WHERE agent_id = vault.secret_agent_id(uid,client)
+                   AND default_name = 'My CIMD App'
+                   AND NOT fallback_name) THEN
+    RAISE EXCEPTION 'CIMD URL fallback did not upgrade on remember_agent_name';
+  END IF;
+  PERFORM vault.decide_secret_request(review,'deny');
 END $$;
 ROLLBACK;

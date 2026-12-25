@@ -653,6 +653,7 @@
   color: var(--muted);
   font: inherit;
   font-weight: 500;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;

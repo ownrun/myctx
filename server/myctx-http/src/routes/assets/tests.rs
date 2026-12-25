@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use axum::body::Body;
 use axum::http::Request;
@@ -98,5 +100,40 @@ async fn asset_routes_serve_immutable_etags_304_and_404_for_mismatched_hashes() 
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn approval_redirect_validates_uuid_and_sets_no_store_headers() -> Result<()> {
+    let state = Arc::new(crate::test_support::test_state(
+        crate::test_support::test_config()?,
+    )?);
+    let app = router().with_state(state);
+    let review_id = Uuid::now_v7();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/a/{review_id}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers()[header::LOCATION],
+        format!("/?tab=secrets#approval-{review_id}")
+    );
+    crate::http::assert_no_store_headers(resp.headers());
+
+    let missing = app
+        .oneshot(
+            Request::builder()
+                .uri("/a/not-a-uuid")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    crate::http::assert_no_store_headers(missing.headers());
     Ok(())
 }

@@ -47,7 +47,7 @@ pub async fn get_secret(
             expires_at,
         } => json!({
             "status":"pending", "request_id":request_id, "expires_at":expires_at,
-            "approval_url":format!("{base}/?tab=secrets#approval-{review_id}")
+            "approval_url":format!("{base}/a/{review_id}")
         }),
         SecretReply::Approved(approved) => match (target, approved) {
             (SecretTarget::Field(expected), ApprovedSecret::Field { key, value })
