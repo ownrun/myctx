@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::UserId;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::crud::insert_source_audit_in_tx;
@@ -92,12 +92,12 @@ pub fn validate_triage_external_key(source_id: Uuid, external_key: &str) -> Resu
 }
 
 const DISMISS_TRIAGE_SQL: &str =
-    "INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
-         VALUES ($1, $2, $3, 'dismissed')
+    "INSERT INTO ingest.email_triage (source_id, external_key, owner_user_id, status)
+         VALUES ($1, $2, context.acting_user_id(), 'dismissed')
          ON CONFLICT (source_id, external_key) DO NOTHING";
 
 const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
-         WHERE owner_user_id = $1 AND source_id = $2 AND external_key = $3";
+         WHERE source_id = $1 AND external_key = $2";
 
 /// Console routes constrain the connector. MCP accepts either source-bound key.
 pub enum TriageTarget {
@@ -139,24 +139,23 @@ impl TriageTarget {
 
 /// Resolve ownership before checking the key and commit the change with its audit event.
 pub async fn set_triage_with_audit(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     owner: SourceOwner<'_>,
     source_id: Uuid,
     target: TriageTarget,
     dismiss: bool,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<String, AppError> {
-    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
-    let kind: String =
-        sqlx::query_scalar("SELECT kind FROM ingest.sources WHERE id = $1 AND owner_user_id = $2")
-            .bind(source_id)
-            .bind(owner.id.as_uuid())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .ok_or_else(|| {
-                AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
-            })?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let kind: String = sqlx::query_scalar("SELECT kind FROM ingest.sources WHERE id = $1")
+        .bind(source_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .ok_or_else(|| {
+            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
+        })?;
     let external_key = target.into_key(source_id, super::types::parse_db_source_kind(&kind)?)?;
     let (sql, action) = if dismiss {
         (DISMISS_TRIAGE_SQL, SourceAuditAction::EmailDismissed)
@@ -164,7 +163,6 @@ pub async fn set_triage_with_audit(
         (UNDISMISS_TRIAGE_SQL, SourceAuditAction::EmailUndismissed)
     };
     sqlx::query(sql)
-        .bind(owner.id.as_uuid())
         .bind(source_id)
         .bind(&external_key)
         .execute(&mut *tx)
@@ -186,43 +184,44 @@ pub async fn set_triage_with_audit(
 
 /// Remove any supported dismissed triage entry (`email:` or `paperless:`) from `ingest.email_triage`.
 pub async fn undismiss_triage_key(
-    pool: &PgPool,
-    owner_user_id: UserId,
+    pools: &DbPools,
+    ctx: &TxContext,
     source_id: Uuid,
     external_key: &str,
 ) -> Result<bool, AppError> {
     validate_triage_external_key(source_id, external_key)?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
-        .bind(owner_user_id.as_uuid())
         .bind(source_id)
         .bind(external_key)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
     Ok(res.rows_affected() > 0)
 }
 
-/// Batch-lookup dismissed `external_key` values for one `owner_user_id` in a single indexed query.
+/// Batch-lookup the caller's dismissed `external_key` values in a single query.
 pub async fn list_dismissed_keys(
-    pool: &PgPool,
-    owner_user_id: UserId,
+    pools: &DbPools,
+    ctx: &TxContext,
     keys: &[String],
 ) -> Result<HashSet<String>, AppError> {
     if keys.is_empty() {
         return Ok(HashSet::new());
     }
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let rows = sqlx::query(
         "SELECT external_key
          FROM ingest.email_triage
-         WHERE owner_user_id = $1
-           AND external_key = ANY($2)
+         WHERE external_key = ANY($1)
            AND status = 'dismissed'",
     )
-    .bind(owner_user_id.as_uuid())
     .bind(keys)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
 
     let mut dismissed = HashSet::with_capacity(rows.len());
     rows.into_iter().for_each(|row| {

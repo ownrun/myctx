@@ -1,11 +1,12 @@
 use anyhow::Result;
+use myctx::db::TxContext;
 use myctx::oauth::hash_token;
 use myctx::sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx::sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
 };
-use myctx::validated::UserId;
+use myctx::validated::{EffectiveScopes, UserId};
 use myctx::{
     MergePersonalDocumentsPolicy, OwnershipTransferCircleArgs, OwnershipTransferDocumentArgs,
     UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs, UsersUnlinkArgs, UsersUpdateArgs,
@@ -16,6 +17,16 @@ use myctx::{
 };
 use myctx_test_support::fixtures::TestServer;
 use uuid::Uuid;
+
+fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
+    TxContext::read_write(
+        user,
+        EffectiveScopes::console_full(),
+        "test".into(),
+        None,
+        env.pools.default_statement_timeout_ms(),
+    )
+}
 
 pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let ctx_pool = myctx::connect(&env.context_url).await?;
@@ -260,7 +271,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         &creds,
     )?;
     create_source_with_limit(
-        &ctx_pool,
+        &env.pools,
+        &console_ctx(env, src_uid),
         src_id,
         SourceOwner {
             id: src_uid,

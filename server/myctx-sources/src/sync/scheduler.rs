@@ -1,6 +1,6 @@
 #![expect(
     clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
+    reason = "the sync lock is a session lock and reads no tables"
 )]
 
 use std::sync::Arc;
@@ -24,9 +24,9 @@ use super::types::{SyncAuditContext, SyncOutcome};
 use super::{SourceSyncEngine, SyncActor};
 use crate::email::{EmailSource, PreparedEmailDocument, parse_rfc5322, prepare_email_document};
 use crate::store::{
-    ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord,
-    advance_imap_cursor, get_enabled_source_for_sync, get_imap_cursor, list_all_enabled_sources,
-    list_due_sources, record_sync_error, record_sync_success,
+    ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncTarget,
+    advance_imap_cursor, get_imap_cursor, get_user_source, list_sources_to_sync, record_sync_error,
+    record_sync_success,
 };
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
@@ -55,6 +55,39 @@ struct UpsertEmailResult {
 }
 
 impl SourceSyncEngine {
+    /// A sync acts for the owner of the source, whoever started it.
+    fn sync_ctx(&self, owner: UserId) -> Result<TxContext> {
+        Ok(TxContext::read_write(
+            owner,
+            background_sync_scopes()?,
+            "email-sync".to_string(),
+            None,
+            self.pools.default_statement_timeout_ms(),
+        ))
+    }
+
+    /// The server's login cannot read sources, so each one is loaded as its owner. One that cannot
+    /// be loaded does not hold up the others. Also returns how many those were.
+    async fn load_sources(
+        &self,
+        targets: impl IntoIterator<Item = SyncTarget>,
+        keep: impl Fn(&SyncTarget, &SourceRecord) -> bool,
+    ) -> Result<(Vec<SourceRecord>, usize)> {
+        let mut sources = Vec::new();
+        let mut failed = 0;
+        for target in targets {
+            let ctx = self.sync_ctx(target.owner_user_id)?;
+            match get_user_source(&self.pools, &ctx, target.source_id).await {
+                Ok(source) => sources.extend(source.filter(|s| keep(&target, s))),
+                Err(error) => {
+                    failed += 1;
+                    tracing::error!(source_id = %target.source_id, %error, "skipping a source that could not be loaded");
+                }
+            }
+        }
+        Ok((sources, failed))
+    }
+
     /// Background polling loop spawned by `myctx serve` when `sources.enabled = true`.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let tick = Duration::from_secs(self.config.sources.poll_tick_secs);
@@ -69,7 +102,7 @@ impl SourceSyncEngine {
             }
 
             if let Err(err) = self.sync_due_sources_with_shutdown(Some(&shutdown)).await {
-                tracing::warn!(error = %err, "background email sources sweep encountered an error");
+                tracing::warn!(error = %format!("{err:#}"), "background email sources sweep encountered an error");
             }
 
             if *shutdown.borrow() {
@@ -99,9 +132,16 @@ impl SourceSyncEngine {
         &self,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<Vec<SyncOutcome>> {
-        let due = list_due_sources(self.pools.main_pool())
+        let targets = list_sources_to_sync(&self.pools)
             .await
-            .map_err(|e| anyhow::anyhow!("failed listing due email sources: {e}"))?;
+            .context("failed listing due email sources")?;
+        // A source that changed since it was listed may no longer be due.
+        let (due, _failed) = self
+            .load_sources(
+                targets.into_iter().filter(|t| t.due),
+                SyncTarget::is_current,
+            )
+            .await?;
 
         // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
         // so one slow/tarpit IMAP server cannot starve other users.
@@ -149,13 +189,13 @@ impl SourceSyncEngine {
                             "scheduled email source sync timed out"
                         );
                         // The dropped future never reached its own error arm.
-                        if let Err(error) = record_sync_error(
-                            self.pools.main_pool(),
-                            &source,
-                            "sync exceeded the per-source deadline",
-                        )
-                        .await
-                        {
+                        let recorded = async {
+                            let ctx = self.sync_ctx(source.owner_user_id)?;
+                            let message = "sync exceeded the per-source deadline";
+                            record_sync_error(&self.pools, &ctx, &source, message).await?;
+                            anyhow::Ok(())
+                        };
+                        if let Err(error) = recorded.await {
                             tracing::warn!(%error, "could not record sync timeout");
                         }
                         None
@@ -170,29 +210,46 @@ impl SourceSyncEngine {
         Ok(outcomes)
     }
 
-    /// Sync all enabled sources (used by `myctx sync-sources`).
+    /// Sync all enabled sources (used by `myctx sync-sources`). Also returns how many could not be
+    /// loaded.
     pub async fn sync_all_enabled(
         &self,
         owner_filter: Option<UserId>,
-    ) -> Result<Vec<(SourceRecord, Result<SyncOutcome>)>> {
-        let sources = list_all_enabled_sources(self.pools.main_pool(), owner_filter)
+    ) -> Result<(Vec<(SourceRecord, Result<SyncOutcome>)>, usize)> {
+        let targets = list_sources_to_sync(&self.pools)
             .await
-            .map_err(|e| anyhow::anyhow!("failed listing enabled email sources: {e}"))?;
+            .context("failed listing enabled email sources")?;
+        let (sources, failed) = self
+            .load_sources(
+                targets
+                    .into_iter()
+                    .filter(|t| owner_filter.is_none_or(|owner| t.owner_user_id == owner)),
+                |_, source| source.enabled,
+            )
+            .await?;
 
         let mut results = Vec::with_capacity(sources.len());
         for source in sources {
             let outcome = self.sync_source_record(&source).await;
             results.push((source, outcome));
         }
-        Ok(results)
+        Ok((results, failed))
     }
 
     /// Sync a specific source by ID (must belong to an enabled `mcp.users` entry).
     pub async fn sync_source_by_id(&self, source_id: Uuid) -> Result<SyncOutcome> {
-        let source = get_enabled_source_for_sync(self.pools.main_pool(), source_id)
+        let targets = list_sources_to_sync(&self.pools)
             .await
-            .map_err(|e| anyhow::anyhow!("failed loading source {source_id}: {e}"))?
-            .ok_or_else(|| anyhow::anyhow!("source {source_id} not found or owner is disabled"))?;
+            .with_context(|| format!("failed finding source {source_id}"))?;
+        let target = targets
+            .into_iter()
+            .find(|t| t.source_id == source_id)
+            .with_context(|| format!("source {source_id} not found or owner is disabled"))?;
+        let ctx = self.sync_ctx(target.owner_user_id)?;
+        let source = get_user_source(&self.pools, &ctx, source_id)
+            .await
+            .with_context(|| format!("failed loading source {source_id}"))?
+            .with_context(|| format!("source {source_id} is gone"))?;
         self.sync_source_record(&source).await
     }
 
@@ -260,10 +317,11 @@ impl SourceSyncEngine {
     ) -> Result<Option<SyncOutcome>> {
         // A queued request can wait behind a sync or a configuration edit.
         // Scheduled work must still be the due revision. An explicit request
-        // can use the latest settings, but never follow an ownership change.
-        let Some(current) = get_enabled_source_for_sync(self.pools.main_pool(), listed.id)
+        // can use the latest settings. After an ownership change the row rules hide the source.
+        let ctx = self.sync_ctx(listed.owner_user_id)?;
+        let Some(current) = get_user_source(&self.pools, &ctx, listed.id)
             .await?
-            .filter(|s| s.owner_user_id == listed.owner_user_id)
+            .filter(|s| s.enabled)
         else {
             return Ok(None);
         };
@@ -293,7 +351,7 @@ impl SourceSyncEngine {
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_source_inner(source, u.username.as_str(), shutdown)
+                self.sync_source_inner(&ctx, source, u.username.as_str(), shutdown)
                     .await
             }
             None => Err(anyhow::anyhow!(
@@ -306,11 +364,11 @@ impl SourceSyncEngine {
         match res {
             Ok((outcome, completed)) => {
                 if completed {
-                    record_sync_success(self.pools.main_pool(), source, outcome.imported_documents)
+                    record_sync_success(&self.pools, &ctx, source, outcome.imported_documents)
                         .await?;
                 }
                 self.record_audit(
-                    source.owner_user_id,
+                    &ctx,
                     owner_username.as_str(),
                     source.id,
                     SourceAuditAction::SourceSynced,
@@ -334,14 +392,12 @@ impl SourceSyncEngine {
             }
             Err(err) => {
                 let full_err = format!("{err:#}");
-                if let Err(error) =
-                    record_sync_error(self.pools.main_pool(), source, &full_err).await
-                {
+                if let Err(error) = record_sync_error(&self.pools, &ctx, source, &full_err).await {
                     tracing::warn!(%error, "could not record sync failure");
                 }
                 let bounded_err: String = full_err.chars().take(200).collect();
                 self.record_audit(
-                    source.owner_user_id,
+                    &ctx,
                     owner_username.as_str(),
                     source.id,
                     SourceAuditAction::SourceSyncFailed,
@@ -356,6 +412,7 @@ impl SourceSyncEngine {
 
     async fn sync_source_inner(
         &self,
+        ctx: &TxContext,
         source: &SourceRecord,
         owner_username: &str,
         shutdown: Option<&watch::Receiver<bool>>,
@@ -404,7 +461,7 @@ impl SourceSyncEngine {
                 break;
             }
 
-            let mut cursor = get_imap_cursor(self.pools.main_pool(), source.id, folder)
+            let mut cursor = get_imap_cursor(&self.pools, ctx, source.id, folder)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
 
@@ -467,6 +524,7 @@ impl SourceSyncEngine {
                     )? {
                         let upsert = self
                             .upsert_email_document(
+                                ctx,
                                 source,
                                 owner_username,
                                 folder,
@@ -503,7 +561,8 @@ impl SourceSyncEngine {
                 last_committed_uid = last_committed_uid.max(msg.uid);
                 cursor = Some(
                     advance_imap_cursor(
-                        self.pools.main_pool(),
+                        &self.pools,
+                        ctx,
                         source,
                         folder,
                         cursor.as_ref(),
@@ -524,7 +583,8 @@ impl SourceSyncEngine {
                 .is_none_or(|c| c.uidvalidity != fetched.uidvalidity);
             if fetched.highest_seen_uid > last_committed_uid || validity_changed {
                 advance_imap_cursor(
-                    self.pools.main_pool(),
+                    &self.pools,
+                    ctx,
                     source,
                     folder,
                     cursor.as_ref(),
@@ -561,6 +621,7 @@ impl SourceSyncEngine {
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
     async fn upsert_email_document(
         &self,
+        ctx: &TxContext,
         source: &SourceRecord,
         owner_username: &str,
         folder: &str,
@@ -684,7 +745,7 @@ impl SourceSyncEngine {
         if outcome.inserted {
             self.wake_after_import(outcome.attached_files > 0);
             self.clear_dismissed_triage_keys(
-                source.owner_user_id,
+                ctx,
                 source.id,
                 std::slice::from_ref(&triage_clear_key),
                 "failed auto-clearing dismissed triage row after background email sync",

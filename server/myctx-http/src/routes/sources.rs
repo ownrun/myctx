@@ -1,7 +1,4 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
+#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
 
 mod input;
 
@@ -304,7 +301,7 @@ pub async fn load_source_views(
     sync: &SourceSyncEngine,
     session: &WebSessionUser,
 ) -> Result<Vec<SourceView>, Response> {
-    let records = list_user_sources(state.pools.main_pool(), session.user_id)
+    let records = list_user_sources(&state.pools, &state.read_tx(session.user_id))
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user sources");
@@ -391,7 +388,8 @@ async fn post_api_toggle_source(
     let audit_meta = ui_audit(&auth);
 
     let Some(enabled) = toggle_source_enabled_with_audit(
-        state.pools.main_pool(),
+        &state.pools,
+        &state.write_tx(session.user_id, "Toggle source".into()),
         SourceOwner::from(&auth),
         source_id,
         audit_meta,
@@ -438,7 +436,7 @@ async fn post_api_sync_source(
     let sync = require_sync(&state)?;
     let source_id = parse_uuid(&raw_id, "source")?;
 
-    let src = get_user_source(state.pools.main_pool(), session.user_id, source_id)
+    let src = get_user_source(&state.pools, &state.read_tx(session.user_id), source_id)
         .await?
         .ok_or_else(source_not_found)?;
 
@@ -453,7 +451,7 @@ async fn post_api_sync_source(
             )
         })?;
     sync.invalidate_feed_cache(session.user_id);
-    let refreshed = get_user_source(state.pools.main_pool(), session.user_id, source_id)
+    let refreshed = get_user_source(&state.pools, &state.read_tx(session.user_id), source_id)
         .await
         .ok()
         .flatten()
@@ -714,7 +712,8 @@ async fn delete_api_source(
     let audit_meta = ui_audit(&auth);
 
     let deleted = delete_source_with_audit(
-        state.pools.main_pool(),
+        &state.pools,
+        &state.write_tx(session.user_id, "Delete source".into()),
         SourceOwner::from(&auth),
         source_id,
         audit_meta,

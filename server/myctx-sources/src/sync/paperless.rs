@@ -173,7 +173,7 @@ impl SourceSyncEngine {
                     .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
                     .await?;
                 self.clear_dismissed_triage_keys(
-                    auth.user_id,
+                    &self.write_ctx(auth),
                     source.id,
                     std::slice::from_ref(&prepared.external_key),
                     "failed auto-clearing dismissed triage row on existing Paperless import",
@@ -240,7 +240,7 @@ impl SourceSyncEngine {
                     ImportEmailStatus::Created | ImportEmailStatus::Existing
                 ) {
                     self.clear_dismissed_triage_keys(
-                        auth.user_id,
+                        &self.write_ctx(auth),
                         source.id,
                         std::slice::from_ref(&outcome.external_key),
                         "failed auto-clearing dismissed triage row after Paperless import",
@@ -251,7 +251,7 @@ impl SourceSyncEngine {
                 if outcome.outcome == ImportEmailStatus::Created {
                     self.wake_after_import(outcome.attachments_saved > 0);
                     self.record_audit(
-                        auth.user_id,
+                        &self.write_ctx(auth),
                         auth.db_role.as_str(),
                         source.id,
                         SourceAuditAction::EmailImported,

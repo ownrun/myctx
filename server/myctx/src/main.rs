@@ -16,7 +16,7 @@ use myctx::blobs_cli::{
     run_verify_blobs_encrypted, validate_all_referenced_encrypted_stores,
 };
 use myctx::config::{Config, DbRole, resolve_config_path};
-use myctx::db::DbPools;
+use myctx::db::{DbPools, TxContext};
 use myctx::doctor::{format_zero_users_hint, run_doctor};
 use myctx::files::{
     DEFAULT_MIGRATE_CONCURRENCY, FilesState, GcBlobsOptions, GcBlobsReport, MigrateBlobsOptions,
@@ -32,7 +32,7 @@ use myctx::sources::{
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
     SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
 };
-use myctx::validated::{BlobId, S3Prefix, SourceName, StoreId, StoreName, UserId};
+use myctx::validated::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use myctx::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
 use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
@@ -617,10 +617,7 @@ impl StartupArgs {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "sign-in state and connected sources live in mcp.* and ingest.*"
-)]
+#[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
 async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     init_tracing();
 
@@ -1466,8 +1463,11 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
             }
             None => None,
         };
-        let results = engine.sync_all_enabled(user_filter).await?;
-        if results.is_empty() {
+        let (results, not_loaded) = engine.sync_all_enabled(user_filter).await?;
+        failed += not_loaded;
+        if not_loaded > 0 {
+            eprintln!("[FAIL] {not_loaded} source(s) could not be loaded, see the log");
+        } else if results.is_empty() {
             println!("No enabled email sources found.");
         }
         results.into_iter().for_each(|(src, res)| match res {
@@ -1494,10 +1494,6 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "sign-in state and connected sources live in mcp.* and ingest.*"
-)]
 async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     if !args.password_stdin {
         anyhow::bail!("--password-stdin is required");
@@ -1606,7 +1602,14 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         enc_key_id: Some(cipher.key_id()),
     };
 
-    let existing = list_user_sources(pools.main_pool(), owner_user_id)
+    let ctx = TxContext::read_write(
+        owner_user_id,
+        EffectiveScopes::console_full(),
+        "sync-cli".into(),
+        Some("myctx upsert-source".into()),
+        pools.default_statement_timeout_ms(),
+    );
+    let existing = list_user_sources(&pools, &ctx)
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
@@ -1631,7 +1634,10 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         imap_cfg.poll_interval_secs = prev_imap.poll_interval_secs;
         let cfg_enum = SourceConfig::Imap(imap_cfg);
         let updated = update_source_tx(
-            pools.main_pool(),
+            pools
+                .begin_user_tx(&ctx)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?,
             &cipher,
             owner,
             prev.id,
@@ -1662,7 +1668,8 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         let enc = cipher.encrypt_for_endpoint(&binding, &creds)?;
         let cfg_enum = SourceConfig::Imap(imap_cfg);
         let inserted = create_source_with_limit(
-            pools.main_pool(),
+            &pools,
+            &ctx,
             new_id,
             owner,
             config.sources.max_sources_per_user,

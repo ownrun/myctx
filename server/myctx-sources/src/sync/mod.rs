@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
-
 mod cache;
 mod feed;
 mod import;
@@ -22,7 +17,7 @@ pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BoxFuture};
 use myctx_core::validated::{EffectiveScopes, UserId};
@@ -216,9 +211,26 @@ impl SourceSyncEngine {
             .min(self.config.sources.max_message_bytes as u64)
     }
 
+    fn read_ctx(&self, auth: &AuthUser) -> TxContext {
+        TxContext::read_only(
+            auth.user_id,
+            auth.scopes.clone(),
+            auth.actor.clone(),
+            self.pools.default_statement_timeout_ms(),
+        )
+        .with_credential_id(auth.credential_id.clone())
+    }
+
+    fn write_ctx(&self, auth: &AuthUser) -> TxContext {
+        TxContext {
+            mode: TxMode::ReadWrite,
+            ..self.read_ctx(auth)
+        }
+    }
+
     async fn record_audit(
         &self,
-        owner_user_id: UserId,
+        ctx: &TxContext,
         owner_role: &str,
         source_id: Uuid,
         action: SourceAuditAction,
@@ -226,9 +238,10 @@ impl SourceSyncEngine {
         details: serde_json::Value,
     ) {
         insert_audit_event(
-            self.pools.main_pool(),
+            &self.pools,
+            ctx,
             &AuditEvent {
-                owner_user_id: Some(owner_user_id),
+                owner_user_id: Some(ctx.user_id),
                 owner_role,
                 source_id: Some(source_id),
                 action,
@@ -297,18 +310,16 @@ impl SourceSyncEngine {
 
     async fn clear_dismissed_triage_keys(
         &self,
-        owner_user_id: UserId,
+        ctx: &TxContext,
         source_id: Uuid,
         keys: &[String],
         warn_context: &'static str,
     ) {
         for key in keys {
-            if let Err(err) =
-                undismiss_triage_key(self.pools.main_pool(), owner_user_id, source_id, key).await
-            {
+            if let Err(err) = undismiss_triage_key(&self.pools, ctx, source_id, key).await {
                 tracing::warn!(
                     source_id = %source_id,
-                    owner_user_id = %owner_user_id,
+                    owner_user_id = %ctx.user_id,
                     error = %err,
                     "{warn_context}"
                 );
@@ -325,7 +336,7 @@ impl SourceSyncEngine {
         wrong_kind_msg: &'static str,
         disabled_msg: Option<&'static str>,
     ) -> Result<SourceRecord, AppError> {
-        let Some(source) = get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
+        let Some(source) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
         else {
             return Err(AppError::tool(McpErrorCode::NotFound, not_found_msg));
         };

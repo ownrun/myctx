@@ -1,9 +1,11 @@
+use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_event_in_tx};
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::validated::UserId;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::types::{
@@ -65,109 +67,75 @@ macro_rules! source_select_sql {
     };
 }
 
+/// Row rules limit every query here to the sources of `ctx.user_id`.
 pub async fn list_user_sources(
-    pool: &PgPool,
-    owner_user_id: UserId,
+    pools: &DbPools,
+    ctx: &TxContext,
 ) -> Result<Vec<SourceRecord>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let rows = sqlx::query(source_select_sql!(
-        "FROM ingest.sources s
-         WHERE s.owner_user_id = $1
-         ORDER BY s.created_at ASC"
+        "FROM ingest.sources s ORDER BY s.created_at ASC"
     ))
-    .bind(owner_user_id.as_uuid())
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
     rows.into_iter().map(parse_source_row).collect()
 }
 
 pub async fn get_user_source(
-    pool: &PgPool,
-    owner_user_id: UserId,
+    pools: &DbPools,
+    ctx: &TxContext,
     source_id: Uuid,
 ) -> Result<Option<SourceRecord>, AppError> {
-    let row = sqlx::query(source_select_sql!(
-        "FROM ingest.sources s
-         WHERE s.id = $1 AND s.owner_user_id = $2"
-    ))
-    .bind(source_id)
-    .bind(owner_user_id.as_uuid())
-    .fetch_optional(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let row = sqlx::query(source_select_sql!("FROM ingest.sources s WHERE s.id = $1"))
+        .bind(source_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
     row.map(parse_source_row).transpose()
 }
 
-/// Fetch a single enabled source for syncing, verifying that both the source and its owner are enabled.
-pub async fn get_enabled_source_for_sync(
-    pool: &PgPool,
-    source_id: Uuid,
-) -> Result<Option<SourceRecord>, AppError> {
-    let row = sqlx::query(source_select_sql!(
-        "FROM ingest.sources s
-         JOIN mcp.users_ro u ON u.user_id = s.owner_user_id AND u.enabled = TRUE
-         WHERE s.id = $1 AND s.enabled = TRUE"
-    ))
-    .bind(source_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    row.map(parse_source_row).transpose()
+/// An enabled source of an enabled person. `due` is false for sources that only sync on request.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncTarget {
+    pub source_id: Uuid,
+    pub owner_user_id: UserId,
+    pub revision: Timestamp,
+    pub due: bool,
 }
 
-fn collect_valid_source_rows(rows: Vec<sqlx::postgres::PgRow>) -> Vec<SourceRecord> {
-    let mut out = Vec::with_capacity(rows.len());
-    rows.into_iter().for_each(|row| {
-        let row_id: Option<Uuid> = row.try_get("id").ok();
-        match parse_source_row(row) {
-            Ok(src) => out.push(src),
-            Err(err) => {
-                tracing::error!(
-                    source_id = ?row_id,
-                    error = %err,
-                    "skipping malformed ingest.sources row during sweep"
-                );
-            }
-        }
-    });
-    out
+impl SyncTarget {
+    /// Whether `source`, loaded later, is still the revision that was listed.
+    pub fn is_current(&self, source: &SourceRecord) -> bool {
+        source.enabled && source.updated_at == self.revision
+    }
 }
 
-/// List all enabled `auto` IMAP sources owned by enabled users in `mcp.users_ro` that are due for background sync.
-/// Sources with `config->>'sync_mode' = 'manual'` and non-IMAP sources are excluded from background polling.
-pub async fn list_due_sources(pool: &PgPool) -> Result<Vec<SourceRecord>, AppError> {
-    let rows = sqlx::query(source_select_sql!(
-        "FROM ingest.sources s
-         JOIN mcp.users_ro u ON u.user_id = s.owner_user_id AND u.enabled = TRUE
-         WHERE s.enabled = TRUE
-           AND s.kind = 'imap'
-           AND COALESCE(s.config->>'sync_mode', 'auto') <> 'manual'
-           AND (s.next_sync_at IS NULL OR s.next_sync_at <= now())
-         ORDER BY s.next_sync_at ASC NULLS FIRST, s.created_at ASC"
-    ))
-    .fetch_all(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    Ok(collect_valid_source_rows(rows))
-}
-
-/// List all enabled sources for CLI `sync-sources` (optionally filtered to a single `owner_user_id`).
-pub async fn list_all_enabled_sources(
-    pool: &PgPool,
-    owner_user_id: Option<UserId>,
-) -> Result<Vec<SourceRecord>, AppError> {
-    let rows = sqlx::query(source_select_sql!(
-        "FROM ingest.sources s
-         JOIN mcp.users_ro u ON u.user_id = s.owner_user_id AND u.enabled = TRUE
-         WHERE s.enabled = TRUE
-           AND ($1::uuid IS NULL OR s.owner_user_id = $1)
-         ORDER BY u.username ASC, s.created_at ASC"
-    ))
-    .bind(owner_user_id.map(UserId::into_uuid))
-    .fetch_all(pool)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    Ok(collect_valid_source_rows(rows))
+/// Sources of all people, the longest overdue first.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the scheduler looks for work before it knows the person"
+)]
+pub async fn list_sources_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, AppError> {
+    let rows =
+        sqlx::query("SELECT source_id, owner_user_id, revision, due FROM ingest.sources_to_sync()")
+            .fetch_all(pools.main_pool())
+            .await
+            .map_err(AppError::from_sqlx)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(SyncTarget {
+                source_id: row.get("source_id"),
+                owner_user_id: UserId::from_non_nil(row.get("owner_user_id"))
+                    .map_err(|e| AppError::Internal(e.into()))?,
+                revision: row.timestamp("revision"),
+                due: row.get("due"),
+            })
+        })
+        .collect()
 }
 
 macro_rules! source_returning_cols {
@@ -265,7 +233,8 @@ pub async fn insert_source_audit_in_tx(
 /// `aad_owner = owner.id.to_string()`), and append `source.created` to `ingest.audit_log`
 /// inside one transaction serialized per `owner_user_id` via advisory xact lock.
 pub async fn create_source_with_limit(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     id: Uuid,
     owner: SourceOwner<'_>,
     max_sources_per_user: usize,
@@ -280,7 +249,7 @@ pub async fn create_source_with_limit(
     } = change;
     let config_json = config.to_json_value()?;
     let aad_owner = owner.id.to_string();
-    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
 
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, $2::bigint))")
         .bind(owner.id.as_uuid())
@@ -289,12 +258,10 @@ pub async fn create_source_with_limit(
         .await
         .map_err(AppError::from_sqlx)?;
 
-    let current_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM ingest.sources WHERE owner_user_id = $1")
-            .bind(owner.id.as_uuid())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
+    let current_count: i64 = sqlx::query_scalar("SELECT count(*) FROM ingest.sources")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
 
     if current_count as usize >= max_sources_per_user {
         return Err(AppError::BadRequest(format!(
@@ -346,8 +313,9 @@ pub async fn create_source_with_limit(
 /// row, reset cursors if IMAP endpoint or credentials changed, and record `source.updated` in
 /// `ingest.audit_log`.
 /// Preserve the locked row's sync mode when the caller omitted it.
+/// `tx` comes from `begin_user_tx` and is committed here.
 pub async fn update_source_tx(
-    pool: &PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     cipher: &SourceCipher,
     owner: SourceOwner<'_>,
     source_id: Uuid,
@@ -361,16 +329,13 @@ pub async fn update_source_tx(
         credentials: cred_update,
         enabled,
     } = change;
-    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
-
     let existing = sqlx::query(
         "SELECT aad_owner, kind, config, credentials_enc, credentials_nonce, key_version
          FROM ingest.sources
-         WHERE id = $1 AND owner_user_id = $2
+         WHERE id = $1
          FOR UPDATE",
     )
     .bind(source_id)
-    .bind(owner.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -559,18 +524,17 @@ pub async fn update_source_tx(
 
     let row = sqlx::query(concat!(
         "UPDATE ingest.sources
-         SET name = $3, config = $4,
-             credentials_enc = COALESCE($5, credentials_enc),
-             credentials_nonce = COALESCE($6, credentials_nonce),
-             key_version = COALESCE($7, key_version),
-             enabled = $8, last_error = NULL, consecutive_errors = 0,
+         SET name = $2, config = $3,
+             credentials_enc = COALESCE($4, credentials_enc),
+             credentials_nonce = COALESCE($5, credentials_nonce),
+             key_version = COALESCE($6, key_version),
+             enabled = $7, last_error = NULL, consecutive_errors = 0,
              next_sync_at = NULL, updated_at = now()
-         WHERE id = $1 AND owner_user_id = $2
+         WHERE id = $1
          RETURNING ",
         source_returning_cols!()
     ))
     .bind(source_id)
-    .bind(owner.id.as_uuid())
     .bind(&name)
     .bind(config_json)
     .bind(new_creds.as_ref().map(|c| c.ciphertext.as_slice()))
@@ -609,22 +573,22 @@ pub async fn update_source_tx(
 }
 
 pub async fn toggle_source_enabled_with_audit(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     owner: SourceOwner<'_>,
     source_id: Uuid,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<Option<bool>, AppError> {
-    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let enabled: Option<bool> = sqlx::query_scalar(
         "UPDATE ingest.sources
          SET enabled = NOT enabled,
              next_sync_at = CASE WHEN NOT enabled THEN NULL ELSE next_sync_at END,
              updated_at = now()
-         WHERE id = $1 AND owner_user_id = $2
+         WHERE id = $1
          RETURNING enabled",
     )
     .bind(source_id)
-    .bind(owner.id.as_uuid())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -648,15 +612,15 @@ pub async fn toggle_source_enabled_with_audit(
 }
 
 pub async fn delete_source_with_audit(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     owner: SourceOwner<'_>,
     source_id: Uuid,
     audit_meta: SourceAuditMeta<'_>,
 ) -> Result<bool, AppError> {
-    let mut tx = pool.begin().await.map_err(AppError::from_sqlx)?;
-    let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1 AND owner_user_id = $2")
+    let mut tx = pools.begin_user_tx(ctx).await?;
+    let res = sqlx::query("DELETE FROM ingest.sources WHERE id = $1")
         .bind(source_id)
-        .bind(owner.id.as_uuid())
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -689,11 +653,13 @@ pub fn compute_error_backoff_secs(base_poll_secs: u64, consecutive_errors: i16) 
 }
 
 pub async fn record_sync_success(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     source: &SourceRecord,
     imported_count: u32,
 ) -> Result<(), AppError> {
     let interval_secs = source.config.poll_interval_secs().clamp(60, 86_400) as f64;
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let updated = sqlx::query(
         "UPDATE ingest.sources
          SET last_sync_at = now(),
@@ -709,14 +675,16 @@ pub async fn record_sync_success(
     .bind(i32::try_from(imported_count).unwrap_or(i32::MAX))
     .bind(interval_secs)
     .bind(source.updated_at.to_sqlx())
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
     require_current_source(updated.rows_affected() == 1)
 }
 
 pub async fn record_sync_error(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     source: &SourceRecord,
     error_message: &str,
 ) -> Result<(), AppError> {
@@ -725,6 +693,7 @@ pub async fn record_sync_error(
         source.config.poll_interval_secs(),
         source.consecutive_errors,
     ) as f64;
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let updated = sqlx::query(
         "UPDATE ingest.sources
          SET last_sync_at = now(),
@@ -738,17 +707,20 @@ pub async fn record_sync_error(
     .bind(bounded)
     .bind(backoff_secs)
     .bind(source.updated_at.to_sqlx())
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
     require_current_source(updated.rows_affected() == 1)
 }
 
 pub async fn get_imap_cursor(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     source_id: Uuid,
     folder: &str,
 ) -> Result<Option<ImapCursor>, AppError> {
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let row = sqlx::query(
         "SELECT source_id, folder, uidvalidity, last_uid
          FROM ingest.imap_cursors
@@ -756,9 +728,10 @@ pub async fn get_imap_cursor(
     )
     .bind(source_id)
     .bind(folder)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    tx.commit().await.map_err(AppError::from_sqlx)?;
 
     row.map(|r| {
         let watermark = |column| -> Result<u32, AppError> {
@@ -788,14 +761,15 @@ fn require_current_source(current: bool) -> Result<(), AppError> {
 /// Serialize against source edits, including resets that delete all cursors.
 /// A worker with a lost advisory lock must still match the previous watermark.
 pub async fn advance_imap_cursor(
-    pool: &PgPool,
+    pools: &DbPools,
+    ctx: &TxContext,
     source: &SourceRecord,
     folder: &str,
     previous: Option<&ImapCursor>,
     uidvalidity: u32,
     last_uid: u32,
 ) -> Result<ImapCursor, AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pools.begin_user_tx(ctx).await?;
     let current = sqlx::query(
         "SELECT 1 FROM ingest.sources WHERE id=$1 AND enabled AND updated_at=$2 FOR UPDATE",
     )

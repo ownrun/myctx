@@ -48,10 +48,6 @@ use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid, 
 // 1. orient
 // ============================================================================
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
 pub async fn orient(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -240,7 +236,7 @@ pub async fn orient(
         .await?;
 
     if auth.scopes.has(AuthScope::SourcesRead) && deps.sources.is_some() {
-        let records = list_user_sources(deps.pools.main_pool(), auth.user_id).await?;
+        let records = list_user_sources(&deps.pools, &ro_ctx(deps, auth)).await?;
         let source_ids: Vec<Uuid> = records.iter().map(|s| s.id).collect();
         let mut stats_by_source = if source_ids.is_empty() {
             HashMap::new()

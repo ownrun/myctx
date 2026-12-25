@@ -4,7 +4,6 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::validated::{AuthScope, UserId};
@@ -116,10 +115,6 @@ enum FeedSourceSelection {
 
 /// Batch-lookup caller-visible `context.documents` (1 `with_user_tx`) and per-user
 /// `ingest.email_triage` (1 indexed query) for status annotation.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "connected sources live in ingest.*"
-)]
 pub async fn resolve_email_statuses(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
@@ -129,14 +124,8 @@ pub async fn resolve_email_statuses(
         return Ok((HashMap::new(), HashSet::new()));
     }
 
+    let tx_ctx = engine.read_ctx(auth);
     let existing_map = if auth.scopes.has(AuthScope::ContextRead) {
-        let tx_ctx = TxContext::read_only(
-            auth.user_id,
-            auth.scopes.clone(),
-            auth.actor.clone(),
-            engine.pools.default_statement_timeout_ms(),
-        )
-        .with_credential_id(auth.credential_id.clone());
         let keys_for_tx = unique_keys.to_vec();
         engine.pools
             .with_user_tx(&tx_ctx, move |tx| {
@@ -184,8 +173,7 @@ pub async fn resolve_email_statuses(
         HashMap::new()
     };
 
-    let dismissed_set =
-        list_dismissed_keys(engine.pools.main_pool(), auth.user_id, unique_keys).await?;
+    let dismissed_set = list_dismissed_keys(&engine.pools, &tx_ctx, unique_keys).await?;
 
     Ok((existing_map, dismissed_set))
 }
@@ -314,10 +302,6 @@ impl SourceSyncEngine {
         })
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "connected sources live in ingest.*"
-    )]
     async fn resolve_feed_sources(
         &self,
         auth: &AuthUser,
@@ -326,8 +310,7 @@ impl SourceSyncEngine {
     ) -> Result<FeedSourceSelection, AppError> {
         // Verify ownership BEFORE checking cache when `source_id` is provided (uniform 404).
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
-            let Some(src) =
-                get_user_source(self.pools.main_pool(), auth.user_id, source_id).await?
+            let Some(src) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
             else {
                 return Err(AppError::tool(McpErrorCode::NotFound, "Source not found."));
             };
@@ -353,7 +336,7 @@ impl SourceSyncEngine {
                 vec![src]
             }
         } else {
-            list_user_sources(self.pools.main_pool(), auth.user_id)
+            list_user_sources(&self.pools, &self.read_ctx(auth))
                 .await?
                 .into_iter()
                 .filter(|s| s.enabled && req.kind.is_none_or(|k| s.kind == k))

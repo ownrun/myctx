@@ -34,7 +34,7 @@ See [Decision 0007](decisions/0007-stateless-server.md) for recovery rules.
 
 ## 2. From sign-in to a database transaction
 
-PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, circles, files and secrets. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
+PostgreSQL row-level security (RLS) enforces the [document permissions and client scopes](sharing.md#two-locks) on each request for documents, circles, files, secrets and mail or Paperless sources. The [permissions reference](permissions.md) lists the access rules, where each is enforced and [what only the server checks](permissions.md#checked-only-by-the-server).
 
 ```mermaid
 sequenceDiagram

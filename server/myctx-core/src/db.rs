@@ -370,8 +370,8 @@ impl DbPools {
         self.extraction_work.notified().await;
     }
 
-    /// Raw main pool - ONLY for `mcp.*` / `ingest.*` queries as `myctx_mcp` and `/readyz`.
-    /// Never use this directly for `context.*` or `vault.*` queries; use `with_user_tx`.
+    /// Raw main pool - ONLY for `mcp.*` queries, `ingest.sources_to_sync()` and `/readyz`.
+    /// Never use this directly for `context.*`, `vault.*` or `ingest.*` tables; use `with_user_tx`.
     pub fn main_pool(&self) -> &PgPool {
         &self.main
     }
@@ -390,6 +390,14 @@ impl DbPools {
         F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
     {
         run_user_tx(&self.main, ctx, self.write_policy(ctx), f).await
+    }
+
+    /// Like `with_user_tx`, for work that borrows from its caller. Dropping the transaction rolls back.
+    pub async fn begin_user_tx(
+        &self,
+        ctx: &TxContext,
+    ) -> Result<Transaction<'static, Postgres>, AppError> {
+        begin_user_tx(&self.main, ctx, self.write_policy(ctx)).await
     }
 
     /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the dedicated legacy `BYTEA` pool.
@@ -1339,11 +1347,7 @@ impl DbPools {
                    COALESCE((
                      SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
                      FROM pg_catalog.pg_namespace n WHERE n.nspname = 'mcp'
-                   ), FALSE) AS has_mcp,
-                   COALESCE((
-                     SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
-                     FROM pg_catalog.pg_namespace n WHERE n.nspname = 'ingest'
-                   ), FALSE) AS has_ingest
+                   ), FALSE) AS has_mcp
                  FROM pg_catalog.pg_roles r
                  WHERE r.rolname = $1",
             )
@@ -1364,7 +1368,6 @@ impl DbPools {
             let target_has_context: bool = target.get("has_context");
             let target_has_vault: bool = target.get("has_vault");
             let target_has_mcp: bool = target.get("has_mcp");
-            let target_has_ingest: bool = target.get("has_ingest");
 
             if target_super || target_bypass || target_login {
                 anyhow::bail!(
@@ -1381,9 +1384,9 @@ impl DbPools {
                     "boot self-check failed: static role {role_name:?} lacks USAGE on schema context"
                 );
             }
-            if target_has_mcp || target_has_ingest {
+            if target_has_mcp {
                 anyhow::bail!(
-                    "boot self-check failed: static role {role_name:?} must NOT have USAGE on mcp/ingest (mcp={target_has_mcp}, ingest={target_has_ingest})"
+                    "boot self-check failed: static role {role_name:?} must NOT have USAGE on schema mcp"
                 );
             }
             let expect_vault = role_name == "myctx_vault";
@@ -1969,112 +1972,37 @@ impl DbPools {
         Ok(())
     }
 
-    /// O(1) fail-closed verification of `ingest.*` privileges and mutual isolation
+    /// Fail closed unless `ingest.*` is reachable only through its row rules
     /// (called at startup and by `doctor` when `sources.enabled = true`).
     pub async fn verify_ingest_schema(&self) -> Result<()> {
-        let has_ingest: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_schema_privilege(current_user, 'ingest', 'USAGE')",
+        let problems: Vec<String> = sqlx::query_scalar(
+            "SELECT problem FROM (
+               SELECT 'PUBLIC must not have USAGE on schema ingest' AS problem,
+                 pg_catalog.has_schema_privilege('public', 'ingest', 'USAGE') AS found
+               UNION ALL
+               SELECT 'myctx_user lacks access to ingest.sources',
+                 NOT (pg_catalog.has_schema_privilege('myctx_user', 'ingest', 'USAGE')
+                   AND pg_catalog.has_table_privilege('myctx_user', 'ingest.sources', 'SELECT'))
+               UNION ALL
+               SELECT 'the server login cannot run ingest.sources_to_sync()',
+                 NOT pg_catalog.has_function_privilege('ingest.sources_to_sync()', 'EXECUTE')
+               UNION ALL
+               SELECT c.oid::pg_catalog.regclass || ' has no row-level security', NOT c.relrowsecurity
+               FROM pg_catalog.pg_class c
+               WHERE c.relnamespace = 'ingest'::pg_catalog.regnamespace AND c.relkind = 'r'
+               UNION ALL
+               SELECT 'the server login must not have direct access to ' || c.oid::pg_catalog.regclass,
+                 pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+               FROM pg_catalog.pg_class c
+               WHERE c.relnamespace = 'ingest'::pg_catalog.regnamespace AND c.relkind = 'r'
+             ) checks WHERE found",
         )
-        .fetch_one(&self.main)
+        .fetch_all(&self.main)
         .await
-        .context("ingest self-check failed checking USAGE on schema ingest (run `myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`, then `myctx db migrate`)")?;
-        if !has_ingest {
-            anyhow::bail!("ingest self-check failed: myctx_mcp lacks USAGE on schema ingest");
+        .context("ingest self-check failed (run `myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`, then `myctx db migrate`)")?;
+        if !problems.is_empty() {
+            anyhow::bail!("ingest self-check failed: {}", problems.join("; "));
         }
-
-        let public_has_ingest: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_schema_privilege('public', 'ingest', 'USAGE')",
-        )
-        .fetch_one(&self.main)
-        .await
-        .context("ingest self-check failed checking PUBLIC privilege on schema ingest")?;
-        if public_has_ingest {
-            anyhow::bail!("ingest self-check failed: PUBLIC must NOT have USAGE on schema ingest");
-        }
-
-        for tbl in ["ingest.sources", "ingest.imap_cursors"] {
-            let ok: bool = sqlx::query_scalar(
-                "SELECT pg_catalog.has_table_privilege(current_user, $1, 'SELECT, INSERT, UPDATE, DELETE')",
-            )
-            .bind(tbl)
-            .fetch_one(&self.main)
-            .await
-            .with_context(|| format!("ingest self-check failed checking privileges on {tbl}"))?;
-            if !ok {
-                anyhow::bail!("ingest self-check failed: myctx_mcp lacks rw privileges on {tbl}");
-            }
-        }
-
-        let audit_select_insert: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_table_privilege(current_user, 'ingest.audit_log', 'SELECT, INSERT')",
-        )
-        .fetch_one(&self.main)
-        .await
-        .context("ingest self-check failed checking SELECT/INSERT privileges on ingest.audit_log")?;
-        if !audit_select_insert {
-            anyhow::bail!(
-                "ingest self-check failed: myctx_mcp lacks SELECT/INSERT on ingest.audit_log"
-            );
-        }
-
-        let audit_can_update: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_table_privilege(current_user, 'ingest.audit_log', 'UPDATE')",
-        )
-        .fetch_one(&self.main)
-        .await
-        .context("ingest self-check failed checking UPDATE privilege on ingest.audit_log")?;
-        let audit_can_delete: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_table_privilege(current_user, 'ingest.audit_log', 'DELETE')",
-        )
-        .fetch_one(&self.main)
-        .await
-        .context("ingest self-check failed checking DELETE privilege on ingest.audit_log")?;
-        if audit_can_update || audit_can_delete {
-            anyhow::bail!(
-                "ingest self-check failed: myctx_mcp must have SELECT/INSERT ONLY (no UPDATE/DELETE) on ingest.audit_log"
-            );
-        }
-
-        let triage_privs: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_table_privilege(current_user, 'ingest.email_triage', 'SELECT, INSERT, DELETE')",
-        )
-        .fetch_one(&self.main)
-        .await
-        .context("ingest self-check failed checking SELECT/INSERT/DELETE privileges on ingest.email_triage")?;
-        if !triage_privs {
-            anyhow::bail!(
-                "ingest self-check failed: myctx_mcp lacks SELECT/INSERT/DELETE on ingest.email_triage"
-            );
-        }
-
-        let triage_can_update: bool = sqlx::query_scalar(
-            "SELECT pg_catalog.has_table_privilege(current_user, 'ingest.email_triage', 'UPDATE')",
-        )
-        .fetch_one(&self.main)
-        .await
-        .context("ingest self-check failed checking UPDATE privilege on ingest.email_triage")?;
-        if triage_can_update {
-            anyhow::bail!(
-                "ingest self-check failed: myctx_mcp must have SELECT/INSERT/DELETE ONLY (no UPDATE) on ingest.email_triage"
-            );
-        }
-
-        for role_name in ["myctx_user", "myctx_vault"] {
-            let role_has_ingest: bool =
-                sqlx::query_scalar("SELECT pg_catalog.has_schema_privilege($1, 'ingest', 'USAGE')")
-                    .bind(role_name)
-                    .fetch_one(&self.main)
-                    .await
-                    .with_context(|| {
-                        format!("ingest self-check failed inspecting role {role_name:?}")
-                    })?;
-            if role_has_ingest {
-                anyhow::bail!(
-                    "ingest self-check failed: static role {role_name:?} must NOT have USAGE on schema ingest"
-                );
-            }
-        }
-
         Ok(())
     }
 
@@ -2224,15 +2152,11 @@ async fn roll_back(tx: Transaction<'_, Postgres>) {
     }
 }
 
-async fn run_user_tx<T, F>(
+async fn begin_user_tx(
     pool: &PgPool,
     ctx: &TxContext,
     quota_policy: &str,
-    f: F,
-) -> Result<T, AppError>
-where
-    F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
-{
+) -> Result<Transaction<'static, Postgres>, AppError> {
     let begin_sql = match ctx.mode {
         TxMode::ReadOnly => "BEGIN TRANSACTION READ ONLY",
         TxMode::ReadWrite => "BEGIN TRANSACTION READ WRITE",
@@ -2299,19 +2223,30 @@ where
     .fetch_optional(&mut *tx)
     .await
     {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => Ok(tx),
         Ok(None) => {
             roll_back(tx).await;
-            return Err(AppError::Forbidden(
+            Err(AppError::Forbidden(
                 "User account is disabled or does not exist.".to_string(),
-            ));
+            ))
         }
         Err(err) => {
             roll_back(tx).await;
-            return Err(AppError::from_sqlx(err));
+            Err(AppError::from_sqlx(err))
         }
     }
+}
 
+async fn run_user_tx<T, F>(
+    pool: &PgPool,
+    ctx: &TxContext,
+    quota_policy: &str,
+    f: F,
+) -> Result<T, AppError>
+where
+    F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
+{
+    let mut tx = begin_user_tx(pool, ctx, quota_policy).await?;
     let result = f(&mut tx).await;
     match result {
         Ok(val) => {

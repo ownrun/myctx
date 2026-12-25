@@ -37,7 +37,7 @@ flowchart TB
 
 This is the path for documents, circles, files and secrets. If any check fails, the request is refused or the row stays hidden. In step 2, a new account can be created if [registration](#how-a-person-is-recognized) allows it.
 
-The server decides **who** is asking. For documents, circles, files and secrets, PostgreSQL decides **what** that person and assistant can reach. It trusts the person, scopes and assistant that the server sets for the transaction. Mail sources, sessions and sign-ins work differently: [the server filters them](#tables-without-row-rules).
+The server decides **who** is asking. For documents, circles, files, secrets and mail or Paperless sources, PostgreSQL decides **what** that person and assistant can reach. It trusts the person, scopes and assistant that the server sets for the transaction. Sessions and sign-ins work differently: [the server filters them](#tables-without-row-rules).
 
 Opening a hidden document and a missing one give the same `NOT_FOUND` answer.
 
@@ -46,7 +46,8 @@ Opening a hidden document and a missing one give the same `NOT_FOUND` answer.
 | Way in | What identifies the caller | Rules |
 | --- | --- | --- |
 | Download by a program, approved download or upload link | The secret token | [File links](#file-links) |
-| Mail and Paperless sources, sessions and sign-ins | A session or token. The server then filters the rows, without row rules | [Sources](#mail-and-paperless-sources), [tables without row rules](#tables-without-row-rules) |
+| Mail and Paperless sources | Being the person who connected it, checked by row rules | [Sources](#mail-and-paperless-sources) |
+| Sessions and sign-ins | A session or token. The server then filters the rows, without row rules | [Tables without row rules](#tables-without-row-rules) |
 | Work in the background | Nobody: the server picks the person | [Work without a request](#work-without-a-request) |
 | Operator commands | A database login or an encryption key | [Operator commands](#operator-commands) |
 | Sign-in pages, invite pages, console files, health checks, provider metadata | Nothing. They return no personal data, except that an invite page shows the invited person's name | [Signing in](#signing-in) |
@@ -187,25 +188,26 @@ flowchart LR
     V -.->|"includes the rights of"| U
     U --> N["Schema context:<br/>documents, circles, sharing"]
     V --> F["Schema vault:<br/>files, secrets, approvals"]
-    M --> S["Schemas mcp and ingest:<br/>sign-ins, sessions, sources"]
+    U --> I["Schema ingest:<br/>mail and Paperless sources"]
+    M --> S["Schema mcp:<br/>sign-ins, sessions"]
     O["context<br/>owner login"] -->|"migrations and operator commands"| D["Everything, without row rules"]
 ```
 
-| Role | Can log in | Notes (`context`) | Files and secrets (`vault`) | Sign-ins (`mcp`) and sources (`ingest`) |
-| --- | --- | --- | --- | --- |
-| `context` | Yes, for operators | All rows | All rows | All rows |
-| `myctx_mcp` | Yes, the server | No | No | Yes, all people's rows |
-| `myctx_user` | No | Rows the row rules allow | No | No |
-| `myctx_vault` | No | Rows the row rules allow | Rows the row rules allow | No |
+| Role | Can log in | Notes (`context`) | Files and secrets (`vault`) | Sources (`ingest`) | Sign-ins (`mcp`) |
+| --- | --- | --- | --- | --- | --- |
+| `context` | Yes, for operators | All rows | All rows | All rows | All rows |
+| `myctx_mcp` | Yes, the server | No | No | Only which sources to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
+| `myctx_user` | No | Rows the row rules allow | No | Rows the row rules allow | No |
+| `myctx_vault` | No | Rows the row rules allow | Rows the row rules allow | Rows the row rules allow | No |
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
 - `myctx_vault` is chosen for scopes that cover files, for the console and for secret requests.
 - No server role can delete documents, circles, files or a document's set of secret fields. Documents, circles and files can be archived. A writer can remove single secret fields in the console, but not the last one. Earlier values stay in the history.
-- A transaction without a person or without scopes finds no documents, circles, files or secrets and cannot write. A few helper functions still answer, for example whether a username exists.
-- A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record. Registering an assistant at sign-in is the exception, because that creates its ID.
+- A transaction without a person or without scopes finds no documents, circles, files, secrets or sources and cannot write. A few helper functions still answer, for example whether a username exists.
+- A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks its own rights and refuses to run if they are wrong. See [the checks](../server/myctx-core/src/db.rs).
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and secrets. Protect it like the data itself.
+Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records, secrets and sources. Protect it like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -215,10 +217,9 @@ A server role that can reach these tables sees everyone's rows. The server filte
 
 | Tables | Reachable by |
 | --- | --- |
-| Mail and Paperless sources, their positions and dismissed messages (`ingest`) | `myctx_mcp` |
 | Browser sessions, sign-ins in progress, used logout tokens and upload sessions (`mcp`) | `myctx_mcp` |
 | Linked identities, invites, corrections to the approval log and the key that ties an approval to a token (`mcp`) | `myctx_mcp`: read only. Changes go through functions |
-| Sign-in and source logs (`mcp.auth_audit_log`, `ingest.audit_log`) | `myctx_mcp`: read and add only |
+| Sign-in log (`mcp.auth_audit_log`) | `myctx_mcp`: read and add only |
 | List of accounts, including disabled ones (`mcp.users_ro`) | `myctx_mcp`: read only |
 | Accounts (`context.users`) | No server role. Functions and views only |
 
@@ -481,8 +482,8 @@ An assistant acts for one person and never gets more than that person has. Three
 | `sharing:write` | Sharing, circle management, moving | Row rule |
 | `vault:read` | Ordinary files | Grant and row rule |
 | `vault:write` | Uploading, replacing and archiving ordinary files | Grant and row rule |
-| `sources:read` | The person's own mail and Paperless sources | Server |
-| `sources:write` | Importing from sources and managing them | Server |
+| `sources:read` | The person's own mail and Paperless sources | Server and row rules |
+| `sources:write` | Importing from sources and managing them | Server and row rules |
 | `console:full` | Everything the person can do, including secrets | Row rule. Only the console and some [background work](#work-without-a-request) get it |
 
 A token with a write scope but not its read scope is refused. So is any token that carries `console:full`, by the server and again by a function. A token without any myctx scope gets the configured `default_scopes`, which are empty unless the operator sets them. `scopes_supported` only tells clients what to ask for: it does not limit what a token can carry.
@@ -497,7 +498,7 @@ The [Agents](sharing.md#agent-access) page sets limits per assistant. An assista
 | **Limit new agents** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | **Allow ordinary files** off | Loses `vault:read` and `vault:write` | Function |
 | **Only selected documents and circles** | Sees only those. Loses `sharing:write` | Row rule and function |
-| **Only selected documents and circles** | Loses `sources:read` and `sources:write` | Function works out the scopes. Server applies them to sources |
+| **Only selected documents and circles** | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
 | **Only selected documents and circles** | Cannot create documents or circles | Row rule |
 | Changing the limits or the name | Only the person, in the console | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, approvals or valid tokens left. An empty selection does not count while **Limit new agents** is on | Function |
@@ -574,7 +575,7 @@ An upload in several parts belongs to one person. For each part, only the server
 
 ### 7.2 Mail and Paperless sources
 
-A source belongs to one person and cannot be shared. When you open, search, change or delete a source, **only the server** checks that it is yours. PostgreSQL checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
+A source belongs to one person and cannot be shared. Row rules let only that person find, change or delete it, and an assistant only with `sources:read` or `sources:write`. The same rules cover the position in each mailbox and the dismissed messages. PostgreSQL also checks the owner when a mail sync saves its results, when an import sets its key and when a setup link is opened. Its password or token is stored encrypted and must be entered again when the server address changes. A setup link works once, for the person who created it.
 
 An import that you or an assistant start uses the caller's own scopes and limits, so the row rules for documents apply. It can save to any space where the person can write. New replies are added to a saved mail thread only if everyone who can read it can also read the chosen space. Only the server checks that.
 
@@ -584,7 +585,7 @@ An import that you or an assistant start uses the caller's own scopes and limits
 
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
-| Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Function checks the owner and that the source is unchanged |
+| Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's sources. Function checks that the source is unchanged |
 | Reading text out of files | Each enabled person | `console:full` if secrets are allowed. Otherwise `context:read`, `vault:read` and `vault:write` | Row rule: files on active documents they can edit |
 | Indexing documents for semantic search | An enrolled person who can edit the document | `context:read` and `context:write` | Function and row rule |
 | Indexing files and names | The same | `console:full` | Function and row rule. Only the server leaves out secret files and names |
@@ -605,7 +606,7 @@ An import that you or an assistant start uses the caller's own scopes and limits
 | --- | --- | --- |
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment and blob maintenance | No |
-| Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Only for the documents it saves |
+| Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Yes, as the owner of the source |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.
@@ -618,7 +619,7 @@ Assigning an owner adds one. It does not remove the previous owner. See `myctx -
 | --- | --- | --- | --- |
 | `context.audit_log` | Every version of documents. Changes to shares, circles, links, accounts, files and secret fields. Secret names, never values | Triggers, functions and operator commands. Server roles cannot write to it directly | Row rules, [by type of entry](#who-can-read-contextaudit_log) |
 | `mcp.auth_audit_log` | Sign-ins, sessions, approvals and approved reads | Server and functions | The person, for their own entries. Server checks. A document's owners also see approved reads of its secrets, through a function |
-| `ingest.audit_log` | Source changes, syncs and imports | Server | Not shown |
+| `ingest.audit_log` | Source changes, syncs and imports | Server, only for the person it acts for | Database owner only |
 
 - Server roles cannot change or delete entries in any of the three. The database owner can.
 - The document **History** view shows document versions only. No screen shows the other entries in `context.audit_log`, such as shares, circles, links between documents and files.
@@ -653,7 +654,7 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | --- | --- |
 | Identity | Token, session, CSRF and recent sign-in checks. `required_scopes`, `default_scopes` and `public_tool_list`. Registration mode and groups. That the person, scopes and assistant set for a transaction are true |
 | Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work |
-| Sources | That a source belongs to the person when they open, search, change or delete it. `sources:read` and `sources:write` for assistants. Who may read a mail thread that an import adds to. That the password is entered again when a source's address changes |
+| Sources | Who may read a mail thread that an import adds to. That the password is entered again when a source's address changes |
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
 | Documents and circles | The numbers for size limits. The version check on edits. [What is refused on an archived document](#archived-documents). Settings of an archived circle |
 | Sharing | Confirmation for documents with a secret. That the other account is enabled. Which usernames are listed |
