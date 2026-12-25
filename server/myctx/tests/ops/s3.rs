@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -8,6 +9,7 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
+use http::StatusCode;
 use myctx::blobs_cli::{
     RecoverBlobFromStoreOptions, VerifyBlobsOptions, run_keys_init_encrypted,
     run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_verify_blobs_encrypted,
@@ -845,6 +847,75 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
         assert_eq!(ab_row.get::<String, _>("status"), "aborted");
         assert!(ab_row.get::<bool, _>("dek_null"));
+
+        // A failed abort must not stop the delete, and the command must fail: the row is already
+        // `aborted`, so another run would not retry.
+        let put_failed_cleanup = enc_b2_g12
+            .put_with_gen(
+                Box::pin(Cursor::new(
+                    b"%PDF-1.7\nUnpublished completing\n%%EOF".to_vec(),
+                )),
+                1024 * 1024,
+                1,
+            )
+            .await?;
+        let BlobRef::StoreV1 {
+            blob_id: failed_cleanup_blob_id,
+            ..
+        } = put_failed_cleanup.blob_ref
+        else {
+            anyhow::bail!("expected StoreV1");
+        };
+        let failed_cleanup_key = b2_g12_store_cfg.blob_object_key(failed_cleanup_blob_id);
+        let failed_cleanup_upload_id = insert_blob_upload_row(
+            &context_pool,
+            UploadRow {
+                file_id: Uuid::now_v7(),
+                user_id: env.alice_id.as_uuid(),
+                document_id: document_playbook_b,
+                store_name: &myb2_name,
+                store_id: b2_gen1.store_id,
+                blob_id: failed_cleanup_blob_id,
+                s3_key: &failed_cleanup_key,
+                s3_upload_id: "mpu-failed-cleanup",
+                gen_id: 1,
+                gen_kek: &g1_kek,
+                total_size_bytes: put_failed_cleanup.size_bytes,
+                status: "completing",
+                computed_sha256: Some(&put_failed_cleanup.sha256_hex),
+            },
+        )
+        .await?;
+        mock_b2.inject_next_error(StatusCode::FORBIDDEN, "AccessDenied", "Access Denied");
+        let mut drain = Command::new(env!("CARGO_BIN_EXE_myctx"));
+        drain
+            .args(["keys", "--store", "myb2", "drain-uploads", "--all-gens"])
+            .env_clear()
+            .env("DATABASE_URL", &env.context_url)
+            .env("MYCTX_CONFIG_TOML", &b2_toml_g123)
+            .env("MYCTX_STORE_MYB2_ACCESS_KEY_ID", b2_ak)
+            .env("MYCTX_STORE_MYB2_SECRET_ACCESS_KEY", b2_sk);
+        // The fake S3 server runs on this thread's runtime.
+        let drain = tokio::task::spawn_blocking(move || drain.output()).await??;
+        let drain_stderr = String::from_utf8(drain.stderr)?;
+        assert!(!drain.status.success(), "{drain_stderr}");
+        assert!(
+            drain_stderr.contains("failed 1 S3 cleanup request(s)"),
+            "{drain_stderr}"
+        );
+        assert!(drain_stderr.contains(&failed_cleanup_key), "{drain_stderr}");
+        let drain_json: serde_json::Value = serde_json::from_slice(&drain.stdout)?;
+        assert_eq!(drain_json["aborted"], 1);
+        assert_eq!(drain_json["s3_cleanup_errors"], 1);
+        assert_eq!(drain_json["s3_deleted_objects"], 1);
+        assert_eq!(drain_json["remaining_non_terminal"], 0);
+        assert!(mock_b2.get_raw_object(&failed_cleanup_key).is_none());
+        let failed_cleanup_status: String =
+            sqlx::query_scalar("SELECT status FROM mcp.blob_uploads WHERE id = $1")
+                .bind(failed_cleanup_upload_id)
+                .fetch_one(&context_pool)
+                .await?;
+        assert_eq!(failed_cleanup_status, "aborted");
 
         // Dry-run `rotate-gen --from 1 --to 3`: matches all 4 gen-1 rows without mutating DB!
         let dry_rot = run_keys_rotate_gen_reencrypt_encrypted(

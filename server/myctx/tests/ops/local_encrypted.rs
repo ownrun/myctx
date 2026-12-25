@@ -385,7 +385,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     let pt2 = b"%PDF-1.7\nlocal encrypted gen1 archived payload\n%%EOF".to_vec();
     let put1 = ctx
         .local_enc_store
-        .put_with_gen(Box::pin(Cursor::new(pt1)), 1024 * 1024, 1)
+        .put_with_gen(Box::pin(Cursor::new(pt1.clone())), 1024 * 1024, 1)
         .await?;
     let put2 = ctx
         .local_enc_store
@@ -415,18 +415,65 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     .await?;
 
     // Rotate gen 1 -> 2 holding shared write lock via `EncryptedStore::acquire_write_lock`
-    let rot = Box::pin(run_keys_rotate_gen_reencrypt_encrypted(
-        &ctx.local_enc_store,
-        &ctx.context_pool,
-        RotateGenReencryptOptions {
-            from_gen: 1,
-            to_gen: 2,
-            concurrency: 2,
-            dry_run: false,
-        },
-    ))
-    .await?;
-    assert_eq!(rot.reencrypted, 2);
+    let rotate = || {
+        Box::pin(run_keys_rotate_gen_reencrypt_encrypted(
+            &ctx.local_enc_store,
+            &ctx.context_pool,
+            RotateGenReencryptOptions {
+                from_gen: 1,
+                to_gen: 2,
+                concurrency: 2,
+                dry_run: false,
+            },
+        ))
+    };
+
+    // Another command moves the active file while rotation copies it. Rotation reads the old
+    // address, waits for this transaction at its own update, and must then keep the new address.
+    let moved = ctx
+        .local_enc_store
+        .put_with_gen(Box::pin(Cursor::new(pt1)), 1024 * 1024, 1)
+        .await?;
+    let moved_uri = moved.blob_ref.to_uri();
+    let mut tx = ctx.context_pool.begin().await?;
+    sqlx::query("UPDATE vault.files SET external_uri = $1 WHERE id = $2")
+        .bind(&moved_uri)
+        .bind(f_g1_active)
+        .execute(&mut *tx)
+        .await?;
+    let commit_once_rotation_waits = Box::pin(async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+        )
+        .fetch_one(&ctx.context_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tx.commit().await?;
+        anyhow::Ok(())
+    });
+    let (rot, committed) = tokio::join!(
+        rotate(),
+        tokio::time::timeout(Duration::from_secs(30), commit_once_rotation_waits)
+    );
+    committed.context("rotation never waited for the moved row")??;
+    let rot = rot?;
+    assert_eq!(rot.skipped_concurrent_change, 1);
+    assert_eq!(rot.reencrypted, 1);
+    assert_eq!(rot.failed, 0);
+    let uri_after: String =
+        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+            .bind(f_g1_active)
+            .fetch_one(&ctx.context_pool)
+            .await?;
+    assert_eq!(uri_after, moved_uri);
+
+    // A second run picks the moved file up.
+    let rot = rotate().await?;
+    assert_eq!(rot.reencrypted, 1);
+    assert_eq!(rot.skipped_other_gen, 1);
     assert_eq!(rot.failed, 0);
 
     // `verify-blobs --store local_enc --forbid-gen 1` MUST PASS (all rows now gen 2)
