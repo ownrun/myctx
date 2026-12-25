@@ -71,7 +71,7 @@ The server now starts only if the database has exactly the migrations of its ver
 
 Secret fields are easier to find. A search for `password wifi` or `home wifi password` now finds the field `wifi_password` in the note **Home**. When secrets are enabled, `get_document` lists the names of a document's secret fields in `secret_fields`, so an assistant no longer has to guess the name for `get_secret`.
 
-Mail and Paperless sources and sign-in endpoints now also refuse four newer or rarely used reserved IPv6 ranges: `2001::/23`, `3fff::/20`, `5f00::/16` and `100:0:0:1::/64`. `sources.allowed_private_hosts` accepts IPv6 addresses with or without brackets for both source types.
+Mail and Paperless sources and sign-in endpoints now refuse every IPv6 address outside `2000::/3`, the block that public addresses come from, and also the reserved ranges `2001::/23` and `3fff::/20` inside it. `sources.allowed_private_hosts` accepts IPv6 addresses with or without brackets for both source types.
 
 The server now also refuses to start when it holds only some of the table permissions it needs. Before, one of them was enough to pass the check, and saving or signing in could fail later.
 
