@@ -1,9 +1,5 @@
 # Operating myctx
 
-<!-- contents -->
-**Contents** &nbsp; [1. Service and access](#1-service-and-access) | [2. Feature and recovery runbooks](#2-feature-and-recovery-runbooks) | [3. Upgrade](#3-upgrade)
-<!-- /contents -->
-
 <a name="service-and-access"></a>
 
 ## 1. Service and access

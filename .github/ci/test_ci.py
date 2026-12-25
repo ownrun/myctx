@@ -29,7 +29,7 @@ def path_cases():
         ("scripts/fmt.sh", {"lint"}),
         ("server/myctx/src/main.rs", server | {"lint"}),
         ("webapp/myctx-web/src/main.rs", {"lint", "webapp", "demo"}),
-        ("scripts/docs.py", set()),
+        (".rumdl.toml", set()),
         ("scripts/check.py", changes.SUITES - {"package"}),
         (".github/ci/changes.py", changes.SUITES - {"package"}),
         (".github/ci/history.py", changes.SUITES - {"package"}),

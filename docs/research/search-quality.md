@@ -2,10 +2,6 @@
 
 Study date 2026-12-15
 
-<!-- contents -->
-**Contents** &nbsp; [1. What the results measure](#1-what-the-results-measure) | [2. Method](#2-method) | [3. Results](#3-results) | [4. Findings per approach](#4-findings-per-approach) | [5. Validation and limits of the ranking migration](#5-validation-and-limits-of-the-ranking-migration) | [6. Limits of the evidence](#6-limits-of-the-evidence) | [7. Reproducing](#7-reproducing)
-<!-- /contents -->
-
 ## 1. What the results measure
 
 We compared retrieval methods on one English and Russian corpus. Changing lexical

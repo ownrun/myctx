@@ -2,10 +2,6 @@
 
 **Proposed**
 
-<!-- contents -->
-**Contents** &nbsp; [1. Context](#1-context) | [2. Decision](#2-decision) | [3. Alternatives considered](#3-alternatives-considered) | [4. Consequences](#4-consequences)
-<!-- /contents -->
-
 ## 1. Context
 
 The server already streams downloads. It checks access, decrypts large

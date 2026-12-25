@@ -2,10 +2,6 @@
 
 This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use fictional data. Never expose this stack to the internet or reuse its credentials or volumes for a permanent installation.
 
-<!-- contents -->
-**Contents** &nbsp; [1. Start](#1-start) | [2. Connect your agent](#2-connect-your-agent) | [3. Revoke](#3-revoke) | [4. Stop or reset](#4-stop-or-reset)
-<!-- /contents -->
-
 <a name="start-the-stack"></a>
 
 ## 1. Start

@@ -101,9 +101,9 @@ bash .github/ci/dylint.sh --install
 bash .github/ci/dependencies.sh
 cargo deny check bans licenses sources advisories
 
-# Repository checks (Python 3.11+ and lychee, see CI for the pinned version):
+# Repository checks (Python 3.11+ and rumdl, see CI for the pinned version):
 python3 scripts/check.py
-python3 scripts/docs.py
+rumdl check .
 BASE_SHA=origin/main python3 -B .github/ci/history.py
 python3 -B -m unittest discover -s .github/ci
 python3 -B -m unittest discover -s one-click-deploy/tests

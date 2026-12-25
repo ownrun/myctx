@@ -1,9 +1,5 @@
 # Architecture
 
-<!-- contents -->
-**Contents** &nbsp; [1. System topology and components](#1-system-topology-and-components) | [2. From sign-in to a database transaction](#2-from-sign-in-to-a-database-transaction) | [3. Sharing and access model](#3-sharing-and-access-model) | [4. Optimistic concurrency and version history](#4-optimistic-concurrency-and-version-history) | [5. Search and blob storage](#5-search-and-blob-storage) | [6. Trust boundaries](#6-trust-boundaries)
-<!-- /contents -->
-
 <a name="system-topology"></a>
 
 ## 1. System topology and components

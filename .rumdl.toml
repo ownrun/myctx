@@ -1,0 +1,3 @@
+# Check only structure and offline links, not Markdown style.
+[global]
+enable = ["MD001", "MD024", "MD051", "MD057"]
