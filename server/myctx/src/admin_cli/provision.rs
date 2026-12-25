@@ -3,10 +3,13 @@ use std::fs;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clap::Args;
+use hmac::{Hmac, KeyInit as _, Mac as _};
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
-use sqlx::{Connection, PgConnection};
+use sqlx::{ConnectOptions as _, Connection, PgConnection};
 
 use super::bootstrap::{ROLES_SQL, cmd_check, cmd_migrate, owner_pool_options};
 
@@ -20,7 +23,7 @@ pub struct BootstrapArgs {
     /// TLS mode for all connections. For verified TLS use verify-full and PGSSLROOTCERT.
     #[arg(long, env = "PGSSLMODE", default_value = "prefer")]
     ssl_mode: PgSslMode,
-    /// Maximum time to wait for the initial administrator connection
+    /// Maximum time to wait for the first connection
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=3600))]
     wait_for_db_secs: u32,
 }
@@ -61,7 +64,7 @@ async fn wait_for_postgres(options: &PgConnectOptions, seconds: u32) -> Result<P
                     .is_some_and(|db| db.code().as_deref() != Some("57P03"))
                     || tokio::time::Instant::now() + Duration::from_secs(1) >= deadline
                 {
-                    return Err(error).context("cannot connect as postgres");
+                    return Err(error).context("cannot connect to PostgreSQL");
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -69,68 +72,76 @@ async fn wait_for_postgres(options: &PgConnectOptions, seconds: u32) -> Result<P
     }
 }
 
-// Keep the marker on the administrator's database-specific settings. Neither
-// application role can forge it. Hold the session lock across owner migrations.
-async fn prepare(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<bool> {
-    let locked: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended('myctx.bootstrap', 0))")
-            .fetch_one(&mut *admin)
-            .await?;
-    anyhow::ensure!(locked, "another bootstrap is already running");
+fn login_refused(error: &anyhow::Error) -> bool {
+    // Class 28 covers a wrong password, a missing role and a rejecting pg_hba.conf rule.
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(|error| error.as_database_error()?.code())
+        .is_some_and(|code| code.starts_with("28"))
+}
+
+/// The form in which PostgreSQL stores a password, so that the password itself never reaches it
+/// or its log. `password()` allows only ASCII, which needs no SASLprep.
+fn scram_verifier(password: &str) -> Result<String> {
+    const ITERATIONS: u32 = 4096;
+    let salt: [u8; 16] = rand::random();
+    let salted: [u8; 32] =
+        pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(password.as_bytes(), &salt, ITERATIONS);
+    let key = |label: &[u8]| -> Result<_> {
+        Ok(Hmac::<Sha256>::new_from_slice(&salted)?
+            .chain_update(label)
+            .finalize()
+            .into_bytes())
+    };
+    Ok(format!(
+        "SCRAM-SHA-256${ITERATIONS}:{}${}:{}",
+        BASE64_STANDARD.encode(salt),
+        BASE64_STANDARD.encode(Sha256::digest(key(b"Client Key")?)),
+        BASE64_STANDARD.encode(key(b"Server Key")?),
+    ))
+}
+
+/// Set up an empty database in one transaction. This is the only step of the administrator, which
+/// may be a superuser or have just `CREATEROLE` and `CREATEDB`, as on managed services.
+async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<()> {
     let mut tx = admin.begin().await?;
-    let (state, empty, owned, login): (Option<String>, bool, bool, Option<bool>) = sqlx::query_as(
-        "SELECT (SELECT split_part(setting, '=', 2)
-                 FROM pg_db_role_setting s, unnest(s.setconfig) setting
-                 WHERE s.setdatabase = d.oid AND s.setrole = current_user::regrole
-                   AND setting LIKE 'myctx.bootstrap=%'),
-                pg_get_userbyid(d.datdba) = 'postgres'
+    let empty: bool = sqlx::query_scalar(
+        "SELECT pg_get_userbyid(d.datdba) = 'postgres'
                 AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user', 'myctx_vault'))
                 AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
                                 AND nspname NOT IN ('information_schema', 'public'))
                 AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
                 AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
-                AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace),
-                pg_get_userbyid(d.datdba) = 'context',
-                (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp')
+                AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace)
          FROM pg_database d WHERE datname = 'context' AND current_database() = d.datname
-           AND current_user = 'postgres' AND current_setting('server_version_num')::int / 10000 = 18"
-    ).fetch_one(&mut *tx).await.context("expected PostgreSQL 18 and the dedicated context database")?;
-    match (state.as_deref(), owned, login) {
-        (None, false, None) if empty => {
-            sqlx::raw_sql(ROLES_SQL).execute(&mut *tx).await?;
-            sqlx::raw_sql(
-                "CREATE EXTENSION pg_trgm SCHEMA public;
-                 CREATE EXTENSION unaccent SCHEMA public;
-                 ALTER DATABASE context OWNER TO context;
-                 ALTER ROLE context SET search_path = public;
-                 ALTER ROLE myctx_mcp NOLOGIN;
-                 ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'pending';
-                 SET LOCAL log_parameter_max_length = 0;",
-            )
-            .execute(&mut *tx)
-            .await?;
-            // Utility statements do not take bind parameters. Pass passwords
-            // as transaction-local values, never interpolate them into client SQL.
-            sqlx::query("SELECT set_config('myctx.owner_pw', $1, true), set_config('myctx.runtime_pw', $2, true)")
-                .bind(owner).bind(runtime).execute(&mut *tx).await?;
-            sqlx::query(
-                "DO $$ BEGIN
-                   EXECUTE format('ALTER ROLE context PASSWORD %L', current_setting('myctx.owner_pw'));
-                   EXECUTE format('ALTER ROLE myctx_mcp PASSWORD %L', current_setting('myctx.runtime_pw'));
-                 END $$"
-            ).execute(&mut *tx).await.map_err(|_may_contain_passwords| anyhow::anyhow!("failed to initialize role passwords"))?;
-        }
-        (Some("pending"), true, Some(false)) => {}
-        (Some("ready"), true, Some(true)) => {
-            tx.commit().await?;
-            return Ok(false);
-        }
-        _ => anyhow::bail!(
-            "refusing to adopt an existing database or change an unexpected login state"
-        ),
-    }
+           AND current_user = 'postgres' AND current_setting('server_version_num')::int / 10000 = 18",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("expected PostgreSQL 18 and the dedicated context database")?;
+    anyhow::ensure!(
+        empty,
+        "refusing to set up a database that is not empty, or a server that already has myctx roles. If myctx is installed here, check CONTEXT_OWNER_PASSWORD"
+    );
+    sqlx::raw_sql(ROLES_SQL).execute(&mut *tx).await?;
+    // Utility statements take no bind parameters. A verifier has no character that needs escaping.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER ROLE context PASSWORD '{}';
+         ALTER ROLE myctx_mcp PASSWORD '{}';
+         ALTER ROLE context SET search_path = public;
+         CREATE EXTENSION pg_trgm SCHEMA public;
+         CREATE EXTENSION unaccent SCHEMA public;
+         -- Without superuser, only a member of the new owner can hand over the database.
+         GRANT context TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+         ALTER DATABASE context OWNER TO context;
+         REVOKE context FROM CURRENT_USER;",
+        scram_verifier(owner)?,
+        scram_verifier(runtime)?,
+    )))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(())
 }
 
 pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
@@ -146,18 +157,10 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         env::var_os("PGHOSTADDR").is_none(),
         "unset PGHOSTADDR and specify the intended server with --host or PGHOST"
     );
-    let admin_password = password("POSTGRES_PASSWORD")?;
     let owner = password("CONTEXT_OWNER_PASSWORD")?;
     let runtime = password("MYCTX_MCP_PASSWORD")?;
-    let (root, owner, runtime) = (
-        admin_password.expose_secret(),
-        owner.expose_secret(),
-        runtime.expose_secret(),
-    );
-    anyhow::ensure!(
-        root != owner && root != runtime && owner != runtime,
-        "database passwords must be distinct"
-    );
+    let (owner, runtime) = (owner.expose_secret(), runtime.expose_secret());
+    anyhow::ensure!(owner != runtime, "database passwords must be distinct");
     let options = |user: &str, pw: &str| {
         PgConnectOptions::new_without_pgpass()
             .host(&args.host)
@@ -167,41 +170,59 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             .username(user)
             .password(pw)
     };
-    // `context` owns the database, so it must not decide which functions the administrator calls.
-    let admin_options = options("postgres", root).options([("search_path", "pg_catalog")]);
-    let mut admin = wait_for_postgres(&admin_options, args.wait_for_db_secs).await?;
-    let pending = prepare(&mut admin, owner, runtime).await?;
-    let runtime_options = options("myctx_mcp", runtime);
-    if !pending {
-        PgConnection::connect_with(&runtime_options)
-            .await
-            .context("runtime login failed")?
-            .close()
-            .await?;
+    let owner_options = options("context", owner);
+    match wait_for_postgres(&owner_options, args.wait_for_db_secs).await {
+        Ok(conn) => conn.close().await?,
+        Err(refused) if login_refused(&refused) => {
+            let setup = async {
+                let root = password("POSTGRES_PASSWORD")
+                    .context("setting up a new database needs the administrator password")?;
+                let root = root.expose_secret();
+                anyhow::ensure!(
+                    root != owner && root != runtime,
+                    "database passwords must be distinct"
+                );
+                // `context` may own the database, so it must not decide which functions the
+                // administrator calls. The statements contain password verifiers, so do not log them.
+                let admin_options = options("postgres", root)
+                    .options([("search_path", "pg_catalog")])
+                    .disable_statement_logging();
+                let mut admin = PgConnection::connect_with(&admin_options)
+                    .await
+                    .context("cannot connect as postgres")?;
+                set_up(&mut admin, owner, runtime).await?;
+                admin.close().await?;
+                anyhow::Ok(())
+            };
+            // Another job may have finished the setup in the meantime.
+            if let Err(error) = setup.await
+                && PgConnection::connect_with(&owner_options).await.is_err()
+            {
+                return Err(error.context(format!("the login as context was refused: {refused:#}")));
+            }
+        }
+        Err(error) => return Err(error.context("cannot connect as context")),
     }
     let pool = owner_pool_options()
-        .connect_with(options("context", owner))
+        .connect_with(owner_options)
         .await
         .context("owner login failed")?;
+    let runtime_login: Option<bool> =
+        sqlx::query_scalar("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")
+            .fetch_optional(&pool)
+            .await?;
+    anyhow::ensure!(
+        runtime_login != Some(false),
+        "the login myctx_mcp is disabled. v0.1.9 and earlier left it disabled when their setup was interrupted. If nobody disabled it on purpose, run ALTER ROLE myctx_mcp LOGIN as the administrator and start this job again"
+    );
+    PgConnection::connect_with(&options("myctx_mcp", runtime))
+        .await
+        .context("runtime login failed")?
+        .close()
+        .await?;
     cmd_migrate(&pool).await?;
     cmd_check(&pool).await?;
     pool.close().await;
-    if pending {
-        let mut tx = admin.begin().await?;
-        sqlx::raw_sql(
-            "ALTER ROLE myctx_mcp LOGIN;
-             ALTER ROLE postgres IN DATABASE context SET myctx.bootstrap = 'ready';",
-        )
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        PgConnection::connect_with(&runtime_options)
-            .await
-            .context("runtime login failed")?
-            .close()
-            .await?;
-    }
-    admin.close().await?;
     println!("Database bootstrap complete.");
     Ok(())
 }

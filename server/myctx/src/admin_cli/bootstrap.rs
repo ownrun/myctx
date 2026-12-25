@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use myctx_files::assert_db_owner_context;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{PgPool, Row};
+use sqlx::{Connection as _, PgPool, Row};
 use uuid::Uuid;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../postgres/migrations");
@@ -118,6 +118,13 @@ pub async fn assert_owner_role(pool: &PgPool) -> Result<String> {
 }
 
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
+    // sqlx locks only the migrations. Overlapping jobs would fail in the grants after them.
+    // Closing the connection releases the lock, also after an error.
+    let mut lock = pool.acquire().await?.detach();
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('myctx.migrate', 0))")
+        .execute(&mut lock)
+        .await
+        .context("failed to wait for another migration")?;
     MIGRATOR
         .run(pool)
         .await
@@ -132,6 +139,7 @@ pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await
         .context("failed to apply object grants")?;
+    lock.close().await?;
     println!("Migrations are up to date.");
     cmd_status(pool).await
 }
