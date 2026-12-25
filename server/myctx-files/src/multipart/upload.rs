@@ -93,18 +93,11 @@ impl FileTransfers {
         };
 
         // Step 1c: Brief FOR UPDATE transaction to validate cursor/bounds and claim fenced lease.
-        let claimed = self
-            .claim_part_upload_lease(caller, upload_id, part_number)
-            .await?;
-
         // RAII guard ensures the fenced lease is released even if this handler future is dropped
         // mid-stream (client disconnect or route timeout). Disarmed after commit or explicit release.
-        let mut lease_guard = LeaseGuard::new(
-            self.pools.main_pool().clone(),
-            upload_id,
-            claimed.attempt_id,
-            claimed.lease_epoch,
-        );
+        let (claimed, mut lease_guard) = self
+            .claim_part_upload_lease(caller, upload_id, part_number)
+            .await?;
 
         let spec = match compute_part_framing_spec(&claimed.session, part_number) {
             Ok(spec) => spec,
@@ -157,7 +150,7 @@ impl FileTransfers {
         caller: &MultipartCaller,
         upload_id: UploadUuid,
         part_number: u32,
-    ) -> Result<ClaimedPartUpload, AppError> {
+    ) -> Result<(ClaimedPartUpload, LeaseGuard), AppError> {
         let mut tx = self
             .pools
             .main_pool()
@@ -272,8 +265,16 @@ impl FileTransfers {
         .await
         .map_err(AppError::from_sqlx)?;
 
-        tx.commit().await.map_err(AppError::from_sqlx)?;
-        Ok(ClaimedPartUpload {
+        // Dropping this handler must not separate the commit from its guard, or nobody would
+        // release the lease. A task runs to its end and then drops the guard itself.
+        let pool = self.pools.main_pool().clone();
+        let lease_guard = tokio::spawn(async move {
+            tx.commit().await.map_err(AppError::from_sqlx)?;
+            Ok::<_, AppError>(LeaseGuard::new(pool, upload_id, attempt_id, lease_epoch))
+        })
+        .await
+        .map_err(|err| AppError::Internal(err.into()))??;
+        let claimed = ClaimedPartUpload {
             session,
             s3_store,
             store_id,
@@ -281,7 +282,8 @@ impl FileTransfers {
             gen_kek,
             attempt_id,
             lease_epoch,
-        })
+        };
+        Ok((claimed, lease_guard))
     }
 
     async fn read_and_enforce_part1_head<S>(
