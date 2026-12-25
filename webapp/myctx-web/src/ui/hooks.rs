@@ -262,7 +262,10 @@ pub fn scroll_into_view_deferred(id: String) {
                     .and_then(|w| w.document())
                     .and_then(|d| d.get_element_by_id(&id))
                 {
-                    el.scroll_into_view();
+                    let opts = web_sys::ScrollIntoViewOptions::new();
+                    opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                    opts.set_inline(web_sys::ScrollLogicalPosition::Nearest);
+                    el.scroll_into_view_with_scroll_into_view_options(&opts);
                 }
             },
             std::time::Duration::ZERO,

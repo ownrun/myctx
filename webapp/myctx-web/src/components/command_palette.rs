@@ -596,18 +596,29 @@ pub fn CommandPalette(
     });
 
     let active_descendant = Memo::new(move |_| active_key.get().map(|k| option_dom_id(&k)));
+    let scroll_requested = StoredValue::new(false);
+    let keyboard_navigating = StoredValue::new(false);
+    let last_pointer = StoredValue::new(None::<(i32, i32)>);
+    let prev_entries_len = StoredValue::new(0usize);
 
     // Keep active option visible inside the scrollable listbox when navigating via keyboard OR
-    // when incoming search results insert rows above a preserved selection.
+    // when incoming search results insert rows above a preserved selection. Mouse hover never
+    // scrolls the listbox under the cursor.
     Effect::new(move || {
-        let _ = entries.get().len();
+        let cur_len = entries.get().len();
+        let list_len_changed = prev_entries_len.get_value() != cur_len;
+        prev_entries_len.set_value(cur_len);
         let Some(opt_id) = active_descendant.get() else {
             return;
         };
         if !user_selected.get_untracked() {
             return;
         }
-        crate::ui::scroll_into_view_deferred(opt_id);
+        let should_scroll = scroll_requested.get_value() || list_len_changed;
+        scroll_requested.set_value(false);
+        if should_scroll {
+            crate::ui::scroll_into_view_deferred(opt_id);
+        }
     });
 
     let trigger_search_all = move |trimmed: String| {
@@ -737,6 +748,8 @@ pub fn CommandPalette(
                                 } else {
                                     (cur_idx + list.len() - 1) % list.len()
                                 };
+                                keyboard_navigating.set_value(true);
+                                scroll_requested.set_value(true);
                                 set_selected_key.set(Some(list[next_idx].key.clone()));
                                 set_user_selected.set(true);
                             } else if key == "Enter" {
@@ -842,7 +855,26 @@ pub fn CommandPalette(
                                                 "false"
                                             }
                                         };
-                                        let on_hover = move |_| {
+                                        let on_hover = move |ev: ev::MouseEvent| {
+                                            let pos = (ev.client_x(), ev.client_y());
+                                            if keyboard_navigating.get_value() {
+                                                match last_pointer.get_value() {
+                                                    None => {
+                                                        last_pointer.set_value(Some(pos));
+                                                        return;
+                                                    }
+                                                    Some(prev) if prev == pos => return,
+                                                    Some(_) => keyboard_navigating.set_value(false),
+                                                }
+                                            }
+                                            last_pointer.set_value(Some(pos));
+                                            if selected_key.get_untracked().as_deref()
+                                                == Some(row_key_hover.as_str())
+                                                && user_selected.get_untracked()
+                                            {
+                                                return;
+                                            }
+                                            scroll_requested.set_value(false);
                                             set_selected_key.set(Some(row_key_hover.clone()));
                                             set_user_selected.set(true);
                                         };
@@ -908,7 +940,8 @@ pub fn CommandPalette(
                                                         aria-selected=is_active_aria
                                                         class="palette-row palette-row-item"
                                                         class:palette-row-active=is_active_class
-                                                        on:mouseenter=on_hover
+                                                        on:mouseenter=on_hover.clone()
+                                                        on:mousemove=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-item-main">
@@ -960,7 +993,8 @@ pub fn CommandPalette(
                                                         aria-selected=is_active_aria
                                                         class="palette-row"
                                                         class:palette-row-active=is_active_class
-                                                        on:mouseenter=on_hover
+                                                        on:mouseenter=on_hover.clone()
+                                                        on:mousemove=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-nav-left">
@@ -984,7 +1018,8 @@ pub fn CommandPalette(
                                                         aria-selected=is_active_aria
                                                         class="palette-row palette-row-search-all"
                                                         class:palette-row-active=is_active_class
-                                                        on:mouseenter=on_hover
+                                                        on:mouseenter=on_hover.clone()
+                                                        on:mousemove=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-nav-left">
@@ -1010,7 +1045,8 @@ pub fn CommandPalette(
                                                         aria-selected=is_active_aria
                                                         class="palette-row palette-row-search-all"
                                                         class:palette-row-active=is_active_class
-                                                        on:mouseenter=on_hover
+                                                        on:mouseenter=on_hover.clone()
+                                                        on:mousemove=on_hover
                                                         on:click=move |_| execute_entry(entry_click.clone())
                                                     >
                                                         <span class="palette-nav-left">

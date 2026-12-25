@@ -12,7 +12,7 @@ use myctx_wire::content::{ContentDocumentsResponse, ListingMode, SearchMatch, Sn
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
 use url::Url;
-use uuid::uuid;
+use uuid::{Uuid, uuid};
 
 #[tokio::test]
 async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses_completed_preview_and_ignores_whitespace_edits()
@@ -665,6 +665,140 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
             "clippedSnippets": 0,
             "invertedSnippets": 0,
         })
+    );
+
+    page.close().await
+}
+
+#[tokio::test]
+async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+
+    let mut overview = empty_overview();
+    overview.can_access_vault = true;
+    overview.total_documents = 5;
+    overview.spaces = vec![space_summary("alice", 5)];
+
+    let mut browse = empty_documents_response();
+    browse.documents = (1..=5u128)
+        .map(|i| {
+            let mut doc = document_summary(
+                Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_f000 + i),
+                "alice",
+                format!("Household Note {i}"),
+            );
+            doc.snippet = format!("Summary for note {i}");
+            doc
+        })
+        .collect();
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
+    page.route_json("**/api/content/documents*", browse).await?;
+
+    page.goto(&env.url("/")).await?;
+    page.get_by_text(NameMatch::exact("Household Note 5"))
+        .wait_for()
+        .await?;
+
+    page.keyboard().press("Control+k").await?;
+    let palette = page.get_by_role("dialog", Some(NameMatch::contains("Quick jump and search")));
+    palette.wait_for().await?;
+
+    let fifth_recent = palette.get_by_role("option", Some(NameMatch::contains("Household Note 5")));
+    fifth_recent.wait_for().await?;
+    let all_docs_opt = palette.get_by_role("option", Some(NameMatch::contains("All documents")));
+    all_docs_opt.wait_for().await?;
+
+    let fifth_box = fifth_recent
+        .bounding_box()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing bounding box for Household Note 5"))?;
+    page.mouse_move(
+        fifth_box.x + fifth_box.width / 2.0,
+        fifth_box.y + fifth_box.height / 2.0,
+    )
+    .await?;
+    let _ = page
+        .wait_for_function(
+            "() => document.querySelector('.palette-row-active')?.textContent?.includes('Household Note 5') === true",
+            Duration::from_millis(25),
+            None,
+        )
+        .await?;
+    // Flush deferred macrotask timers before asserting scrollTop stays 0.
+    let _ = page
+        .eval_json("new Promise((resolve) => setTimeout(() => setTimeout(resolve, 0), 0))")
+        .await?;
+    let scroll_after_fifth = page
+        .eval_json("document.querySelector('.palette-results').scrollTop")
+        .await?
+        .as_f64()
+        .unwrap_or(-1.0);
+    assert!(
+        scroll_after_fifth.abs() < 0.5,
+        "hovering Household Note 5 should not scroll listbox, got scrollTop={scroll_after_fifth}"
+    );
+    assert_eq!(
+        fifth_recent
+            .get_attribute("aria-selected")
+            .await?
+            .as_deref(),
+        Some("true")
+    );
+
+    let all_docs_box = all_docs_opt
+        .bounding_box()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing bounding box for All documents"))?;
+    page.mouse_move(
+        all_docs_box.x + all_docs_box.width / 2.0,
+        all_docs_box.y + all_docs_box.height / 2.0,
+    )
+    .await?;
+    let _ = page
+        .wait_for_function(
+            "() => document.querySelector('.palette-row-active')?.textContent?.includes('All documents') === true",
+            Duration::from_millis(25),
+            None,
+        )
+        .await?;
+    let _ = page
+        .eval_json("new Promise((resolve) => setTimeout(() => setTimeout(resolve, 0), 0))")
+        .await?;
+    let scroll_after_all_docs = page
+        .eval_json("document.querySelector('.palette-results').scrollTop")
+        .await?
+        .as_f64()
+        .unwrap_or(-1.0);
+    assert!(
+        scroll_after_all_docs.abs() < 0.5,
+        "hovering All documents should not scroll listbox, got scrollTop={scroll_after_all_docs}"
+    );
+    assert_eq!(
+        all_docs_opt
+            .get_attribute("aria-selected")
+            .await?
+            .as_deref(),
+        Some("true"),
+        "selection must stay on All documents instead of jumping to Files"
+    );
+
+    // Keyboard navigation still scrolls offscreen items into view without losing selection.
+    let files_opt = palette.get_by_role("option", Some(NameMatch::contains("Files")));
+    page.keyboard().press("ArrowDown").await?;
+    let _ = page
+        .wait_for_function(
+            "() => document.querySelector('.palette-row-active')?.textContent?.includes('Files') === true",
+            Duration::from_millis(25),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        files_opt.get_attribute("aria-selected").await?.as_deref(),
+        Some("true")
     );
 
     page.close().await
