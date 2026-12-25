@@ -47,6 +47,7 @@ macro_rules! session_select_sql {
     };
 }
 
+mod drain;
 mod session;
 mod sweeper;
 #[cfg(test)]
@@ -65,6 +66,7 @@ use myctx_core::validated::UploadUuid;
 use tokio::sync::OwnedMutexGuard;
 use zeroize::Zeroizing;
 
+pub use self::drain::{DrainUploadsReport, run_keys_drain_uploads};
 pub use self::types::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
     MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,
