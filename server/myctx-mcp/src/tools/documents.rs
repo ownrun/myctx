@@ -575,10 +575,7 @@ pub async fn get_document(
         has_secret: rec.has_secret,
         secret_files: (deps.config.server.allow_secrets
             && !rec.is_historical
-            && rec
-                .secret_files
-                .as_array()
-                .is_some_and(|files| !files.is_empty()))
+            && !rec.secret_files.is_empty())
         .then_some(rec.secret_files),
         members: rec.members,
         circles: rec.circles,

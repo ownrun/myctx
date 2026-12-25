@@ -227,7 +227,7 @@ fn DocumentRow(
     let days_left = doc.days_left;
     let updated_rel = format_relative_past(Some(&doc.updated_at), &doc.updated_at);
     let updated_iso = doc.updated_at.clone();
-    let parsed_hits = doc.parsed_matches();
+    let parsed_hits = doc.matches.unwrap_or_default();
     let has_parsed_hits = !parsed_hits.is_empty();
     let hit_total = parsed_hits.len();
     let space_lower = doc.space.to_ascii_lowercase();

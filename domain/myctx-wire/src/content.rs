@@ -1,7 +1,7 @@
 use std::fmt;
 
 use jiff::Timestamp;
-pub use myctx_types::{AclRole, FileStorageKind, MultipartUploadStatus};
+pub use myctx_types::{AclRole, FileStorageKind, MultipartUploadStatus, SearchMatch};
 use myctx_types::{
     AgentName, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, StoreName,
     UploadFilename, Username,
@@ -163,74 +163,18 @@ pub struct ContentDocumentsResponse {
     pub next_offset: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SearchMatch {
-    SecretField {
-        key: String,
-    },
-    SecretFile {
-        file_id: Uuid,
-        filename: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        page: Option<u32>,
-    },
-    File {
-        file_id: Uuid,
-        filename: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        page: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        excerpt: Option<String>,
-    },
-}
-
-impl SearchMatch {
-    pub fn label(&self) -> String {
-        match self {
-            Self::SecretField { key } => format!("Secret field: {key}"),
-            Self::SecretFile { filename, page, .. } => match page {
-                Some(p) => format!("Secret file: {filename} (page {p})"),
-                None => format!("Secret file: {filename}"),
-            },
-            Self::File { filename, page, .. } => match page {
-                Some(p) => format!("File: {filename} (page {p})"),
-                None => format!("File: {filename}"),
-            },
-        }
-    }
-
-    pub fn unique_key(&self) -> String {
-        match self {
-            Self::SecretField { key } => format!("key:{key}"),
-            Self::SecretFile { file_id, page, .. } => match page {
-                Some(p) => format!("sfile:{file_id}:{p}"),
-                None => format!("sfile:{file_id}"),
-            },
-            Self::File { file_id, page, .. } => match page {
-                Some(p) => format!("file:{file_id}:{p}"),
-                None => format!("file:{file_id}"),
-            },
-        }
-    }
-
-    pub fn excerpt(&self) -> Option<&str> {
-        match self {
-            Self::File { excerpt, .. } => excerpt.as_deref().filter(|s| !s.trim().is_empty()),
-            Self::SecretField { .. } | Self::SecretFile { .. } => None,
-        }
-    }
-
-    pub fn file_id(&self) -> Option<Uuid> {
-        match self {
-            Self::File { file_id, .. } | Self::SecretFile { file_id, .. } => Some(*file_id),
-            Self::SecretField { .. } => None,
-        }
-    }
-
-    pub fn is_secret_field(&self) -> bool {
-        matches!(self, Self::SecretField { .. })
-    }
+fn deserialize_opt_search_matches<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<SearchMatch>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?;
+    Ok(raw.map(|arr| {
+        arr.into_iter()
+            .filter_map(|val| serde_json::from_value::<SearchMatch>(val).ok())
+            .collect()
+    }))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,19 +196,18 @@ pub struct ContentDocumentSummary {
     pub has_secret: bool,
     pub my_access: AclRole,
     pub score: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub matches: Option<serde_json::Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_search_matches"
+    )]
+    pub matches: Option<Vec<SearchMatch>>,
     pub match_type: Option<String>,
 }
 
 impl ContentDocumentSummary {
-    pub fn parsed_matches(&self) -> Vec<SearchMatch> {
-        let Some(serde_json::Value::Array(arr)) = &self.matches else {
-            return Vec::new();
-        };
-        arr.iter()
-            .filter_map(|val| serde_json::from_value::<SearchMatch>(val.clone()).ok())
-            .collect()
+    pub fn parsed_matches(&self) -> &[SearchMatch] {
+        self.matches.as_deref().unwrap_or_default()
     }
 
     pub fn is_email_document(&self) -> bool {

@@ -312,13 +312,13 @@ pub fn build_palette_entries(
                 },
             });
         }
-        hits.into_iter().take(MAX_MATCHES_PER_DOC).for_each(|hit| {
+        hits.iter().take(MAX_MATCHES_PER_DOC).for_each(|hit| {
             out.push(PaletteEntry {
                 key: format!("res:{}:{}", doc.id, hit.unique_key()),
                 section: PaletteSection::Results,
                 kind: PaletteEntryKind::Document {
                     doc: Box::new(doc.clone()),
-                    hit: Some(hit),
+                    hit: Some(hit.clone()),
                 },
             });
         });
@@ -1043,7 +1043,7 @@ mod tests {
 
     use super::*;
 
-    fn sample_doc(title: &str, matches: Option<serde_json::Value>) -> ContentDocumentSummary {
+    fn sample_doc(title: &str, matches: Option<Vec<SearchMatch>>) -> ContentDocumentSummary {
         ContentDocumentSummary {
             id: Uuid::now_v7(),
             space: "alice".to_string(),
@@ -1121,10 +1121,17 @@ mod tests {
         let file_id = Uuid::now_v7();
         let res = vec![sample_doc(
             "Router",
-            Some(serde_json::json!([
-                { "kind": "secret_field", "key": "wifi_pass" },
-                { "kind": "file", "file_id": file_id, "filename": "manual.pdf", "page": 3 }
-            ])),
+            Some(vec![
+                SearchMatch::SecretField {
+                    key: "wifi_pass".to_string(),
+                },
+                SearchMatch::File {
+                    file_id,
+                    filename: "manual.pdf".to_string(),
+                    page: Some(3),
+                    excerpt: None,
+                },
+            ]),
         )];
         let entries = build_palette_entries("wifi", Some(&ov), &[], &res, true, false, true);
 

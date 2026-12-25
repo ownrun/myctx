@@ -432,8 +432,8 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
         }
         assert_eq!(hit.match_type.as_deref(), Some("title+fts"));
         assert_eq!(
-            hit.matches.as_ref().map(|m| &m[0]["filename"]),
-            Some(&serde_json::json!("review.txt"))
+            hit.matches.as_deref().and_then(|m| m[0].filename()),
+            Some("review.txt")
         );
     });
     assert_eq!(
@@ -492,16 +492,12 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     let mut mixed = hits[..1].to_vec();
     load_search_previews(&mut tx, &mut hits[..1], query.query.as_deref()).await?;
     assert!(hits[1].matches.is_none());
-    let matches = hits[0]
-        .matches
-        .as_ref()
-        .and_then(Value::as_array)
-        .context("missing file hits")?;
+    let matches = hits[0].matches.as_deref().context("missing file hits")?;
     assert_eq!(matches.len(), FILES as usize);
     assert!(
         matches
             .iter()
-            .all(|m| m["page"] == 1 && m["excerpt"] == "zircon page 1")
+            .all(|m| m.page() == Some(1) && m.excerpt() == Some("zircon page 1"))
     );
 
     tx.execute("RESET ROLE").await?;
@@ -527,9 +523,12 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
 
     // A semantic hit on a different page of the same file must survive
     // fusion as one match, with the first matching keyword page preferred.
-    mixed[0].matches = Some(serde_json::json!([{
-        "kind":"file", "file_id":matches[0]["file_id"], "page":2
-    }]));
+    mixed[0].matches = Some(vec![myctx_core::types::SearchMatch::File {
+        file_id: matches[0].file_id().context("missing file_id")?,
+        filename: matches[0].filename().unwrap_or_default().to_string(),
+        page: Some(2),
+        excerpt: None,
+    }]);
     tx.execute("SET LOCAL ROLE myctx_vault").await?;
     load_search_previews(&mut tx, &mut mixed, query.query.as_deref()).await?;
     assert_eq!(mixed[0].matches, hits[0].matches);
@@ -726,27 +725,26 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     load_search_previews(&mut tx, &mut stale, query.query.as_deref()).await?;
     let names = stale[0]
         .matches
-        .as_ref()
-        .and_then(Value::as_array)
+        .as_deref()
         .context("missing protected names")?;
     assert_eq!(names.len(), 2);
     assert_eq!(
         names[0],
-        serde_json::json!({"kind":"secret_field","key":"cobalt"})
+        myctx_core::types::SearchMatch::SecretField {
+            key: "cobalt".to_string()
+        }
     );
-    assert_eq!(names[1]["kind"], "secret_file");
-    assert_eq!(names[1]["filename"], "cobalt.pdf");
-    assert!(names[1].get("excerpt").is_none());
+    assert!(matches!(
+        &names[1],
+        myctx_core::types::SearchMatch::SecretFile { filename, .. } if filename == "cobalt.pdf"
+    ));
+    assert!(names[1].excerpt().is_none());
 
     load_search_previews(&mut tx, &mut hits, query.query.as_deref()).await?;
-    let all = hits[0]
-        .matches
-        .as_ref()
-        .and_then(Value::as_array)
-        .context("missing mixed hits")?;
+    let all = hits[0].matches.as_deref().context("missing mixed hits")?;
     assert_eq!(all.len(), 3);
     assert_eq!(all[0], names[0]);
-    assert_eq!(all[1]["filename"], "cobalt.txt");
+    assert_eq!(all[1].filename(), Some("cobalt.txt"));
     assert_eq!(all[2], names[1]);
     tx.rollback().await?;
     Ok(())

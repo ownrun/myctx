@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AclRole, FileLinkInfo};
+use myctx_core::types::{AclRole, FileLinkInfo, SearchMatch, SecretFileRef};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -256,7 +256,7 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub matches: Option<serde_json::Value>,
+    pub matches: Option<Vec<SearchMatch>>,
     pub match_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<AclRole>,
@@ -329,7 +329,7 @@ pub struct GetDocumentOutput {
     pub files: Vec<FileLinkInfo>,
     pub has_secret: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret_files: Option<serde_json::Value>,
+    pub secret_files: Option<Vec<SecretFileRef>>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]

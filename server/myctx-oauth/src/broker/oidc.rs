@@ -537,10 +537,24 @@ pub async fn verify_access_token_detailed(
         && !claims.azp.as_deref().is_some_and(|id| id != client_id)
         && !client_id.chars().any(char::is_control)
         && (1..=253402300799).contains(&claims.exp);
-    let mut verified = serde_json::json!({
-        "issuer": identity.issuer, "subject": identity.subject,
-        "client_id": if registered { client_id.as_str() } else { "external-as" },
-    });
+    #[derive(serde::Serialize)]
+    struct SecretClientBinding<'a> {
+        #[serde(flatten)]
+        client: &'a myctx_core::types::AgentClientIdentity,
+        binding: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        connection_until: Option<i64>,
+    }
+
+    let verified = myctx_core::types::AgentClientIdentity {
+        issuer: identity.issuer.clone(),
+        subject: identity.subject.clone(),
+        client_id: if registered {
+            client_id.clone()
+        } else {
+            "external-as".to_string()
+        },
+    };
     let effective_scopes = state
         .repo
         .observe_agent(
@@ -568,13 +582,18 @@ pub async fn verify_access_token_detailed(
     } else {
         None
     };
-    let secret_client = binding.map(|binding| {
-        verified["binding"] = binding.into();
-        if (1..=253402300799).contains(&claims.exp) {
-            verified["connection_until"] = claims.exp.into();
-        }
-        SecretString::from(verified.to_string())
-    });
+    let secret_client = binding
+        .and_then(|binding| {
+            serde_json::to_string(&SecretClientBinding {
+                client: &verified,
+                binding,
+                connection_until: (1..=253402300799)
+                    .contains(&claims.exp)
+                    .then_some(claims.exp),
+            })
+            .ok()
+        })
+        .map(SecretString::from);
 
     let subject = myctx_core::validated::OidcSubject::try_new(identity.subject).map_err(|err| {
         AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(

@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::types::SearchMatch;
 use sqlx::Row;
 use tokio::sync::Semaphore;
+use uuid::Uuid;
 
 pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
@@ -253,35 +255,46 @@ fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
     merge_targets(hit, other.matches);
 }
 
-pub(crate) fn merge_targets(hit: &mut DocumentListRow, other: Option<serde_json::Value>) {
-    let Some(serde_json::Value::Array(extra)) = other else {
+#[derive(PartialEq, Eq, Hash)]
+enum MatchIdentity {
+    File(Uuid),
+    SecretField(String),
+}
+
+fn match_identity(m: &SearchMatch) -> MatchIdentity {
+    match m {
+        SearchMatch::SecretField { key } => MatchIdentity::SecretField(key.clone()),
+        SearchMatch::SecretFile { file_id, .. } | SearchMatch::File { file_id, .. } => {
+            MatchIdentity::File(*file_id)
+        }
+    }
+}
+
+pub(crate) fn merge_targets(hit: &mut DocumentListRow, other: Option<Vec<SearchMatch>>) {
+    let Some(extra) = other else {
         return;
     };
-    let existing = hit.matches.get_or_insert_with(|| serde_json::json!([]));
-    if let Some(matches) = existing.as_array_mut() {
-        let identity = |m: &serde_json::Value| {
-            (
-                m["file_id"].as_str().map(str::to_owned),
-                m["key"].as_str().map(str::to_owned),
-            )
-        };
-        let mut positions: HashMap<_, _> = matches
-            .iter()
-            .enumerate()
-            .map(|(i, target)| (identity(target), i))
-            .collect();
-        extra.into_iter().for_each(|target| {
-            if let Some(&index) = positions.get(&identity(&target)) {
-                let same = &mut matches[index];
-                if same.get("page").is_none() && target.get("page").is_some() {
-                    *same = target;
-                }
-            } else {
-                positions.insert(identity(&target), matches.len());
-                matches.push(target);
-            }
-        });
+    if extra.is_empty() {
+        return;
     }
+    let matches = hit.matches.get_or_insert_with(Vec::new);
+    let mut positions: HashMap<MatchIdentity, usize> = matches
+        .iter()
+        .enumerate()
+        .map(|(i, target)| (match_identity(target), i))
+        .collect();
+    extra.into_iter().for_each(|target| {
+        let id = match_identity(&target);
+        if let Some(&index) = positions.get(&id) {
+            let same = &mut matches[index];
+            if same.page().is_none() && target.page().is_some() {
+                *same = target;
+            }
+        } else {
+            positions.insert(id, matches.len());
+            matches.push(target);
+        }
+    });
 }
 
 pub(crate) fn fuse(
@@ -426,17 +439,58 @@ mod tests {
 
     #[test]
     fn fusion_preserves_file_pages_and_deduplicates_labels() {
+        let file_a = Uuid::from_u128(0xa);
+        let file_b = Uuid::from_u128(0xb);
         let mut lexical = hit(1, "fts");
-        lexical.matches = Some(serde_json::json!([{"file_id":"a"}, {"key":"pin"}]));
+        lexical.matches = Some(vec![
+            SearchMatch::File {
+                file_id: file_a,
+                filename: "a.pdf".to_string(),
+                page: None,
+                excerpt: None,
+            },
+            SearchMatch::SecretField {
+                key: "pin".to_string(),
+            },
+        ]);
         let mut dense = hit(1, "semantic");
-        dense.matches =
-            Some(serde_json::json!([{"file_id":"a","page":4}, {"key":"pin"}, {"file_id":"b"}]));
+        dense.matches = Some(vec![
+            SearchMatch::File {
+                file_id: file_a,
+                filename: "a.pdf".to_string(),
+                page: Some(4),
+                excerpt: None,
+            },
+            SearchMatch::SecretField {
+                key: "pin".to_string(),
+            },
+            SearchMatch::File {
+                file_id: file_b,
+                filename: "b.pdf".to_string(),
+                page: None,
+                excerpt: None,
+            },
+        ]);
         let result = fuse(vec![lexical], vec![dense], 1);
         assert_eq!(
             result[0].matches,
-            Some(serde_json::json!([
-                {"file_id":"a","page":4}, {"key":"pin"}, {"file_id":"b"}
-            ]))
+            Some(vec![
+                SearchMatch::File {
+                    file_id: file_a,
+                    filename: "a.pdf".to_string(),
+                    page: Some(4),
+                    excerpt: None,
+                },
+                SearchMatch::SecretField {
+                    key: "pin".to_string(),
+                },
+                SearchMatch::File {
+                    file_id: file_b,
+                    filename: "b.pdf".to_string(),
+                    page: None,
+                    excerpt: None,
+                },
+            ])
         );
     }
 
@@ -444,12 +498,15 @@ mod tests {
     fn fusion_keeps_all_matching_attachments() {
         let mut a = hit(1, "fts");
         let mut b = hit(1, "semantic");
-        let targets = |range: std::ops::Range<i32>| {
-            serde_json::Value::Array(
-                range
-                    .map(|i| serde_json::json!({"file_id":i.to_string()}))
-                    .collect(),
-            )
+        let targets = |range: std::ops::Range<u128>| {
+            range
+                .map(|i| SearchMatch::File {
+                    file_id: Uuid::from_u128(i + 1),
+                    filename: format!("f{i}.pdf"),
+                    page: None,
+                    excerpt: None,
+                })
+                .collect::<Vec<_>>()
         };
         a.matches = Some(targets(0..40));
         b.matches = Some(targets(20..60));
