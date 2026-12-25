@@ -1,11 +1,11 @@
 # Developer & Coding-Agent Guide
 
-Repo conventions and verification gates for contributors and coding agents working on `myctx`.
+Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIBUTING.md](CONTRIBUTING.md) covers the process: proposing a design, building and testing, sending a change and releasing.
 
 ## Layout
 
-- `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers (also tested with `--no-default-features` and compiled standalone for `wasm32-unknown-unknown`).
-- `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (zero server/browser framework deps; compiled standalone for `wasm32-unknown-unknown`).
+- `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
+- `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (no server or browser framework dependencies).
 - `server/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
@@ -16,11 +16,11 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-web/dist/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
-- `postgres/migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
+- `postgres/migrations/` - `sqlx` PostgreSQL 18 migrations, run as DB owner `context`.
 - `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
 - `.github/ci/` - CI routing and regression tests.
-- `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
+- `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
 - `examples/` - CI-validated `config/config.toml` and integration templates.
 
@@ -30,15 +30,15 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **Rust iteration:** Prefer iterator or stream combinators. [Dylint](https://github.com/ownrun/rust-lints) rejects `for`, `while` and `while let` loops unless they `.await` on each iteration.
 - **Rust errors:** Never use `String` or `&str` as the error type in new APIs. Return a typed error that implements `std::error::Error` or use `anyhow::Result` for application-level context. Preserve underlying errors and match variants instead of parsing messages. [Dylint](https://github.com/ownrun/rust-lints) rejects functions that return `String`, `&str` or `()` errors, and code outside tests that matches on the text of an error.
 - **Rust macros:** Call the macros listed in [`dylint.toml`](dylint.toml) by full path, such as `anyhow::bail!`. [Dylint](https://github.com/ownrun/rust-lints) rejects bare calls.
-- **Formatting & imports:** Use the pinned nightly formatter from the [verification commands](#verification-commands). Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
+- **Formatting & imports:** Format with the pinned nightly from the [CI](.github/workflows/ci.yml) formatting step, not stable. Keep import groups in order (`std`/`core`/`alloc` -> external crates -> `crate`/`super`/`self`, separated by one blank line).
 - **Printable characters:** Do not use em-dashes, smart quotes, arrows, emoji, or invisible characters in git-tracked files. Letters of any language are fine. [charlint](https://github.com/ownrun/charlint) checks this in CI.
-- **No personal context leaks:** Never put real names, handles, personal domains/hosts, IPs, account IDs, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use fictional names (`Mom`, `Dad`, `Lee`, `Harvey`, `alice`, `bob`) and reserved domains (`example.com`, `*.example`) per [`CONTRIBUTING.md`](CONTRIBUTING.md#send-the-change).
+- **No personal context leaks:** Never put real names, handles, email addresses, personal domains/hosts, IPs, account IDs, encryption recipients, keys, or live `myctx` records into code, tests, docs, examples, screenshots, commit messages, or PR descriptions. Use the fictional [demo cast](examples/demo/dex.yaml) (`Mom`, `Dad`, `Lee`, `Harvey`) or `alice` and `bob`, with reserved domains (`example.com`, `*.example`). Check `git diff` before pushing. If personal data enters a branch, rewrite it out before merging instead of hiding it in a later commit.
 - **Licenses & supply chain:** `deny.toml` enforces permissive Apache-2.0-compatible licenses (anti-GPL/AGPL), crates.io-only sources, and RustSec advisories. Never add copyleft-only crates.
-- **SQL & RLS invariants:** All `postgres/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass CI `up -> down -> up` (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`). Add static grants by renaming and wrapping `context.grant_static_roles()`, so parallel branches cannot overwrite each other's grants. Before dropping a function, replace the layer that names it.
+- **SQL & RLS invariants:** All `postgres/migrations/` files must be paired `<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; never modify already-applied `.up.sql` files. New migrations must pass the [`up -> down -> up` test](postgres/tests/postgres.rs) (genuinely irreversible data rewrites must fail closed in `.down.sql` with `ERRCODE = '0A000'`). Enforce all access control inside PostgreSQL RLS under `myctx_user` / `myctx_vault` via `with_user_tx` (never app-only checks, never grant `myctx_mcp` `USAGE` on `context` or `vault`). Test both allowed and denied access. Add static grants by renaming and wrapping `context.grant_static_roles()`, so parallel branches cannot overwrite each other's grants. Before dropping a function, replace the layer that names it.
 - **HTTP boundaries:** Keep Axum handlers, browser pages, response headers and status mapping in `myctx-http`. Keep file storage, OAuth and session operations independent of Axum. See the [dependency checks](.github/ci/dependencies.sh).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
-- **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
-- **Web Console UI:** `webapp/myctx-web/dist/` is generated (gitignored) by `trunk build --locked --release` in `webapp/myctx-web/`. Debug server builds embed placeholder UI assets when `dist/` is absent; release builds (`--release` or `MYCTX_REQUIRE_WEB_DIST=1`) need it built first.
+- **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the [owner](#docs-ssot-ownership-map) instead. Preserve anchors when you change headings.
+- **Web Console UI:** `webapp/myctx-web/dist/` is generated and gitignored. [Build it](CONTRIBUTING.md#web-console) before a release build (`--release` or `MYCTX_REQUIRE_WEB_DIST=1`). Debug builds embed placeholders when it is absent.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
@@ -56,8 +56,10 @@ Repo conventions and verification gates for contributors and coding agents worki
 | MCP tools, schemas, and limits | `server/myctx-mcp/src/` and `server/myctx-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
 | Config defaults and env var names | `examples/config/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
 | PostgreSQL roles and SQL schemas | `server/myctx/sql/roles.sql` and `postgres/migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
-| Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse `Mom`, `Dad`, `Lee`, and `Harvey` across examples |
-| CI and contributor verification gates | `.github/workflows/ci.yml` and `AGENTS.md` | `CONTRIBUTING.md` links here instead of duplicating commands |
+| Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse the cast across examples |
+| Project rules | `AGENTS.md` | `CONTRIBUTING.md` links here instead of repeating them |
+| Verification commands | `.github/workflows/ci.yml` | Link to its jobs; do not copy the commands |
+| Design proposals, local setup, pull requests and releases | `CONTRIBUTING.md` | `AGENTS.md` links here |
 
 ## MCP tools
 
@@ -69,49 +71,4 @@ Repo conventions and verification gates for contributors and coding agents worki
 
 ## Verification Commands
 
-```bash
-rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt
-cargo +nightly-2026-12-19 fmt --all # CI adds -- --check
-CARGO_INCREMENTAL=0 cargo clippy --workspace --exclude myctx-browser-tests --exclude myctx-text --exclude myctx-web --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-types --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-wire --target wasm32-unknown-unknown --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-text --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-web --target wasm32-unknown-unknown --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-config --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo clippy -p myctx-blobs --all-targets --locked -- -D warnings
-CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked
-CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
-CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-web --locked
-CARGO_INCREMENTAL=0 cargo test -p myctx-browser-tests --lib --locked
-(cd webapp/myctx-web && trunk build --locked --release)
-# Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
-# Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run one Cargo command
-# at a time per cluster. The upgrade and vector suites require pgvector.
-# Use --test postgres for the baseline suite on plain PostgreSQL.
-cargo test --locked -p myctx-postgres-tests
-cargo test --locked -p myctx-api-tests
-cargo test --locked -p myctx-files -p myctx-sources -p myctx-store --test links --test drafts --test indexing -- --ignored
-# For the encrypted restore drill set MYCTX_TEST_POSTGRES_CONTAINER to that service's container ID.
-cargo test --locked -p myctx --test operations -- --ignored
-CARGO_INCREMENTAL=0 cargo test -p myctx-types --no-default-features --locked
-bash .github/ci/dylint.sh --install
-bash .github/ci/dependencies.sh
-cargo deny check bans licenses sources advisories
-
-# Repository checks (Python 3.11+ and rumdl, see CI for the pinned version):
-uvx --from git+https://github.com/ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 charlint # v0.2.0, needs uv
-rumdl check .
-BASE_SHA=origin/main python3 -B .github/ci/history.py
-python3 -B -m unittest discover -s .github/ci
-python3 -B -m unittest discover -s one-click-deploy/tests
-python3 one-click-deploy/templates/render.py --check
-
-# Pure-Rust Chrome browser E2E suites (uses Google Chrome):
-cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
-# With a fresh browser demo running on http://127.0.0.1:8091/:
-cargo test --locked -p myctx-browser-tests --test demo -- --ignored
-```
+[CI](.github/workflows/ci.yml) is the list of commands. Its jobs are named after the parts of the project, and each step is one check. Run the steps of the jobs that [match your change](CONTRIBUTING.md#build-and-test).
