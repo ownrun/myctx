@@ -94,7 +94,7 @@ open the file.
 | Filename | Normalized substring, even before extraction | Name alone |
 | Ordinary file description | Normalized substring | None |
 | Extracted text or OCR | First page with every word, as written or by its stem | Each passage separately, without the filename |
-| Top-level secret field name | Normalized substring, or every word in the document title and the name together, with at least one in the name. A quoted phrase must be inside the name. | Key alone |
+| Top-level secret field name | Normalized substring, or every word in the document title and the name together, with at least one in the name that is not a filler word. A quoted phrase of several words must be inside the name. | Key alone |
 | Secret field value | Never | Never |
 
 #### 2.1.1 Query syntax and filters

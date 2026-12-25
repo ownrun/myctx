@@ -714,12 +714,15 @@ pub async fn tools_and_rls(
         "{effective}"
     );
     assert!(!effective.to_string().contains("vault:"));
-    let result = env.tool_ok(alice_jwt, "search_documents", fields).await?;
-    assert_eq!(
-        result["documents"][0]["matches"],
-        json!([{"kind":"secret_field","key":"mrz_line1"}])
-    );
-    assert!(!result.to_string().contains("P<USAALICE"));
+    // The field name alone, then words from the title and the name.
+    for query in [fields, json!({"query":"mrz us passport"})] {
+        let result = env.tool_ok(alice_jwt, "search_documents", query).await?;
+        assert_eq!(
+            result["documents"][0]["matches"],
+            json!([{"kind":"secret_field","key":"mrz_line1"}])
+        );
+        assert!(!result.to_string().contains("P<USAALICE"));
+    }
     // Normal note permissions, no separate secret permission or file grant.
     let ask = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     assert_eq!(ask["status"], "pending");
@@ -937,6 +940,7 @@ pub async fn tools_and_rls(
         .tool_ok(kid_jwt, "get_document", json!({ "id": document_id }))
         .await?;
     assert_eq!(kid_fam["has_secret"], true);
+    assert_eq!(kid_fam["secret_fields"], json!(["mrz_line1", key]));
     assert_eq!(json_arr(&kid_fam, "files")?.len(), 0);
 
     env.tool_err(

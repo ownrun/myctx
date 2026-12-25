@@ -13,14 +13,26 @@ AS $function$
       context.search_target_kind(f.document_id,f.id,f.filename,1)='secret_file' AS can_search
     FROM vault.files f JOIN vault.file_terms n ON n.file_id=f.id JOIN visible d ON d.id=f.document_id
     WHERE f.is_secret AND f.archived_at IS NULL
+  ), fields AS MATERIALIZED (
+    SELECT d.id,d.title,k AS name FROM visible d JOIN vault.secrets s ON s.document_id=d.id
+    CROSS JOIN LATERAL jsonb_object_keys(s.data) AS k
+  ), names AS MATERIALIZED (
+    -- Many documents share a name. Split each one into words once.
+    SELECT name,strpos(context.search_norm(name),needle)>0 AS literal,context.page_vector(name) AS terms
+    FROM (SELECT DISTINCT name FROM fields) n
+  ), configs AS (
+    SELECT 'simple'::regconfig AS cfg UNION SELECT unnest(languages) FROM context.search_settings
+  ), asked AS MATERIALIZED (
+    -- The name must supply a word that no language ignores.
+    SELECT array_agg(l.lexeme) AS words FROM unnest(string_to_array(needle,' ')) w CROSS JOIN configs
+    CROSS JOIN LATERAL unnest(to_tsvector(cfg,w)) l
+    WHERE NOT EXISTS (SELECT FROM configs c WHERE to_tsvector(c.cfg,w)=''::tsvector)
   )
-  SELECT d.id,'secret_field'::text,NULL::uuid,k,NULL::integer,NULL::text
-  FROM visible d JOIN vault.secrets s ON s.document_id=d.id
-  CROSS JOIN LATERAL jsonb_object_keys(s.data) AS k
-  WHERE strpos(context.search_norm(k),needle)>0
-     OR (tsvector_to_array(context.page_vector(k)) && (SELECT tsvector_to_array(context.page_vector(needle)))
-         -- Without the title's word positions a quoted phrase cannot run from it into the name.
-         AND (strip(context.page_vector(d.title))||context.page_vector(k)) @@ query)
+  SELECT f.id,'secret_field'::text,NULL::uuid,f.name,NULL::integer,NULL::text
+  FROM fields f JOIN names n USING (name)
+  WHERE n.literal OR (tsvector_to_array(n.terms) && (SELECT words FROM asked)
+    -- Without the title's word positions a quoted phrase cannot run from it into the name.
+    AND (strip(context.page_vector(f.title))||n.terms) @@ query)
   UNION ALL
   SELECT f.document_id,'secret_file',f.id,f.filename,hit.page,NULL::text
   FROM protected f LEFT JOIN LATERAL (
