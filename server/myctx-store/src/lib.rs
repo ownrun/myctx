@@ -2,6 +2,7 @@ pub mod agents;
 pub mod circles;
 pub mod documents;
 pub mod embeddings;
+pub mod files;
 pub mod secrets;
 
 use jiff::Timestamp;
