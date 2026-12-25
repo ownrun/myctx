@@ -17,7 +17,7 @@ For substantial changes, outline the problem, alternatives, trade-offs and open 
 <a name="rust"></a>
 <a name="21-rust"></a>
 
-Build with stable Rust. Debug builds work without Wasm tools (embedding placeholder UI assets when `webapp/myctx-web/dist/` has not been built); run `trunk build --locked --release` in `webapp/myctx-web/` before running the Web Console, browser tests, or release builds. For formatting, use the pinned nightly formatter from the [verification commands](AGENTS.md#verification-commands). It leaves the default toolchain unchanged.
+Build with stable Rust. Debug builds work without the web console and embed placeholder files instead. To use the console, run browser tests or make a release build, [build the console](#web-console) first. For formatting, use the pinned nightly formatter from the [verification commands](AGENTS.md#verification-commands). It leaves the default toolchain unchanged.
 
 ```sh
 cargo build --locked -p myctx
@@ -28,16 +28,39 @@ Follow the [project rules](AGENTS.md#hard-rules) and run the [verification comma
 
 <a name="postgresql"></a>
 <a name="22-postgresql"></a>
-<a name="web-console"></a>
-<a name="23-web-console"></a>
 
 - **Docs** - Keep each topic in [one guide](AGENTS.md#docs-ssot-ownership-map). Preserve anchors and run `rumdl check .` to check headings and links.
 - **Dependencies** - Run `cargo machete --with-metadata`.
-- **Console** - Build the Leptos WebAssembly bundle into the gitignored `webapp/myctx-web/dist/` directory with `trunk build --locked --release`. Run browser tests with `cargo test --locked -p myctx-browser-tests --test wasm`.
 - **Database** - [Prepare a disposable PostgreSQL cluster](docs/setup.md#prepare-postgresql). Tests create databases and change cluster roles. Run SQL tests as a cluster administrator.
 - **Live tests** - Use a disposable PostgreSQL cluster. See [verification commands](AGENTS.md#verification-commands) for the baseline and pgvector suites.
 - **Search performance** - [Compare search revisions](server/myctx-api-tests/benches/README.md) using synthetic data and a local encoder.
 - **Migrations** - Check [migration reversibility](postgres/tests/postgres.rs). Test both allowed and denied access.
+
+<a name="23-web-console"></a>
+
+### Web console
+
+[Trunk](https://github.com/trunk-rs/trunk) compiles the console to WebAssembly and writes it to `webapp/myctx-web/dist/`, which git ignores. The server embeds those files when you build it. Install Trunk and the WebAssembly target once:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+```
+
+If the latest Trunk does not work, install the version [CI uses](.github/actions/build-web/action.yml). Trunk downloads the other tools it needs.
+
+Build the console, then the server. Rebuild both after changing the console:
+
+```sh
+(cd webapp/myctx-web && trunk build --locked --release)
+cargo build --locked -p myctx
+```
+
+With the console built, run the browser tests. They need Google Chrome:
+
+```sh
+cargo test --locked -p myctx-browser-tests --test wasm
+```
 
 <a name="send-the-change"></a>
 
