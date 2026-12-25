@@ -5,10 +5,11 @@ use myctx_core::RowTimestamp;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::SecretFieldKey;
-use serde::Deserialize;
+use myctx_core::validated::{AgentId, AgentName, ConnectionId, SecretFieldId, SecretFieldKey};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
+use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::{
@@ -785,29 +786,94 @@ pub const APPROVALS: &str = "SELECT jsonb_build_object(
                AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
              ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretApprovalDecision {
+    Pending,
+    Once,
+    Always,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretApprovalEntry {
+    pub id: Uuid,
+    pub document_id: Uuid,
+    pub title: Option<String>,
+    pub space: Option<String>,
+    pub key: String,
+    pub file_id: Option<Uuid>,
+    pub issuer: String,
+    pub client_id: String,
+    pub connection_id: ConnectionId,
+    pub agent_id: AgentId,
+    pub access_agent_id: Option<AgentId>,
+    pub default_name: Option<String>,
+    pub custom_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_name: Option<String>,
+    pub field_id: SecretFieldId,
+    pub can_remember: bool,
+    pub decision: SecretApprovalDecision,
+    pub requested_at: Timestamp,
+    pub granted_at: Option<Timestamp>,
+    pub expires_at: Option<Timestamp>,
+    pub available: bool,
+    pub nested: Option<bool>,
+    pub earlier_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InactiveAgent {
+    pub agent_id: AgentId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleApprovalAction {
+    Once,
+    Always,
+    Deny,
+    Revoke,
+}
+
+impl SingleApprovalAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Always => "always",
+            Self::Deny => "deny",
+            Self::Revoke => "revoke",
+        }
+    }
+}
+
 /// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
 pub async fn approvals(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: Option<Uuid>,
-) -> Result<Vec<Value>, AppError> {
+) -> Result<Vec<SecretApprovalEntry>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query_scalar(APPROVALS)
+                let rows: Vec<Json<SecretApprovalEntry>> = sqlx::query_scalar(APPROVALS)
                     .bind(document_id)
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(AppError::from_sqlx)?;
+                Ok(rows.into_iter().map(|row| row.0).collect())
             })
         })
         .await
 }
 
 /// Show retained names independently of the active access directory.
-pub async fn inactive_agents(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Value>, AppError> {
+pub async fn inactive_agents(
+    pools: &DbPools,
+    ctx: &TxContext,
+) -> Result<Vec<InactiveAgent>, AppError> {
     pools.with_user_tx(ctx, |tx| Box::pin(async move {
-        sqlx::query_scalar(
+        let rows: Vec<Json<InactiveAgent>> = sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
              FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT (g.selected_only AND NOT (
                vault.new_agents_limited()
@@ -821,16 +887,21 @@ pub async fn inactive_agents(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Val
                WHERE a.user_id = g.user_id AND a.agent_id = g.agent_id
                  AND (a.decision = 'always' OR a.request_until > now())
              ) ORDER BY lower(coalesce(g.custom_name,g.default_name))"
-        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)
+        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
+        Ok(rows.into_iter().map(|row| row.0).collect())
     })).await
 }
 
-pub async fn forget_agent(pools: &DbPools, ctx: &TxContext, agent: String) -> Result<(), AppError> {
+pub async fn forget_agent(
+    pools: &DbPools,
+    ctx: &TxContext,
+    agent: AgentId,
+) -> Result<(), AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let removed: bool = sqlx::query_scalar("SELECT vault.forget_agent($1)")
-                    .bind(agent)
+                    .bind(agent.as_str())
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -849,8 +920,8 @@ pub async fn forget_agent(pools: &DbPools, ctx: &TxContext, agent: String) -> Re
 pub async fn name_agent(
     pools: &DbPools,
     ctx: &TxContext,
-    agent: String,
-    name: String,
+    agent: AgentId,
+    name: AgentName,
 ) -> Result<(), AppError> {
     pools.with_user_tx(ctx, move |tx| {
         Box::pin(async move {
@@ -866,8 +937,8 @@ pub async fn name_agent(
                        AND (lower(other.default_name) = lower($2) OR lower(other.custom_name) = lower($2))
                    )",
             )
-            .bind(agent)
-            .bind(name)
+            .bind(agent.as_str())
+            .bind(name.as_str())
             .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
             if result.rows_affected() != 1 {
                 return Err(AppError::Conflict(
@@ -883,14 +954,14 @@ pub async fn decide_approval(
     pools: &DbPools,
     ctx: &TxContext,
     id: Uuid,
-    action: String,
+    action: SingleApprovalAction,
 ) -> Result<bool, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 sqlx::query_scalar("SELECT vault.decide_secret_request($1,$2)")
                     .bind(id)
-                    .bind(action)
+                    .bind(action.as_str())
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)
@@ -970,4 +1041,63 @@ pub async fn revoke_approvals(
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEX_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const HEX_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn secret_approval_entry_decodes_nullable_fields_and_omits_absent_reported_name()
+    -> anyhow::Result<()> {
+        let id = Uuid::now_v7();
+        let doc_id = Uuid::now_v7();
+        let entry: SecretApprovalEntry = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "document_id": doc_id,
+            "title": "Home Network",
+            "space": "family",
+            "key": "wifi_password",
+            "file_id": null,
+            "issuer": "https://idp.example.com",
+            "client_id": "dyn$bot",
+            "connection_id": HEX_B,
+            "agent_id": HEX_A,
+            "access_agent_id": HEX_A,
+            "default_name": "Assistant",
+            "custom_name": null,
+            "field_id": HEX_B,
+            "can_remember": true,
+            "decision": "pending",
+            "requested_at": "2026-12-20T12:00:00.250+00:00",
+            "granted_at": null,
+            "expires_at": "2026-12-20T12:10:00+00:00",
+            "available": true,
+            "nested": null,
+            "earlier_title": null
+        }))?;
+        assert_eq!(entry.decision, SecretApprovalDecision::Pending);
+        assert_eq!(entry.reported_name, None);
+        assert_eq!(entry.nested, None);
+
+        let encoded = serde_json::to_value(&entry)?;
+        assert!(encoded.get("reported_name").is_none());
+
+        let inactive: InactiveAgent = serde_json::from_value(serde_json::json!({
+            "agent_id": HEX_A,
+            "name": "Retired Bot"
+        }))?;
+        assert_eq!(inactive.agent_id.as_str(), HEX_A);
+        assert!(
+            serde_json::from_value::<InactiveAgent>(serde_json::json!({
+                "agent_id": "invalid",
+                "name": "Retired Bot"
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
 }

@@ -1,38 +1,99 @@
 //! Console access inventory. Read documents under the person's own RLS and
 //! evaluate the same eligibility predicate used for the agent's requests.
+use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use serde::Deserialize;
-use serde_json::Value;
+use myctx_core::types::AclRole;
+use myctx_core::validated::{AgentId, CircleName};
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    revision: i64,
-    selected: bool,
-    files: bool,
-    documents: Vec<Uuid>,
-    circles: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLimits {
+    pub revision: i64,
+    pub selected: bool,
+    pub files: bool,
+    pub documents: Vec<Uuid>,
+    pub circles: Vec<CircleName>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentDocumentsFilter {
+    pub q: String,
+    pub offset: u32,
+    pub edit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTokenEntry {
+    pub until: Timestamp,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDirectoryEntry {
+    pub id: AgentId,
+    pub name: String,
+    pub client: String,
+    pub issuer: String,
+    pub seen: Timestamp,
+    pub revision: i64,
+    pub selected: bool,
+    pub files: bool,
+    #[serde(default)]
+    pub documents: Vec<Uuid>,
+    #[serde(default)]
+    pub circles: Vec<CircleName>,
+    #[serde(default)]
+    pub tokens: Vec<AgentTokenEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDocumentEntry {
+    pub id: Uuid,
+    pub title: String,
+    pub space: String,
+    pub role: AclRole,
+    pub archived: bool,
+    pub has_secret: bool,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub circles: Vec<CircleName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDocumentsPage {
+    pub revision: i64,
+    #[serde(default)]
+    pub circles: Vec<CircleName>,
+    #[serde(default)]
+    pub documents: Vec<AgentDocumentEntry>,
 }
 
 pub async fn save(
     pools: &DbPools,
     ctx: &TxContext,
-    id: String,
-    limits: Limits,
+    id: AgentId,
+    limits: AgentLimits,
 ) -> Result<(), AppError> {
+    let circles: Vec<String> = limits
+        .circles
+        .into_iter()
+        .map(CircleName::into_inner)
+        .collect();
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let saved: bool =
                     sqlx::query_scalar("SELECT vault.set_agent_access($1,$2,$3,$4,$5,$6)")
-                        .bind(id)
+                        .bind(id.as_str())
                         .bind(limits.revision)
                         .bind(limits.selected)
                         .bind(limits.files)
                         .bind(limits.documents)
-                        .bind(limits.circles)
+                        .bind(circles)
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -47,11 +108,14 @@ pub async fn save(
         .await
 }
 
-pub async fn directory(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Value>, AppError> {
+pub async fn directory(
+    pools: &DbPools,
+    ctx: &TxContext,
+) -> Result<Vec<AgentDirectoryEntry>, AppError> {
     pools
         .with_user_tx(ctx, |tx| {
             Box::pin(async move {
-                sqlx::query_scalar(
+                let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),
               'client',g.client_id,'issuer',g.issuer,'seen',g.last_seen,
@@ -68,7 +132,8 @@ pub async fn directory(pools: &DbPools, ctx: &TxContext) -> Result<Vec<Value>, A
                 JOIN context.circles c ON c.name=a.circle AND c.archived_at IS NULL
                 WHERE a.user_id=g.user_id AND a.agent_id=g.agent_id))
              FROM vault.agents g WHERE g.last_seen IS NOT NULL ORDER BY g.last_seen DESC,g.agent_id"
-        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)
+        ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
+                Ok(rows.into_iter().map(|row| row.0).collect())
             })
         })
         .await
@@ -109,22 +174,14 @@ pub async fn limit_new_agents(
         .await
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Browse {
-    q: String,
-    offset: u32,
-    edit: bool,
-}
-
 pub async fn documents(
     pools: &DbPools,
     ctx: &TxContext,
-    id: String,
-    page: Browse,
-) -> Result<Value, AppError> {
+    id: AgentId,
+    page: AgentDocumentsFilter,
+) -> Result<AgentDocumentsPage, AppError> {
     pools.with_user_tx(ctx, move |tx| Box::pin(async move {
-        sqlx::query_scalar(
+        let row: Option<Json<AgentDocumentsPage>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'revision',g.access_revision,
               'circles', ARRAY(SELECT circle FROM context.my_circles()),
@@ -138,8 +195,96 @@ pub async fn documents(
                   AND ($3='' OR strpos(lower(i.title),lower($3))>0 OR strpos(lower(i.space),lower($3))>0)
                 ORDER BY i.title,i.id OFFSET $4 LIMIT 51))
              FROM vault.agents g WHERE g.agent_id=$1 AND g.last_seen IS NOT NULL"
-        ).bind(id).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
-        .fetch_optional(&mut **tx).await.map_err(AppError::from_sqlx)?
-        .ok_or_else(|| AppError::BadRequest("Unknown agent.".into()))
+        ).bind(id.as_str()).bind(page.edit).bind(page.q.trim()).bind(i64::from(page.offset))
+        .fetch_optional(&mut **tx).await.map_err(AppError::from_sqlx)?;
+        row.map(|r| r.0)
+            .ok_or_else(|| AppError::BadRequest("Unknown agent.".into()))
     })).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AGENT_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn agent_directory_entry_decodes_postgres_jsonb_timestamps_and_rejects_invalid_ids()
+    -> anyhow::Result<()> {
+        let doc_id = Uuid::now_v7();
+        let entry: AgentDirectoryEntry = serde_json::from_value(serde_json::json!({
+            "id": AGENT_HEX,
+            "name": "Research Bot",
+            "client": "dyn$bot",
+            "issuer": "https://idp.example.com",
+            "seen": "2026-12-20T12:00:00.123456+00:00",
+            "revision": 3,
+            "selected": true,
+            "files": false,
+            "documents": [doc_id],
+            "circles": ["family"],
+            "tokens": [{
+                "until": "2026-12-21T12:00:00+00:00",
+                "scopes": ["context:read"]
+            }]
+        }))?;
+        assert_eq!(entry.id.as_str(), AGENT_HEX);
+        assert_eq!(entry.circles, vec![CircleName::try_new("family")?]);
+        assert_eq!(entry.documents, vec![doc_id]);
+        assert_eq!(entry.tokens.len(), 1);
+
+        assert!(
+            serde_json::from_value::<AgentDirectoryEntry>(serde_json::json!({
+                "id": "not-a-hex-agent-id",
+                "name": "Bad",
+                "client": "dyn$bot",
+                "issuer": "https://idp.example.com",
+                "seen": "2026-12-20T12:00:00Z",
+                "revision": 1,
+                "selected": false,
+                "files": true
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn agent_documents_page_decodes_roles_circles_and_rejects_invalid_role() -> anyhow::Result<()> {
+        let doc_id = Uuid::now_v7();
+        let page: AgentDocumentsPage = serde_json::from_value(serde_json::json!({
+            "revision": 2,
+            "circles": ["family", "taxes"],
+            "documents": [{
+                "id": doc_id,
+                "title": "Home Policy",
+                "space": "family",
+                "archived": false,
+                "role": "owner",
+                "has_secret": true,
+                "files": ["policy.pdf"],
+                "circles": ["family"]
+            }]
+        }))?;
+        assert_eq!(page.revision, 2);
+        assert_eq!(page.circles.len(), 2);
+        assert_eq!(page.documents[0].role, AclRole::Owner);
+
+        assert!(
+            serde_json::from_value::<AgentDocumentsPage>(serde_json::json!({
+                "revision": 2,
+                "circles": [],
+                "documents": [{
+                    "id": doc_id,
+                    "title": "Home Policy",
+                    "space": "family",
+                    "archived": false,
+                    "role": "superuser",
+                    "has_secret": false
+                }]
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
 }

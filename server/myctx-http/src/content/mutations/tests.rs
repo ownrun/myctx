@@ -529,3 +529,105 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
     );
     Ok(())
 }
+
+#[test]
+fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Result<()> {
+    use myctx_core::validated::{AgentId, CircleName, ConnectionId, SecretFieldId};
+    use myctx_store::agents::{
+        AgentDirectoryEntry, AgentDocumentEntry, AgentDocumentsPage as StoreAgentDocumentsPage,
+        AgentTokenEntry,
+    };
+    use myctx_store::secrets::{InactiveAgent, SecretApprovalDecision, SecretApprovalEntry};
+    use myctx_wire::agents::{
+        AgentDocumentsPage as WireAgentDocumentsPage, AgentView, ApprovalDecision,
+        InactiveAgentView, SecretApprovalView,
+    };
+
+    let hex_a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hex_b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    assert_eq!(
+        parse_agent_id(hex_a.to_string()).ok(),
+        Some(AgentId::try_new(hex_a)?)
+    );
+    assert!(parse_agent_id("not-an-agent-id".to_string()).is_err());
+
+    let doc_id = Uuid::now_v7();
+    let ts: jiff::Timestamp = "2026-12-20T12:00:00Z".parse()?;
+
+    let dir_entry = AgentDirectoryEntry {
+        id: AgentId::try_new(hex_a)?,
+        name: "Research Bot".to_string(),
+        client: "dyn$bot".to_string(),
+        issuer: "https://idp.example.com".to_string(),
+        seen: ts,
+        revision: 3,
+        selected: true,
+        files: false,
+        documents: vec![doc_id],
+        circles: vec![CircleName::try_new("family")?],
+        tokens: vec![AgentTokenEntry {
+            until: ts,
+            scopes: vec!["context:read".to_string()],
+        }],
+    };
+    let wire_agent: AgentView = serde_json::from_value(serde_json::to_value(&dir_entry)?)?;
+    assert_eq!(wire_agent.id, dir_entry.id);
+    assert_eq!(wire_agent.circles, dir_entry.circles);
+
+    let store_page = StoreAgentDocumentsPage {
+        revision: 3,
+        circles: vec![CircleName::try_new("family")?],
+        documents: vec![AgentDocumentEntry {
+            id: doc_id,
+            title: "Home Policy".to_string(),
+            space: "family".to_string(),
+            role: AclRole::Owner,
+            archived: false,
+            has_secret: true,
+            files: vec!["policy.pdf".to_string()],
+            circles: vec![CircleName::try_new("family")?],
+        }],
+    };
+    let wire_page: WireAgentDocumentsPage =
+        serde_json::from_value(serde_json::to_value(&store_page)?)?;
+    assert_eq!(wire_page.documents[0].role, AclRole::Owner);
+
+    let inactive = InactiveAgent {
+        agent_id: AgentId::try_new(hex_a)?,
+        name: "Old Bot".to_string(),
+    };
+    let wire_inactive: InactiveAgentView =
+        serde_json::from_value(serde_json::to_value(&inactive)?)?;
+    assert_eq!(wire_inactive.agent_id, inactive.agent_id);
+
+    let approval = SecretApprovalEntry {
+        id: Uuid::now_v7(),
+        document_id: doc_id,
+        title: Some("Home Vault".to_string()),
+        space: Some("family".to_string()),
+        key: "wifi_password".to_string(),
+        file_id: None,
+        issuer: "https://idp.example.com".to_string(),
+        client_id: "dyn$bot".to_string(),
+        connection_id: ConnectionId::try_new(hex_b)?,
+        agent_id: AgentId::try_new(hex_a)?,
+        access_agent_id: Some(AgentId::try_new(hex_a)?),
+        default_name: Some("Assistant".to_string()),
+        custom_name: None,
+        reported_name: Some("Claude Desktop".to_string()),
+        field_id: SecretFieldId::try_new(hex_b)?,
+        can_remember: true,
+        decision: SecretApprovalDecision::Always,
+        requested_at: ts,
+        granted_at: Some(ts),
+        expires_at: None,
+        available: true,
+        nested: Some(false),
+        earlier_title: None,
+    };
+    let wire_approval: SecretApprovalView =
+        serde_json::from_value(serde_json::to_value(&approval)?)?;
+    assert_eq!(wire_approval.decision, ApprovalDecision::Always);
+    assert_eq!(wire_approval.agent_id, approval.agent_id);
+    Ok(())
+}
