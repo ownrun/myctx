@@ -186,7 +186,7 @@ Changes to document text, filenames and secret field names wake the relevant loc
 
 PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker can retry. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 
-Keep the extractor and protected input settings consistent across instances. During a rolling upgrade, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
+Keep the extractor and protected input settings consistent across instances. When you change these settings with several servers, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
 
 Vector counts per model:
 

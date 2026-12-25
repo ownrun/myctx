@@ -217,6 +217,7 @@ A server role that can reach these tables sees everyone's rows. The server filte
 | Linked identities, invites, corrections to the approval log and the key that ties an approval to a token (`mcp`) | `myctx_mcp`: read only. Changes go through functions |
 | Sign-in log (`mcp.auth_audit_log`) | `myctx_mcp`: read and add only |
 | List of accounts, including disabled ones (`mcp.users_ro`) | `myctx_mcp`: read only |
+| Applied migrations (`public._sqlx_migrations`) | `myctx_mcp`: read version, checksum and result only |
 | Accounts (`context.users`) | No server role. Functions and views only |
 
 File links, setup links, quotas and the indexing queue have no grants at all. The server reaches them only through functions.

@@ -109,7 +109,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    ```
 
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
-5. Start `myctx`; repeat the [checks](#check-the-service).
+5. Start `myctx`; repeat the [checks](#check-the-service). It starts only if the applied migrations are exactly the ones of its version.
 
 <a name="undo-an-upgrade"></a>
 

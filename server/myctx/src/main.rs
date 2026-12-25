@@ -616,6 +616,17 @@ impl StartupArgs {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the schema version belongs to no person"
+)]
+async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::DbUser>)> {
+    let pools = DbPools::connect(config).await?;
+    myctx::check_schema_version(pools.main_pool()).await?;
+    let enabled_users = pools.boot_self_check().await?;
+    Ok((pools, enabled_users))
+}
+
 #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
 async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     init_tracing();
@@ -624,8 +635,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     config.verify_runtime_prereqs()?;
     let (pools, enabled_users) = startup
         .wait_for_database(|| async {
-            let pools = DbPools::connect(&config).await?;
-            let enabled_users = pools.boot_self_check().await?;
+            let (pools, enabled_users) = connect_database(&config).await?;
             if config.sources.enabled {
                 pools.verify_ingest_schema().await?;
             }
@@ -1414,8 +1424,7 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         .parse_sources_key()?
         .context("sync-sources requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
-    let pools = DbPools::connect(&config).await?;
-    let _enabled_users = pools.boot_self_check().await?;
+    let (pools, _enabled_users) = connect_database(&config).await?;
     pools.verify_ingest_schema().await?;
 
     let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
@@ -1542,8 +1551,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .parse_sources_key()?
         .context("upsert-source requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
-    let pools = DbPools::connect(&config).await?;
-    let enabled_users = pools.boot_self_check().await?;
+    let (pools, enabled_users) = connect_database(&config).await?;
     pools.verify_ingest_schema().await?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
