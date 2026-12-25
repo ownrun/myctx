@@ -11,7 +11,7 @@ use myctx_core::RowTimestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::types::{AclRole, OriginFilter};
+use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -81,7 +81,7 @@ pub struct DocumentListRow {
     pub(crate) exact_title: bool,
     pub score: Option<f64>,
     pub match_type: Option<String>,
-    pub matches: Option<serde_json::Value>,
+    pub matches: Option<Vec<SearchMatch>>,
 }
 
 impl DocumentListRow {
@@ -234,7 +234,7 @@ pub struct DocumentDetailRecord {
     pub secret_privileges: VaultSecretPrivileges,
     pub secret_version: Option<i32>,
     pub has_secret: Option<bool>,
-    pub secret_files: serde_json::Value,
+    pub secret_files: Vec<SecretFileRef>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     pub outgoing_links: Vec<DocumentLinkDetailRow>,
@@ -316,11 +316,7 @@ pub(crate) fn map_document_list_row(
         } else {
             None
         },
-        matches: if with_search_meta {
-            r.get("matches")
-        } else {
-            None
-        },
+        matches: None,
         match_type: if with_search_meta {
             Some(r.get("match_type"))
         } else {
@@ -488,18 +484,45 @@ pub async fn load_search_previews(
         .into_iter()
         .map(|r| (r.get("id"), r))
         .collect();
-    rows.iter_mut().for_each(|row| {
-        if let Some(preview) = previews.remove(&row.id) {
-            row.snippet = preview.get("snippet");
-            if let Some(matches) = preview.get::<Option<serde_json::Value>, _>("matches") {
-                let previous = row.matches.replace(matches);
-                crate::embeddings::merge_targets(row, previous);
+    rows.iter_mut()
+        .try_for_each(|row| -> Result<(), AppError> {
+            if let Some(preview) = previews.remove(&row.id) {
+                row.snippet = preview.get("snippet");
+                if let Some(raw_matches) = preview.get::<Option<serde_json::Value>, _>("matches") {
+                    let parsed = parse_search_matches(raw_matches)?;
+                    let previous = row.matches.take();
+                    row.matches = parsed;
+                    crate::embeddings::merge_targets(row, previous);
+                }
+                // Preserve keyword order and let semantic hits fill missing pages.
+                let semantic = preview
+                    .get::<Option<serde_json::Value>, _>("semantic_matches")
+                    .map(parse_search_matches)
+                    .transpose()?
+                    .flatten();
+                crate::embeddings::merge_targets(row, semantic);
             }
-            // Preserve keyword order and let semantic hits fill missing pages.
-            crate::embeddings::merge_targets(row, preview.get("semantic_matches"));
-        }
-    });
+            Ok(())
+        })?;
     Ok(())
+}
+
+fn parse_search_matches(raw: serde_json::Value) -> Result<Option<Vec<SearchMatch>>, AppError> {
+    let serde_json::Value::Array(arr) = raw else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "unexpected non-array search matches payload from database"
+        )));
+    };
+    let parsed: Vec<SearchMatch> = arr
+        .into_iter()
+        .map(serde_json::from_value::<SearchMatch>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid search match payload from database: {err}"
+            ))
+        })?;
+    Ok((!parsed.is_empty()).then_some(parsed))
 }
 
 /// Execute the keyword branch in the caller's transaction. The grant
@@ -552,26 +575,35 @@ async fn lexical_with_timing(
     let access_us = rows.first().map(|r| r.get("access_us"));
     let hits = rows
         .into_iter()
-        .map(|r| {
+        .map(|r| -> Result<DocumentListRow, AppError> {
             let terms: Option<String> = r.get("terms");
+            let raw_evidence: Option<serde_json::Value> = r.get("matches");
             let mut row = map_document_list_row(r, true);
-            if let Some(serde_json::Value::Array(hints)) = &row.matches
-                && hints.iter().any(|hit| hit["kind"] == "file")
-            {
-                // Only ordinary files need a second read. Keep the protected
-                // names already authorized by ranking, just as for a result
-                // with no ordinary file. Preserve the complete hint order
-                // for the successful read and subsequent semantic merge.
-                let names: Vec<_> = hints
-                    .iter()
-                    .filter(|hit| {
-                        matches!(hit["kind"].as_str(), Some("secret_file" | "secret_field"))
-                    })
-                    .cloned()
-                    .collect();
-                row.evidence = row.matches.take();
-                if !names.is_empty() {
-                    row.matches = Some(serde_json::Value::Array(names));
+            if let Some(serde_json::Value::Array(hints)) = raw_evidence {
+                if hints.iter().any(|hit| hit["kind"] == "file") {
+                    // Only ordinary files need a second read. Keep the protected
+                    // names already authorized by ranking, just as for a result
+                    // with no ordinary file. Preserve the complete hint order
+                    // for the successful read and subsequent semantic merge.
+                    let names: Vec<SearchMatch> = hints
+                        .iter()
+                        .filter(|hit| {
+                            matches!(hit["kind"].as_str(), Some("secret_file" | "secret_field"))
+                        })
+                        .cloned()
+                        .map(serde_json::from_value::<SearchMatch>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|err| {
+                            AppError::Internal(anyhow::anyhow!(
+                                "invalid protected search match from database: {err}"
+                            ))
+                        })?;
+                    row.evidence = Some(serde_json::Value::Array(hints));
+                    if !names.is_empty() {
+                        row.matches = Some(names);
+                    }
+                } else {
+                    row.matches = parse_search_matches(serde_json::Value::Array(hints))?;
                 }
             }
             row.preview = match (terms, row.match_type.as_deref()) {
@@ -580,9 +612,9 @@ async fn lexical_with_timing(
                 (None, Some("filter")) => Some(SearchPreview::Browse),
                 _ => None,
             };
-            row
+            Ok(row)
         })
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
     Ok((hits, access_us))
 }
 
@@ -1107,6 +1139,14 @@ pub async fn get_document_detail_in_tx(
         )
     };
 
+    let raw_secret_files: serde_json::Value = row.get("secret_files");
+    let secret_files: Vec<SecretFileRef> =
+        serde_json::from_value(raw_secret_files).map_err(|err| {
+            AppError::Internal(anyhow::anyhow!(
+                "invalid secret_files payload from context.secret_file_names: {err}"
+            ))
+        })?;
+
     let mut rec = DocumentDetailRecord {
         id: document_id,
         space: row.get("space"),
@@ -1136,7 +1176,7 @@ pub async fn get_document_detail_in_tx(
         secret_privileges,
         secret_version,
         has_secret,
-        secret_files: row.get("secret_files"),
+        secret_files,
         members,
         circles,
         outgoing_links,
@@ -1642,4 +1682,49 @@ pub async fn delete_document_link(
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_search_matches_decodes_known_variants_and_rejects_malformed() -> anyhow::Result<()> {
+        let file_id = Uuid::now_v7();
+        let parsed = parse_search_matches(serde_json::json!([
+            { "kind": "secret_field", "key": "pin" },
+            { "kind": "secret_file", "file_id": file_id, "filename": "id.pdf", "page": 2 },
+            { "kind": "file", "file_id": file_id, "filename": "note.pdf", "excerpt": "hello" }
+        ]))?;
+        assert_eq!(
+            parsed,
+            Some(vec![
+                SearchMatch::SecretField {
+                    key: "pin".to_string(),
+                },
+                SearchMatch::SecretFile {
+                    file_id,
+                    filename: "id.pdf".to_string(),
+                    page: Some(2),
+                },
+                SearchMatch::File {
+                    file_id,
+                    filename: "note.pdf".to_string(),
+                    page: None,
+                    excerpt: Some("hello".to_string()),
+                },
+            ])
+        );
+
+        assert_eq!(parse_search_matches(serde_json::json!([]))?, None);
+        assert!(matches!(
+            parse_search_matches(serde_json::json!({"kind": "file"})),
+            Err(AppError::Internal(_))
+        ));
+        assert!(matches!(
+            parse_search_matches(serde_json::json!([{"kind": "unknown_variant"}])),
+            Err(AppError::Internal(_))
+        ));
+        Ok(())
+    }
 }

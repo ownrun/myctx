@@ -212,13 +212,12 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
         doc.file_count = 1;
         doc.score = Some(0.95);
         doc.match_type = Some("semantic".to_string());
-        doc.matches = serde_json::to_value(vec![SearchMatch::File {
+        doc.matches = Some(vec![SearchMatch::File {
             file_id,
             filename: "policy-2026.pdf".to_string(),
             page: Some(2),
             excerpt: Some("Deductible schedule".to_string()),
-        }])
-        .ok();
+        }]);
         RouteAction::json(ContentDocumentsResponse {
             mode: ListingMode::Search,
             sort: "relevance".to_string(),
@@ -567,7 +566,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                 },
             ]);
             if i % 2 == 0 {
-                doc.matches = serde_json::to_value(vec![
+                doc.matches = Some(vec![
                     SearchMatch::File {
                         file_id: uuid::Uuid::from_u128(0x3000_0000 + i),
                         filename: format!("policy-appendix-{i:02}a.pdf"),
@@ -584,8 +583,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                             "Matched policy review excerpt on page 1 of appendix {i:02}b."
                         )),
                     },
-                ])
-                .ok();
+                ]);
             }
             doc
         })

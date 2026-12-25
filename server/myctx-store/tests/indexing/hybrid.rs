@@ -219,23 +219,19 @@ async fn check_file_only(
             query_search_documents(&env.pools, &ctx, config, search_query(query, 2), 0..2).await?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, doc);
-        let matches = hits[0]
-            .matches
-            .as_ref()
-            .and_then(Value::as_array)
-            .context("file-only hits")?;
+        let matches = hits[0].matches.as_deref().context("file-only hits")?;
         assert_eq!(matches.len(), 3);
-        assert_eq!(matches[0]["filename"], "report.pdf");
-        assert_eq!(matches[0]["page"], page);
+        assert_eq!(matches[0].filename(), Some("report.pdf"));
+        assert_eq!(matches[0].page(), Some(page as u32));
         if query == "zircon" {
-            assert_eq!(matches[0]["excerpt"], "zircon page 1");
+            assert_eq!(matches[0].excerpt(), Some("zircon page 1"));
         } else {
-            assert!(matches[0].get("excerpt").is_none());
+            assert!(matches[0].excerpt().is_none());
         }
         // Keep similarity order and hide synthetic OCR and filename page numbers.
-        assert_eq!(matches[1]["filename"], "scan.pdf");
-        assert_eq!(matches[2]["filename"], "name.pdf");
-        assert!(matches[1..].iter().all(|m| m.get("page").is_none()));
+        assert_eq!(matches[1].filename(), Some("scan.pdf"));
+        assert_eq!(matches[2].filename(), Some("name.pdf"));
+        assert!(matches[1..].iter().all(|m| m.page().is_none()));
     }
     Ok(())
 }
@@ -256,9 +252,11 @@ async fn protected_passage_requires_approval_at_display_time() -> Result<()> {
         load_search_previews(&mut tx, &mut allowed, Some("nebula")).await?;
         allowed.into_iter().try_for_each(|row| {
             let matches = row.matches.context("missing protected passage")?;
-            assert_eq!(matches[0]["kind"], "secret_file");
-            assert_eq!(matches[0]["page"], 3);
-            assert!(matches[0].get("excerpt").is_none());
+            assert!(matches!(
+                matches[0],
+                myctx_core::types::SearchMatch::SecretFile { page: Some(3), .. }
+            ));
+            assert!(matches[0].excerpt().is_none());
             anyhow::Ok(())
         })?;
         // The filename remains discoverable. A passage requires its own approval.
@@ -288,11 +286,16 @@ async fn check_attachments(
         query_search_documents(&env.pools, &ctx, config, search_query("review", 2), 1..2).await?;
     assert_eq!(hits.len(), 2);
     assert!(hits[0].matches.is_none());
-    let matches = hits[1].matches.as_ref().context("missing page matches")?;
-    let id = matches[0]["file_id"].as_str().context("missing file id")?;
+    let matches = hits[1].matches.as_deref().context("missing page matches")?;
+    let id = matches[0].file_id().context("missing file id")?;
     assert_eq!(
         matches,
-        &json!([{"kind":"file","file_id":id,"filename":"review.txt","page":3}])
+        &[myctx_core::types::SearchMatch::File {
+            file_id: id,
+            filename: "review.txt".to_string(),
+            page: Some(3),
+            excerpt: None,
+        }]
     );
 
     // Hold the ranked rows while permissions or filenames change before display.

@@ -477,7 +477,7 @@ impl AuthRepo {
         &self,
         uid: UserId,
         scopes: EffectiveScopes,
-        client: serde_json::Value,
+        client: myctx_core::types::AgentClientIdentity,
         expiry: i64,
     ) -> Result<EffectiveScopes> {
         let pg = match self {
@@ -497,7 +497,7 @@ impl AuthRepo {
             .with_user_tx(&tx, move |tx| {
                 Box::pin(async move {
                     sqlx::query_as("SELECT id,effective FROM context.observe_agent($1,$2)")
-                        .bind(client)
+                        .bind(sqlx::types::Json(client))
                         .bind(expiry)
                         .fetch_one(&mut **tx)
                         .await
