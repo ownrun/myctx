@@ -16,9 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github"))
 import release
 
-sys.path.insert(0, str(ROOT))
-from scripts import check
-
 
 def path_cases():
     server = changes.SERVER
@@ -26,11 +23,9 @@ def path_cases():
         ("docs/setup.md", set()),
         ("rustfmt.toml", {"lint"}),
         ("dylint.toml", {"lint"}),
-        ("scripts/fmt.sh", {"lint"}),
         ("server/myctx/src/main.rs", server | {"lint"}),
         ("webapp/myctx-web/src/main.rs", {"lint", "webapp", "demo"}),
         (".rumdl.toml", set()),
-        ("scripts/check.py", changes.SUITES - {"package"}),
         (".github/ci/changes.py", changes.SUITES - {"package"}),
         (".github/ci/history.py", changes.SUITES - {"package"}),
         ("deny.toml", {"dependencies"}),
@@ -256,48 +251,6 @@ class RepositoryChecks(unittest.TestCase):
             (root / "postgres/migrations/invalid.sql").touch()
             with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
                 history.migrations(snapshot(), cwd=root)
-
-    def test_character_rule(self):
-        errors = []
-        check.check_characters("example.md", "example\u2014text", errors)
-        self.assertTrue(errors)
-
-    def test_web_css_catches_dead_class_and_unused_var(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "webapp/myctx-web/src").mkdir(parents=True)
-            (root / "webapp/myctx-web/styles").mkdir(parents=True)
-            (root / "webapp/myctx-web/styles/00-tokens.css").write_text(
-                ":root { --used: #111; --used-alt: #333; --prefix-only: #444; --prefix-only-soft: #555; }\n",
-                encoding="utf-8",
-            )
-            (root / "webapp/myctx-web/styles/20-primitives.css").write_text(
-                '.live-btn::before { content: "{ .not-a-class }"; color: var( --used ); background: var(--prefix-only-soft, #000); }\n'
-                'a[href$=".pdf"].live-btn { border-color: var(--used-alt); }\n'
-                ".toc-level-3 { padding-left: 12px; }\n"
-                ".dead-class { display: none; }\n",
-                encoding="utf-8",
-            )
-            (root / "webapp/myctx-web/src/main.rs").write_text(
-                'fn render() { let _ = "live-btn"; }\n',
-                encoding="utf-8",
-            )
-            errors = check.check_web_css(root)
-            self.assertEqual(
-                errors,
-                [
-                    "webapp/myctx-web/styles/00-tokens.css: unused CSS custom property --prefix-only",
-                    "webapp/myctx-web/styles/20-primitives.css: dead CSS class selector .dead-class",
-                ],
-            )
-            (root / "webapp/myctx-web/styles/unnumbered.css").write_text(".x {}\n", encoding="utf-8")
-            _, layout_errors = check.web_style_partials(root)
-            self.assertEqual(
-                layout_errors,
-                [
-                    "webapp/myctx-web/styles/unnumbered.css: unexpected stylesheet path (expected NN-name.css directly under webapp/myctx-web/styles)",
-                ],
-            )
 
 
 class Packaging(unittest.TestCase):
