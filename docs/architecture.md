@@ -165,7 +165,7 @@ and the [search quality research](research/search-quality.md).
 [`postgres/migrations/`](../postgres/migrations/) owns the schemas:
 
 - **`context`**: users, documents, revisions, circles, grants, links, audit events, vectors.
-- **`vault`**: secrets, file metadata, extracted PDF text.
+- **`vault`**: encrypted secret values, file metadata, extracted PDF text.
 - **`mcp`**: identities, invites, sessions, auth audit.
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable files on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
@@ -187,8 +187,9 @@ The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 p
 | Boundary | Enforced | Outside server control |
 | --- | --- | --- |
 | Access and revocation | Every request re-checks RLS, scopes, and session. | Delivered copies cannot be recalled. |
-| AI model providers | Scopes separate notes (`context:*`) from files and secrets (`vault:*`). | Providers may retain anything an MCP client receives. |
+| AI model providers | Scopes separate notes (`context:*`), ordinary files (`vault:*`) and sources (`sources:*`). No scope opens a secret. Each field or file needs [an approval](permissions.md#files-and-secrets). | With secrets enabled, an assistant with `context:read` sees the names of secret fields and files and can ask for them. Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext; inline DB attachments (`files.inline_threshold_bytes > 0`) skip blob encryption. |
+| Secret values | Encrypted before they reach PostgreSQL and bound to their document and field. A database copy does not reveal them if the [key](operations/secrets.md#enable-secrets) is stored separately. | [Who can still read them](operations/secrets.md#what-is-encrypted). Field names stay readable. |
 | PDF text and OCR | Isolated worker without DB credentials; results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
 | Semantic search encoder | Enrollment and `no-embed` cover documents and their attachments. [Provider rules](setup.md#embeddings-and-semantic-search) govern file text and secret names. Field values are excluded. | Enrolled titles, passages, and queries go to the encoder. |
 | Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |

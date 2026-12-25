@@ -23,8 +23,8 @@ BEGIN
   INSERT INTO context.documents(space,title) VALUES('search_author','Home') RETURNING id INTO doc;
   INSERT INTO context.documents(space,title) VALUES('search_author','Other') RETURNING id INTO restricted;
   INSERT INTO vault.secrets(document_id,data) VALUES
-    (doc,'{"wifi_password":"hiddenvalue", "router":{"privatekey":"nested"}}'),
-    (restricted,'{"wifi_code":"hiddenvalue"}');
+    (doc,'{"wifi_password":"v1:0000000000000000:hiddenvalue", "router":"v1:0000000000000000:privatekey"}'),
+    (restricted,'{"wifi_code":"v1:0000000000000000:hiddenvalue"}');
   INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
     (doc,'wifi.pdf','application/pdf','ordinary',false) RETURNING id INTO pdf;
   INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
@@ -60,7 +60,7 @@ BEGIN
     RAISE EXCEPTION 'a note that mentions the words came before the field';
   END IF;
   INSERT INTO context.documents(space,title) VALUES('search_author','Garden shed') RETURNING id INTO shed;
-  INSERT INTO vault.secrets(document_id,data) VALUES(shed,'{"code_for_the_door":"hiddenvalue","is_active":true}');
+  INSERT INTO vault.secrets(document_id,data) VALUES(shed,'{"code_for_the_door":"v1:0000000000000000:hiddenvalue","is_active":"v1:0000000000000000:true"}');
   SELECT string_agg(q,', ') INTO wrong FROM (VALUES
     ('"garden shed" door','code_for_the_door'),('"shed code" door',NULL),('"shed garden" door',NULL),
     ('the shed',NULL),('what is the shed',NULL),('what is the shed door','code_for_the_door')
@@ -69,7 +69,7 @@ BEGIN
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'a filler word matched a field name for: %',wrong; END IF;
   INSERT INTO context.documents(space,title) SELECT 'search_author','Lock '||n FROM generate_series(1,20) n;
   INSERT INTO vault.secrets(document_id,data)
-    SELECT id,'{"pin":"hiddenvalue"}' FROM context.documents WHERE title LIKE 'Lock %';
+    SELECT id,'{"pin":"v1:0000000000000000:hiddenvalue"}' FROM context.documents WHERE title LIKE 'Lock %';
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0);
   IF (SELECT count(*) FROM pg_temp.search_targets('pin for lock',true,1)) <> 20 THEN RAISE EXCEPTION 'missing shared field name'; END IF;
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0)-splits;

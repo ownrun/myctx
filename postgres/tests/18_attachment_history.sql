@@ -26,7 +26,7 @@ BEGIN
   INSERT INTO context.document_members(document_id,user_id,role) VALUES(doc,direct_id,'read');
   INSERT INTO vault.files(document_id,filename,data,mime_type)
     VALUES(doc,'passport','original','text/plain') RETURNING id INTO first_file;
-  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"a","code":"b"}');
+  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:a","code":"v1:0000000000000000:b"}');
 
   SET LOCAL myctx.scopes='context:read';
   PERFORM set_config('myctx.secret_client', jsonb_build_object('issuer','test','subject','user',
@@ -37,21 +37,21 @@ BEGIN
   IF NOT vault.decide_secret_request((pin->>'review_id')::uuid,'always') THEN
     RAISE EXCEPTION 'missing pin approval';
   END IF;
-  UPDATE vault.secrets SET data='{"pin":"c","code":"b"}' WHERE document_id=doc;
+  UPDATE vault.secrets SET data='{"pin":"v1:0000000000000000:c","code":"v1:0000000000000000:b"}' WHERE document_id=doc;
   IF NOT vault.decide_secret_request((code->>'review_id')::uuid,'always') THEN
     RAISE EXCEPTION 'unrelated pending request lost';
   END IF;
-  UPDATE vault.secrets SET data='{"pin":"a","code":"b"}' WHERE document_id=doc;
+  UPDATE vault.secrets SET data='{"pin":"v1:0000000000000000:a","code":"v1:0000000000000000:b"}' WHERE document_id=doc;
   SET LOCAL myctx.scopes='context:read';
   IF vault.request_secret_key(doc,'pin',NULL)->>'status' IS DISTINCT FROM 'pending' OR
-     vault.request_secret_key(doc,'code',NULL)->>'value' IS DISTINCT FROM 'b' THEN
+     vault.request_secret_key(doc,'code',NULL)->>'value' IS DISTINCT FROM 'v1:0000000000000000:b' THEN
     RAISE EXCEPTION 'restore revived approval or unrelated approval lost';
   END IF;
   SET LOCAL myctx.scopes='console:full';
   IF NOT EXISTS (SELECT FROM context.audit_log WHERE document_id=doc AND action='READ'
      AND document_version=3 AND changed_fields=ARRAY['code']) THEN RAISE EXCEPTION 'wrong audit version'; END IF;
   UPDATE vault.secrets SET data=data-'code' WHERE document_id=doc;
-  UPDATE vault.secrets SET data=data || '{"code":"b"}' WHERE document_id=doc;
+  UPDATE vault.secrets SET data=data || '{"code":"v1:0000000000000000:b"}' WHERE document_id=doc;
   SET LOCAL myctx.scopes='context:read';
   IF vault.request_secret_key(doc,'code',NULL)->>'status' IS DISTINCT FROM 'pending' THEN
     RAISE EXCEPTION 'deleted key inherited old approval';
@@ -113,7 +113,7 @@ BEGIN
     RAISE EXCEPTION 'failed restore retired the current file';
   END IF;
   UPDATE context.documents SET title='Later' WHERE id=doc;
-  UPDATE vault.secrets SET data='{"pin":"next"}' WHERE document_id=doc;
+  UPDATE vault.secrets SET data='{"pin":"v1:0000000000000000:next"}' WHERE document_id=doc;
   PERFORM set_config('myctx.user_id',late_id::text,true);
   IF NOT EXISTS(SELECT FROM vault.files WHERE id=head)
      OR (SELECT count(*) FROM vault.secret_versions WHERE document_id=doc) <> 1

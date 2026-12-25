@@ -1,5 +1,10 @@
-use std::fmt;
+mod cipher;
 
+use std::fmt;
+use std::time::Duration;
+
+use anyhow::Context as _;
+pub use cipher::SecretCipher;
 use jiff::Timestamp;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
@@ -10,9 +15,9 @@ use myctx_core::validated::{
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, collect_entity_uuids, to_raw_uuids};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sqlx::Row;
+use serde_json::{Map, Value, json};
 use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -108,6 +113,7 @@ pub struct UpsertSecretResult {
 /// Atomically invokes `vault.log_secret_read` (key names ONLY) inside the same transaction.
 pub async fn reveal_secret(
     pools: &DbPools,
+    cipher: SecretCipher,
     ctx: &TxContext,
     document_id: DocumentUuid,
     requested_version: Option<i32>,
@@ -221,7 +227,7 @@ pub async fn reveal_secret(
                     Vec::new()
                 };
 
-                let out = if let Some(req_ver) = requested_version {
+                let mut out = if let Some(req_ver) = requested_version {
                     let ver_row = sqlx::query(
                         "SELECT version, space, data, changed_at, changed_by, actor_app, change_reason, changed_fields
                          FROM vault.secret_versions WHERE document_id = $1::uuid AND version = $2::integer",
@@ -281,6 +287,8 @@ pub async fn reveal_secret(
                         changed_fields: None,
                     }
                 };
+
+                out.data = open_fields(&cipher, document_id, out.data)?;
 
                 // Fail-closed atomic read audit inside the exact same transaction (key names ONLY!).
                 let mut audit_keys: Vec<String> = out
@@ -458,6 +466,7 @@ pub async fn secret_reads(
 /// and metadata-only return value.
 pub async fn upsert_secret(
     pools: &DbPools,
+    cipher: SecretCipher,
     ctx: &TxContext,
     params: UpsertSecretParams,
 ) -> Result<UpsertSecretResult, AppError> {
@@ -524,13 +533,14 @@ pub async fn upsert_secret(
                     .await?;
                 }
 
-                let existing_version: Option<i32> = sqlx::query_scalar(
-                    "SELECT version FROM vault.secrets WHERE document_id = $1::uuid FOR UPDATE",
+                let (existing_version, existing): (Option<i32>, Option<Value>) = sqlx::query_as(
+                    "SELECT version, data FROM vault.secrets WHERE document_id = $1::uuid FOR UPDATE",
                 )
                 .bind(params.document_id.as_uuid())
                 .fetch_optional(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
+                .map_err(AppError::from_sqlx)?
+                .unzip();
 
                 if let Some(expected) = params.expected_version {
                     let current = existing_version.unwrap_or(0);
@@ -555,6 +565,13 @@ pub async fn upsert_secret(
                     }
                 }
 
+                let sealed = seal_fields(
+                    &cipher,
+                    params.document_id,
+                    params.secret_value,
+                    existing.as_ref(),
+                )?;
+
                 macro_rules! secret_upsert_sql {
                     ($conflict:literal) => {
                         concat!(
@@ -571,7 +588,7 @@ pub async fn upsert_secret(
                 let row = if params.expected_version == Some(0) {
                     sqlx::query(secret_upsert_sql!(""))
                         .bind(params.document_id.as_uuid())
-                        .bind(params.secret_value)
+                        .bind(sealed)
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(|e| {
@@ -590,7 +607,7 @@ pub async fn upsert_secret(
                         " ON CONFLICT (document_id) DO UPDATE SET data = CASE WHEN $3 THEN vault.secrets.data || EXCLUDED.data ELSE EXCLUDED.data END"
                     ))
                     .bind(params.document_id.as_uuid())
-                    .bind(params.secret_value)
+                    .bind(sealed)
                     .bind(params.merge)
                     .fetch_one(&mut **tx)
                     .await
@@ -621,6 +638,204 @@ pub async fn upsert_secret(
         pools.wake_embeddings();
     }
     Ok(out)
+}
+
+fn open_fields(
+    cipher: &SecretCipher,
+    document: DocumentUuid,
+    stored: Value,
+) -> Result<Value, AppError> {
+    let Value::Object(fields) = stored else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "stored secret data is not an object"
+        )));
+    };
+    Ok(Value::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| {
+                let value = cipher.open(document, &key, &value)?;
+                Ok((key, value))
+            })
+            .collect::<anyhow::Result<Map<_, _>>>()?,
+    ))
+}
+
+/// Encrypt the fields to save. An unchanged field keeps its stored text, because PostgreSQL ends
+/// the approvals of each field whose text changes.
+fn seal_fields(
+    cipher: &SecretCipher,
+    document: DocumentUuid,
+    fields: Value,
+    existing: Option<&Value>,
+) -> Result<Value, AppError> {
+    let Value::Object(fields) = fields else {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "secret data to save is not an object"
+        )));
+    };
+    Ok(Value::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| {
+                let unchanged = existing.and_then(|stored| stored.get(&key)).filter(|stored| {
+                    cipher
+                        .open(document, &key, stored)
+                        // Saving a new value must still work, so that a damaged one can be replaced.
+                        .inspect_err(|error| {
+                            tracing::warn!(%document, error = format!("{error:#}"), "replacing an unreadable secret value");
+                        })
+                        .is_ok_and(|current| current == value)
+                });
+                let stored = match unchanged {
+                    Some(stored) => stored.clone(),
+                    None => cipher
+                        .seal(document, &key, &serde_json::to_vec(&value)?)?
+                        .into(),
+                };
+                Ok((key, stored))
+            })
+            .collect::<anyhow::Result<Map<_, _>>>()?,
+    ))
+}
+
+/// Refuse to start with another key, or while a value is not encrypted.
+pub async fn check_encryption(pool: &PgPool, cipher: Option<&SecretCipher>) -> anyhow::Result<()> {
+    let used = key_ids(pool).await?;
+    if used.contains(&None) {
+        anyhow::bail!(
+            "the database has secret values that are not encrypted. Run `myctx db encrypt-secrets` as the database owner"
+        );
+    }
+    check_key_ids(&used, cipher)
+}
+
+async fn key_ids(pool: &PgPool) -> anyhow::Result<Vec<Option<String>>> {
+    sqlx::query_scalar("SELECT mcp.secret_key_ids()")
+        .fetch_all(pool)
+        .await
+        .context("failed to read which key encrypts the secrets")
+}
+
+fn check_key_ids(used: &[Option<String>], cipher: Option<&SecretCipher>) -> anyhow::Result<()> {
+    if let Some(cipher) = cipher
+        && let Some(other) = used.iter().flatten().find(|id| *id != cipher.key_id())
+    {
+        anyhow::bail!(
+            "the database has secret values encrypted with key {other}, but MYCTX_SECRETS_KEY is key {}. Use the key from before",
+            cipher.key_id()
+        );
+    }
+    Ok(())
+}
+
+/// `VACUUM FULL` keeps replaced rows while a transaction from before the change is open in any database.
+// shortcut: a long read-only transaction in this database or a replication slot is not noticed,
+// check for them if the command must work on a server that is in use.
+async fn wait_for_older_transactions(pool: &PgPool) -> anyhow::Result<()> {
+    let current: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(pool)
+        .await?;
+    let finished = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT pg_snapshot_xmin(pg_current_snapshot()) > $1::xid8",
+        )
+        .bind(&current)
+        .fetch_one(pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(60), finished)
+        .await
+        .context("the values are encrypted, but another transaction is still open on this PostgreSQL server, so the old rows cannot be removed. Wait for it to finish, for example a backup, and run this again")?
+}
+
+/// Encrypt values saved by versions without encryption, including the history. Run as the database
+/// owner while the server is stopped. Returns how many values it encrypted.
+pub async fn encrypt_existing(pool: &PgPool, cipher: &SecretCipher) -> anyhow::Result<usize> {
+    check_key_ids(&key_ids(pool).await?, Some(cipher))?;
+    // Versions, approvals and the audit log stay as they are, because no value changes.
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql(
+        "LOCK TABLE vault.secrets, vault.secret_versions IN ACCESS EXCLUSIVE MODE;
+         ALTER TABLE vault.secrets DISABLE TRIGGER USER",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let secrets = encrypt_table(&mut tx, cipher, "vault.secrets").await?;
+    let versions = encrypt_table(&mut tx, cipher, "vault.secret_versions").await?;
+    sqlx::raw_sql(
+        "ALTER TABLE vault.secrets ENABLE TRIGGER USER;
+         ALTER TABLE vault.secrets VALIDATE CONSTRAINT secrets_encrypted;
+         ALTER TABLE vault.secret_versions VALIDATE CONSTRAINT secret_versions_encrypted",
+    )
+    .execute(&mut *tx)
+    .await
+    .context("a secret value is still not encrypted")?;
+    tx.commit().await?;
+    // The old rows stay in the table files until they are rewritten.
+    wait_for_older_transactions(pool).await?;
+    sqlx::query("VACUUM (FULL, ANALYZE) vault.secrets, vault.secret_versions")
+        .execute(pool)
+        .await
+        .context("the values are encrypted, but removing the old rows failed. Run this again")?;
+    // Statistics keep samples of the old values. Without the right to clean them, PostgreSQL only warns.
+    let owner: bool = sqlx::query_scalar(
+        "SELECT pg_has_role(datdba, 'USAGE') FROM pg_database WHERE datname = current_database()",
+    )
+    .fetch_one(pool)
+    .await?;
+    anyhow::ensure!(
+        owner,
+        "the values are encrypted, but `context` does not own this database and cannot remove samples of the old ones. Run `VACUUM FULL pg_statistic` as the PostgreSQL administrator, then start the server"
+    );
+    wait_for_older_transactions(pool).await?;
+    sqlx::query("VACUUM FULL pg_statistic")
+        .execute(pool)
+        .await
+        .context(
+            "the values are encrypted, but removing samples of the old ones failed. Run this again",
+        )?;
+    Ok(secrets + versions)
+}
+
+async fn encrypt_table(
+    tx: &mut PgConnection,
+    cipher: &SecretCipher,
+    table: &'static str,
+) -> anyhow::Result<usize> {
+    let plain: Vec<(Uuid, i32, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT t.document_id, t.version, f.key, f.value::text
+         FROM {table} t CROSS JOIN LATERAL jsonb_each(t.data) f
+         WHERE (f.value #>> '{{}}') !~ '^v1:[0-9a-f]{{16}}:[A-Za-z0-9_-]+$'
+            OR jsonb_typeof(f.value) <> 'string'"
+    )))
+    .fetch_all(&mut *tx)
+    .await?;
+    let sealed = plain
+        .iter()
+        .map(|(document, _, key, json)| {
+            cipher.seal(DocumentUuid::from_non_nil(*document)?, key, json.as_bytes())
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} t SET data = t.data || n.data
+         FROM (SELECT document_id, version, jsonb_object_agg(key, value) AS data
+               FROM unnest($1::uuid[], $2::integer[], $3::text[], $4::text[])
+                 AS f(document_id, version, key, value)
+               GROUP BY document_id, version) n
+         WHERE t.document_id = n.document_id AND t.version = n.version"
+    )))
+    .bind(plain.iter().map(|row| row.0).collect::<Vec<_>>())
+    .bind(plain.iter().map(|row| row.1).collect::<Vec<_>>())
+    .bind(plain.iter().map(|row| row.2.as_str()).collect::<Vec<_>>())
+    .bind(&sealed)
+    .execute(&mut *tx)
+    .await?;
+    Ok(sealed.len())
 }
 
 /// Only an owner may make an existing attachment available to ordinary file clients.
@@ -690,6 +905,7 @@ pub enum ApprovedSecret {
 
 pub async fn request_target(
     pools: &DbPools,
+    cipher: SecretCipher,
     ctx: &TxContext,
     document: DocumentUuid,
     target: &SecretTarget,
@@ -702,7 +918,7 @@ pub async fn request_target(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query_scalar::<_, sqlx::types::Json<SecretReply>>(
+                let reply = sqlx::query_scalar::<_, sqlx::types::Json<SecretReply>>(
                     "SELECT vault.request_secret_target($1,$2,$3,$4)",
                 )
                 .bind(document.as_uuid())
@@ -711,8 +927,16 @@ pub async fn request_target(
                 .bind(file)
                 .fetch_one(&mut **tx)
                 .await
-                .map(|reply| reply.0)
-                .map_err(AppError::from_sqlx)
+                .map_err(AppError::from_sqlx)?
+                .0;
+                // An error here rolls back, so it does not use up a one-time approval.
+                match reply {
+                    SecretReply::Approved(ApprovedSecret::Field { key, value }) => {
+                        let value = cipher.open(document, &key, &value)?;
+                        Ok(SecretReply::Approved(ApprovedSecret::Field { key, value }))
+                    }
+                    reply => Ok(reply),
+                }
             })
         })
         .await
@@ -770,10 +994,10 @@ pub const APPROVALS: &str = "SELECT jsonb_build_object(
                 'granted_at', a.granted_at,
                 'expires_at', CASE WHEN a.decision <> 'always' THEN a.request_until END,
                 'available', (f.id IS NOT NULL OR coalesce(s.data ? a.key_name, false)) AND i.archived_at IS NULL,
-                'nested', jsonb_typeof(s.data -> a.key_name) IN ('object', 'array'),
                 'earlier_title', CASE WHEN a.decision = 'pending' THEN nullif(past.title,i.title) END)
                 || CASE WHEN a.reported_name IS NULL THEN '{}'::jsonb
-                        ELSE jsonb_build_object('reported_name', a.reported_name) END
+                        ELSE jsonb_build_object('reported_name', a.reported_name) END,
+                s.data -> a.key_name
              FROM vault.secret_approvals a
              JOIN vault.agents n ON n.user_id = a.user_id
                AND n.agent_id = a.agent_id
@@ -829,6 +1053,7 @@ pub struct SecretApprovalEntry {
     pub granted_at: Option<Timestamp>,
     pub expires_at: Option<Timestamp>,
     pub available: bool,
+    /// Whether the field holds several values. PostgreSQL cannot tell, so it is set after decryption.
     pub nested: Option<bool>,
     pub earlier_title: Option<String>,
 }
@@ -861,18 +1086,32 @@ impl SingleApprovalAction {
 /// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
 pub async fn approvals(
     pools: &DbPools,
+    cipher: SecretCipher,
     ctx: &TxContext,
     document_id: Option<DocumentUuid>,
 ) -> Result<Vec<SecretApprovalEntry>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let rows: Vec<Json<SecretApprovalEntry>> = sqlx::query_scalar(APPROVALS)
+                let rows: Vec<(Json<SecretApprovalEntry>, Option<Value>)> = sqlx::query_as(APPROVALS)
                     .bind(document_id.map(DocumentUuid::into_uuid))
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
-                Ok(rows.into_iter().map(|row| row.0).collect())
+                Ok(rows
+                    .into_iter()
+                    .map(|(Json(mut entry), stored)| {
+                        entry.nested = stored.map(|stored| {
+                            cipher
+                                .open(entry.document_id, &entry.key, &stored)
+                                .inspect_err(|error| {
+                                    tracing::warn!(document_id = %entry.document_id, ?error, "cannot read a secret value for its approval");
+                                })
+                                .map_or(true, |value| value.is_object() || value.is_array())
+                        });
+                        entry
+                    })
+                    .collect())
             })
         })
         .await

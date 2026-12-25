@@ -19,7 +19,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - `postgres/migrations/` - paired `sqlx` PostgreSQL 18 migrations (`<ts>_<desc>.up.sql` + `<ts>_<desc>.down.sql`; run as DB owner `context`).
 - `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
-- `scripts/` - repository conventions and guide maintenance. CI routing and regression tests live in `.github/ci/`.
+- `.github/ci/` - CI routing and regression tests.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research. See [how to propose a design](CONTRIBUTING.md#propose-a-design).
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
 - `examples/` - CI-validated `config/config.toml` and integration templates.
@@ -38,7 +38,7 @@ Repo conventions and verification gates for contributors and coding agents worki
 - **HTTP boundaries:** Keep Axum handlers, browser pages, response headers and status mapping in `myctx-http`. Keep file storage, OAuth and session operations independent of Axum. See the [dependency checks](.github/ci/dependencies.sh).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the owning file or `--help` instead.
-- **Web Console UI:** `webapp/myctx-web/dist/` is generated (gitignored) by `./scripts/build-web.sh`. Debug server builds embed placeholder UI assets when `dist/` is absent; release builds (`--release` or `MYCTX_REQUIRE_WEB_DIST=1`) require running `./scripts/build-web.sh` first.
+- **Web Console UI:** `webapp/myctx-web/dist/` is generated (gitignored) by `trunk build --locked --release` in `webapp/myctx-web/`. Debug server builds embed placeholder UI assets when `dist/` is absent; release builds (`--release` or `MYCTX_REQUIRE_WEB_DIST=1`) need it built first.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
@@ -87,7 +87,7 @@ CARGO_INCREMENTAL=0 cargo test --workspace --exclude myctx-text --exclude myctx-
 CARGO_INCREMENTAL=0 cargo test --locked -p myctx-postgres-tests -p myctx-api-tests --lib
 CARGO_INCREMENTAL=0 cargo test -p myctx-text -p myctx-web --locked
 CARGO_INCREMENTAL=0 cargo test -p myctx-browser-tests --lib --locked
-./scripts/build-web.sh
+(cd webapp/myctx-web && trunk build --locked --release)
 # Use a fresh PostgreSQL 18 service with a UTF-8 LC_CTYPE such as en_US.UTF-8.
 # Set MYCTX_TEST_ADMIN_URL to its TCP administrator URL. Run one Cargo command
 # at a time per cluster. The upgrade and vector suites require pgvector.

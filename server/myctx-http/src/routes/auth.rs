@@ -8,8 +8,11 @@ use axum::response::Response;
 use axum::routing::{any, get, post};
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::Config;
-use myctx_core::types::{AuthAuditRow, OidcIdentityRecord, WebSessionRecord};
+use myctx_core::types::AuthAuditRow;
 use myctx_core::validated::SessionUuid;
+use myctx_oauth::db::{
+    OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
+};
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
@@ -235,9 +238,7 @@ async fn get_api_auth(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let raw_sessions = state
-        .pools
-        .list_user_web_sessions(session.user_id)
+    let raw_sessions = list_user_web_sessions(&state.pools, session.user_id)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user web sessions");
@@ -247,9 +248,7 @@ async fn get_api_auth(
             )
         })?;
 
-    let raw_identities = state
-        .pools
-        .list_user_identities(session.user_id)
+    let raw_identities = list_user_identities(&state.pools, session.user_id)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user OIDC identities");

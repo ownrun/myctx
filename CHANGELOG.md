@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+### Upgrade from v0.1.9
+
+Follow the [upgrade guide](docs/operations.md#upgrade), with these extra steps while myctx is stopped:
+
+1. Rename the duration settings in `config.toml`. The new server does not start with the old names. Files made from the v0.1.9 template have these four under `[auth.sessions]`:
+
+   | Old | New |
+   | --- | --- |
+   | `idle_ttl_secs = 604800` | `idle_ttl = "7d"` |
+   | `absolute_ttl_secs = 2592000` | `absolute_ttl = "30d"` |
+   | `eligibility_recheck_ttl_secs = 86400` | `eligibility_recheck_ttl = "24h"` |
+   | `fresh_auth_ttl_secs = 600` | `fresh_auth_ttl = "10m"` |
+
+   Change every other setting that ends in `_secs` or `_ms` the same way. Remove the ending and write the value with its unit, such as `"500ms"` or `"30s"`.
+2. If your server ever stored secrets, [encrypt them](#encrypt-existing-secrets) after `myctx db migrate`.
+
+### Encrypt existing secrets
+
+If your server ever stored secrets, do this during the [upgrade](docs/operations.md#upgrade), after `myctx db migrate` and before you start the server. It does not start while readable values remain.
+
+1. Do steps 1 to 3 of [Enable secrets](docs/operations/secrets.md#enable-secrets): create the key, back it up and set its variable. Without the key, the secrets are lost.
+2. Encrypt the values.
+
+   With Docker Compose, from `examples/integrations/docker/`:
+
+   ```sh
+   docker compose run --rm \
+     -v "$PWD/secrets/owner_url:/run/secrets/owner_url:ro" \
+     -e DATABASE_URL_FILE=/run/secrets/owner_url \
+     myctx db encrypt-secrets
+   ```
+
+   On a host. The database owner may not read the key file, so root passes the key on:
+
+   ```sh
+   sudo sh -c 'MYCTX_SECRETS_KEY=$(cat /etc/myctx/secrets_key) \
+     DATABASE_URL="postgresql:///context?host=/run/postgresql" \
+     runuser -u context -- /usr/local/bin/myctx db encrypt-secrets'
+   ```
+
+3. Start the server and reveal one secret in the console to check it.
+4. Older backups still contain readable values. This includes database dumps, restic and disk snapshots, and archived WAL. Keep the last backup from before the upgrade until you are sure that you will not go back to v0.1.9. Then delete all of them. Automatic cleanup can keep snapshots for months.
+
+Approvals and version history stay as they are. If the command stops early, for example because a backup is still running, run it again with the same key. To go back to v0.1.9 afterwards, [restore the backup](docs/operations/backup-and-restore.md#go-back-to-a-backup) from before the upgrade.
+
+### Changes
+
+Secret values, including their earlier versions, are now encrypted in the database. A copy of the database no longer reveals them. Servers that use secrets need a [new key](docs/operations/secrets.md) and one extra step during the upgrade.
+
 Text files that are not UTF-8 are now indexed as far as they can be read. A file that cannot be read at all, such as a damaged PDF, is tried again once a day instead of every minute.
 
 The space menus on Documents and Files offer the spaces of documents that others shared directly with you, also when you are in no circle. The filter on Files keeps its focus when you clear it.
@@ -18,13 +67,13 @@ PostgreSQL now also decides who can reach a mail or Paperless source, as it alre
 
 A resumable upload no longer stays blocked for up to five minutes when the connection drops just as a part begins.
 
-Duration settings in `config.toml` now take duration strings (friendly form such as `"500ms"`, `"30s"`, `"5m"`, `"24h"`, `"7d"` or ISO 8601 such as `"PT5M"`, `"P7D"`) under unitless keys instead of integer `*_secs` / `*_ms` keys: `[server]` (`db_statement_timeout`, `db_file_statement_timeout`, `mcp_request_timeout`, `file_request_timeout`), `[auth.sessions]` (`idle_ttl`, `absolute_ttl`, `eligibility_recheck_ttl`, `fresh_auth_ttl`), `[files]` (`download_ttl`, `upload_ttl`, `multipart_session_ttl`), `[files.stores.<name>]` (`request_timeout`, `connect_timeout`), and `[sources]` (`poll_tick`, `default_poll_interval`). Update existing `config.toml` files before upgrading.
-
 The server now starts only if the database has exactly the migrations of its version. Otherwise it names the first one that is missing, failed or changed, or the newest one that it does not know. Run `myctx db migrate` before you start a new version.
 
 Secret fields are easier to find. A search for `password wifi` or `home wifi password` now finds the field `wifi_password` in the note **Home**. When secrets are enabled, `get_document` lists the names of a document's secret fields in `secret_fields`, so an assistant no longer has to guess the name for `get_secret`.
 
 Mail and Paperless sources and sign-in endpoints now also refuse four newer or rarely used reserved IPv6 ranges: `2001::/23`, `3fff::/20`, `5f00::/16` and `100:0:0:1::/64`. `sources.allowed_private_hosts` accepts IPv6 addresses with or without brackets for both source types.
+
+The server now also refuses to start when it holds only some of the table permissions it needs. Before, one of them was enough to pass the check, and saving or signing in could fail later.
 
 ## v0.1.9
 

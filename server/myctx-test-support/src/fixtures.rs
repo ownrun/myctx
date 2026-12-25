@@ -13,10 +13,11 @@ use http::{StatusCode, header};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
-use myctx_core::db::{DbPools, NewWebSession};
+use myctx_core::db::DbPools;
 use myctx_core::types::BlobPutResult;
 use myctx_core::validated::{StoreId, StoreName, UserId};
 use myctx_files::FilesState;
+use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token, hash_token};
 use myctx_postgres_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sources::{SourceCipher, SourceSyncEngine};
@@ -196,8 +197,9 @@ pub async fn mint_web_cookie(
     let raw_tok = format!("lc_ws_{}", generate_random_token());
     let token_hash = hash_token(&raw_tok);
     let now = jiff::Timestamp::now();
-    pools
-        .create_web_session(&NewWebSession {
+    create_web_session(
+        pools,
+        &NewWebSession {
             id: myctx_core::validated::SessionUuid::now_v7(),
             token_hash,
             user_id,
@@ -211,9 +213,10 @@ pub async fn mint_web_cookie(
             idle_expires_at: now + jiff::SignedDuration::from_hours(24),
             absolute_expires_at: now + jiff::SignedDuration::from_hours(7 * 24),
             user_agent: "e2e-test".to_string(),
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("failed creating e2e web session: {e:?}"))?;
+        },
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("failed creating e2e web session: {e:?}"))?;
     Ok(format!("lc_session={raw_tok}"))
 }
 
@@ -359,7 +362,7 @@ max_initial_messages = 25
         );
 
         let sources_key_hex = "a5".repeat(32);
-        let mut secrets = RuntimeSecrets::empty_for_db_url(proxy_url.clone());
+        let mut secrets = default_test_runtime_secrets(proxy_url.clone(), HashMap::new());
         secrets.sources_key = Some(SecretString::from(sources_key_hex));
         secrets.embedding_profiles = profiles;
         let config = Arc::new(Config::from_toml_and_secrets(&toml, secrets)?);
@@ -731,6 +734,7 @@ pub fn default_test_runtime_secrets(
     store_secrets: HashMap<StoreName, StoreSecrets>,
 ) -> RuntimeSecrets {
     let mut secrets = RuntimeSecrets::empty_for_db_url(db_url);
+    secrets.secrets_key = Some(SecretString::from("5e".repeat(32)));
     secrets.store_secrets = store_secrets;
     secrets
 }

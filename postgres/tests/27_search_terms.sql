@@ -66,7 +66,7 @@ BEGIN
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',context.resolve_user_id('term_owner')::text,true);
     INSERT INTO context.documents(space,title) VALUES ('term_owner','Garage') RETURNING id INTO doc;
-    INSERT INTO vault.secrets(document_id,data) VALUES (doc,jsonb_build_object('door_codes','1','spare','2',repeat('long ',2000),'3'));
+    INSERT INTO vault.secrets(document_id,data) VALUES (doc,jsonb_build_object('door_codes','v1:0000000000000000:1','spare','v1:0000000000000000:2',repeat('long ',2000),'v1:0000000000000000:3'));
     BEGIN
         PERFORM FROM vault.field_terms;
         RAISE EXCEPTION 'a server role can read the field terms';
@@ -75,7 +75,7 @@ BEGIN
     RESET ROLE;
     SELECT ctid INTO STRICT kept FROM vault.field_terms WHERE document_id=doc AND name='door_codes';
     SET LOCAL ROLE myctx_vault;
-    UPDATE vault.secrets SET data='{"door_codes":"changed","gate_pin":"4"}' WHERE document_id=doc;
+    UPDATE vault.secrets SET data='{"door_codes":"v1:0000000000000000:changed","gate_pin":"v1:0000000000000000:4"}' WHERE document_id=doc;
     RESET ROLE;
     IF (SELECT array_agg(name ORDER BY name) FROM vault.field_terms WHERE document_id=doc) IS DISTINCT FROM '{door_codes,gate_pin}'
        OR NOT EXISTS (SELECT FROM vault.field_terms WHERE ctid=kept AND document_id=doc AND name='door_codes') THEN

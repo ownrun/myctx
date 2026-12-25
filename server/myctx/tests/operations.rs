@@ -18,6 +18,18 @@ async fn users_merge_and_ownership() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
+async fn encrypt_existing_secrets() -> Result<()> {
+    with_fixture(
+        "",
+        Default::default(),
+        Some(TestServer::mcp_router),
+        ops::encryption::existing_secrets,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
 async fn s3_operations() -> Result<()> {
     with_fixture(
         "",

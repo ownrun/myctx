@@ -89,7 +89,7 @@ fn resolve_dist_dir() -> Result<PathBuf> {
         .join("dist");
     anyhow::ensure!(
         dist.join("index.html").is_file(),
-        "Wasm dist directory missing index.html at {} (run ./scripts/build-web.sh first)",
+        "Wasm dist directory missing index.html at {} (run trunk build --locked --release in webapp/myctx-web first)",
         dist.display()
     );
     Ok(dist)

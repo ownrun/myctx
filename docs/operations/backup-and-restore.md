@@ -47,7 +47,12 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
    ```
 
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
-4. Store separately: private `age` identities (offline recovery key included), `MYCTX_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+4. Store separately: private `age` identities (offline recovery key included), the [key for secrets](secrets.md#back-up-the-key), `MYCTX_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+
+   Also save the files there that hold passwords or tell myctx which keys to use:
+
+   - Compose: `.env`, `secrets/`, your edited `docker-compose.yml` and overlays.
+   - Host: `/etc/myctx/env` and `/etc/systemd/system/myctx.service`.
 
 <a name="restore-a-backup"></a>
 
@@ -63,7 +68,7 @@ Always restore as `context`, never as `postgres`. A backup can contain code that
 
 ### 2.1 Docker Compose
 
-In a clean same-release checkout of `examples/integrations/docker/` without `pgdata` or `myctx_state` volumes, restore `config.toml`, `.env`, `secrets/*`, and `COMPOSE_FILE` overlays.
+Use a clean checkout of the same release, without `pgdata` or `myctx_state` volumes. In `examples/integrations/docker/`, restore `config.toml`, `.env`, `secrets/`, your edited `docker-compose.yml` and the overlays. User `65532` must own the key files that you use, such as `secrets/secrets_key`, with mode `0400` or `0600`.
 
 1. Start only PostgreSQL; do not migrate:
 
@@ -126,7 +131,7 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
    )
    ```
 
-3. Restore local stores, `/etc/myctx/config.toml`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`.
+3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd unit, `secrets_key`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
 4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
@@ -142,3 +147,40 @@ In a clean same-release checkout of `examples/integrations/docker/` without `pgd
 ### 2.4 After starting myctx
 
 Sign in, download a known attachment and check that a shared note is visible to the intended recipient. Confirm that an unrelated account cannot read it.
+
+<a name="go-back-to-a-backup"></a>
+
+### 2.5 Go back to a backup on the same server
+
+Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the backup from before it. **Everything saved since that backup is lost.** The steps keep the current database under another name until you drop it. Do not delete the Docker volumes, because `myctx_state` holds the uploaded files.
+
+1. Stop myctx and take a new backup.
+2. Rename the database and create an empty one.
+
+   ```sh
+   # Docker Compose. On a host, replace the first line with: sudo -u postgres psql -d postgres \
+   docker compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+     -c 'ALTER DATABASE context RENAME TO context_undone' \
+     -c 'CREATE DATABASE context'
+   ```
+
+3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` that it used.
+4. Prepare the empty database. For semantic search, also run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+
+   ```sh
+   # Docker Compose:
+   docker compose run --rm -T myctx db roles-sql |
+     docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
+   docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 \
+     -c 'CREATE EXTENSION pg_trgm' -c 'CREATE EXTENSION unaccent' \
+     -c 'ALTER DATABASE context OWNER TO context'
+
+   # Host:
+   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+   sudo -u postgres psql -d context -v ON_ERROR_STOP=1 \
+     -c 'CREATE EXTENSION pg_trgm' -c 'CREATE EXTENSION unaccent' \
+     -c 'ALTER DATABASE context OWNER TO context'
+   ```
+
+5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). Skip step 3, because the uploaded files are still in place.
+6. When everything works, run `DROP DATABASE context_undone` as `postgres`. It still holds the newer data.

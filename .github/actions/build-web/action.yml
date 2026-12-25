@@ -16,10 +16,11 @@ runs:
         echo "$RUNNER_TEMP/web-tools" >> "$GITHUB_PATH"
     - name: Build webapp/myctx-web/dist
       shell: bash
+      working-directory: webapp/myctx-web
       run: |
         set -euo pipefail
         if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
           export CARGO_PROFILE_WEB_RELEASE_LTO=thin
           export CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS=8
         fi
-        ./scripts/build-web.sh
+        trunk build --locked --release

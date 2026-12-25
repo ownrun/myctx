@@ -45,7 +45,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES ('approval_owner','Document') RETURNING id INTO doc;
   INSERT INTO context.documents(space,title) VALUES ('approval_owner','Other') RETURNING id INTO other;
-  INSERT INTO vault.secrets(document_id,data) VALUES (doc,'{"pin":"123","other":"hidden"}');
+  INSERT INTO vault.secrets(document_id,data) VALUES (doc,'{"pin":"v1:0000000000000000:123","other":"v1:0000000000000000:hidden"}');
   INSERT INTO context.document_members(document_id,user_id,role) VALUES (doc,reader_id,'read');
 
   PERFORM set_config('myctx.scopes','vault:read,vault:write',true);
@@ -59,7 +59,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   BEGIN
-    INSERT INTO vault.secrets(document_id,data) VALUES (other,'{"pin":"456"}');
+    INSERT INTO vault.secrets(document_id,data) VALUES (other,'{"pin":"v1:0000000000000000:456"}');
     RAISE EXCEPTION 'MCP wrote secrets';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
@@ -102,7 +102,7 @@ BEGIN
   END;
   PERFORM set_config('test.block_audit','no',true);
   answer := vault.request_secret_key(doc,'pin',req);
-  IF answer <> '{"status":"approved","key":"pin","value":"123"}'::jsonb OR
+  IF answer <> '{"status":"approved","key":"pin","value":"v1:0000000000000000:123"}'::jsonb OR
      vault.request_secret_key(doc,'pin',req)->>'status' <> 'denied' THEN
     RAISE EXCEPTION 'audit rollback or single consumption failed';
   END IF;
@@ -289,7 +289,7 @@ BEGIN
   SET LOCAL ROLE myctx_vault;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   SET LOCAL myctx.scopes = 'console:full';
-  UPDATE vault.secrets SET data = '{"pin":"rotated"}' WHERE document_id = doc;
+  UPDATE vault.secrets SET data = '{"pin":"v1:0000000000000000:rotated"}' WHERE document_id = doc;
   PERFORM set_config('myctx.scopes','vault:read',true);
   IF vault.request_secret_key(doc,'pin',req)->>'status' <> 'denied' OR
      vault.request_secret_key(doc,'pin',NULL)->>'status' <> 'pending' THEN

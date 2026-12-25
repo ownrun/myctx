@@ -331,7 +331,7 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
             ),
             (
                 "INSERT INTO vault.secrets (document_id, data)
-                 SELECT id, '{\"door_codes\":\"1\"}' FROM context.documents",
+                 SELECT id, '{\"door_codes\":\"v1:0000000000000000:1\"}' FROM context.documents",
                 "SELECT terms @@ 'code' FROM vault.field_terms",
             ),
         ] {
@@ -384,7 +384,7 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
                     until_blocked(&db.admin).await?;
                     save.execute(
                         "INSERT INTO vault.secrets (document_id, data)
-                         SELECT id, '{\"door_codes\":\"1\"}' FROM context.documents",
+                         SELECT id, '{\"door_codes\":\"v1:0000000000000000:1\"}' FROM context.documents",
                     )
                     .await?;
                     save.commit().await

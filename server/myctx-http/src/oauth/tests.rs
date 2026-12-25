@@ -13,12 +13,13 @@ use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
-use myctx_core::db::{DbPools, DbUser, UserIdentity};
+use myctx_core::db::{DbPools, DbUser};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_core::validated::{AuthScope, UserId};
 use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::broker::{self, TestInvite};
+use myctx_oauth::db::UserIdentity;
 use myctx_oauth::{encode_identity_id, hash_token, probe_oidc_discovery_and_jwks};
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
@@ -95,6 +96,8 @@ fn minimal_secrets() -> RuntimeSecrets {
         introspection_client_secret_path: None,
         sources_key: None,
         sources_key_path: None,
+        secrets_key: None,
+        secrets_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }

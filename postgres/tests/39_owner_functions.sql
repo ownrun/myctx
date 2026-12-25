@@ -113,6 +113,7 @@ INSERT INTO allowed VALUES
   ('mcp.prune_links()'),
   ('mcp.release_upload(uuid,boolean)'),
   ('mcp.renew_upload(uuid)'),
+  ('mcp.secret_key_ids()'),
   ('mcp.spend_multipart_link(bytea,uuid,uuid)'),
   ('mcp.take_setup_draft(bytea,uuid)'),
   ('mcp.touch_identity_login(text,text)'),

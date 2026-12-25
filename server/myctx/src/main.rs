@@ -132,6 +132,11 @@ enum DbCommand {
     Revert(RevertArgs),
     /// Print the role initialization SQL for manual installation
     RolesSql,
+    /// Encrypt secret values saved by versions without encryption (must run as DB owner `context`)
+    ///
+    /// Stop the server and back up the database and the key first. Supply the key through
+    /// MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY.
+    EncryptSecrets(DatabaseUrlArg),
     /// Show applied and pending sqlx migrations
     Status(DatabaseUrlArg),
     /// Check database setup and exit nonzero on missing roles, missing users table or identity issues
@@ -148,6 +153,9 @@ impl DbCommand {
             }
             Self::Migrate(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), myctx::cmd_migrate).await
+            }
+            Self::EncryptSecrets(arg) => {
+                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_encrypt_secrets).await
             }
             Self::Status(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), myctx::cmd_status).await
@@ -637,6 +645,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     let (pools, enabled_users) = startup
         .wait_for_database(|| async {
             let (pools, enabled_users) = connect_database(&config).await?;
+            myctx::check_secret_key(&config, pools.main_pool()).await?;
             if config.sources.enabled {
                 verify_ingest_schema(&pools).await?;
             }

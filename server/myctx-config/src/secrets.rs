@@ -77,6 +77,9 @@ pub struct RuntimeSecrets {
     /// Optional 32-byte AES-256-GCM key for `ingest.sources` credentials.
     pub sources_key: Option<SecretString>,
     pub sources_key_path: Option<PathBuf>,
+    /// 32-byte AES-256-GCM key for secret field values. Required when `server.allow_secrets` is on.
+    pub secrets_key: Option<SecretString>,
+    pub secrets_key_path: Option<PathBuf>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.
     pub store_secrets: HashMap<StoreName, StoreSecrets>,
 }
@@ -119,6 +122,11 @@ impl fmt::Debug for RuntimeSecrets {
                 &self.sources_key.as_ref().map(|_| "[REDACTED]"),
             )
             .field("sources_key_path", &self.sources_key_path)
+            .field(
+                "secrets_key",
+                &self.secrets_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("secrets_key_path", &self.secrets_key_path)
             .field("store_secrets", &store_entries)
             .finish()
     }
@@ -135,6 +143,8 @@ impl RuntimeSecrets {
             introspection_client_secret_path: None,
             sources_key: None,
             sources_key_path: None,
+            secrets_key: None,
+            secrets_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: HashMap::new(),
         }
@@ -203,6 +213,27 @@ impl RuntimeSecrets {
             .context("invalid MYCTX_SOURCES_KEY / MYCTX_SOURCES_KEY_FILE (expected 64 hex chars or base64-encoded 32 bytes)")?;
         Ok(Some(key))
     }
+
+    pub fn parse_secrets_key(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
+        self.secrets_key.as_ref().map(parse_secrets_key).transpose()
+    }
+}
+
+fn parse_secrets_key(secret: &SecretString) -> Result<Zeroizing<[u8; 32]>> {
+    parse_32_byte_key(secret.expose_secret()).context(
+        "invalid MYCTX_SECRETS_KEY / MYCTX_SECRETS_KEY_FILE (expected 64 hex chars or base64-encoded 32 bytes)",
+    )
+}
+
+/// Load the key for secret field values without the rest of the configuration.
+pub fn load_secrets_key_from_env() -> Result<Zeroizing<[u8; 32]>> {
+    let (key, _) = load_optional_var_or_file_with(
+        "MYCTX_SECRETS_KEY",
+        "MYCTX_SECRETS_KEY_FILE",
+        &|k: &str| std::env::var(k).ok(),
+        &|p: &str| fs::read_to_string(p),
+    )?;
+    parse_secrets_key(&key.context("missing MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY")?)
 }
 
 pub fn load_runtime_secrets_with<F, R>(
@@ -283,6 +314,13 @@ where
         &read_file,
     )?;
 
+    let (secrets_key, secrets_key_path) = load_optional_var_or_file_with(
+        "MYCTX_SECRETS_KEY",
+        "MYCTX_SECRETS_KEY_FILE",
+        &lookup_var,
+        &read_file,
+    )?;
+
     let store_secrets =
         resolve_all_store_secrets(s3_stores, encrypted_stores, &lookup_var, &read_file)?;
 
@@ -295,6 +333,8 @@ where
         introspection_client_secret_path,
         sources_key,
         sources_key_path,
+        secrets_key,
+        secrets_key_path,
         store_secrets,
     })
 }

@@ -5,16 +5,11 @@ use myctx_core::RowTimestamp;
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::config::DbRole;
-use myctx_core::db::{
-    DbPools, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams, ProvisionedUser,
-    RedeemedInvite, TxContext, UserIdentity,
-};
+use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::error::McpErrorCode;
-use myctx_core::types::{
-    AuthAuditAction, AuthTransactionRecord, NewAuthTransaction, WebSessionRecord,
-};
+use myctx_core::types::AuthAuditAction;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::validated::{DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_core::validated::{EffectiveScopes, SessionUuid, UserId};
@@ -24,6 +19,10 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use super::session::{AuthPruneCounts, WebSessionUser};
+use crate::db::{
+    self, AuthTransactionRecord, IdentityLookupStatus, NewAuthTransaction, NewWebSession,
+    ProvisionOidcUserParams, ProvisionedUser, RedeemedInvite, UserIdentity, WebSessionRecord,
+};
 
 pub struct InviteSummary {
     pub username: String,
@@ -172,8 +171,7 @@ impl AuthRepoBackend for PgAuthRepo {
         issuer: &str,
         subject: &str,
     ) -> Result<IdentityLookupStatus> {
-        self.pools
-            .lookup_identity_status(issuer, subject)
+        db::lookup_identity_status(&self.pools, issuer, subject)
             .await
             .context("failed querying mcp.user_identities")
     }
@@ -184,8 +182,7 @@ impl AuthRepoBackend for PgAuthRepo {
         issuer: &str,
         subject: &str,
     ) -> Result<Option<UserIdentity>> {
-        self.pools
-            .lookup_user_identity(user_id, issuer, subject)
+        db::lookup_user_identity(&self.pools, user_id, issuer, subject)
             .await
             .context("failed querying mcp.user_identities by user_id")
     }
@@ -194,18 +191,17 @@ impl AuthRepoBackend for PgAuthRepo {
         &self,
         params: &ProvisionOidcUserParams<'_>,
     ) -> std::result::Result<ProvisionedUser, AppError> {
-        self.pools.provision_oidc_user(params).await
+        db::provision_oidc_user(&self.pools, params).await
     }
 
     async fn touch_identity_login(&self, issuer: &str, subject: &str) {
-        if let Err(err) = self.pools.touch_identity_login(issuer, subject).await {
+        if let Err(err) = db::touch_identity_login(&self.pools, issuer, subject).await {
             tracing::warn!(error = %err, "failed updating mcp.user_identities.last_login_at");
         }
     }
 
     async fn create_auth_tx(&self, tx: &NewAuthTransaction) -> Result<AuthTransactionRecord> {
-        self.pools
-            .create_auth_transaction(tx)
+        db::create_auth_transaction(&self.pools, tx)
             .await
             .context("failed creating mcp.auth_transactions row")
     }
@@ -215,22 +211,19 @@ impl AuthRepoBackend for PgAuthRepo {
         tx_hash: &[u8; 32],
         state_hash: &[u8; 32],
     ) -> Result<Option<AuthTransactionRecord>> {
-        self.pools
-            .consume_auth_transaction(tx_hash, state_hash)
+        db::consume_auth_transaction(&self.pools, tx_hash, state_hash)
             .await
             .context("failed consuming mcp.auth_transactions row")
     }
 
     async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord> {
-        self.pools
-            .create_web_session(session)
+        db::create_web_session(&self.pools, session)
             .await
             .context("failed creating mcp.web_sessions row")
     }
 
     async fn lookup_web_session(&self, token_hash: &[u8; 32]) -> Result<Option<WebSessionRecord>> {
-        self.pools
-            .lookup_web_session_by_hash(token_hash)
+        db::lookup_web_session_by_hash(&self.pools, token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")
     }
@@ -241,10 +234,8 @@ impl AuthRepoBackend for PgAuthRepo {
         last_seen_at: Timestamp,
         idle_expires_at: Timestamp,
     ) {
-        if let Err(err) = self
-            .pools
-            .touch_web_session(session_id, last_seen_at, idle_expires_at)
-            .await
+        if let Err(err) =
+            db::touch_web_session(&self.pools, session_id, last_seen_at, idle_expires_at).await
         {
             tracing::warn!(
                 error = %err,
@@ -255,8 +246,7 @@ impl AuthRepoBackend for PgAuthRepo {
     }
 
     async fn revoke_web_session_by_id(&self, session_id: SessionUuid) -> Result<bool> {
-        self.pools
-            .revoke_web_session_by_id(session_id)
+        db::revoke_web_session_by_id(&self.pools, session_id)
             .await
             .context("failed revoking web session")
     }
@@ -266,8 +256,7 @@ impl AuthRepoBackend for PgAuthRepo {
         session_id: SessionUuid,
         user_id: UserId,
     ) -> Result<bool> {
-        self.pools
-            .revoke_web_session(session_id, user_id)
+        db::revoke_web_session(&self.pools, session_id, user_id)
             .await
             .context("failed revoking owned web session")
     }
@@ -336,9 +325,15 @@ impl AuthRepoBackend for PgAuthRepo {
         email: &str,
         email_verified: bool,
     ) -> std::result::Result<RedeemedInvite, AppError> {
-        self.pools
-            .redeem_invite(token_hash, issuer, subject, email, email_verified)
-            .await
+        db::redeem_invite(
+            &self.pools,
+            token_hash,
+            issuer,
+            subject,
+            email,
+            email_verified,
+        )
+        .await
     }
 
     async fn link_identity_row(
@@ -349,9 +344,7 @@ impl AuthRepoBackend for PgAuthRepo {
         email: &str,
         email_verified: bool,
     ) -> std::result::Result<(), AppError> {
-        self.pools
-            .link_oidc_identity(user_id, issuer, subject, email, email_verified)
-            .await
+        db::link_oidc_identity(&self.pools, user_id, issuer, subject, email, email_verified).await
     }
 
     async fn unlink_identity_row(
@@ -360,9 +353,7 @@ impl AuthRepoBackend for PgAuthRepo {
         issuer: &str,
         subject: &str,
     ) -> std::result::Result<(), AppError> {
-        self.pools
-            .unlink_oidc_identity(user_id, issuer, subject)
-            .await
+        db::unlink_oidc_identity(&self.pools, user_id, issuer, subject).await
     }
 
     async fn revoke_all_user_sessions(&self, session: &WebSessionUser) -> Result<(u64, Timestamp)> {
@@ -375,9 +366,7 @@ impl AuthRepoBackend for PgAuthRepo {
         )
         .with_credential_id(Some(session.session_id.to_string()));
 
-        let active_before = self
-            .pools
-            .list_user_web_sessions(session.user_id)
+        let active_before = db::list_user_web_sessions(&self.pools, session.user_id)
             .await
             .map(|v| v.len() as u64)
             .unwrap_or(0);
@@ -432,21 +421,21 @@ impl AuthRepoBackend for PgAuthRepo {
         let mut counts = AuthPruneCounts::default();
         let mut errors: Vec<String> = Vec::new();
 
-        match self.pools.prune_expired_web_sessions().await {
+        match db::prune_expired_web_sessions(&self.pools).await {
             Ok(n) => counts.web_sessions = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.web_sessions");
                 errors.push(format!("mcp.web_sessions: {e}"));
             }
         }
-        match self.pools.prune_expired_auth_transactions().await {
+        match db::prune_expired_auth_transactions(&self.pools).await {
             Ok(n) => counts.auth_transactions = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.auth_transactions");
                 errors.push(format!("mcp.auth_transactions: {e}"));
             }
         }
-        match self.pools.prune_expired_logout_token_jtis().await {
+        match db::prune_expired_logout_token_jtis(&self.pools).await {
             Ok(n) => counts.logout_token_jtis = n,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to prune expired mcp.logout_token_jtis");

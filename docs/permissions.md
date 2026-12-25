@@ -203,7 +203,7 @@ flowchart LR
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.
 - At startup the server checks its own rights and refuses to run if they are wrong. See [the checks](../server/myctx/src/self_check.rs).
 
-Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records, secrets and sources. Protect it like the data itself.
+Anyone who has the `myctx_mcp` password can act as any enabled person and read all their documents, file records and sources. Secret values and source passwords are encrypted in the database. But this login can also create a console session for another person, and the server then shows them the secrets. The database owner can do the same. Protect both passwords like the data itself.
 
 <a name="tables-without-row-rules"></a>
 
@@ -422,7 +422,7 @@ Do not put sensitive information in names.
 - **It controls:** showing and changing fields, approvals, secret downloads by assistants, listing secret names to assistants, finding them in the main search, reading text out of secret files for search, forgetting unused assistants, and showing owners who read the secrets.
 - **It does not control:** opening secret files in the console and finding them by name on the Files page. The console hides the controls to upload or protect a secret file, but its API still accepts both.
 
-Secret values are stored readable in the database and its backups. So is text extracted from files, including secret ones. Files are encrypted only in [encrypted blob stores](operations/storage.md).
+The server encrypts secret values before it stores them, and PostgreSQL refuses a value that is not encrypted. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
 
 ### 5.3 Approvals
 
@@ -604,6 +604,7 @@ An import that you or an assistant start uses the caller's own scopes and limits
 | Database administrator (`postgres`) | Setting up the database. `myctx` commands for the database owner refuse it | No |
 | Database owner (`context`) | Migrations, accounts, invites, sign-ins, merging, assigning owners, enrolment and blob maintenance | No |
 | Server login and the key for source passwords | `sync-sources` and `upsert-source`: syncing, creating or changing the mail sources of any enabled person | Yes, as the owner of the source |
+| Database owner and the key for secrets | `db encrypt-secrets`, and decrypting every secret value | No |
 | Encryption keys and the blob store | Creating keys and decrypting any file in an encrypted store, without the database. Moving stored files to a new key also needs the database owner | No database involved |
 
 Assigning an owner adds one. It does not remove the previous owner. See `myctx --help` for the commands.

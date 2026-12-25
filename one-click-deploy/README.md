@@ -85,6 +85,8 @@ Run commands inside the deployment directory. Check `docker compose ps -a` and `
 
 For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
 
+Secret fields are off at first. To store passwords or door codes, [enable secrets](../docs/operations/secrets.md#23-standalone-stack).
+
 [Verify the public endpoint](../docs/setup.md#42-verify-the-public-endpoint) and complete [first sign-in](../docs/setup.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
 
 If startup was interrupted, fix the cause and run `docker compose up -d --wait` from the same directory. For a changed issuer or client, recreate the app with the updated configuration. Preserve the project name and volumes. Never delete volumes to retry. Follow [backup and restore](../docs/operations/backup-and-restore.md) and [upgrade](../docs/operations.md#upgrade). For owner commands, use a separate administration job with the owner connection from your secret store.

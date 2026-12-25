@@ -98,7 +98,7 @@ If the operator enables `server.allow_secrets`, an assistant with ordinary note 
 
 Keep the code on a separate record if fewer people need it than need the directions.
 
-On an isolated test server, enable `server.allow_secrets`. Create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
+On an isolated test server, [enable secrets](operations/secrets.md#enable-secrets). Create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
 
 Give Alex read access to the record. Alex can now reveal the secret in the console. Have Alex ask an assistant with only `context:read`.
 

@@ -3,7 +3,9 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use clap::Args;
+use myctx_core::config::{Config, load_secrets_key_from_env};
 use myctx_files::assert_db_owner_context;
+use myctx_store::secrets::{self, SecretCipher};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection as _, PgPool, Row};
 use uuid::Uuid;
@@ -255,6 +257,28 @@ pub async fn check_schema_version(pool: &PgPool) -> Result<()> {
             "the database has migration {unknown}, which this myctx version does not know. Start the version that applied it, or undo that upgrade first"
         );
     }
+    Ok(())
+}
+
+/// Refuse to run with another secrets key than before, or with values that are not encrypted.
+pub async fn check_secret_key(config: &Config, pool: &PgPool) -> Result<()> {
+    let key = config.secrets.parse_secrets_key()?;
+    if key.is_none() && config.server.allow_secrets {
+        anyhow::bail!(
+            "server.allow_secrets = true requires MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY"
+        );
+    }
+    secrets::check_encryption(pool, key.map(|key| SecretCipher::new(&key)).as_ref()).await
+}
+
+pub async fn cmd_encrypt_secrets(pool: &PgPool) -> Result<()> {
+    check_schema_version(pool).await?;
+    let cipher = SecretCipher::new(&*load_secrets_key_from_env()?);
+    let count = secrets::encrypt_existing(pool, &cipher).await?;
+    println!(
+        "Encrypted {count} secret values with key {}.",
+        cipher.key_id()
+    );
     Ok(())
 }
 

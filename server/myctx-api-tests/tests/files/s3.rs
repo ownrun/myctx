@@ -10,7 +10,7 @@ use myctx::blobs_cli::{
     RecoverBlobOfflineOptions, VerifyBlobsOptions, run_keys_init_encrypted,
     run_keys_rewrap_encrypted, run_recover_blob_offline, run_verify_blobs_encrypted,
 };
-use myctx::config::{Config, RuntimeSecrets, S3Credentials, StoreSecrets};
+use myctx::config::{Config, S3Credentials, StoreSecrets};
 use myctx::doctor::check_blob_stores;
 use myctx::files::FilesState;
 use myctx::oauth::OAuthState;
@@ -23,7 +23,8 @@ use myctx_blobs::{
     BlobStore, EncryptedStore, ParsedIdentities, S3EncryptedBlobStore, StoreRegistry,
 };
 use myctx_test_support::fixtures::{
-    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body, mint_web_cookie,
+    FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, build_multipart_body,
+    default_test_runtime_secrets, mint_web_cookie,
 };
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -198,7 +199,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
                 identities_path: None,
             },
         );
-        let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
+        let mut secrets = default_test_runtime_secrets(env.proxy_url.clone(), HashMap::new());
         secrets.store_secrets = store_secrets;
         secrets
     };
