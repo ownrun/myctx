@@ -1,6 +1,7 @@
 # Keep access rules in PostgreSQL, move the rest out
 
-**Accepted.** Only the refusal of a missing assistant is built
+**Accepted.** Built so far: the refusal of a missing assistant and the list of
+allowed functions
 
 ## 1. Context
 
@@ -33,8 +34,9 @@ Should the rules leave the database as well?
   label that only the server's workers set.
 - **New logic goes in Rust.** A function with owner rights needs one of these
   reasons: a policy depends on it, it protects ownership or sharing, it writes
-  the audit log, or it must see something the caller may not. A test keeps the
-  list of allowed functions.
+  the audit log, or it must see something the caller may not. A
+  [test](../../postgres/tests/39_owner_functions.sql) keeps the list of allowed
+  functions. It also names the ones that have no such reason yet.
 - **Existing functions are removed or lose owner rights** where they add no
   protection. Others move only when their feature changes anyway.
 - **Rules cover records and mail and Paperless sources.** Sources rely on
