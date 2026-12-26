@@ -30,9 +30,10 @@ it. The files in `tables/` and `rules/` have the same names, one for each topic.
 A [test](../../database/myctx-database-tests/tests/upgrades.rs) builds one database from the
 migrations and one from `tables/`, loads the rules into both and compares them
 with a [query](../../database/sql/helpers/list_objects.sql) that lists all
-objects. It names each table, column, check or rule that differs. So a migration
-cannot forget to update `tables/`, and `tables/` cannot show something that no
-migration creates.
+objects and stored rows. It names each table, column, check or rule that differs.
+So a migration cannot forget to update `tables/`, and `tables/` cannot show
+something that no migration creates. New files need no registration. Another test
+reverts each migration and expects the state from before it.
 
 `myctx db migrate` removes the old rules, runs new migrations and loads the rules
 of its version, all in one transaction. If anything fails, the database stays as
@@ -61,6 +62,8 @@ own.
   its rules with `myctx db migrate`.
 - The comparison does not show how a migration treats existing data. A migration
   that rewrites data needs its own test.
+- PostgreSQL does not look up the tables that a PL/pgSQL function uses until it
+  runs. Only a test that calls the function finds a wrong name.
 - The roles must exist before the first migration.
 - Databases from before the baseline have to reach its last migration first.
   [`schema.rs`](../../server/myctx-core/src/schema.rs) then switches them over.

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_database_tests::{
-    allow_temporary_objects, begin_role_tx, exclusive, irreversible, isolated, replace_db_and_creds,
+    TestDatabase, allow_temporary_objects, begin_role_tx, describe, exclusive, irreversible,
+    isolated, replace_db_and_creds,
 };
 use percent_encoding::percent_decode_str;
 use rstest::rstest;
@@ -463,13 +464,32 @@ async fn apply(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-async fn replay(conn: &mut PgConnection, run: &[(&Migration, &Migration)]) -> Result<()> {
-    for (_, down) in run.iter().rev() {
+type State = Vec<(String, String)>;
+
+/// Undo each migration, compare with the state before it, then apply all again.
+async fn replay(
+    db: &TestDatabase,
+    conn: &mut PgConnection,
+    run: &[(&Migration, &Migration, State)],
+) -> Result<()> {
+    for (_, down, before) in run.iter().rev() {
         apply(conn, down)
             .await
             .with_context(|| format!("revert {}", down.version))?;
+        let after = describe(&db.admin).await?;
+        let changed: Vec<_> = after
+            .iter()
+            .filter(|row| !before.contains(row))
+            .chain(before.iter().filter(|row| !after.contains(row)))
+            .map(|(item, _)| item)
+            .collect();
+        anyhow::ensure!(
+            changed.is_empty(),
+            "{} does not undo its migration: {changed:?}",
+            down.version
+        );
     }
-    for (up, _) in run {
+    for (up, _, _) in run {
         apply(conn, up)
             .await
             .with_context(|| format!("reapply {}", up.version))?;
@@ -539,9 +559,10 @@ async fn migration_reversibility() -> Result<()> {
                 .with_context(|| format!("missing down migration {}", up.version))?;
             let barrier = irreversible(down);
             if barrier {
-                replay(&mut conn, &run).await?;
+                replay(db, &mut conn, &run).await?;
                 run.clear();
             }
+            let before = describe(&db.admin).await?;
             apply(&mut conn, up)
                 .await
                 .with_context(|| format!("apply {}", up.version))?;
@@ -556,10 +577,10 @@ async fn migration_reversibility() -> Result<()> {
                     down.version
                 );
             } else {
-                run.push((up, down));
+                run.push((up, down, before));
             }
         }
-        replay(&mut conn, &run).await
+        replay(db, &mut conn, &run).await
     })
     .await
 }

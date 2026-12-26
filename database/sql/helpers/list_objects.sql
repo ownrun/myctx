@@ -1,11 +1,12 @@
--- Describe the database: one row for each table, column, rule, grant and so on.
+-- Describe the database: one row for each table, column, rule, grant and so on, and the stored rows.
+-- Run it as an administrator, because row security also hides rows from the owner.
 -- Two databases with the same rows work the same. The order of columns does not count.
 WITH ns AS (
   SELECT
     oid,
     nspname
   FROM pg_namespace
-  WHERE nspname IN ('context', 'vault', 'mcp', 'ingest')
+  WHERE nspname NOT IN ('public', 'information_schema') AND nspname !~ '^pg_'
 ),
 
 rel AS (
@@ -42,10 +43,42 @@ acl AS (
     aclexplode(coalesce(proacl, acldefault('f', proowner))) a
 ),
 
+-- Nothing of ours belongs in public. Extensions and the list of applied migrations do.
+in_public AS (
+  SELECT
+    'pg_class'::regclass AS catalog,
+    oid
+  FROM pg_class
+  WHERE relnamespace = 'public'::regnamespace AND relname !~ '^_sqlx_migrations'
+  UNION ALL
+  SELECT
+    'pg_proc'::regclass,
+    oid
+  FROM pg_proc
+  WHERE pronamespace = 'public'::regnamespace
+),
+
 described AS (
   SELECT
-    format('%s %s.%s', CASE typtype WHEN 'e' THEN 'enum' ELSE 'type' END, nspname, typname) AS item,
+    'in public: ' || pg_describe_object(catalog, oid, 0) AS item,
     NULL AS definition
+  FROM in_public
+  WHERE
+    NOT EXISTS (
+      SELECT 1 FROM pg_depend d
+      WHERE d.classid = in_public.catalog AND d.objid = in_public.oid AND d.deptype = 'e'
+    )
+  UNION ALL
+  -- The signing key is random.
+  SELECT
+    'rows of ' || name,
+    query_to_xml(format('SELECT to_jsonb(t) FROM %s t', oid::regclass), FALSE, TRUE, '')::text
+  FROM rel
+  WHERE relkind = 'r' AND name <> 'mcp.approval_binding_key'
+  UNION ALL
+  SELECT
+    format('%s %s.%s', CASE typtype WHEN 'e' THEN 'enum' ELSE 'type' END, nspname, typname),
+    NULL
   FROM pg_type t JOIN ns ON ns.oid = t.typnamespace
   WHERE typtype NOT IN ('b', 'c')
   UNION ALL
