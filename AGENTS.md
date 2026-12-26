@@ -1,6 +1,6 @@
 # Developer & Coding-Agent Guide
 
-Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIBUTING.md](CONTRIBUTING.md) covers the process: proposing a design, building and testing, sending a change and releasing.
+Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIBUTING.md](CONTRIBUTING.md) covers the process: proposing a design, building, sending a change and releasing. Before you send a change, run the [checks that match it](CONTRIBUTING.md#build-and-test).
 
 ## Layout
 
@@ -39,7 +39,6 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - **HTTP boundaries:** Keep Axum handlers, browser pages, response headers and status mapping in `myctx-http`. Keep file storage, OAuth and session operations independent of Axum. See the [dependency checks](.github/ci/dependencies.sh).
 - **Standalone blob engine:** Keep `myctx-blobs` extractable as an independent OSS crate: preserve the design boundary documented in [`server/myctx-blobs/src/lib.rs`](server/myctx-blobs/src/lib.rs) (no `unsafe`, no `axum`/`sqlx`/DB/app coupling, app-agnostic public types and errors).
 - **Docs single source of truth:** Never duplicate volatile facts (role/tool/migration counts, CLI subcommand lists, vendor/client/directory inventories, SQL object lists, or numeric defaults) outside the file or code that owns them; link to the [owner](#docs-ssot-ownership-map) instead. Preserve anchors when you change headings.
-- **Web Console UI:** `webapp/myctx-web/dist/` is generated and gitignored. [Build it](CONTRIBUTING.md#web-console) before a release build (`--release` or `MYCTX_REQUIRE_WEB_DIST=1`). Debug builds embed placeholders when it is absent.
 - **Performance fixes:** Add a regression test that reproduces the unnecessary work. Count requests, database operations or concurrent tasks where possible. Keep elapsed times as diagnostics when runner load can affect them.
 
 ## Docs SSOT Ownership Map
@@ -58,9 +57,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 | Config defaults and env var names | `examples/config/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
 | PostgreSQL roles and SQL schemas | `server/myctx/sql/roles.sql` and `postgres/migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
 | Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse the cast across examples |
-| Project rules | `AGENTS.md` | `CONTRIBUTING.md` links here instead of repeating them |
 | Verification commands | `.github/workflows/ci.yml` and the files it calls | Link to their jobs; do not copy the commands |
-| Design proposals, local setup, pull requests and releases | `CONTRIBUTING.md` | `AGENTS.md` links here |
 
 ## MCP tools
 
@@ -69,7 +66,3 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - Use the [scope checks](server/myctx-mcp/src/tools/) and the database rules above. Report missing grantable scopes with `INSUFFICIENT_SCOPE` and `required_scopes`. Support vault-only tokens through the restricted parent metadata lookup.
 - Never accept connector credentials in tool arguments. Use a single-use console setup link. Reveal vault values only through an explicit audited secret read. Require `confirm_share_secret` before sharing or moving a record with a secret.
 - Keep optimistic locking on record updates by ID and single-record lifecycle actions. Reject `expected_version` for bulk or file operations. Cover changes in the [schema tests](server/myctx-mcp/src/schema/tests.rs).
-
-## Verification Commands
-
-[CI](.github/workflows/ci.yml) and the files it calls are the list of commands. They are named after the parts of the project, and each step is one check. Run the steps of the jobs that [match your change](CONTRIBUTING.md#build-and-test).

@@ -1,4 +1,4 @@
-name: Publish MCP Registry
+name: Release to the MCP registry
 
 on:
   workflow_dispatch:

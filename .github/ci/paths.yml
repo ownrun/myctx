@@ -1,28 +1,5 @@
-# Which files start which CI jobs on a pull request. Pushes to main and manual runs start every job.
-# A file in no list starts only Repository checks, so add new folders here.
-rust:
-  - .github/workflows/ci.yml
-  - '**/Cargo.toml'
-  - Cargo.lock
-  - clippy.toml
-  - '**/*.rs'
-  - dylint.toml
-  - rustfmt.toml
-
-dependencies:
-  - .github/workflows/ci.yml
-  - '**/Cargo.toml'
-  - Cargo.lock
-  - deny.toml
-  - .github/ci/dependencies.sh
-
-mcp:
-  - .github/workflows/ci.yml
-  - Cargo.toml
-  - server.json
-  - .github/release.py
-  - .github/actions/validate-mcp/**
-  - .github/workflows/publish-mcp.yml
+# Which files start which part of CI on a pull request. Pushes to main and manual runs start everything.
+# Rules always runs. A file in no list starts nothing else, so add new folders here.
 
 # Also starts the Database job, whose tests run the server's migration commands.
 server:
@@ -54,11 +31,11 @@ frontend:
   - postgres/migrations/**
   - examples/compose.postgres.yaml
 
-packages:
+release_build:
   - .dockerignore
   - server.json
   - .github/release.py
-  - .github/workflows/package.yml
+  - .github/workflows/release-build.yml
   - .github/workflows/release.yml
   - .github/actions/setup-grype/**
   - .github/docker/**
