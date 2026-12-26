@@ -68,6 +68,24 @@ async fn cli_lifecycle() -> Result<()> {
             .await?;
         run(&["db", "check"])?;
 
+        // With other tables, `gc-blobs` could miss files that are in use and delete them.
+        db.admin
+            .execute("COMMENT ON SCHEMA context IS 'access rules of another version'")
+            .await?;
+        let other_version = "not the ones of this myctx version";
+        check_failure(other_version)?;
+        for command in [
+            &["gc-blobs", "--all-stores"][..],
+            &["users", "list"],
+            &["ownership", "orphans"],
+            &["embeddings"],
+            &["search-languages"],
+        ] {
+            cli(db, command, Some(other_version))?;
+        }
+        run(&["db", "migrate"])?;
+        run(&["users", "list"])?;
+
         run(&["db", "revert", "--dry-run"])?;
         cli(
             db,

@@ -84,6 +84,14 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
     Ok(pool)
 }
 
+/// Connect for work on the data. Refuses the database of another version, because that version may
+/// keep its data elsewhere. `gc-blobs` would then delete files that are in use.
+pub async fn connect_same_version(database_url: &str) -> Result<PgPool> {
+    let pool = connect(database_url).await?;
+    check_version(&pool).await?;
+    Ok(pool)
+}
+
 pub(super) fn owner_pool_options() -> PgPoolOptions {
     PgPoolOptions::new()
         .max_connections(4)
@@ -449,6 +457,12 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Identity: ISSUES [{}]", identity_issues.join("; "));
     }
 
+    let version = check_version(pool).await;
+    match &version {
+        Ok(()) => println!("Schema:   OK (the migrations and access rules of this version)"),
+        Err(error) => println!("Schema:   {error:#}"),
+    }
+
     if tables.is_empty() {
         println!("Objects:  (none yet - run `myctx db migrate`)");
     } else {
@@ -467,7 +481,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
             );
         });
     }
-    if !missing.is_empty() || !identity_issues.is_empty() {
+    if !missing.is_empty() || !identity_issues.is_empty() || version.is_err() {
         anyhow::bail!("Database check failed");
     }
     Ok(())

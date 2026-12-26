@@ -7,7 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
 use myctx::admin_cli::database::{
-    self, DatabaseUrlArg, RevertArgs, SearchLanguagesArgs, connect, resolve_owner_database_url,
+    self, DatabaseUrlArg, RevertArgs, SearchLanguagesArgs, connect, connect_same_version,
+    resolve_owner_database_url,
 };
 use myctx::admin_cli::embeddings::{EmbeddingsArgs, cmd_embeddings};
 use myctx::admin_cli::provision::{BootstrapArgs, cmd_bootstrap};
@@ -527,12 +528,14 @@ async fn main() -> Result<()> {
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                myctx_database::check_version(pool).await?;
                 cmd_embeddings(pool, &args).await
             })
             .await
         }
         Command::SearchLanguages(args) => {
             with_owner_pool(args.database_url.as_deref(), async |pool| {
+                myctx_database::check_version(pool).await?;
                 database::cmd_search_languages(pool, &args).await
             })
             .await
@@ -851,6 +854,7 @@ async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
         None => None,
     };
 
+    connect_same_version(&url).await?.close().await;
     // Identity-free least-privilege config load: zero age identities required.
     let config = Config::load_for_blobs_cli(&url, false, store_filter.as_ref())?;
     let opts = GcBlobsOptions {
@@ -905,7 +909,7 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
     // Drop and zeroize all raw age private identities immediately after opening stores.
     config.secrets.drop_store_identities();
 
-    let pool = connect(&url).await?;
+    let pool = connect_same_version(&url).await?;
     let report = run_migrate_blobs(&registry, &config, &pool, opts).await;
     pool.close().await;
 
@@ -1223,7 +1227,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             drop(identities);
 
             let db_url = resolve_owner_database_url(rotate_args.database_url.as_deref())?;
-            let pool = connect(&db_url).await?;
+            let pool = connect_same_version(&db_url).await?;
             let report = run_keys_rotate_gen_reencrypt_encrypted(
                 &opened,
                 &pool,
@@ -1264,7 +1268,7 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
                 drain_args.target.gen_id
             };
             let db_url = resolve_owner_database_url(drain_args.db.database_url.as_deref())?;
-            let pool = connect(&db_url).await?;
+            let pool = connect_same_version(&db_url).await?;
             let report = run_keys_drain_uploads(&bundle, &pool, gen_filter).await;
             pool.close().await;
 
@@ -1313,7 +1317,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         // Drop and zeroize raw age private identities immediately after opening store.
         drop(identities);
 
-        let pool = connect(&db_url).await?;
+        let pool = connect_same_version(&db_url).await?;
         let report = run_verify_blobs_encrypted(&store, &pool, opts).await;
         pool.close().await;
 
@@ -1336,7 +1340,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     let opened = StoreRegistry::open_encrypted_stores_from_config(&config).await?;
     config.secrets.drop_store_identities();
 
-    let pool = connect(&db_url).await?;
+    let pool = connect_same_version(&db_url).await?;
     if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
         pool.close().await;
         return Err(err);

@@ -20,7 +20,7 @@ use super::auth::{
     UsersRevokeSessionsArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
     list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
-use super::database::{connect, resolve_owner_database_url};
+use super::database::{connect_same_version, resolve_owner_database_url};
 
 pub const USERS_LOCK_KEY: i64 = 7104;
 
@@ -1830,7 +1830,7 @@ pub async fn ownership_transfer_document(
 
 pub async fn run_users_cmd(args: UsersArgs) -> Result<()> {
     let url = resolve_owner_database_url(args.database_url.as_deref())?;
-    let pool = connect(&url).await?;
+    let pool = connect_same_version(&url).await?;
     let res = match args.command {
         UsersCommand::List(list_args) => {
             let users = list_users(&pool).await?;
@@ -1986,7 +1986,7 @@ pub async fn run_users_cmd(args: UsersArgs) -> Result<()> {
 
 pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
     let url = resolve_owner_database_url(args.database_url.as_deref())?;
-    let pool = connect(&url).await?;
+    let pool = connect_same_version(&url).await?;
     let res = match args.command {
         OwnershipCommand::Orphans(o_args) => {
             let report = ownership_orphans(&pool).await?;

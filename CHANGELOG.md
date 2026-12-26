@@ -19,12 +19,15 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
 - Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database.
 - The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before.
+- Commands that work on data, such as `myctx gc-blobs` and `myctx users`, stop if the database belongs to another version of myctx. `myctx db check` now fails in that case too.
 
 ### Upgrade from v0.1.10
 
 Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
 
 If you use another login for the database, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
+
+**Never run `myctx gc-blobs` of v0.1.10 or earlier on the upgraded database. It would delete the stored files.** It looks for them where the old version kept them, finds none in use and does not notice the upgrade. If a scheduled job runs it, stop that job before the upgrade and give it the new version before you start it again.
 
 Then, as the [database owner](docs/operations.md#run-administration-commands):
 
