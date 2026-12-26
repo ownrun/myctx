@@ -10,7 +10,6 @@ context.document_embeddings.start_char
 context.document_keys.key
 context.document_members.from_secret_version
 context.document_members.from_version
-context.documents.body
 context.documents.external_key
 context.documents.search_text
 context.documents.version
