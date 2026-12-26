@@ -51,7 +51,7 @@ BEGIN
       EXECUTE change.query USING doc, ids;
       RESET ROLE;
       SELECT string_agg(concat_ws(' ', action, table_name, space), ', ' ORDER BY id) INTO entries
-        FROM context.audit_log WHERE id > last_entry AND changed_by = 'au_owner';
+        FROM context.audit_log WHERE id > last_entry AND changed_by = context.resolve_user_id('au_owner');
       -- Undo it, so that every change starts from the same state.
       RAISE EXCEPTION USING ERRCODE = 'UNDO0';
     EXCEPTION WHEN SQLSTATE 'UNDO0' THEN NULL;

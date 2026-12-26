@@ -927,7 +927,7 @@ async fn run_flow_15c_secret_reveal(
 
     let sec_uuid = Uuid::parse_str(sec_document_id)?;
     let audit_row = sqlx::query(
-        "SELECT changed_by, actor_app, change_reason, changed_fields,
+        "SELECT context.person_name(changed_by) AS changed_by, actor_app, change_reason, changed_fields,
                 COALESCE(old_data::text, '') AS old_txt,
                 COALESCE(new_data::text, '') AS new_txt
          FROM context.audit_log

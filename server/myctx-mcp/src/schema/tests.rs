@@ -168,10 +168,8 @@ fn search_files_rejects_misspelled_filters() -> anyhow::Result<()> {
 #[rstest]
 #[case::valid_user("  Alice ", Some("alice"))]
 #[case::valid_underscore("kid_1", Some("kid_1"))]
-#[case::rejects_system_postgres("postgres", None)]
-#[case::rejects_system_context("context", None)]
-#[case::rejects_proxy_role("myctx_mcp", None)]
-#[case::rejects_space_role("space_family", None)]
+#[case::like_a_database_role("postgres", Some("postgres"))]
+#[case::rejects_hyphen("kid-1", None)]
 #[case::rejects_empty(" ", None)]
 fn normalize_member_role_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
     assert_eq!(

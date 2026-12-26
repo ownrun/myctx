@@ -124,13 +124,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
 
     sqlx::query(
-        "INSERT INTO context.circles (name, description, created_by) VALUES ('shared_circle', 'Test', 'dave_old')",
+        "INSERT INTO context.circles (name, description, created_by) VALUES ('shared_circle', 'Test', context.resolve_user_id('dave_old'))",
     )
     .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-         VALUES ('shared_circle', $1, 'read', 'dave_old')",
+         VALUES ('shared_circle', $1, 'read', context.resolve_user_id('dave_old'))",
     )
     .bind(dst_uid.as_uuid())
     .execute(&mut *tx)
@@ -138,28 +138,28 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     // Only `dave_old` is in this circle.
     sqlx::query(
-        "INSERT INTO context.circles (name, description, created_by) VALUES ('old_circle', 'Test', 'dave_old')",
+        "INSERT INTO context.circles (name, description, created_by) VALUES ('old_circle', 'Test', context.resolve_user_id('dave_old'))",
     )
     .execute(&mut *tx)
     .await?;
 
     let src_document_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents (space, title, body, external_key, created_by, updated_by)
-         VALUES ('dave_old', 'Src Note', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1', 'dave_old', 'dave_old')
+        "INSERT INTO context.documents (space, title, body, external_key)
+         VALUES ('dave_old', 'Src Note', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     let shared_document_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents (space, title, body, created_by, updated_by)
-         VALUES ('shared_circle', 'Circle Doc', 'body', 'dave_old', 'dave_old')
+        "INSERT INTO context.documents (space, title, body)
+         VALUES ('shared_circle', 'Circle Doc', 'body')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO context.document_members (document_id, user_id, role, from_version, from_secret_version, added_by)
-         VALUES ($1, $2, 'read', 2, 2, 'dave_old')",
+         VALUES ($1, $2, 'read', 2, 2, context.resolve_user_id('dave_old'))",
     )
     .bind(shared_document_id)
     .bind(dst_uid.as_uuid())
@@ -167,8 +167,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
 
     let dst_dup_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents (space, title, body, external_key, created_by, updated_by)
-         VALUES ('dave', 'Dst Dup', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1', 'dave', 'dave')
+        "INSERT INTO context.documents (space, title, body, external_key)
+         VALUES ('dave', 'Dst Dup', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
@@ -187,8 +187,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let mut src_keyed = Vec::new();
     for key in ["plan", "taxes"] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title, created_by, updated_by)
-             VALUES ('dave_old', $1, 'dave_old', 'dave_old') RETURNING id",
+            "INSERT INTO context.documents (space, title)
+             VALUES ('dave_old', $1) RETURNING id",
         )
         .bind(key)
         .fetch_one(&mut *tx)
@@ -202,8 +202,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let mut dst_keyed = Vec::new();
     for (key, archived) in [("plan", false), ("taxes", true)] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title, archived_at, created_by, updated_by)
-             VALUES ('dave', $1, CASE WHEN $2 THEN now() END, 'dave', 'dave') RETURNING id",
+            "INSERT INTO context.documents (space, title, archived_at)
+             VALUES ('dave', $1, CASE WHEN $2 THEN now() END) RETURNING id",
         )
         .bind(key)
         .bind(archived)
@@ -223,8 +223,8 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         ("dave_old", "both", false),
     ] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title, archived_at, created_by, updated_by)
-             VALUES ($1, $2, CASE WHEN $3 THEN now() END, $1, $1) RETURNING id",
+            "INSERT INTO context.documents (space, title, archived_at)
+             VALUES ($1, $2, CASE WHEN $3 THEN now() END) RETURNING id",
         )
         .bind(space)
         .bind(key)
@@ -509,9 +509,9 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .execute(&ctx_pool)
     .await?;
     sqlx::query(
-        "INSERT INTO mcp.user_invites (token_hash, user_id, created_by, expires_at)
-         VALUES ($1, $2, 'context', now() + interval '1 hour'),
-                ($3, $2, 'context', now() - interval '1 hour')",
+        "INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + interval '1 hour'),
+                ($3, $2, now() - interval '1 hour')",
     )
     .bind(hash_token("dave-old-merge-pending-inv").as_slice())
     .bind(src_uid.as_uuid())

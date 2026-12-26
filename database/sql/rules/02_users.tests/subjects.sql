@@ -22,8 +22,8 @@ BEGIN
   VALUES ('u43_bob', 'Bob', TRUE)
   RETURNING id INTO v_bob_uid;
 
-  INSERT INTO mcp.user_invites (token_hash, user_id, created_by, expires_at)
-  VALUES (v_invite_tok, v_bob_uid, 'context', now() + interval '1 hour');
+  INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
+  VALUES (v_invite_tok, v_bob_uid, now() + interval '1 hour');
 
   SET LOCAL SESSION AUTHORIZATION myctx_mcp;
 

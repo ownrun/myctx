@@ -1439,7 +1439,8 @@ pub async fn move_document_space(
                 // Plain SELECT first so read-only / non-owner members get 403 instead of 404,
                 // and no-op moves (`target_space == current_space`) skip acquiring any locks.
                 let preflight = sqlx::query(
-                    "SELECT space, title, version, archived_at, updated_at, updated_by,
+                    "SELECT space, title, version, archived_at, updated_at,
+                            context.person_name(updated_by) AS updated_by,
                             context.my_document_access(id) AS my_access,
                             (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                              AND context.has_scope('vault:read')) AS can_access_vault
@@ -1496,7 +1497,8 @@ pub async fn move_document_space(
                         .map_err(AppError::from_sqlx)?;
 
                     let row = sqlx::query(
-                        "SELECT space, title, version, archived_at, updated_at, updated_by
+                        "SELECT space, title, version, archived_at, updated_at,
+                                context.person_name(updated_by) AS updated_by
                          FROM context.documents WHERE id = $1::uuid FOR UPDATE",
                     )
                     .bind(params.document_id.as_uuid())

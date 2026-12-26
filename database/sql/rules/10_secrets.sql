@@ -151,7 +151,6 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault A
 DECLARE
   v_pg_role   TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_caller_id UUID := context._acting_enabled_user_id();
-  v_caller    TEXT := context.acting_user();
   v_app       TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason    TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
   v_keys      TEXT[];
@@ -161,7 +160,6 @@ BEGIN
      OR p_space IS NULL
      OR p_version IS NULL
      OR v_caller_id IS NULL
-     OR v_caller IS NULL
      OR NOT pg_catalog.has_schema_privilege(v_pg_role, 'vault', 'USAGE')
      OR NOT context.my_is_enabled()
      OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
@@ -213,7 +211,7 @@ BEGIN
     p_document_id,
     p_version,
     p_space,
-    v_caller,
+    v_caller_id,
     v_app,
     v_reason,
     v_keys,
@@ -366,11 +364,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE context.has_scope('console:full') AND context._document_access_for_user(p_document,uid) = 3
   )
   SELECT * FROM (
-    -- This log keeps the name from the time of the read. Someone else may use that name now.
-    (SELECT l.changed_at, coalesce((
-         SELECT u.username FROM context.audit_log h JOIN context.users u ON u.id = (h.new_data->>'user_id')::uuid
-         WHERE h.document_id IS NULL AND h.table_name = 'context.users' AND h.new_data->>'username' = l.changed_by
-           AND h.changed_at <= l.changed_at ORDER BY h.changed_at DESC LIMIT 1), l.changed_by), l.changed_fields, NULL::text, true, NULL::text, NULL::text
+    (SELECT l.changed_at, context.person_name(l.changed_by), l.changed_fields, NULL::text, true, NULL::text, NULL::text
      FROM me JOIN context.audit_log l ON l.changed_at >= me.since
      WHERE l.document_id = p_document AND l.table_name = 'vault.secrets' AND l.action = 'READ'
        AND l.actor_app = p_console
@@ -478,22 +472,8 @@ GRANT SELECT ON mcp.approval_audit_corrections TO myctx_mcp;
 CREATE FUNCTION context.trg_vault_secrets_before_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor   UUID := context.acting_person();
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   IF TG_OP = 'INSERT' THEN
     NEW.version    := 1;
     NEW.updated_by := v_actor;

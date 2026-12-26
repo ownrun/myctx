@@ -5,7 +5,7 @@ CREATE TABLE context.document_members (
   role text NOT NULL CHECK (role IN ('owner', 'write', 'read')),
   from_version integer DEFAULT 1 NOT NULL CHECK (from_version >= 1),
   from_secret_version integer DEFAULT 1 NOT NULL CHECK (from_secret_version >= 1),
-  added_by text DEFAULT context.acting_user() NOT NULL,
+  added_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   added_at timestamptz DEFAULT now() NOT NULL,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   PRIMARY KEY (document_id, user_id)
@@ -19,7 +19,7 @@ CREATE TABLE context.document_circles (
   access text DEFAULT 'write' NOT NULL CHECK (access IN ('write', 'read')),
   from_version integer DEFAULT 1 NOT NULL CHECK (from_version >= 1),
   from_secret_version integer DEFAULT 1 NOT NULL CHECK (from_secret_version >= 1),
-  added_by text DEFAULT context.acting_user() NOT NULL,
+  added_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   added_at timestamptz DEFAULT now() NOT NULL,
   PRIMARY KEY (document_id, circle)
 );

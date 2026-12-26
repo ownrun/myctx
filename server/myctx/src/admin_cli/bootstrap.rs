@@ -114,9 +114,8 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
 }
 
 /// Require a login as `context` and return its name for the audit log.
-pub async fn assert_owner_role(pool: &PgPool) -> Result<String> {
-    assert_db_owner_context(pool).await?;
-    Ok("context".to_string())
+pub async fn assert_owner_role(pool: &PgPool) -> Result<()> {
+    assert_db_owner_context(pool).await
 }
 
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
@@ -321,7 +320,7 @@ pub fn plan_revert(
 }
 
 pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
-    let _owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let applied_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '_sqlx_migrations')",

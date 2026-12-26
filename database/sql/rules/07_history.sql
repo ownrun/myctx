@@ -20,7 +20,7 @@ SELECT
   document_id,
   document_version AS version,
   changed_at,
-  changed_by,
+  context.person_name(changed_by) AS changed_by,
   actor_app,
   change_reason,
   changed_fields,
@@ -64,7 +64,7 @@ SELECT
       ELSE 'circle:' || a.space
     END
   ) AS document_title,
-  a.changed_by,
+  context.person_name(a.changed_by) AS changed_by,
   a.actor_app,
   a.change_reason,
   a.changed_fields,
@@ -168,8 +168,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_table   TEXT := TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME;
   v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor   UUID := context.acting_person(true);
   v_app     TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason  TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
   v_document_id UUID := NULL;
@@ -178,20 +177,6 @@ DECLARE
   v_new     JSONB := NULL;
   v_changed TEXT[] := '{}';
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_pg_role = 'myctx_mcp' AND v_user_id IS NULL THEN
-      v_actor := COALESCE(v_app, 'system');
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   -- Skip redundant noise from automatic creator bootstrap inside document/circle creation. Still log
   -- links removed when a member leaves, and other people who become joint owners.
   IF pg_trigger_depth() > 1
@@ -262,9 +247,7 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 CREATE FUNCTION context.trg_audit_document_links() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor   UUID := context.acting_person();
   v_app     TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason  TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
   v_from_id UUID := COALESCE(NEW.from_id, OLD.from_id);
@@ -273,18 +256,6 @@ DECLARE
   v_new     JSONB := NULL;
   v_changed TEXT[];
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   IF TG_OP = 'UPDATE' AND OLD.note IS NOT DISTINCT FROM NEW.note THEN
     RETURN NEW;
   END IF;
@@ -344,9 +315,7 @@ CREATE FUNCTION context.trg_audit_documents() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
 DECLARE
   v_internal CONSTANT TEXT[] := ARRAY['id', 'search_aliases', 'search_tsv', 'search_text', 'updated_at', 'updated_by', 'created_at', 'created_by', 'version', 'acl_ready'];
-  v_user_id  UUID := context.acting_user_id();
-  v_actor    TEXT := context.acting_user();
-  v_pg_role  TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor    UUID := context.acting_person();
   v_app      TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason   TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
   v_old      JSONB;
@@ -355,18 +324,6 @@ DECLARE
   v_old_diff JSONB;
   v_space    TEXT;
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   IF TG_OP = 'INSERT' THEN
     v_new := to_jsonb(NEW) - v_internal;
     INSERT INTO context.audit_log (table_name, action, document_id, document_version, space, changed_by, actor_app, change_reason, changed_fields, old_data, new_data)
@@ -422,8 +379,7 @@ CREATE FUNCTION context.trg_audit_users() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor   UUID;
   v_app     TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason  TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
   v_old_raw JSONB;
@@ -431,24 +387,11 @@ DECLARE
   v_new     JSONB;
   v_changed TEXT[] := '{}';
 BEGIN
-  IF v_actor IS NULL THEN
-    IF TG_OP = 'UPDATE'
-       AND OLD.enabled = TRUE
-       AND NEW.enabled = FALSE
-       AND OLD.id = v_user_id THEN
-      v_actor := NEW.username;
-    ELSIF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_pg_role = 'myctx_mcp' AND v_user_id IS NULL THEN
-      v_actor := COALESCE(v_app, 'system');
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
+  -- Someone who closes their own account is no longer an active person here.
+  v_actor := CASE
+    WHEN TG_OP = 'UPDATE' AND OLD.enabled AND NOT NEW.enabled AND OLD.id = v_user_id THEN OLD.id
+    ELSE context.acting_person(true)
+  END;
 
   v_new := jsonb_build_object(
     'user_id',             NEW.id,
@@ -502,9 +445,7 @@ CREATE FUNCTION context.trg_audit_vault() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
 DECLARE
   v_table   TEXT := TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME;
-  v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor   UUID := context.acting_person();
   v_app     TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason  TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
   v_document_id UUID := COALESCE(NEW.document_id, OLD.document_id);
@@ -514,18 +455,6 @@ DECLARE
   v_old     JSONB;
   v_new     JSONB;
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   SELECT i.space INTO v_space FROM context.documents i WHERE i.id = v_document_id;
   IF v_space IS NULL THEN RETURN COALESCE(NEW, OLD); END IF;
 

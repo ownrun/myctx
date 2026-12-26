@@ -202,7 +202,7 @@ BEGIN
     NULL,
     NULL,
     v_user.username,
-    v_user.username,
+    v_user.id,
     v_app,
     COALESCE(v_reason, 'Identity linked'),
     ARRAY['issuer', 'subject'],
@@ -383,7 +383,7 @@ BEGIN
       USING ERRCODE = '23505', DETAIL = 'verified_email_exists';
   END IF;
 
-  -- 5. Derive sanitized, non-reserved username slug base (<= 63 chars)
+  -- 5. Derive a username from the preferred one (<= 63 chars)
   v_base := lower(public.unaccent(COALESCE(p_preferred_username, '')));
   v_base := regexp_replace(v_base, '[^a-z0-9_]+', '_', 'g');
   v_base := regexp_replace(v_base, '_+', '_', 'g');
@@ -391,13 +391,7 @@ BEGIN
 
   IF v_base = '' THEN
     v_base := 'u_user';
-  ELSIF v_base !~ '^[a-z]'
-        OR v_base LIKE 'space_%'
-        OR v_base LIKE 'pg_%'
-        OR v_base IN (
-          'postgres', 'context', 'myctx_app', 'myctx_mcp',
-          'myctx_user', 'myctx_vault', 'public'
-        ) THEN
+  ELSIF v_base !~ '^[a-z]' THEN
     v_base := 'u_' || v_base;
   END IF;
 
@@ -411,27 +405,16 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM context.circles c WHERE c.name = v_candidate) THEN
     v_username := v_candidate;
   ELSE
-    IF v_base IN ('space', 'pg') THEN
-      v_base := 'u_' || v_base;
-      v_candidate := v_base;
+    FOR v_suffix IN 2..10000 LOOP
+      v_suffix_str := '_' || v_suffix::text;
+      v_candidate := left(v_base, 63 - char_length(v_suffix_str)) || v_suffix_str;
       PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_candidate, 7101));
       IF NOT EXISTS (SELECT 1 FROM context.users u WHERE u.username = v_candidate)
          AND NOT EXISTS (SELECT 1 FROM context.circles c WHERE c.name = v_candidate) THEN
         v_username := v_candidate;
+        EXIT;
       END IF;
-    END IF;
-    IF v_username IS NULL THEN
-      FOR v_suffix IN 2..10000 LOOP
-        v_suffix_str := '_' || v_suffix::text;
-        v_candidate := left(v_base, 63 - char_length(v_suffix_str)) || v_suffix_str;
-        PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(v_candidate, 7101));
-        IF NOT EXISTS (SELECT 1 FROM context.users u WHERE u.username = v_candidate)
-           AND NOT EXISTS (SELECT 1 FROM context.circles c WHERE c.name = v_candidate) THEN
-          v_username := v_candidate;
-          EXIT;
-        END IF;
-      END LOOP;
-    END IF;
+    END LOOP;
   END IF;
 
   IF v_username IS NULL THEN
@@ -470,7 +453,7 @@ BEGIN
     )
     VALUES (
       'mcp.user_identities', 'INSERT', NULL, NULL, v_username,
-      'oidc_auto_provision', 'oidc_auto_provision', 'auto-provisioned via ' || v_issuer,
+      NULL, 'oidc_auto_provision', 'auto-provisioned via ' || v_issuer,
       ARRAY['issuer', 'subject'],
       NULL,
       jsonb_build_object('user_id', v_user_id, 'issuer', v_issuer, 'subject', v_subject)
@@ -488,8 +471,8 @@ BEGIN
       FOR SHARE;
 
       IF FOUND AND v_circle_archived IS NULL THEN
-        INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-        VALUES (v_circle, v_user_id, 'write', 'oidc_auto_provision')
+        INSERT INTO context.circle_members (circle, user_id, role)
+        VALUES (v_circle, v_user_id, 'write')
         ON CONFLICT ON CONSTRAINT circle_members_pkey DO NOTHING;
       END IF;
     END LOOP;
@@ -533,7 +516,6 @@ DECLARE
   v_existing_uid    UUID;
   v_inserted        BOOLEAN;
   v_creator_uid     UUID;
-  v_creator_name    TEXT;
   v_creator_enabled BOOLEAN;
   v_circle          TEXT;
   v_circle_archived TIMESTAMPTZ;
@@ -660,7 +642,7 @@ BEGIN
   )
   VALUES (
     'mcp.user_invites', 'UPDATE', NULL, NULL, v_user.username,
-    v_user.username, v_app, COALESCE(v_reason, 'Invite redeemed'),
+    v_user.id, v_app, COALESCE(v_reason, 'Invite redeemed'),
     ARRAY['status'],
     jsonb_build_object('user_id', v_user.id, 'invite_id', v_inv.id, 'status', 'pending'),
     jsonb_build_object(
@@ -679,7 +661,7 @@ BEGIN
     )
     VALUES (
       'mcp.user_identities', 'INSERT', NULL, NULL, v_user.username,
-      v_user.username, v_app, COALESCE(v_reason, 'Identity linked via invite'),
+      v_user.id, v_app, COALESCE(v_reason, 'Identity linked via invite'),
       ARRAY['issuer', 'subject'],
       NULL,
       jsonb_build_object('user_id', v_user.id, 'issuer', v_issuer, 'subject', v_subject)
@@ -688,23 +670,13 @@ BEGIN
 
   -- Apply starter_circles in canonical ORDER BY c ASC without downgrading existing circle owners
   IF cardinality(v_inv.starter_circles) > 0 THEN
-    v_creator_uid     := v_inv.created_by_user_id;
-    v_creator_name    := v_inv.created_by;
-    v_creator_enabled := FALSE;
+    v_creator_uid := v_inv.created_by;
+    -- No creator means the administrator.
+    v_creator_enabled := v_creator_uid IS NULL OR EXISTS (
+      SELECT FROM context.users cu WHERE cu.id = v_creator_uid AND cu.enabled
+    );
 
-    IF v_creator_uid IS NOT NULL THEN
-      SELECT cu.username, cu.enabled INTO v_creator_name, v_creator_enabled
-      FROM context.users cu
-      WHERE cu.id = v_creator_uid;
-    ELSIF v_inv.created_by IN ('context', 'postgres') THEN
-      v_creator_enabled := TRUE;
-    ELSE
-      SELECT cu.id, cu.username, cu.enabled INTO v_creator_uid, v_creator_name, v_creator_enabled
-      FROM context.users cu
-      WHERE cu.username = v_inv.created_by;
-    END IF;
-
-    IF COALESCE(v_creator_enabled, FALSE) THEN
+    IF v_creator_enabled THEN
       v_prev_user_id := pg_catalog.current_setting('myctx.user_id', true);
       IF v_creator_uid IS NOT NULL THEN
         PERFORM pg_catalog.set_config('myctx.user_id', v_creator_uid::TEXT, true);
@@ -730,7 +702,7 @@ BEGIN
                OR context._circle_access_for_user(v_circle, v_creator_uid) = 3
              ) THEN
             INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-            VALUES (v_circle, v_user.id, 'write', v_creator_name)
+            VALUES (v_circle, v_user.id, 'write', v_creator_uid)
             ON CONFLICT ON CONSTRAINT circle_members_pkey DO NOTHING;
           END IF;
         END LOOP;
@@ -850,7 +822,7 @@ BEGIN
     NULL,
     NULL,
     v_user.username,
-    v_user.username,
+    v_user.id,
     v_app,
     COALESCE(v_reason, 'Identity unlinked'),
     ARRAY['issuer', 'subject'],

@@ -27,8 +27,8 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, FlashError, GenCounter, Icon,
-    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_relative_past_ts,
-    format_ts_iso,
+    IconName, IconSize, KeyedCopyFeedback, LoadingBox, SectionHead, format_person,
+    format_relative_past_ts, format_ts_iso,
 };
 
 #[component]
@@ -940,7 +940,7 @@ pub fn SecretPanel(
                                                             })}
                                                         </div>
                                                         <div class="row-sub tabular" title=when_iso>
-                                                            {format!("{when_rel} \u{00B7} {}", v.changed_by)}
+                                                            {format!("{when_rel} \u{00B7} {}", format_person(&v.changed_by))}
                                                         </div>
                                                     </div>
                                                     <div class="vault-bar-actions">

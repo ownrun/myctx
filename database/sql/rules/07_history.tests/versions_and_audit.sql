@@ -4,9 +4,9 @@ BEGIN;
 
 INSERT INTO context.users (username) VALUES ('v_alice'), ('v_bob');
 
-INSERT INTO context.circles (name, created_by) VALUES ('v_family', 'v_alice');
+INSERT INTO context.circles (name, created_by) VALUES ('v_family', context.resolve_user_id('v_alice'));
 INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-VALUES ('v_family', context.resolve_user_id('v_bob'), 'write', 'v_alice');
+VALUES ('v_family', context.resolve_user_id('v_bob'), 'write', context.resolve_user_id('v_alice'));
 
 DO $$
 DECLARE
@@ -64,7 +64,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.reason', 'added hotels', true);
   UPDATE context.documents
   SET body = E'Line 1: Flights\nLine 2: Hotels',
-      created_by = 'spoofed',
+      created_by = NULL,
       created_at = '2000-01-01+00'
   WHERE id = v_id AND version = 1
   RETURNING version, updated_at INTO v_ver, v_updated_at_2;
@@ -73,7 +73,7 @@ BEGIN
 
   -- Verify created_by/created_at are immutable
   SELECT count(*) INTO v_cnt FROM context.documents
-  WHERE id = v_id AND created_by = 'v_alice' AND created_at = v_created_at;
+  WHERE id = v_id AND context.person_name(created_by) = 'v_alice' AND created_at = v_created_at;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: created_by or created_at was mutated'; END IF;
 
   -- v3 tag-only edit: old_data must be diff-only (no body), document_versions v3 must have full body
@@ -114,7 +114,7 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO context.audit_log (table_name, action, document_id, space, changed_by)
-    VALUES ('context.documents', 'INSERT', v_id, 'v_alice', 'fake');
+    VALUES ('context.documents', 'INSERT', v_id, 'v_alice', NULL);
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct INSERT into audit_log allowed'; END IF;
@@ -175,7 +175,7 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO vault.secret_versions (document_id, version, space, data, changed_by)
-    VALUES (v_id, 99, 'v_alice', '{"fake":"v1:0000000000000000:1"}'::jsonb, 'v_alice');
+    VALUES (v_id, 99, 'v_alice', '{"fake":"v1:0000000000000000:1"}'::jsonb, NULL);
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: direct INSERT into vault.secret_versions allowed'; END IF;
@@ -215,7 +215,7 @@ BEGIN
 
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE document_id = v_id AND table_name = 'vault.secrets' AND action = 'READ'
-    AND document_version = 2 AND space = 'v_alice' AND changed_by = 'v_alice'
+    AND document_version = 2 AND space = 'v_alice' AND context.person_name(changed_by) = 'v_alice'
     AND actor_app = 'ci-test-agent' AND change_reason = 'populate tax form'
     AND changed_fields = ARRAY['pin', 'ssn'] AND old_data IS NULL
     AND new_data = '{"keys":["pin","ssn"]}'::jsonb;

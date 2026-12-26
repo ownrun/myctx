@@ -1480,7 +1480,7 @@ impl FileTransfers {
                            COALESCE(f.external_size_bytes, f.size_bytes::BIGINT, 0) AS size_bytes,
                            f.checksum,
                            f.external_uri,
-                           f.created_by,
+                           context.person_name(f.created_by) AS created_by,
                            f.created_at
                          FROM vault.files f
                          CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m

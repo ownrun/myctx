@@ -15,7 +15,7 @@ CREATE TABLE vault.files (
   checksum text DEFAULT '' NOT NULL,
   data bytea CHECK (data IS NULL OR octet_length(data) <= 26214400),
   archived_at timestamptz,
-  created_by text DEFAULT context.acting_user() NOT NULL,
+  created_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   created_at timestamptz DEFAULT now() NOT NULL,
   external_size_bytes bigint CHECK (external_size_bytes IS NULL OR external_size_bytes >= 0),
   is_secret boolean DEFAULT FALSE NOT NULL,

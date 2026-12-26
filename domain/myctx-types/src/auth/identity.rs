@@ -16,11 +16,9 @@ pub enum UsernameError {
     InvalidStart,
     #[error("username must match ^[a-z][a-z0-9_]*$")]
     InvalidCharacters,
-    #[error("username {0:?} is reserved and not allowed")]
-    Reserved(String),
 }
 
-/// Validated renameable unique SQL username / logical actor slug (`^[a-z][a-z0-9_]{0,62}$`, never reserved).
+/// Validated renameable unique SQL username / logical actor slug (`^[a-z][a-z0-9_]{0,62}$`).
 #[nutype(
     sanitize(trim),
     validate(with = Username::validate, error = UsernameError),
@@ -70,25 +68,7 @@ impl Username {
                 actual: len,
             });
         }
-        if Self::is_reserved(s) {
-            return Err(UsernameError::Reserved(s.to_string()));
-        }
         Ok(())
-    }
-
-    /// Reserved PostgreSQL and myctx static/system role names forbidden as usernames.
-    const RESERVED: &[&str] = &[
-        "postgres",
-        "context",
-        "myctx_mcp",
-        "myctx_user",
-        "myctx_vault",
-        "myctx_app",
-        "public",
-    ];
-
-    fn is_reserved(s: &str) -> bool {
-        Self::RESERVED.contains(&s) || s.starts_with("space_") || s.starts_with("pg_")
     }
 
     fn sanitize_fragment(raw: &str) -> String {
@@ -99,7 +79,7 @@ impl Username {
         words.join("_").to_ascii_lowercase()
     }
 
-    /// Derive a valid, non-reserved candidate SQL username slug from OIDC profile claims.
+    /// Derive a valid candidate SQL username slug from OIDC profile claims.
     /// Prefers `preferred_username` (local part if email-shaped), then `email` local part,
     /// then `name`, falling back to `"u_user"`. Always satisfies `Username::parse`.
     pub fn derive_candidate(
@@ -131,7 +111,7 @@ impl Username {
             .unwrap_or_else(|| "u_user".to_string());
 
         let starts_with_lower = slug.chars().next().is_some_and(|c| c.is_ascii_lowercase());
-        if !starts_with_lower || Self::is_reserved(&slug) {
+        if !starts_with_lower {
             slug = format!("u_{slug}");
         }
 

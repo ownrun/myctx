@@ -1,21 +1,12 @@
 -- The schemas, and the functions that columns call. Changing one of these needs a migration.
 
--- acting_user() names a table that comes later.
+-- request_reported_name() names a table that comes later.
 SET LOCAL check_function_bodies = off;
 
 CREATE SCHEMA context;
 CREATE SCHEMA vault;
 CREATE SCHEMA mcp;
 CREATE SCHEMA ingest;
-
-CREATE FUNCTION context.acting_user() RETURNS text
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT u.username
-  FROM context.users u
-  WHERE u.id = context.acting_user_id()
-    AND u.enabled = TRUE;
-$$;
-REVOKE ALL ON FUNCTION context.acting_user() FROM public;
 
 -- Only the same bearer may supply a request's reported-name snapshot.
 -- A refreshed token may reuse the account's display label, never its nonce.

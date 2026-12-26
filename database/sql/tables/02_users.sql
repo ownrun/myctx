@@ -14,9 +14,6 @@ CREATE TABLE context.users (
   CONSTRAINT users_username_check CHECK (
     username ~ '^[a-z][a-z0-9_]*$'
     AND char_length(username) <= 63
-    AND username !~~ 'space_%'
-    AND username !~~ 'pg_%'
-    AND (username NOT IN ('postgres', 'context', 'myctx_app', 'myctx_mcp', 'myctx_user', 'myctx_vault', 'public'))
   )
 );
 CREATE INDEX idx_context_users_enabled ON context.users (id) WHERE enabled;
@@ -44,8 +41,7 @@ CREATE TABLE mcp.user_invites (
   token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
   id uuid DEFAULT uuidv7() NOT NULL UNIQUE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
-  created_by text NOT NULL CHECK (btrim(created_by) <> ''),
-  created_by_user_id uuid REFERENCES context.users (id) ON DELETE RESTRICT,
+  created_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   starter_circles text[] DEFAULT '{}' NOT NULL,
   expires_at timestamptz NOT NULL,
   redeemed_at timestamptz,

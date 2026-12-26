@@ -382,7 +382,7 @@ pub async fn resolve_user<'e>(
 }
 
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let rows = sqlx::query(
         "SELECT
            u.id,
@@ -442,7 +442,7 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>> {
 }
 
 pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let username = Username::try_new(&args.username)?.into_inner();
     let display_name = DisplayName::try_new(&args.display_name)?.into_inner();
 
@@ -494,18 +494,17 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
         sqlx::query(
             "INSERT INTO context.audit_log (
                table_name, action, document_id, document_version, space,
-               changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+               actor_app, change_reason, changed_fields, old_data, new_data
              )
              VALUES (
                'mcp.user_identities', 'INSERT', NULL, NULL, $1,
-               $2, 'myctx-cli', 'CLI users add',
+               'myctx-cli', 'CLI users add',
                ARRAY['issuer', 'subject'],
                NULL,
-               jsonb_build_object('user_id', $5, 'issuer', $3, 'subject', $4)
+               jsonb_build_object('user_id', $4, 'issuer', $2, 'subject', $3)
              )",
         )
         .bind(&username)
-        .bind(&owner)
         .bind(&issuer)
         .bind(&subject)
         .bind(user_id)
@@ -518,7 +517,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
 }
 
 pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let new_username = args.rename.as_deref().map(validate_username).transpose()?;
     let display_name = args
         .display_name
@@ -570,7 +569,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
 }
 
 pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
@@ -633,24 +632,23 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         sqlx::query(
             "INSERT INTO context.audit_log (
                table_name, action, document_id, document_version, space,
-               changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+               actor_app, change_reason, changed_fields, old_data, new_data
              )
              VALUES (
                'mcp.user_invites', 'UPDATE', NULL, NULL, $1,
-               $2, 'myctx-cli', 'Revoked when user disabled',
+               'myctx-cli', 'Revoked when user disabled',
                ARRAY['status'],
-               jsonb_build_object('user_id', $6, 'invite_id', $3, 'status', 'pending'),
+               jsonb_build_object('user_id', $5, 'invite_id', $2, 'status', 'pending'),
                jsonb_build_object(
-                 'user_id',         $6,
-                 'invite_id',       $3,
-                 'starter_circles', to_jsonb($4::text[]),
-                 'expires_at',      $5,
+                 'user_id',         $5,
+                 'invite_id',       $2,
+                 'starter_circles', to_jsonb($3::text[]),
+                 'expires_at',      $4,
                  'status',          'revoked'
                )
              )",
         )
         .bind(&target.username)
-        .bind(&owner)
         .bind(inv_id)
         .bind(&starter_circles)
         .bind(expires_at.to_sqlx())
@@ -664,7 +662,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
 }
 
 pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
@@ -1101,7 +1099,6 @@ async fn reconcile_merge_memberships(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
     dst: &ResolvedUser,
-    owner: &str,
     plan: &MergeMembershipPlan,
 ) -> Result<()> {
     // Temporarily disable only the runtime before-write ACL guards on document_members and
@@ -1147,15 +1144,14 @@ async fn reconcile_merge_memberships(
         } else {
             sqlx::query(
                 "INSERT INTO context.document_members
-                   (document_id, user_id, role, from_version, from_secret_version, added_by, added_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                   (document_id, user_id, role, from_version, from_secret_version, added_at)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(&m.role)
             .bind(m.from_version)
             .bind(m.from_secret_version)
-            .bind(owner)
             .bind(m.added_at.to_sqlx())
             .execute(&mut **tx)
             .await?;
@@ -1183,13 +1179,12 @@ async fn reconcile_merge_memberships(
             .await?;
         } else {
             sqlx::query(
-                "INSERT INTO context.circle_members (circle, user_id, role, invited_by, joined_at)
-                 VALUES ($1, $2, $3, $4, $5)",
+                "INSERT INTO context.circle_members (circle, user_id, role, joined_at)
+                 VALUES ($1, $2, $3, $4)",
             )
             .bind(&m.circle)
             .bind(dst.id.as_uuid())
             .bind(&m.role)
-            .bind(owner)
             .bind(m.joined_at.to_sqlx())
             .execute(&mut **tx)
             .await?;
@@ -1372,7 +1367,6 @@ async fn retire_merged_source_user_and_audit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     src: &ResolvedUser,
     dst: &ResolvedUser,
-    owner: &str,
     personal_documents_policy: MergePersonalDocumentsPolicy,
     plan: &MergeMembershipPlan,
     sources_reassigned: usize,
@@ -1428,26 +1422,25 @@ async fn retire_merged_source_user_and_audit(
     sqlx::query(
         "INSERT INTO context.audit_log (
            table_name, action, document_id, document_version, space,
-           changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+           actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
            'context.users', 'UPDATE', NULL, NULL, $1,
-           $2, 'myctx-cli', 'CLI users merge',
+           'myctx-cli', 'CLI users merge',
            ARRAY['enabled', 'merged_into_user_id'],
-           jsonb_build_object('from_user_id', $3, 'from_username', $4),
+           jsonb_build_object('from_user_id', $2, 'from_username', $3),
            jsonb_build_object(
-             'from_user_id', $3,
-             'into_user_id', $5,
+             'from_user_id', $2,
+             'into_user_id', $4,
              'into_username', $1,
-             'personal_documents_policy', $6,
-             'personal_documents_affected', $7,
-             'sources_reassigned', $8,
-             'identities_reparented', $9
+             'personal_documents_policy', $5,
+             'personal_documents_affected', $6,
+             'sources_reassigned', $7,
+             'identities_reparented', $8
            )
          )",
     )
     .bind(&dst.username)
-    .bind(owner)
     .bind(src.id.as_uuid())
     .bind(&src.username)
     .bind(dst.id.as_uuid())
@@ -1471,7 +1464,7 @@ pub async fn merge_users(
     args: &UsersMergeArgs,
     sources_cipher_override: Option<&SourceCipher>,
 ) -> Result<MergeReport> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let env_cipher = if sources_cipher_override.is_none() {
         load_optional_sources_cipher_from_env()?
@@ -1519,7 +1512,7 @@ pub async fn merge_users(
         });
     }
 
-    reconcile_merge_memberships(&mut tx, &src, &dst, &owner, &plan).await?;
+    reconcile_merge_memberships(&mut tx, &src, &dst, &plan).await?;
     apply_merge_documents_sources_and_identities(
         &mut tx,
         &src,
@@ -1533,7 +1526,6 @@ pub async fn merge_users(
         &mut tx,
         &src,
         &dst,
-        &owner,
         args.personal_documents,
         &plan,
         src_source_ids.len(),
@@ -1563,7 +1555,7 @@ pub async fn merge_users(
 }
 
 pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let circle_rows = sqlx::query(
         "SELECT
@@ -1659,7 +1651,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
 }
 
 pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<OwnershipInspectReport> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let user = resolve_user(pool, raw_user, false).await?;
     let (_, _, identities) = list_user_identities(pool, &user.id.to_string()).await?;
 
@@ -1728,7 +1720,7 @@ pub async fn ownership_transfer_circle(
     pool: &PgPool,
     args: &OwnershipTransferCircleArgs,
 ) -> Result<TransferOutcome> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let circle = CircleName::try_new(&args.circle)?.into_inner();
 
     let mut tx = pool.begin().await?;
@@ -1791,13 +1783,12 @@ pub async fn ownership_transfer_circle(
     if previous_role.as_deref() != Some("owner") {
         // `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
         sqlx::query(
-            "INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-             VALUES ($1, $2, 'owner', $3)
+            "INSERT INTO context.circle_members (circle, user_id, role)
+             VALUES ($1, $2, 'owner')
              ON CONFLICT (circle, user_id) DO UPDATE SET role = 'owner'",
         )
         .bind(&circle)
         .bind(target.id.as_uuid())
-        .bind(&owner)
         .execute(&mut *tx)
         .await?;
     }
@@ -1818,7 +1809,7 @@ pub async fn ownership_transfer_document(
     pool: &PgPool,
     args: &OwnershipTransferDocumentArgs,
 ) -> Result<TransferOutcome> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
@@ -1887,14 +1878,13 @@ pub async fn ownership_transfer_document(
         // and `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
         sqlx::query(
             "INSERT INTO context.document_members
-               (document_id, user_id, role, from_version, from_secret_version, added_by)
-             VALUES ($1, $2, 'owner', 1, 1, $3)
+               (document_id, user_id, role, from_version, from_secret_version)
+             VALUES ($1, $2, 'owner', 1, 1)
              ON CONFLICT (document_id, user_id)
              DO UPDATE SET role = 'owner'",
         )
         .bind(args.document_id)
         .bind(target.id.as_uuid())
-        .bind(&owner)
         .execute(&mut *tx)
         .await?;
     }

@@ -50,6 +50,11 @@ INSERT INTO allowed VALUES
   ('context.trg_documents_after_insert_acl()'),
   ('context.trg_documents_after_space_change()');
 
+-- It names a person, or finds who made a change.
+INSERT INTO allowed VALUES
+  ('context.acting_person(boolean)'),
+  ('context.person_name(uuid)');
+
 -- It writes the audit log.
 INSERT INTO allowed VALUES
   ('context.trg_audit_acl()'),

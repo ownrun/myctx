@@ -145,7 +145,7 @@ GRANT SELECT ON context.expiring_soon TO myctx_user;
 GRANT SELECT, INSERT, UPDATE ON context.documents TO myctx_user;
 CREATE POLICY rls_documents_insert ON context.documents FOR INSERT
 WITH CHECK (
-  created_by = context.acting_user()
+  created_by = context.acting_user_id()
   AND (space = context.acting_user() OR context.my_circle_access(space) >= 2)
 );
 CREATE POLICY rls_documents_scope_insert ON context.documents AS RESTRICTIVE FOR INSERT
@@ -167,7 +167,7 @@ USING (CASE
     THEN id IN (SELECT context.search_readable_documents())
   ELSE context.my_document_access(id) >= 1
 END
-OR NOT acl_ready AND created_by = context.acting_user());
+OR NOT acl_ready AND created_by = context.acting_user_id());
 CREATE POLICY rls_documents_update ON context.documents FOR UPDATE
 USING (context.my_document_access(id) >= 2)
 WITH CHECK (
@@ -225,12 +225,6 @@ BEGIN
   IF v_owner_id IS NULL THEN
     SELECT u.id INTO v_owner_id
     FROM context.users u
-    WHERE u.username = NEW.created_by;
-  END IF;
-
-  IF v_owner_id IS NULL THEN
-    SELECT u.id INTO v_owner_id
-    FROM context.users u
     WHERE u.username = NEW.space;
   END IF;
 
@@ -283,24 +277,11 @@ CREATE FUNCTION context.trg_documents_before_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, context, public AS $$
 DECLARE
   v_internal CONSTANT TEXT[] := ARRAY['search_aliases', 'search_tsv', 'search_text', 'updated_at', 'updated_by', 'created_at', 'created_by', 'version', 'acl_ready'];
-  v_user_id            UUID := context.acting_user_id();
-  v_actor              TEXT := context.acting_user();
+  v_actor              UUID := context.acting_person();
   v_pg_role            TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_searchable_changed BOOLEAN;
   v_meaningful_changed BOOLEAN;
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   NEW.space        := lower(btrim(NEW.space));
   NEW.title        := btrim(NEW.title);
   NEW.body         := COALESCE(NEW.body, '');

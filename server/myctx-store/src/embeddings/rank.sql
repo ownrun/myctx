@@ -40,7 +40,7 @@ WITH visible AS (
 )
 SELECT i.id,i.space,i.title,b.start_char,b.end_char,
        i.tags,context.document_key(i.id,i.space,i.external_key) AS external_key,i.starts_on,i.ends_on,NULL::integer AS days_left,i.version,
-       i.updated_at,i.updated_by,i.archived_at,g.access_level AS my_access_level,
+       i.updated_at,context.person_name(i.updated_by) AS updated_by,i.archived_at,g.access_level AS my_access_level,
        false AS exact_title, (1-b.distance)::float8 AS score,'semantic'::text AS match_type,
        NULL::jsonb AS matches,b.semantic_evidence
 -- Keep parent RLS and metadata lookups bounded by the result limit

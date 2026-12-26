@@ -132,22 +132,8 @@ WITH CHECK (EXISTS (
 CREATE FUNCTION context.trg_vault_files_before_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor   UUID := context.acting_person();
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   NEW.filename     := btrim(NEW.filename);
   NEW.description  := btrim(COALESCE(NEW.description, ''));
   NEW.external_uri := NULLIF(btrim(COALESCE(NEW.external_uri, '')), '');

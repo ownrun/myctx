@@ -147,7 +147,7 @@ pub async fn revoke_user_sessions(
     pool: &PgPool,
     target_user: Option<&str>,
 ) -> Result<RevokeSessionsOutcome> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
 
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
@@ -225,7 +225,7 @@ pub async fn revoke_user_sessions(
 }
 
 pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result<CreatedInvite> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let ttl_hours = InviteTtlHours::try_new(args.ttl_hours)?;
 
     let allowed_issuer = match args.provider.as_deref().map(str::trim) {
@@ -313,9 +313,9 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
 
     let inv_row = sqlx::query(
         "INSERT INTO mcp.user_invites (
-           token_hash, user_id, created_by, starter_circles, allowed_issuer, expected_email, expires_at
+           token_hash, user_id, starter_circles, allowed_issuer, expected_email, expires_at
          )
-         VALUES ($1, $2, 'context', $3, $4, $5, now() + make_interval(secs => $6))
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
          RETURNING id, expires_at",
     )
     .bind(token_hash.as_slice())
@@ -334,26 +334,25 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     sqlx::query(
         "INSERT INTO context.audit_log (
            table_name, action, document_id, document_version, space,
-           changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+           actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
            'mcp.user_invites', 'INSERT', NULL, NULL, $1,
-           $2, 'myctx-cli', 'CLI users invite',
+           'myctx-cli', 'CLI users invite',
            ARRAY['allowed_issuer', 'expected_email', 'expires_at', 'invite_id', 'starter_circles', 'status', 'user_id'],
            NULL,
            jsonb_build_object(
-             'user_id',         $6,
-             'invite_id',       $3,
-             'starter_circles', to_jsonb($4::text[]),
-             'allowed_issuer',  $7,
-             'expected_email',  $8,
-             'expires_at',      $5,
+             'user_id',         $5,
+             'invite_id',       $2,
+             'starter_circles', to_jsonb($3::text[]),
+             'allowed_issuer',  $6,
+             'expected_email',  $7,
+             'expires_at',      $4,
              'status',          'pending'
            )
          )",
     )
     .bind(&target.username)
-    .bind(&owner)
     .bind(invite_id)
     .bind(&circles)
     .bind(expires_at.to_sqlx())
@@ -382,7 +381,7 @@ pub async fn list_user_identities(
     pool: &PgPool,
     raw_user: &str,
 ) -> Result<(UserId, String, Vec<UserIdentityListItem>)> {
-    let _ = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let target = resolve_user(pool, raw_user, false).await?;
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, tokens_valid_after, created_at, last_login_at
@@ -410,7 +409,7 @@ pub async fn list_user_identities(
 }
 
 pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<()> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let issuer = OidcIssuer::try_new(&args.issuer)?.into_inner();
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
     let email = args.email.trim().to_string();
@@ -480,20 +479,19 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
     sqlx::query(
         "INSERT INTO context.audit_log (
            table_name, action, document_id, document_version, space,
-           changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+           actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
            'mcp.user_identities', 'INSERT', NULL, NULL, $1,
-           $2, 'myctx-cli', 'CLI users link',
+           'myctx-cli', 'CLI users link',
            ARRAY['email', 'email_verified', 'issuer', 'subject'],
            NULL,
            jsonb_build_object(
-             'user_id', $3, 'issuer', $4, 'subject', $5, 'email', $6, 'email_verified', $7
+             'user_id', $2, 'issuer', $3, 'subject', $4, 'email', $5, 'email_verified', $6
            )
          )",
     )
     .bind(&target.username)
-    .bind(&owner)
     .bind(target.id.as_uuid())
     .bind(&issuer)
     .bind(&subject)
@@ -507,7 +505,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
 }
 
 pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Result<u64> {
-    let owner = assert_owner_role(pool).await?;
+    assert_owner_role(pool).await?;
     let issuer = OidcIssuer::try_new(&args.issuer)?.into_inner();
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
 
@@ -564,18 +562,17 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
     sqlx::query(
         "INSERT INTO context.audit_log (
            table_name, action, document_id, document_version, space,
-           changed_by, actor_app, change_reason, changed_fields, old_data, new_data
+           actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
            'mcp.user_identities', 'DELETE', NULL, NULL, $1,
-           $2, 'myctx-cli', 'CLI users unlink',
+           'myctx-cli', 'CLI users unlink',
            ARRAY['issuer', 'subject'],
-           jsonb_build_object('user_id', $3, 'issuer', $4, 'subject', $5),
+           jsonb_build_object('user_id', $2, 'issuer', $3, 'subject', $4),
            NULL
          )",
     )
     .bind(&target.username)
-    .bind(&owner)
     .bind(target.id.as_uuid())
     .bind(&issuer)
     .bind(&subject)

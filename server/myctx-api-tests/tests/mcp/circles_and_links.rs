@@ -545,7 +545,7 @@ pub async fn circles_and_acls(
     let bob_sec_read_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint FROM context.audit_log
          WHERE table_name = 'vault.secrets' AND action = 'READ'
-           AND document_id = $1 AND changed_by = $2",
+           AND document_id = $1 AND changed_by = context.resolve_user_id($2)",
     )
     .bind(acl_document_uuid)
     .bind(&env.bob_role)
