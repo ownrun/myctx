@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{DocumentUuid, PaperlessDocId, SourceUuid, SpaceName, UserId};
 use uuid::Uuid;
 
@@ -593,7 +593,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     };
     assert_eq!(
         over_err.mcp_error_payload().error.code,
-        McpErrorCode::InvalidInput
+        ErrorCode::InvalidInput
     );
 
     // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
@@ -657,7 +657,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     };
     assert_eq!(
         oor_err.mcp_error_payload().error.code,
-        McpErrorCode::InvalidInput
+        ErrorCode::InvalidInput
     );
     assert!(
         oor_err.to_string().contains("Invalid attachment index"),
@@ -677,7 +677,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     };
     assert_eq!(
         plain_oor.mcp_error_payload().error.code,
-        McpErrorCode::InvalidInput
+        ErrorCode::InvalidInput
     );
     assert!(plain_oor.to_string().contains("Invalid attachment index"));
 
@@ -1409,7 +1409,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     };
     assert_eq!(
         empty_err.mcp_error_payload().error.code,
-        McpErrorCode::InvalidInput
+        ErrorCode::InvalidInput
     );
 
     [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)]
@@ -1425,7 +1425,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
             };
             assert_eq!(
                 error.mcp_error_payload().error.code,
-                McpErrorCode::InvalidInput
+                ErrorCode::InvalidInput
             );
             anyhow::Ok(())
         })?;
@@ -1448,7 +1448,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     };
     assert_eq!(
         over_err.mcp_error_payload().error.code,
-        McpErrorCode::InvalidInput
+        ErrorCode::InvalidInput
     );
 
     // Deduplicates exact duplicates and normalizes "inbox" -> "INBOX"
@@ -1492,7 +1492,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     };
     assert_eq!(
         conflict_err.mcp_error_payload().error.code,
-        McpErrorCode::InvalidInput
+        ErrorCode::InvalidInput
     );
     Ok(())
 }

@@ -10,7 +10,7 @@ use std::time::Instant;
 use jiff::Timestamp;
 use myctx_core::config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 pub use myctx_core::types::DocumentSortOrder;
 use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
@@ -1077,7 +1077,7 @@ pub async fn get_document_detail_in_tx(
         .await
         .map_err(AppError::from_sqlx)?,
     }
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
     let document_id: DocumentUuid = row.entity_uuid("id")?;
     let latest_version: i32 = row.get("version");
@@ -1187,10 +1187,7 @@ pub async fn get_document_detail_in_tx(
         )
         .await?
         .ok_or_else(|| {
-            AppError::tool(
-                McpErrorCode::NotFound,
-                "Requested document version not found.",
-            )
+            AppError::tool(ErrorCode::NotFound, "Requested document version not found.")
         })?;
         rec.space = ver.space;
         rec.title = ver.title;
@@ -1260,13 +1257,13 @@ async fn refused_edit(
     let row = fetch_document_diag(tx, document_id).await?;
     if row.get::<i16, _>("my_access") < 2 {
         return Err(AppError::tool(
-            McpErrorCode::WriteAccessDenied,
+            ErrorCode::WriteAccessDenied,
             "You only have read access to this document and cannot edit it.",
         ));
     }
     if row.opt_timestamp("archived_at").is_some() {
         return Err(AppError::tool(
-            McpErrorCode::DocumentArchived,
+            ErrorCode::DocumentArchived,
             "Document is archived and cannot be edited directly.",
         ));
     }
@@ -1290,7 +1287,7 @@ async fn fetch_document_diag(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))
 }
 
 fn version_conflict(expected_version: i32, row: &sqlx::postgres::PgRow) -> VersionConflictDetails {
@@ -1327,7 +1324,7 @@ fn check_archive_diag(
     owner_msg: &'static str,
 ) -> Result<Option<DocumentArchiveStateResult>, AppError> {
     if row.get::<i16, _>("my_access") < 3 {
-        return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
+        return Err(AppError::tool(ErrorCode::OwnerAccessRequired, owner_msg));
     }
     let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
     if archive == archived_at.is_some() {
@@ -1545,7 +1542,7 @@ async fn require_document_visible(
             .await
             .map_err(AppError::from_sqlx)?;
     if exists.is_none() {
-        return Err(AppError::tool(McpErrorCode::NotFound, err_msg));
+        return Err(AppError::tool(ErrorCode::NotFound, err_msg));
     }
     Ok(())
 }
@@ -1573,15 +1570,12 @@ pub async fn upsert_document_link(
                 .await
                 .map_err(AppError::from_sqlx)?
                 .ok_or_else(|| {
-                    AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Source document `from_id` not found.",
-                    )
+                    AppError::tool(ErrorCode::NotFound, "Source document `from_id` not found.")
                 })?;
 
                 if from_row.get::<i16, _>("my_access") < 2 {
                     return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
+                        ErrorCode::WriteAccessDenied,
                         "You need write or owner access on `from_id` to manage its outgoing links.",
                     ));
                 }
@@ -1589,7 +1583,7 @@ pub async fn upsert_document_link(
                 if reject_archived_source {
                     if from_row.get::<bool, _>("is_archived") {
                         return Err(AppError::tool(
-                            McpErrorCode::DocumentArchived,
+                            ErrorCode::DocumentArchived,
                             "Cannot add links on an archived document.",
                         ));
                     }
@@ -1661,13 +1655,13 @@ pub async fn delete_document_link(
                 match from_access {
                     None => {
                         return Err(AppError::tool(
-                            McpErrorCode::NotFound,
+                            ErrorCode::NotFound,
                             "Source document `from_id` not found.",
                         ));
                     }
                     Some(acc) if acc < 2 => {
                         return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
+                            ErrorCode::WriteAccessDenied,
                             "You need write or owner access on the source document to remove this link.",
                         ));
                     }
@@ -1690,7 +1684,7 @@ pub async fn delete_document_link(
                 .map_err(AppError::from_sqlx)?;
 
                 if res.rows_affected() == 0 {
-                    return Err(AppError::tool(McpErrorCode::NotFound, "Link not found."));
+                    return Err(AppError::tool(ErrorCode::NotFound, "Link not found."));
                 }
                 Ok(())
             })

@@ -7,7 +7,7 @@ pub mod secrets;
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind, is_managed_blob_uri};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{CircleName, DocumentUuid, FileUuid, SpaceName, Username};
@@ -149,13 +149,13 @@ impl VersionConflictDetails {
                 self.expected_version, self.current_version
             ),
         };
-        AppError::tool_with_details(McpErrorCode::VersionConflict, message, self.to_json())
+        AppError::tool_with_details(ErrorCode::VersionConflict, message, self.to_json())
     }
 
     pub fn from_app_error(err: &AppError) -> Option<Self> {
         match err {
             AppError::Tool {
-                code: McpErrorCode::VersionConflict,
+                code: ErrorCode::VersionConflict,
                 details: Some(details),
                 ..
             } => serde_json::from_value(details.clone()).ok(),
@@ -246,7 +246,7 @@ pub async fn require_vault_usage(
     err_msg: &'static str,
 ) -> Result<(), AppError> {
     if !has_vault_usage(tx).await? {
-        return Err(AppError::tool(McpErrorCode::VaultAccessDenied, err_msg));
+        return Err(AppError::tool(ErrorCode::VaultAccessDenied, err_msg));
     }
     Ok(())
 }
@@ -323,9 +323,9 @@ pub async fn lock_active_document_for_share(
     .map_err(AppError::from_sqlx)?;
     match locked_active {
         Some(true) => Ok(()),
-        Some(false) => Err(AppError::tool(McpErrorCode::DocumentArchived, archived_msg)),
+        Some(false) => Err(AppError::tool(ErrorCode::DocumentArchived, archived_msg)),
         None => Err(AppError::tool(
-            McpErrorCode::WriteAccessDenied,
+            ErrorCode::WriteAccessDenied,
             "Write access to this document is no longer available.",
         )),
     }
@@ -342,7 +342,7 @@ pub async fn resolve_enabled_user_id(
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-    user_id.ok_or_else(|| AppError::tool(McpErrorCode::InvalidInput, not_found_msg))
+    user_id.ok_or_else(|| AppError::tool(ErrorCode::InvalidInput, not_found_msg))
 }
 
 /// Load `context.whoami()` inside an active RLS user transaction.
@@ -355,7 +355,7 @@ pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow
     let username: Option<String> = row.try_get("username").map_err(AppError::from_sqlx)?;
     let Some(username) = username else {
         return Err(AppError::tool(
-            McpErrorCode::UserDisabled,
+            ErrorCode::UserDisabled,
             "User account is disabled.",
         ));
     };
@@ -586,7 +586,7 @@ pub async fn browse_files(
 ) -> Result<FilePage, AppError> {
     if !can_read_vault(tx).await? {
         return Err(AppError::tool(
-            McpErrorCode::VaultAccessDenied,
+            ErrorCode::VaultAccessDenied,
             "Vault access required.",
         ));
     }
@@ -773,7 +773,7 @@ pub async fn load_active_file_meta(
 ) -> Result<Option<ActiveFileMeta>, AppError> {
     if !can_read_vault(tx).await? {
         if let Some(msg) = require_vault_error {
-            return Err(AppError::tool(McpErrorCode::VaultAccessDenied, msg));
+            return Err(AppError::tool(ErrorCode::VaultAccessDenied, msg));
         }
         return Ok(None);
     }
@@ -886,7 +886,7 @@ mod tests {
         let wrapped = VersionedMutationError::from_tx_error(neutral);
         let console_err = wrapped.into_app_error("Reload and try again.");
         let console_payload = console_err.mcp_error_payload();
-        assert_eq!(console_payload.error.code, McpErrorCode::VersionConflict);
+        assert_eq!(console_payload.error.code, ErrorCode::VersionConflict);
         assert_eq!(
             console_payload.error.message,
             "Document was modified concurrently (expected v2, current v5). Reload and try again."

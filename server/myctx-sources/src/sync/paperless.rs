@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
 use myctx_types::{PaperlessDocId, SourceUuid};
 use uuid::Uuid;
@@ -41,7 +41,7 @@ impl SourceSyncEngine {
             .await?;
         let Some(pl_cfg) = source.paperless_config().cloned() else {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Source is not a Paperless-ngx connector.",
             ));
         };

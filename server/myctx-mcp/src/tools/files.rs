@@ -1,7 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_core::db::TxContext;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, UploadLinkTarget, resolve_file_size,
@@ -36,7 +36,7 @@ pub async fn search_files(
         input.cursor,
         input.limit.unwrap_or(10),
     )
-    .map_err(|msg| AppError::tool(McpErrorCode::InvalidInput, msg.to_string()))?;
+    .map_err(|msg| AppError::tool(ErrorCode::InvalidInput, msg.to_string()))?;
     let page = deps
         .pools
         .with_user_tx(&ro_ctx(deps, auth), move |tx| {
@@ -81,7 +81,7 @@ pub async fn get_file(
                     Some("Your account does not have vault access to read files."),
                 )
                 .await?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "File not found."))
+                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))
             })
         })
         .await?;

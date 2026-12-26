@@ -6,7 +6,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use myctx_core::error::{AppError, BlobError, McpErrorCode};
+use myctx_core::error::{AppError, BlobError, ErrorCode};
 use myctx_types::DocumentUuid;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
@@ -217,45 +217,43 @@ pub fn api_reauth_error(
     )
 }
 
-fn mcp_error_code_slug(code: McpErrorCode) -> &'static str {
+fn error_code_slug(code: ErrorCode) -> &'static str {
     match code {
-        McpErrorCode::NotFound => "not_found",
-        McpErrorCode::SpaceAccessDenied => "space_access_denied",
-        McpErrorCode::VaultAccessDenied => "vault_access_denied",
-        McpErrorCode::WriteAccessDenied => "write_access_denied",
-        McpErrorCode::OwnerAccessRequired => "owner_access_required",
-        McpErrorCode::CannotModifyCoOwner => "cannot_modify_co_owner",
-        McpErrorCode::LastOwnerProtected => "last_owner_protected",
-        McpErrorCode::UserDisabled => "user_disabled",
-        McpErrorCode::InsufficientScope => "insufficient_scope",
-        McpErrorCode::FreshAuthRequired => "fresh_auth_required",
-        McpErrorCode::EligibilityRecheckRequired => "eligibility_recheck_required",
-        McpErrorCode::InviteInvalidOrExpired => "invite_invalid_or_expired",
-        McpErrorCode::InviteIssuerMismatch => "invite_issuer_mismatch",
-        McpErrorCode::InviteEmailMismatch => "invite_email_mismatch",
-        McpErrorCode::InviteLimitExceeded => "invite_limit_exceeded",
-        McpErrorCode::IdentityAlreadyLinked => "identity_already_linked",
-        McpErrorCode::VerifiedEmailExists => "verified_email_exists",
-        McpErrorCode::LastIdentityProtected => "last_identity_protected",
-        McpErrorCode::VersionConflict => "version_conflict",
-        McpErrorCode::DocumentArchived => "document_archived",
-        McpErrorCode::ExternalKeyConflict => "external_key_conflict",
-        McpErrorCode::SecretShareConfirmationRequired => "secret_share_confirmation_required",
-        McpErrorCode::InvalidInput => "invalid_input",
-        McpErrorCode::QueryTimeout => "query_timeout",
-        McpErrorCode::LockTimeout => "lock_timeout",
-        McpErrorCode::QuotaExceeded => "quota_exceeded",
-        McpErrorCode::InternalError => "internal_error",
+        ErrorCode::NotFound => "not_found",
+        ErrorCode::SpaceAccessDenied => "space_access_denied",
+        ErrorCode::VaultAccessDenied => "vault_access_denied",
+        ErrorCode::WriteAccessDenied => "write_access_denied",
+        ErrorCode::OwnerAccessRequired => "owner_access_required",
+        ErrorCode::CannotModifyCoOwner => "cannot_modify_co_owner",
+        ErrorCode::LastOwnerProtected => "last_owner_protected",
+        ErrorCode::UserDisabled => "user_disabled",
+        ErrorCode::InsufficientScope => "insufficient_scope",
+        ErrorCode::FreshAuthRequired => "fresh_auth_required",
+        ErrorCode::EligibilityRecheckRequired => "eligibility_recheck_required",
+        ErrorCode::InviteInvalidOrExpired => "invite_invalid_or_expired",
+        ErrorCode::InviteIssuerMismatch => "invite_issuer_mismatch",
+        ErrorCode::InviteEmailMismatch => "invite_email_mismatch",
+        ErrorCode::InviteLimitExceeded => "invite_limit_exceeded",
+        ErrorCode::IdentityAlreadyLinked => "identity_already_linked",
+        ErrorCode::VerifiedEmailExists => "verified_email_exists",
+        ErrorCode::LastIdentityProtected => "last_identity_protected",
+        ErrorCode::VersionConflict => "version_conflict",
+        ErrorCode::DocumentArchived => "document_archived",
+        ErrorCode::ExternalKeyConflict => "external_key_conflict",
+        ErrorCode::SecretShareConfirmationRequired => "secret_share_confirmation_required",
+        ErrorCode::InvalidInput => "invalid_input",
+        ErrorCode::QueryTimeout => "query_timeout",
+        ErrorCode::LockTimeout => "lock_timeout",
+        ErrorCode::QuotaExceeded => "quota_exceeded",
+        ErrorCode::InternalError => "internal_error",
     }
 }
 
 pub fn app_error_response(err: AppError) -> Response {
     let status = err.status_code();
     let code = match &err {
-        AppError::Tool { code, .. } => Some(mcp_error_code_slug(*code).to_string()),
-        AppError::Validation(_) => {
-            Some(mcp_error_code_slug(McpErrorCode::InvalidInput).to_string())
-        }
+        AppError::Tool { code, .. } => Some(error_code_slug(*code).to_string()),
+        AppError::Validation(_) => Some(error_code_slug(ErrorCode::InvalidInput).to_string()),
         _ => None,
     };
     let payload = err.mcp_error_payload();
@@ -339,7 +337,7 @@ mod tests {
                 "bad input",
             ),
             (
-                AppError::tool(McpErrorCode::NotFound, "Email source not found."),
+                AppError::tool(ErrorCode::NotFound, "Email source not found."),
                 StatusCode::NOT_FOUND,
                 "Email source not found.",
             ),
@@ -349,7 +347,7 @@ mod tests {
                 "Mailbox UIDVALIDITY changed",
             ),
             (
-                AppError::tool(McpErrorCode::SpaceAccessDenied, "Space denied"),
+                AppError::tool(ErrorCode::SpaceAccessDenied, "Space denied"),
                 StatusCode::FORBIDDEN,
                 "Space denied",
             ),

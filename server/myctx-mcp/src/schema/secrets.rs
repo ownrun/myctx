@@ -1,4 +1,4 @@
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::secrets::SecretTarget;
 use myctx_types::SecretFieldKey;
 use schemars::JsonSchema;
@@ -26,7 +26,7 @@ impl GetSecretInput {
             (Some(key), None) => Ok(SecretTarget::Field(SecretFieldKey::try_new(key)?)),
             (None, Some(file)) => parse_uuid(file, "file_id").map(SecretTarget::File),
             _ => Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Provide exactly one key or file_id.",
             )),
         }

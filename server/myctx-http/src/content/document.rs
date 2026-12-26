@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AclRole;
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
@@ -177,7 +177,7 @@ async fn get_api_content_document(
         Ok(document) => document,
         // Uniform 404 across nonexistent IDs, archived rows, and other users' private spaces.
         Err(AppError::Tool {
-            code: McpErrorCode::NotFound,
+            code: ErrorCode::NotFound,
             ..
         }) => {
             return Err(ApiErr::from(api_error(

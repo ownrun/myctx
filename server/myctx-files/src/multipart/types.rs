@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::config::{FilesConfig, S3StoreConfig};
-use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
+use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
@@ -699,7 +699,7 @@ pub fn is_definite_business_rejection(err: &AppError) -> bool {
         | AppError::Upload { .. } => true,
         AppError::Tool { code, .. } => !matches!(
             code,
-            McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout | McpErrorCode::InternalError
+            ErrorCode::QueryTimeout | ErrorCode::LockTimeout | ErrorCode::InternalError
         ),
         AppError::TooManyRequests(_)
         | AppError::BadGateway(_)

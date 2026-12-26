@@ -2,7 +2,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use jiff::Timestamp;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{FileKind, FileStorageKind};
 use myctx_types::{DocumentUuid, FileUuid};
 use schemars::JsonSchema;
@@ -165,23 +165,23 @@ pub fn decode_upload_content(
 ) -> Result<(Vec<u8>, bool), AppError> {
     match (content_text, content_base64) {
         (Some(_), Some(_)) => Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide either `content_text` or `content_base64`, not both.",
         )),
         (None, None) => Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide either `content_text` or `content_base64`.",
         )),
         (Some(text), None) => {
             if text.is_empty() {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "`content_text` must not be empty.",
                 ));
             }
             if text.len() > max_bytes {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     format!(
                         "File content ({} bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
                         text.len()
@@ -194,14 +194,14 @@ pub fn decode_upload_content(
             let cleaned: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
             if cleaned.is_empty() {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "`content_base64` must not be empty.",
                 ));
             }
             let max_b64_len = max_bytes.div_ceil(3).saturating_mul(4).saturating_add(4);
             if cleaned.len() > max_b64_len {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     format!(
                         "Encoded `content_base64` exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead."
                     ),
@@ -217,19 +217,19 @@ pub fn decode_upload_content(
             .find_map(|engine| engine.decode(&cleaned).ok())
             .ok_or_else(|| {
                 AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "Invalid `content_base64`: expected valid standard or URL-safe base64.",
                 )
             })?;
             if decoded.is_empty() {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "Decoded `content_base64` must not be empty.",
                 ));
             }
             if decoded.len() > max_bytes {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     format!(
                         "Decoded file ({} bytes) exceeds direct upload limit of {max_bytes} bytes; call `create_upload_link` and stream to `raw_upload_url` instead.",
                         decoded.len()

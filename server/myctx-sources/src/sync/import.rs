@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{AuthScope, DocumentUuid, McpAuditReason, SourceUuid, SpaceName};
@@ -553,7 +553,7 @@ pub async fn preflight_import(
                         if has_new_members {
                             if existing.my_access < 2 {
                                 return Err(AppError::tool(
-                                    McpErrorCode::WriteAccessDenied,
+                                    ErrorCode::WriteAccessDenied,
                                     "You have read-only access to the existing imported email thread and cannot update it with new replies.",
                                 ));
                             }
@@ -973,7 +973,7 @@ async fn verify_link_target_exists_in_tx(
         .map_err(AppError::from_sqlx)?;
     if target_ok.is_none() {
         return Err(AppError::tool(
-            McpErrorCode::NotFound,
+            ErrorCode::NotFound,
             "Link target document not found or not accessible.",
         ));
     }
@@ -989,13 +989,13 @@ async fn verify_existing_document_link_in_tx(
 ) -> Result<(), AppError> {
     if to_id == document_id {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Cannot link a document to itself.",
         ));
     }
     if my_access < 2 {
         return Err(AppError::tool(
-            McpErrorCode::WriteAccessDenied,
+            ErrorCode::WriteAccessDenied,
             format!(
                 "You have read-only access to the existing imported {document_label} and cannot add links from it."
             ),
@@ -1020,7 +1020,7 @@ async fn verify_new_document_preflight_in_tx(
             .map_err(AppError::from_sqlx)?;
         if circle_access < 2 {
             return Err(AppError::tool(
-                McpErrorCode::SpaceAccessDenied,
+                ErrorCode::SpaceAccessDenied,
                 "Target space does not exist or you do not have write access to it.",
             ));
         }
@@ -1047,7 +1047,7 @@ pub async fn apply_link_to_existing_in_tx(
     };
     if my_access < 2 {
         return Err(AppError::tool(
-            McpErrorCode::WriteAccessDenied,
+            ErrorCode::WriteAccessDenied,
             format!(
                 "You have read-only access to the existing imported {document_label} and cannot add links from it."
             ),
@@ -1166,7 +1166,7 @@ pub async fn upsert_document_link_in_tx(
 ) -> Result<bool, AppError> {
     if from_id == link.to_id {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Cannot link a document to itself.",
         ));
     }
@@ -1419,7 +1419,7 @@ async fn update_existing_thread_in_tx(
 pub fn normalize_attachment_indices(indices: &[usize]) -> Result<Vec<usize>, AppError> {
     if indices.len() > MAX_ATTACHMENT_INDICES {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("Too many attachment_indices: maximum is {MAX_ATTACHMENT_INDICES}."),
         ));
     }
@@ -1450,7 +1450,7 @@ pub fn parse_email_for_import(
         )),
         Err(ParseEmailWithSelectionError::InvalidAttachmentIndex { index, count }) => {
             Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 format!("Invalid attachment index {index}: email has {count} attachment(s)."),
             ))
         }

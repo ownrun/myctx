@@ -4,7 +4,7 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid as _, RowValidated as _};
 use myctx_types::{AuthScope, DocumentUuid, SourceUuid, SpaceName, UserId};
@@ -66,7 +66,7 @@ impl FeedFilterParams {
             && s >= b
         {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "`since` must be earlier than `before`.",
             ));
         }
@@ -313,7 +313,7 @@ impl SourceSyncEngine {
         let selected_sources: Vec<SourceRecord> = if let Some(source_id) = req.source_id {
             let Some(src) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
             else {
-                return Err(AppError::tool(McpErrorCode::NotFound, "Source not found."));
+                return Err(AppError::tool(ErrorCode::NotFound, "Source not found."));
             };
             if req.kind.is_some_and(|k| k != src.kind) {
                 Vec::new()

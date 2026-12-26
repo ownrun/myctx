@@ -6,7 +6,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_oauth::WebSessionUser;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
@@ -317,7 +317,7 @@ fn normalize_member_role(raw: &str) -> Result<String, AppError> {
 fn parse_acl_role_enum(raw: &str) -> Result<AclRole, AppError> {
     AclRole::parse_case_insensitive(raw).ok_or_else(|| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Invalid role: expected `read`, `write`, or `owner`.",
         )
     })
@@ -326,7 +326,7 @@ fn parse_acl_role_enum(raw: &str) -> Result<AclRole, AppError> {
 fn parse_circle_access_enum(raw: &str) -> Result<CircleAccess, AppError> {
     CircleAccess::parse_case_insensitive(raw).ok_or_else(|| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Invalid circle access: expected `read` or `write`.",
         )
     })
@@ -338,7 +338,7 @@ fn parse_optional_body<T: Default + DeserializeOwned>(body: &Bytes) -> Result<T,
     }
     serde_json::from_slice(body).map_err(|e| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("Invalid JSON request body: {e}"),
         )
     })
@@ -430,7 +430,7 @@ async fn put_api_update_circle(
     let description = req.description.map(ShortDescription::into_inner);
     if description.is_none() && req.auto_co_own.is_none() {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide `description` and/or `auto_co_own` to update circle settings.",
         )
         .into());
@@ -443,7 +443,7 @@ async fn put_api_update_circle(
         name,
         description,
         req.auto_co_own,
-        McpErrorCode::DocumentArchived,
+        ErrorCode::DocumentArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -525,7 +525,7 @@ async fn post_api_invite_circle_member(
             member,
             role,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
-            archived_circle_code: McpErrorCode::DocumentArchived,
+            archived_circle_code: ErrorCode::DocumentArchived,
         },
         CONSOLE_CIRCLE_DETAIL,
     )
@@ -557,7 +557,7 @@ async fn put_api_set_circle_member_role(
         name,
         member,
         new_role,
-        McpErrorCode::DocumentArchived,
+        ErrorCode::DocumentArchived,
         CONSOLE_CIRCLE_DETAIL,
     )
     .await?;
@@ -599,7 +599,7 @@ async fn delete_api_remove_circle_member(
             &tx_ctx,
             name,
             member,
-            McpErrorCode::DocumentArchived,
+            ErrorCode::DocumentArchived,
             CONSOLE_CIRCLE_DETAIL,
         )
         .await?;
@@ -727,7 +727,7 @@ async fn post_api_link_document_circle(
             access,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
             confirm_action: None,
-            archived_circle_code: McpErrorCode::DocumentArchived,
+            archived_circle_code: ErrorCode::DocumentArchived,
             member_order: MemberOrder::RoleThenUsername,
         },
     )

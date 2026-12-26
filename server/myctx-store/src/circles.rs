@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, CircleAccess};
 use myctx_core::{RowTimestamp, RowValidated, collect_validated};
 use myctx_types::{CircleName, DocumentUuid, SpaceName, UserId, Username};
@@ -84,7 +84,7 @@ pub struct InviteCircleMemberParams {
     pub member: String,
     pub role: AclRole,
     pub confirm_share_secret: bool,
-    pub archived_circle_code: McpErrorCode,
+    pub archived_circle_code: ErrorCode,
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +104,7 @@ pub struct LinkDocumentCircleParams {
     pub access: CircleAccess,
     pub confirm_share_secret: bool,
     pub confirm_action: Option<&'static str>,
-    pub archived_circle_code: McpErrorCode,
+    pub archived_circle_code: ErrorCode,
     pub member_order: MemberOrder,
 }
 
@@ -255,7 +255,7 @@ pub async fn load_circle_detail(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
     let names = [circle.to_string()];
     let (mut by_circle, mut my_roles) =
@@ -328,10 +328,10 @@ async fn require_circle_owner(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
     if row.get::<i16, _>("my_access") < 3 {
         return Err(AppError::tool(
-            McpErrorCode::OwnerAccessRequired,
+            ErrorCode::OwnerAccessRequired,
             owner_err_msg,
         ));
     }
@@ -343,7 +343,7 @@ async fn lock_active_circle_as_owner(
     tx: &mut Transaction<'_, Postgres>,
     circle: &str,
     owner_err_msg: &'static str,
-    archived_err_code: McpErrorCode,
+    archived_err_code: ErrorCode,
     archived_err_msg: &'static str,
 ) -> Result<(), AppError> {
     require_circle_owner(tx, circle, owner_err_msg).await?;
@@ -353,7 +353,7 @@ async fn lock_active_circle_as_owner(
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?
-            .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+            .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
     if archived_at.is_some() {
         return Err(AppError::tool(archived_err_code, archived_err_msg));
     }
@@ -387,7 +387,7 @@ async fn load_scoped_member(
         .await
         .map_err(AppError::from_sqlx)?,
     }
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, scope.not_found_msg()))?;
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, scope.not_found_msg()))?;
     let raw_role: String = row.get("role");
     Ok((row.get("user_id"), parse_acl_role(&raw_role)?))
 }
@@ -421,14 +421,14 @@ async fn scoped_member_recheck_err(
 
     match recheck {
         Err(e) => e,
-        Ok(None) => AppError::tool(McpErrorCode::NotFound, scope.not_found_msg()),
+        Ok(None) => AppError::tool(ErrorCode::NotFound, scope.not_found_msg()),
         Ok(Some(r))
             if r.parse::<AclRole>().ok() == Some(AclRole::Owner)
                 && allow_self_owner != Some(target_user_id) =>
         {
-            AppError::tool(McpErrorCode::CannotModifyCoOwner, co_owner_msg)
+            AppError::tool(ErrorCode::CannotModifyCoOwner, co_owner_msg)
         }
-        Ok(Some(_)) => AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg),
+        Ok(Some(_)) => AppError::tool(ErrorCode::OwnerAccessRequired, owner_msg),
     }
 }
 
@@ -444,10 +444,7 @@ async fn mutate_scoped_member_role(
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
     if current_role.is_owner() && target_user_id != caller_user_id.as_uuid() && !new_role.is_owner()
     {
-        return Err(AppError::tool(
-            McpErrorCode::CannotModifyCoOwner,
-            co_owner_msg,
-        ));
+        return Err(AppError::tool(ErrorCode::CannotModifyCoOwner, co_owner_msg));
     }
     if current_role != new_role {
         let upd = match scope {
@@ -602,7 +599,7 @@ pub async fn update_circle(
     name: String,
     description: Option<String>,
     auto_co_own: Option<bool>,
-    archived_err_code: McpErrorCode,
+    archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
     let caller_user_id = ctx.user_id;
@@ -702,7 +699,7 @@ pub async fn set_circle_archived(
                     .map_err(AppError::from_sqlx)?;
                 if upd.rows_affected() == 0 {
                     return Err(AppError::tool(
-                        McpErrorCode::OwnerAccessRequired,
+                        ErrorCode::OwnerAccessRequired,
                         "Only a circle owner can modify this circle.",
                     ));
                 }
@@ -783,7 +780,7 @@ pub async fn set_circle_member_role(
     circle: String,
     member: String,
     new_role: AclRole,
-    archived_err_code: McpErrorCode,
+    archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
     let caller_user_id = ctx.user_id;
@@ -819,7 +816,7 @@ pub async fn remove_circle_member(
     ctx: &TxContext,
     circle: String,
     member: String,
-    archived_err_code: McpErrorCode,
+    archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<RemoveCircleMemberResult, AppError> {
     let caller_user_id = ctx.user_id;
@@ -839,7 +836,7 @@ pub async fn remove_circle_member(
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
                 if current_role.is_owner() {
                     return Err(AppError::tool(
-                        McpErrorCode::CannotModifyCoOwner,
+                        ErrorCode::CannotModifyCoOwner,
                         "Cannot remove another circle owner; owners can only leave voluntarily.",
                     ));
                 }
@@ -895,7 +892,7 @@ pub async fn leave_circle(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Circle not found."))?;
+                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
                 if circle_row.get::<i16, _>("my_access") >= 3 {
                     let _ =
@@ -905,7 +902,7 @@ pub async fn leave_circle(
                             .await
                             .map_err(AppError::from_sqlx)?
                             .ok_or_else(|| {
-                                AppError::tool(McpErrorCode::NotFound, "Circle not found.")
+                                AppError::tool(ErrorCode::NotFound, "Circle not found.")
                             })?;
                 }
 
@@ -922,7 +919,7 @@ pub async fn leave_circle(
                 .map_err(AppError::from_sqlx)?;
                 if del.rows_affected() == 0 {
                     return Err(AppError::tool(
-                        McpErrorCode::NotFound,
+                        ErrorCode::NotFound,
                         "You are not a member of this circle.",
                     ));
                 }
@@ -958,7 +955,7 @@ async fn fetch_document_access_meta(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
     Ok((
         row.opt_timestamp("archived_at"),
         row.get("my_access"),
@@ -974,12 +971,12 @@ async fn require_document_owner(
 ) -> Result<(), AppError> {
     let (archived_at, my_access, _) = fetch_document_access_meta(tx, document_id).await?;
     if my_access < 3 {
-        return Err(AppError::tool(McpErrorCode::OwnerAccessRequired, owner_msg));
+        return Err(AppError::tool(ErrorCode::OwnerAccessRequired, owner_msg));
     }
     if let Some(msg) = archived_msg
         && archived_at.is_some()
     {
-        return Err(AppError::tool(McpErrorCode::DocumentArchived, msg));
+        return Err(AppError::tool(ErrorCode::DocumentArchived, msg));
     }
     Ok(())
 }
@@ -1048,7 +1045,7 @@ fn secret_confirm_err(msg: String, mut details: Value, action: Option<&'static s
     {
         obj.insert("action".to_string(), json!(act));
     }
-    AppError::tool_with_details(McpErrorCode::SecretShareConfirmationRequired, msg, details)
+    AppError::tool_with_details(ErrorCode::SecretShareConfirmationRequired, msg, details)
 }
 
 pub async fn add_document_member(
@@ -1166,7 +1163,7 @@ pub async fn remove_document_member(
                 let (target_user_id, current_role) = load_scoped_member(tx, scope, &member).await?;
                 if current_role.is_owner() {
                     return Err(AppError::tool(
-                        McpErrorCode::CannotModifyCoOwner,
+                        ErrorCode::CannotModifyCoOwner,
                         "Cannot remove another document owner; owners can only leave voluntarily.",
                     ));
                 }
@@ -1219,7 +1216,7 @@ pub async fn leave_document(
                 .map_err(AppError::from_sqlx)?;
                 if del.rows_affected() == 0 {
                     return Err(AppError::tool(
-                        McpErrorCode::NotFound,
+                        ErrorCode::NotFound,
                         "You do not have a direct membership row on this document.",
                     ));
                 }
@@ -1256,7 +1253,7 @@ pub async fn link_document_circle(
                 .map_err(AppError::from_sqlx)?
                 .ok_or_else(|| {
                     AppError::tool(
-                        McpErrorCode::SpaceAccessDenied,
+                        ErrorCode::SpaceAccessDenied,
                         format!(
                             "Circle `{}` was not found or you are not a member of it.",
                             params.circle
@@ -1272,7 +1269,7 @@ pub async fn link_document_circle(
                 }
                 if circle_row.get::<i16, _>("circle_access") < 2 {
                     return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
+                        ErrorCode::WriteAccessDenied,
                         format!(
                             "You need write or owner access in circle `{}` to link documents to it.",
                             params.circle
@@ -1346,12 +1343,12 @@ pub async fn set_document_circle_access(
                 if upd.rows_affected() == 0 {
                     return if document_circle_exists(tx, document_id, &circle).await? {
                         Err(AppError::tool(
-                            McpErrorCode::OwnerAccessRequired,
+                            ErrorCode::OwnerAccessRequired,
                             "Only a document owner can update a circle link's access level.",
                         ))
                     } else {
                         Err(AppError::tool(
-                            McpErrorCode::NotFound,
+                            ErrorCode::NotFound,
                             format!("Document is not linked to circle `{circle}`."),
                         ))
                     };
@@ -1379,7 +1376,7 @@ pub async fn unlink_document_circle(
 
                 if !document_circle_exists(tx, document_id, &circle).await? {
                     return Err(AppError::tool(
-                        McpErrorCode::NotFound,
+                        ErrorCode::NotFound,
                         format!("Document is not linked to circle `{circle}`."),
                     ));
                 }
@@ -1392,7 +1389,7 @@ pub async fn unlink_document_circle(
                         .map_err(AppError::from_sqlx)?;
                 let owner_err = || {
                     AppError::tool(
-                        McpErrorCode::OwnerAccessRequired,
+                        ErrorCode::OwnerAccessRequired,
                         format!(
                             "Only a document owner or an owner of circle `{circle}` can unlink this document from `{circle}`."
                         ),
@@ -1415,7 +1412,7 @@ pub async fn unlink_document_circle(
                         Err(owner_err())
                     } else {
                         Err(AppError::tool(
-                            McpErrorCode::NotFound,
+                            ErrorCode::NotFound,
                             format!("Document is not linked to circle `{circle}`."),
                         ))
                     };
@@ -1452,11 +1449,11 @@ pub async fn move_document_space(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
+                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
                 if preflight.get::<i16, _>("my_access") < 3 {
                     return Err(AppError::tool(
-                        McpErrorCode::OwnerAccessRequired,
+                        ErrorCode::OwnerAccessRequired,
                         "Only a document owner can move a document to another space.",
                     ));
                 }
@@ -1465,7 +1462,7 @@ pub async fn move_document_space(
                     .is_some()
                 {
                     return Err(AppError::tool(
-                        McpErrorCode::DocumentArchived,
+                        ErrorCode::DocumentArchived,
                         "Archived documents cannot be moved; restore the document first.",
                     ));
                 }
@@ -1506,11 +1503,11 @@ pub async fn move_document_space(
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "Document not found."))?;
+                    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
                     if row.opt_timestamp("archived_at").is_some() {
                         return Err(AppError::tool(
-                            McpErrorCode::DocumentArchived,
+                            ErrorCode::DocumentArchived,
                             "Archived documents cannot be moved; restore the document first.",
                         ));
                     }

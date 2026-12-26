@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{
     AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject, SessionUuid,
@@ -309,7 +309,7 @@ pub async fn list_user_identities(
 /// Atomically look up or auto-provision a flat peer OIDC user via `mcp.provision_oidc_user(...)`.
 /// Enforces verified-email duplicate protection atomically inside PostgreSQL advisory locks,
 /// joins existing active `starter_circles` as `write`, and fails closed with
-/// `McpErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
+/// `ErrorCode::UserDisabled` if `(issuer, subject)` belongs to a disabled user.
 pub(crate) async fn provision_oidc_user(
     pools: &DbPools,
     params: &ProvisionOidcUserParams<'_>,
@@ -373,7 +373,7 @@ pub(crate) async fn provision_oidc_user(
             }
             IdentityLookupStatus::Disabled => {
                 return Err(AppError::tool(
-                    McpErrorCode::UserDisabled,
+                    ErrorCode::UserDisabled,
                     "User account is disabled.",
                 ));
             }

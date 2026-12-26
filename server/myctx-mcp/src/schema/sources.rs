@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{
     EmailImportStatus, ImportEmailStatus, SourceKind, SourceStatusFilter, SyncMode,
 };
@@ -356,7 +356,7 @@ pub fn parse_imap_date_filter(raw: &str, field_name: &str) -> Result<Date, AppEr
     let trimmed = raw.trim();
     Date::strptime("%Y-%m-%d", trimmed).map_err(|_not_a_date| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("Invalid `{field_name}`: expected ISO date `YYYY-MM-DD`."),
         )
     })
@@ -388,7 +388,7 @@ pub fn validate_imap_search_term(
     }
     if trimmed.chars().any(char::is_control) {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!(
                 "Invalid `{field_name}`: control characters (including CR/LF) are not allowed."
             ),
@@ -396,7 +396,7 @@ pub fn validate_imap_search_term(
     }
     if trimmed.chars().count() > max_chars {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("`{field_name}` exceeds maximum length of {max_chars} characters."),
         ));
     }

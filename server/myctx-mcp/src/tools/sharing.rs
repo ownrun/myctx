@@ -1,4 +1,4 @@
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, AuthUser};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
@@ -198,7 +198,7 @@ pub async fn manage_circle(
                 circle,
                 description,
                 auto_co_own,
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -244,7 +244,7 @@ pub async fn manage_circle(
                         member,
                         role: new_role,
                         confirm_share_secret,
-                        archived_circle_code: McpErrorCode::InvalidInput,
+                        archived_circle_code: ErrorCode::InvalidInput,
                     },
                     MCP_CIRCLE_DETAIL,
                 )
@@ -256,7 +256,7 @@ pub async fn manage_circle(
                     circle,
                     member,
                     new_role,
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     MCP_CIRCLE_DETAIL,
                 )
                 .await?
@@ -281,7 +281,7 @@ pub async fn manage_circle(
                 &ctx,
                 circle,
                 member,
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -441,7 +441,7 @@ pub async fn manage_document_access(
                     access: link_access,
                     confirm_share_secret,
                     confirm_action: Some(act),
-                    archived_circle_code: McpErrorCode::InvalidInput,
+                    archived_circle_code: ErrorCode::InvalidInput,
                     member_order: MemberOrder::UsernameAsc,
                 },
             )
@@ -510,7 +510,7 @@ pub async fn manage_document_links(
     let to_id = parse_uuid(&input.to_id, "to_id")?;
     if from_id == to_id {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`from_id` and `to_id` must refer to different documents.",
         ));
     }
@@ -525,7 +525,7 @@ pub async fn manage_document_links(
         ManageDocumentLinksAction::Unlink => {
             if input.note.is_some() {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "`note` is not valid for `action: \"unlink\"`.",
                 ));
             }

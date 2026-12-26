@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, SearchMatch, SecretFileRef, SourceKind, SyncMode};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{DocumentUuid, FileUuid, SourceUuid};
@@ -429,7 +429,7 @@ pub struct RestoreDocumentOutput {
 pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppError> {
     if terms.len() > 32 {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide at most 32 search aliases.",
         ));
     }
@@ -443,7 +443,7 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
                 .any(|w| w.chars().count() > 40)
         {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Use short search aliases with letters or digits (max 63 characters, 40 per word).",
             ));
         }
@@ -458,7 +458,7 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
     if body_offset > MAX_BODY_CHARS as u32 {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("`body_offset` must be between 0 and {MAX_BODY_CHARS}."),
         ));
     }

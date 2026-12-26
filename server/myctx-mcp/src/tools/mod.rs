@@ -11,7 +11,7 @@ use std::sync::Arc;
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_sources::SourcesHandle;
 use myctx_types::AuthScope;
@@ -69,7 +69,7 @@ pub fn rw_ctx(deps: &ToolDeps, auth: &AuthUser, reason: String) -> TxContext {
 }
 
 fn invalid_input(msg: impl Into<String>) -> AppError {
-    AppError::tool(McpErrorCode::InvalidInput, msg)
+    AppError::tool(ErrorCode::InvalidInput, msg)
 }
 
 fn reject_if(cond: bool, msg: impl Into<String>) -> Result<(), AppError> {

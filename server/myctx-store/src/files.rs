@@ -2,7 +2,7 @@
 //! RLS policies.
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{DocumentUuid, FileUuid};
 use sqlx::Row;
@@ -100,7 +100,7 @@ pub async fn archive_file(
                         let my_access: i16 = row.get("my_access");
                         if my_access < 2 {
                             return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
+                                ErrorCode::WriteAccessDenied,
                                 "You only have read access to this document and cannot archive its files.",
                             ));
                         }
@@ -114,10 +114,10 @@ pub async fn archive_file(
                                 changed: false,
                             })
                         } else {
-                            Err(AppError::tool(McpErrorCode::NotFound, "File not found."))
+                            Err(AppError::tool(ErrorCode::NotFound, "File not found."))
                         }
                     }
-                    None => Err(AppError::tool(McpErrorCode::NotFound, "File not found.")),
+                    None => Err(AppError::tool(ErrorCode::NotFound, "File not found.")),
                 }
             })
         })
@@ -147,7 +147,7 @@ pub async fn restore_file(
                 .map_err(AppError::from_sqlx)?;
                 if !can_update {
                     return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
+                        ErrorCode::VaultAccessDenied,
                         "Your account lacks required `vault.files` update privileges.",
                     ));
                 }
@@ -165,19 +165,19 @@ pub async fn restore_file(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(McpErrorCode::NotFound, "File not found."))?;
+                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))?;
 
                 let my_access: i16 = existing.get("my_access");
                 if my_access < 2 {
                     return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
+                        ErrorCode::WriteAccessDenied,
                         "You only have read access to this document and cannot restore its files.",
                     ));
                 }
                 let document_archived: bool = existing.get("document_archived");
                 if document_archived {
                     return Err(AppError::tool(
-                        McpErrorCode::DocumentArchived,
+                        ErrorCode::DocumentArchived,
                         "Cannot restore a file while its parent document is archived; restore the document first.",
                     ));
                 }
@@ -266,7 +266,7 @@ pub async fn check_upload_document(
                     || (replace_file_id.is_some() && !can_update)
                 {
                     return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
+                        ErrorCode::VaultAccessDenied,
                         "Token lacks required `vault.files` write privileges or scope.",
                     ));
                 }
@@ -292,19 +292,19 @@ pub async fn check_upload_document(
                     .map_err(AppError::from_sqlx)?;
                     if readable.is_some() {
                         return Err(AppError::tool(
-                            McpErrorCode::WriteAccessDenied,
+                            ErrorCode::WriteAccessDenied,
                             "You only have read access to this document and cannot upload files to it.",
                         ));
                     }
                     return Err(AppError::tool(
-                        McpErrorCode::NotFound,
+                        ErrorCode::NotFound,
                         "Active document not found.",
                     ));
                 };
 
                 if meta_row.get::<bool, _>("is_archived") {
                     return Err(AppError::tool(
-                        McpErrorCode::NotFound,
+                        ErrorCode::NotFound,
                         "Active document not found.",
                     ));
                 }
@@ -334,7 +334,7 @@ pub async fn check_upload_document(
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| {
                         AppError::tool(
-                            McpErrorCode::NotFound,
+                            ErrorCode::NotFound,
                             "Replacement target `replace_file_id` was not found on this document.",
                         )
                     })?;
