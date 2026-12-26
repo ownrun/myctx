@@ -338,7 +338,6 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         env,
         run_indexer(
             env.config.secrets.embedding_profiles.clone(),
-            true,
             env.pools.clone(),
             stop,
         ),
@@ -523,7 +522,6 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
         env,
         run_indexer(
             [("default".into(), backend)].into(),
-            true,
             replacement.clone(),
             stop,
         ),
@@ -572,7 +570,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     // Raw SQL seeds bypass application signals. Only the extractor can
     // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
-    let extractor = Extractor::configured(true, true)?.context("text extractor")?;
+    let extractor = Extractor::configured(true)?.context("text extractor")?;
     let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     run_until(
         env,
@@ -600,7 +598,6 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let index = |backend| {
         run_indexer(
             [("default".into(), backend)].into(),
-            true,
             env.pools.clone(),
             stop.clone(),
         )
@@ -695,12 +692,12 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     let db = &env.ephemeral_admin_pool;
     let profiles = &env.config.secrets.embedding_profiles;
     let owner = connect(&env.context_url).await?;
-    let manage = async |action: ModelAction| run_models(&owner, &action, profiles, true).await;
+    let manage = async |action: ModelAction| run_models(&owner, &action, profiles).await;
     let activate = async |name: &str| manage(ModelAction::Activate { name: name.into() }).await;
     let jwt = env.alice_jwt()?;
     let search = || env.tool_ok(&jwt, "search_documents", json!({"query":"expenses"}));
     let (_shutdown, stop) = watch::channel(false);
-    let workers = || run_indexer(profiles.clone(), true, env.pools.clone(), stop.clone());
+    let workers = || run_indexer(profiles.clone(), env.pools.clone(), stop.clone());
     let add = async |name: &str| manage(ModelAction::Add { name: name.into() }).await;
     assert!(add("green").await.is_err());
     add("default").await?;
@@ -991,7 +988,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     .await?;
     tx.commit().await?;
 
-    let extractor = Extractor::configured(false, true)?.context("text extractor")?;
+    let extractor = Extractor::configured(true)?.context("text extractor")?;
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;

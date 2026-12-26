@@ -340,7 +340,6 @@ pub async fn query_search_documents(
     if mode == EmbeddingMode::Hybrid {
         q.sql_limit = SEARCH_CANDIDATES;
     }
-    let include_secrets = cfg.server.allow_secrets;
     let keywords = q.clone();
     let query = q.query.clone();
     let start = Instant::now();
@@ -351,9 +350,7 @@ pub async fn query_search_documents(
         let started = Instant::now();
         let result = pools
             .with_user_tx(ctx, move |tx| {
-                Box::pin(
-                    async move { lexical_with_timing(tx, &keywords, include_secrets, plain).await },
-                )
+                Box::pin(async move { lexical_with_timing(tx, &keywords, plain).await })
             })
             .await;
         keyword_us = Some(started.elapsed().as_micros() as u64);
@@ -516,10 +513,9 @@ fn parse_search_matches(raw: serde_json::Value) -> Result<Option<Vec<SearchMatch
 pub async fn query_lexical_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchDocumentsQuery,
-    include_secrets: bool,
     plain: bool,
 ) -> Result<Vec<DocumentListRow>, AppError> {
-    lexical_with_timing(tx, q, include_secrets, plain)
+    lexical_with_timing(tx, q, plain)
         .await
         .map(|(rows, _)| rows)
 }
@@ -527,7 +523,6 @@ pub async fn query_lexical_in_tx(
 async fn lexical_with_timing(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchDocumentsQuery,
-    include_secrets: bool,
     plain: bool,
 ) -> Result<(Vec<DocumentListRow>, Option<i64>), AppError> {
     let (expiring_days, include_overdue, console_window) = match q.expiring {
@@ -550,7 +545,6 @@ async fn lexical_with_timing(
         .bind(console_window)
         .bind(q.origin.map(OriginFilter::as_str))
         .bind(q.source_prefix.as_deref())
-        .bind(include_secrets)
         .bind(crate::FILE_EXTRACTOR_VERSION)
         .bind(plain)
         .bind(q.sort.as_str())

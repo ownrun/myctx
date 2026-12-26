@@ -72,7 +72,7 @@ fn render_detail(
         compute_body_pagination(body_offset, raw.body_total_chars, returned_chars);
     let has_secret = raw.has_secret.unwrap_or(false);
     let (can_reveal_secret, can_manage_secret) = compute_secret_capabilities(
-        state.config.server.allow_secrets,
+        state.config.secrets.secrets_key.is_some(),
         raw.can_access_vault,
         raw.secret_privileges.can_select_secrets,
         raw.secret_privileges.can_write_secrets,
@@ -111,7 +111,7 @@ fn render_detail(
 }
 
 fn compute_secret_capabilities(
-    allow_secrets: bool,
+    has_key: bool,
     can_access_vault: bool,
     can_select_secrets: bool,
     can_write_secrets: bool,
@@ -119,8 +119,8 @@ fn compute_secret_capabilities(
     my_access: AclRole,
     is_archived: bool,
 ) -> (bool, bool) {
-    let can_reveal_secret = allow_secrets && can_access_vault && can_select_secrets && has_secret;
-    let can_manage_secret = allow_secrets
+    let can_reveal_secret = has_key && can_access_vault && can_select_secrets && has_secret;
+    let can_manage_secret = has_key
         && can_access_vault
         && can_select_secrets
         && can_write_secrets

@@ -19,7 +19,6 @@ pub fn SettingsView(
     api: ConsoleApi,
     username: Username,
     display_name: String,
-    secrets_enabled: bool,
     sources_enabled: bool,
     sources: ReadSignal<Vec<SourceView>>,
     set_sources: WriteSignal<Vec<SourceView>>,
@@ -123,7 +122,6 @@ pub fn SettingsView(
                 SettingsTab::Agents => view! {
                     <AgentsSettingsView
                         api=api.clone()
-                        secrets_enabled=secrets_enabled
                         sources_enabled=sources_enabled
                         route=route
                         on_pending_count=on_pending_count
@@ -135,38 +133,19 @@ pub fn SettingsView(
                         on_auth_err=on_auth_err
                     />
                 }.into_any(),
-                SettingsTab::Secrets => {
-                    if !secrets_enabled {
-                        return view! {
-                            <div class="surface-box surface-pad">
-                                <h2 class="u-mt-0">"Secret access is disabled"</h2>
-                                <p class="muted">"Secret storage and approval workflows are disabled on this server."</p>
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| {
-                                        let _ = on_select_route.try_run(SettingsRoute::account());
-                                    }
-                                >
-                                    "Back to Account"
-                                </button>
-                            </div>
-                        }.into_any();
-                    }
-                    view! {
-                        <SecretApprovalsView
-                            api=api.clone()
-                            route=route
-                            embedded_agent_id=no_embedded_agent
-                            on_pending_count=on_pending_count
-                            on_select_route=on_select_route
-                            on_replace_route=on_replace_route
-                            on_open_doc=on_open_doc
-                            on_flash=on_flash
-                            on_auth_err=on_auth_err
-                        />
-                    }.into_any()
-                }
+                SettingsTab::Secrets => view! {
+                    <SecretApprovalsView
+                        api=api.clone()
+                        route=route
+                        embedded_agent_id=no_embedded_agent
+                        on_pending_count=on_pending_count
+                        on_select_route=on_select_route
+                        on_replace_route=on_replace_route
+                        on_open_doc=on_open_doc
+                        on_flash=on_flash
+                        on_auth_err=on_auth_err
+                    />
+                }.into_any(),
             }}
         </>
     }

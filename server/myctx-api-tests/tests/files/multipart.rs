@@ -117,7 +117,6 @@ bind_addr = "{addr}"
 public_base_url = "{base_url}"
 db_max_connections = 8
 db_file_pool_connections = 2
-allow_secrets = true
 
 [server.origins]
 base = "bundled"

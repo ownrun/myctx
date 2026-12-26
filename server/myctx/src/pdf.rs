@@ -9,7 +9,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_files::download::find_contents;
 use myctx_store::FILE_EXTRACTOR_VERSION;
-use myctx_types::{AuthScope, EffectiveScopes, FileUuid, UserId};
+use myctx_types::{EffectiveScopes, FileUuid, UserId};
 use reqwest::{Client, StatusCode, Url};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -28,7 +28,6 @@ type FileCandidate = (Uuid, String, String);
 
 pub struct Extractor {
     endpoint: Option<Url>,
-    allow_secrets: bool,
     client: Client,
 }
 
@@ -48,7 +47,7 @@ impl Extractor {
         Ok(endpoint)
     }
 
-    pub fn configured(allow_secrets: bool, index_text: bool) -> Result<Option<Self>> {
+    pub fn configured(index_text: bool) -> Result<Option<Self>> {
         let endpoint = std::env::var_os("MYCTX_PDF_EXTRACTOR_URL")
             .map(Self::local_endpoint)
             .transpose()?;
@@ -62,7 +61,6 @@ impl Extractor {
             .build()?;
         Ok(Some(Self {
             endpoint,
-            allow_secrets,
             client,
         }))
     }
@@ -124,16 +122,7 @@ impl Extractor {
         cursor: &mut Option<FileUuid>,
         unreadable: &mut UnreadableFiles,
     ) -> Result<bool> {
-        let scopes = if self.allow_secrets {
-            EffectiveScopes::console_full()
-        } else {
-            EffectiveScopes::from_scopes([
-                AuthScope::ContextRead,
-                AuthScope::VaultRead,
-                AuthScope::VaultWrite,
-            ])?
-        }
-        .for_background();
+        let scopes = EffectiveScopes::console_full().for_background();
         let pdf = self.endpoint.is_some();
         let ctx = TxContext::read_only(
             user,
@@ -310,7 +299,6 @@ mod tests {
     async fn text_is_bounded_utf8_and_never_needs_a_sidecar() -> Result<()> {
         let worker = Extractor {
             endpoint: None,
-            allow_secrets: false,
             client: Client::new(),
         };
         let bytes = "résumé".as_bytes().to_vec();
@@ -342,7 +330,6 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let worker = Extractor {
                 endpoint: Some(format!("http://{}/extract", listener.local_addr()?).parse()?),
-                allow_secrets: false,
                 client: Client::builder().no_proxy().build()?,
             };
             let sidecar = async {

@@ -24,7 +24,6 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     let uploaded_count = Arc::new(AtomicUsize::new(0));
 
     let me = signed_in_me_builder()
-        .with_secrets()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: false,
             single_shot_enabled: true,

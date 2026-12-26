@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use myctx_core::config::{Config, EmbeddingBackend};
+use myctx_core::config::EmbeddingBackend;
 use myctx_core::owner::assert_owner;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_store::embeddings::model_identity;
@@ -39,21 +39,7 @@ pub(super) async fn command(pool: &PgPool, action: &ModelAction) -> Result<()> {
         }
         _ => Profiles::new(),
     };
-    let trusted = match action {
-        ModelAction::Status => {
-            sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM context.embedding_models WHERE trusted_local)",
-            )
-            .fetch_one(pool)
-            .await?
-        }
-        ModelAction::Activate { name } => profiles
-            .get(name)
-            .is_some_and(EmbeddingBackend::accepts_protected_inputs),
-        _ => false,
-    };
-    let allow_secrets = trusted && Config::embedding_secrets_enabled()?;
-    run_models(pool, action, &profiles, allow_secrets).await
+    run_models(pool, action, &profiles).await
 }
 
 async fn coverage(conn: &mut PgConnection, key: &str, protected: bool) -> Result<(i64, i64)> {
@@ -66,7 +52,7 @@ async fn coverage(conn: &mut PgConnection, key: &str, protected: bool) -> Result
         .await?)
 }
 
-async fn report(conn: &mut PgConnection, detailed: bool, allow_secrets: bool) -> Result<()> {
+async fn report(conn: &mut PgConnection, detailed: bool) -> Result<()> {
     let rows = sqlx::query(
         "SELECT name,model,dimensions,modality,trusted_local,state,failed_passes,
         last_failure_at::text,purged_at IS NOT NULL AS purged,
@@ -91,7 +77,7 @@ async fn report(conn: &mut PgConnection, detailed: bool, allow_secrets: bool) ->
         );
         if detailed {
             let key = row.get::<String, _>("model");
-            let (total, pending) = coverage(conn, &key, trusted && allow_secrets).await?;
+            let (total, pending) = coverage(conn, &key, trusted).await?;
             let bytes: i64 = sqlx::query_scalar("SELECT
                 coalesce((SELECT sum(pg_column_size(embedding)) FROM context.document_embeddings WHERE model=$1),0)
                 + coalesce((SELECT sum(pg_column_size(embedding)) FROM context.target_embeddings WHERE model=$1),0)")
@@ -116,7 +102,6 @@ pub async fn run_models(
     pool: &PgPool,
     action: &ModelAction,
     profiles: &Profiles,
-    allow_secrets: bool,
 ) -> Result<()> {
     assert_owner(pool).await?;
     let mut tx = pool.begin().await?;
@@ -165,7 +150,7 @@ pub async fn run_models(
                     WHERE name=$1 AND model=$2 AND dimensions=$3 AND trusted_local=$4 AND state IN ('indexing','standby'))")
                     .bind(name).bind(&key).bind(dimensions).bind(trusted).fetch_one(&mut *tx).await?,
                     "activation requires a matching indexing or standby profile");
-                let (_, pending) = coverage(&mut tx, &key, trusted && allow_secrets).await?;
+                let (_, pending) = coverage(&mut tx, &key, trusted).await?;
                 anyhow::ensure!(
                     pending == 0,
                     "{pending} eligible sources still need embeddings"
@@ -222,12 +207,7 @@ pub async fn run_models(
                 .await?;
         }
         ModelAction::List | ModelAction::Status => {
-            return report(
-                &mut tx,
-                matches!(action, ModelAction::Status),
-                allow_secrets,
-            )
-            .await;
+            return report(&mut tx, matches!(action, ModelAction::Status)).await;
         }
     }
     tx.commit().await?;

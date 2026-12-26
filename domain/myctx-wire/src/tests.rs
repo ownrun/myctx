@@ -109,7 +109,6 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
     let signed_out = MeResponse::SignedOut {
         authenticated: false,
         sources_enabled: false,
-        allow_secrets: true,
         oidc_display_name: "Dex".to_string(),
     };
     let json = serde_json::to_string(&signed_out)?;
@@ -119,7 +118,6 @@ fn me_response_distinguishes_signed_in_and_signed_out() -> TestResult {
     let signed_in = MeResponse::SignedIn {
         authenticated: true,
         sources_enabled: true,
-        allow_secrets: true,
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         user: Username::try_new("alice")?,
         display_name: myctx_types::DisplayName::try_new("Alice")?,
@@ -1042,7 +1040,6 @@ fn auth_wire_views_validate_typed_oidc_and_display_fields() -> TestResult {
     let bad_me = serde_json::from_value::<MeResponse>(serde_json::json!({
         "authenticated": true,
         "sources_enabled": false,
-        "allow_secrets": false,
         "user_id": user_id,
         "user": "alice",
         "display_name": "Alice\nInjected",

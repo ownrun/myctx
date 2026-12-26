@@ -199,10 +199,6 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
                 None => "env var".to_string(),
             };
             parts.push(format!("secrets key ok ({source})"));
-        } else if config.server.allow_secrets {
-            anyhow::bail!(
-                "server.allow_secrets = true requires MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY"
-            );
         }
 
         if parts.is_empty() {
@@ -674,12 +670,11 @@ pub fn check_external_as_sanity(config: &Config) -> DoctorCheck {
             )
         };
         Ok(format!(
-            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, allow_secrets={}, public_tool_list={}, host={host} ({https_note}), origins={}",
+            "provider={}, issuer={}, registration={reg_str}, required_scopes=[{}]{default_scopes_note}, introspect={}, public_tool_list={}, host={host} ({https_note}), origins={}",
             ext.provider_id,
             ext.issuer,
             ext.required_scopes.join(", "),
             ext.introspect,
-            config.server.allow_secrets,
             config.server.public_tool_list,
             rmcp_origins.len(),
         ))

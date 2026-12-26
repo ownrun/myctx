@@ -323,7 +323,7 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
         source_prefix: None,
         sort: DocumentSortOrder::Relevance,
     };
-    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true).await?;
     assert_eq!(hits.len(), 2);
     let mut stale = hits.clone();
     stale[0].version -= 1;
@@ -377,7 +377,7 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
         source_prefix: None,
         sort: DocumentSortOrder::Relevance,
     };
-    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true).await?;
     assert_eq!(hits.len(), query.sql_limit as usize);
     assert!(hits.iter().all(|hit| hit.snippet.is_none()));
     let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
@@ -490,7 +490,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         source_prefix: None,
         sort: DocumentSortOrder::Title,
     };
-    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true).await?;
     assert_eq!(hits.len(), 2);
     assert!(hits.iter().all(|hit| hit.matches.is_none()));
     assert_eq!(hits[0].title, "Review 1");
@@ -725,7 +725,7 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
         source_prefix: None,
         sort: DocumentSortOrder::Relevance,
     };
-    let mut hits = query_lexical_in_tx(&mut tx, &query, true, true).await?;
+    let mut hits = query_lexical_in_tx(&mut tx, &query, true).await?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id.as_uuid(), doc);
     let mut stale = hits.clone();

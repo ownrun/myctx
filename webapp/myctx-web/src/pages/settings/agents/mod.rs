@@ -35,7 +35,6 @@ use crate::ui::{
 #[component]
 pub fn AgentsSettingsView(
     api: ConsoleApi,
-    secrets_enabled: bool,
     sources_enabled: bool,
     route: Signal<SettingsRoute>,
     #[prop(optional)] on_pending_count: Option<Callback<usize>>,
@@ -56,8 +55,8 @@ pub fn AgentsSettingsView(
 
     let (agents, set_agents) = signal(Vec::<AgentView>::new());
     let (approvals, set_approvals) = signal(Vec::<SecretApprovalView>::new());
-    let (approvals_loaded, set_approvals_loaded) = signal(!secrets_enabled);
-    let (approvals_loading, set_approvals_loading) = signal(secrets_enabled);
+    let (approvals_loaded, set_approvals_loaded) = signal(false);
+    let (approvals_loading, set_approvals_loading) = signal(true);
     let (approvals_error, set_approvals_error) = signal(Option::<ApiClientError>::None);
     let (inactive, set_inactive) = signal(Vec::<InactiveAgentView>::new());
     let (inactive_error, set_inactive_error) = signal(Option::<String>::None);
@@ -68,7 +67,6 @@ pub fn AgentsSettingsView(
 
     Effect::new(move || {
         if let Some(cb) = on_pending_count
-            && secrets_enabled
             && approvals_loaded.get()
         {
             let now = now_ms.get();
@@ -209,9 +207,6 @@ pub fn AgentsSettingsView(
         };
 
     let refresh_approvals_only = move || {
-        if !secrets_enabled {
-            return;
-        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -258,32 +253,20 @@ pub fn AgentsSettingsView(
         let Some((req_gen, gen_arc)) = list_gen.next_token() else {
             return;
         };
-        let approvals_tok = if secrets_enabled {
-            approvals_gen.next_token()
-        } else {
-            None
-        };
+        let approvals_tok = approvals_gen.next_token();
         reset_browse();
         set_edit_snapshot.set(None);
         set_loading.set(true);
-        if secrets_enabled {
-            set_approvals_loading.set(true);
-        }
+        set_approvals_loading.set(true);
         set_renaming.set(false);
         set_action_error.set(None);
         let agents_call = client.agents();
-        let approvals_call = secrets_enabled.then(|| client.secret_approvals(None));
-        let inactive_call = secrets_enabled.then(|| client.inactive_agents());
+        let approvals_call = client.secret_approvals(None);
+        let inactive_call = client.inactive_agents();
         spawn_local(async move {
             let agents_res = agents_call.await;
-            let approvals_res = match approvals_call {
-                Some(call) => Some(call.await),
-                None => None,
-            };
-            let inactive_res = match inactive_call {
-                Some(call) => Some(call.await),
-                None => None,
-            };
+            let approvals_res = approvals_call.await;
+            let inactive_res = inactive_call.await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -291,12 +274,11 @@ pub fn AgentsSettingsView(
             let _ = set_now_ms.try_set(cur_now);
 
             // Handle approvals result explicitly (never swallow errors or keep stale grants).
-            if let Some(ap_res) = approvals_res
-                && approvals_tok
-                    .as_ref()
-                    .is_none_or(|(ag, arc)| arc.load(Ordering::Acquire) == *ag)
+            if approvals_tok
+                .as_ref()
+                .is_none_or(|(ag, arc)| arc.load(Ordering::Acquire) == *ag)
             {
-                match ap_res {
+                match approvals_res {
                     Ok(ap) => {
                         let _ = set_approvals_error.try_set(None);
                         let _ = set_approvals.try_set(ap);
@@ -317,21 +299,19 @@ pub fn AgentsSettingsView(
             }
 
             // Handle inactive saved names explicitly.
-            if let Some(inact_res) = inactive_res {
-                match inact_res {
-                    Ok(inact) => {
-                        let _ = set_inactive_error.try_set(None);
-                        let _ = set_inactive.try_set(inact);
+            match inactive_res {
+                Ok(inact) => {
+                    let _ = set_inactive_error.try_set(None);
+                    let _ = set_inactive.try_set(inact);
+                }
+                Err(err) => {
+                    if is_auth_redirect_error(&err) {
+                        on_auth_err(err);
+                        let _ = set_loading.try_set(false);
+                        return;
                     }
-                    Err(err) => {
-                        if is_auth_redirect_error(&err) {
-                            on_auth_err(err);
-                            let _ = set_loading.try_set(false);
-                            return;
-                        }
-                        let _ = set_inactive.try_set(Vec::new());
-                        let _ = set_inactive_error.try_set(Some(err.message));
-                    }
+                    let _ = set_inactive.try_set(Vec::new());
+                    let _ = set_inactive_error.try_set(Some(err.message));
                 }
             }
 
@@ -673,7 +653,7 @@ pub fn AgentsSettingsView(
     };
 
     let show_embedded_approvals = Memo::new(move |_| {
-        if !secrets_enabled || editing.get() {
+        if editing.get() {
             return false;
         }
         let Some(sel_id) = selected_agent_id.get() else {
@@ -860,7 +840,7 @@ pub fn AgentsSettingsView(
                     />
                 })}
 
-                {move || (secrets_enabled && selected_agent_id.get().is_none()).then(|| approvals_error.get().map(|err| view! {
+                {move || selected_agent_id.get().is_none().then(|| approvals_error.get().map(|err| view! {
                     <FlashError
                         message=format!("Could not load secret approvals: {}", err.message)
                         on_retry=Callback::new(move |()| {
@@ -871,7 +851,7 @@ pub fn AgentsSettingsView(
                     />
                 }))}
 
-                {move || (secrets_enabled && selected_agent_id.get().is_none()).then(|| inactive_error.get().map(|msg| view! {
+                {move || selected_agent_id.get().is_none().then(|| inactive_error.get().map(|msg| view! {
                     <FlashError
                         message=format!("Could not load saved agent names: {msg}")
                         on_retry=Callback::new(move |()| {
@@ -921,7 +901,7 @@ pub fn AgentsSettingsView(
                             .or_else(|| live_approvals.iter().find(|r| r.agent_id == sel_id).cloned());
 
                         let Some(agent) = maybe_agent else {
-                            if let Some(fallback) = fallback_approval.filter(|_| secrets_enabled) {
+                            if let Some(fallback) = fallback_approval {
                                 return view! {
                                     <>
                                         <h1><bdi>{agent_label(&fallback)}</bdi></h1>
@@ -973,7 +953,7 @@ pub fn AgentsSettingsView(
                             !empty_selection && active_scopes.contains(&AuthScope::ContextRead);
                         let has_downloads =
                             !empty_selection && active_scopes.contains(&AuthScope::VaultRead);
-                        let has_secrets_cap = secrets_enabled && (has_notes || has_downloads);
+                        let has_secrets_cap = has_notes || has_downloads;
                         let granted_secrets_count = live_approvals
                             .iter()
                             .filter(|r| {
@@ -1375,12 +1355,10 @@ pub fn AgentsSettingsView(
                                                                 "Files"
                                                                 <strong>{files_cap_label}</strong>
                                                             </div>
-                                                            {secrets_enabled.then(|| view! {
-                                                                <div>
-                                                                    "Secrets"
-                                                                    <strong>{sec_lbl}</strong>
-                                                                </div>
-                                                            })}
+                                                            <div>
+                                                                "Secrets"
+                                                                <strong>{sec_lbl}</strong>
+                                                            </div>
                                                             {sources_cap_label.map(|lbl| view! {
                                                                 <div>
                                                                     "Sources"
@@ -1539,7 +1517,6 @@ pub fn AgentsSettingsView(
                                                                                         agent_rows,
                                                                                         scopes_rows,
                                                                                         &row,
-                                                                                        secrets_enabled,
                                                                                         approved_ids.contains(&doc_id),
                                                                                         connected,
                                                                                     )
@@ -1776,7 +1753,7 @@ pub fn AgentsSettingsView(
                                                 <tr>
                                                     <th>"Agent"</th>
                                                     <th>"Access"</th>
-                                                    {secrets_enabled.then(|| view! { <th>"Secrets"</th> })}
+                                                    <th>"Secrets"</th>
                                                     <th class="wide">"Last seen"</th>
                                                 </tr>
                                             </thead>
@@ -1904,45 +1881,41 @@ pub fn AgentsSettingsView(
                                                                     })}
                                                                 </td>
                                                                 <td>{limit_label}</td>
-                                                                {secrets_enabled.then(|| view! {
-                                                                    <td>
-                                                                        {if has_approvals_error {
-                                                                            view! { <span>"Unavailable"</span> }.into_any()
-                                                                        } else if pending_n > 0 {
-                                                                            let aid_c = aid_sec.clone();
-                                                                            view! {
-                                                                                <a
-                                                                                    href=href_sec.clone()
-                                                                                    on:click=move |ev: ev::MouseEvent| {
-                                                                                        if !crate::ui::consume_spa_click(&ev) {
-                                                                                            return;
-                                                                                        }
-                                                                                        let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
+                                                                <td>
+                                                                    {if has_approvals_error {
+                                                                        view! { <span>"Unavailable"</span> }.into_any()
+                                                                    } else if pending_n > 0 {
+                                                                        view! {
+                                                                            <a
+                                                                                href=href_sec
+                                                                                on:click=move |ev: ev::MouseEvent| {
+                                                                                    if !crate::ui::consume_spa_click(&ev) {
+                                                                                        return;
                                                                                     }
-                                                                                >
-                                                                                    {format!("{pending_n} pending")}
-                                                                                </a>
-                                                                            }.into_any()
-                                                                        } else if granted_n > 0 {
-                                                                            let aid_c = aid_sec.clone();
-                                                                            view! {
-                                                                                <a
-                                                                                    href=href_sec.clone()
-                                                                                    on:click=move |ev: ev::MouseEvent| {
-                                                                                        if !crate::ui::consume_spa_click(&ev) {
-                                                                                            return;
-                                                                                        }
-                                                                                        let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_c.clone())));
+                                                                                    let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_sec.clone())));
+                                                                                }
+                                                                            >
+                                                                                {format!("{pending_n} pending")}
+                                                                            </a>
+                                                                        }.into_any()
+                                                                    } else if granted_n > 0 {
+                                                                        view! {
+                                                                            <a
+                                                                                href=href_sec
+                                                                                on:click=move |ev: ev::MouseEvent| {
+                                                                                    if !crate::ui::consume_spa_click(&ev) {
+                                                                                        return;
                                                                                     }
-                                                                                >
-                                                                                    {format!("{granted_n} approved")}
-                                                                                </a>
-                                                                            }.into_any()
-                                                                        } else {
-                                                                            view! { <span>"None"</span> }.into_any()
-                                                                        }}
-                                                                    </td>
-                                                                })}
+                                                                                    let _ = on_select_route.try_run(SettingsRoute::agents(Some(aid_sec.clone())));
+                                                                                }
+                                                                            >
+                                                                                {format!("{granted_n} approved")}
+                                                                            </a>
+                                                                        }.into_any()
+                                                                    } else {
+                                                                        view! { <span>"None"</span> }.into_any()
+                                                                    }}
+                                                                </td>
                                                                 <td class="wide" title=seen_raw>{seen_label}</td>
                                                             </tr>
                                                         }

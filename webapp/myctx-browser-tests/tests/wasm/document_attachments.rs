@@ -5,7 +5,7 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, api_error_with_code, content_file_view, document_detail, empty_circles_response,
     empty_relations_response, empty_secret_approvals, household_vault_doc, owner_member,
-    signed_in_me_builder, signed_in_secrets_me, vault_overview,
+    signed_in_me, signed_in_me_builder, vault_overview,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{DocumentUuid, FileUuid, StoreName, UploadUuid};
@@ -225,8 +225,7 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f301")?;
     let initial_files: Vec<ContentFileView> = (1..=7).map(make_file).collect::<Result<_>>()?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/circles", empty_circles_response()?)
@@ -294,8 +293,7 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
     let patched_secret: Arc<Mutex<Option<FileProtectionRequest>>> = Arc::new(Mutex::new(None));
     let restored_rev = Arc::new(AtomicBool::new(false));
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/circles", empty_circles_response()?)
@@ -459,7 +457,6 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
     let complete_attempts = Arc::new(AtomicUsize::new(0));
 
     let me_multipart = signed_in_me_builder()
-        .with_secrets()
         .with_uploads(UploadCapabilitiesView {
             multipart_enabled: true,
             single_shot_enabled: false,
@@ -626,8 +623,7 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
 
     let doc = household_vault_doc(doc_id, file1, file2)?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json(

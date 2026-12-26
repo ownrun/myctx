@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_types::is_loopback_url;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use url::Url;
 
 use crate::defaults::{
@@ -52,8 +53,9 @@ pub struct RawServerConfig {
     #[serde(default = "default_bind_addr")]
     bind_addr: SocketAddr,
     public_base_url: String,
+    /// Removed. Accepted so that an old file still loads.
     #[serde(default)]
-    allow_secrets: bool,
+    allow_secrets: Option<IgnoredAny>,
     #[serde(default)]
     public_tool_list: bool,
     #[serde(default)]
@@ -92,8 +94,6 @@ pub struct RawServerConfig {
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub public_base_url: Url,
-    /// Enable Console secrets and approval-gated MCP reads.
-    pub allow_secrets: bool,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
     pub public_tool_list: bool,
     pub origins: ServerOriginsConfig,
@@ -193,10 +193,15 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
         anyhow::bail!("server.db_file_statement_timeout must be at least 1ms (or 0s)");
     }
 
+    if raw.allow_secrets.is_some() {
+        tracing::warn!(
+            "server.allow_secrets is ignored: secret files always work, and secret fields work when the server has a key"
+        );
+    }
+
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,
         public_base_url,
-        allow_secrets: raw.allow_secrets,
         public_tool_list: raw.public_tool_list,
         origins: raw.origins,
         allowed_origins,

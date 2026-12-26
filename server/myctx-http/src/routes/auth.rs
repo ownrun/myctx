@@ -303,7 +303,6 @@ async fn get_api_auth(
 
 async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
     let sources_enabled = state.sources.is_some();
-    let allow_secrets = state.config.server.allow_secrets;
     let oidc_display_name = state.config.auth.default_provider().display_name.clone();
 
     let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
@@ -313,7 +312,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                 &MeResponse::SignedOut {
                     authenticated: false,
                     sources_enabled,
-                    allow_secrets,
                     oidc_display_name,
                 },
             );
@@ -326,7 +324,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     &MeResponse::SignedOut {
                         authenticated: false,
                         sources_enabled,
-                        allow_secrets,
                         oidc_display_name,
                     },
                 );
@@ -376,7 +373,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         &MeResponse::SignedIn {
             authenticated: true,
             sources_enabled,
-            allow_secrets,
             user_id: session.user_id,
             user: username,
             display_name: session.display_name,

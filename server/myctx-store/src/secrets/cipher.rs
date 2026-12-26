@@ -33,12 +33,10 @@ impl SecretCipher {
         }
     }
 
-    pub fn from_config(config: &Config) -> Result<Self> {
-        let key = config
-            .secrets
-            .parse_secrets_key()?
-            .context("missing MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY")?;
-        Ok(Self::new(&key))
+    /// `None` if the server has no key. Secret files do not need one.
+    pub fn from_config(config: &Config) -> Result<Option<Self>> {
+        let key = config.secrets.parse_secrets_key()?;
+        Ok(key.map(|key| Self::new(&key)))
     }
 
     /// Fingerprint stored with each value. It does not reveal the key.

@@ -77,7 +77,7 @@ pub struct RuntimeSecrets {
     /// Optional 32-byte AES-256-GCM key for `ingest.sources` credentials.
     pub sources_key: Option<SecretString>,
     pub sources_key_path: Option<PathBuf>,
-    /// 32-byte AES-256-GCM key for secret field values. Required when `server.allow_secrets` is on.
+    /// 32-byte AES-256-GCM key for secret field values. Without it, secret fields are off.
     pub secrets_key: Option<SecretString>,
     pub secrets_key_path: Option<PathBuf>,
     /// Per-store S3 credentials and `age` private identities keyed by `StoreName`.

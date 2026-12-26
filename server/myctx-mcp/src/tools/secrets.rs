@@ -17,18 +17,19 @@ pub async fn get_secret(
     auth: &AuthUser,
     input: GetSecretInput,
 ) -> Result<CallToolResult, AppError> {
-    if !deps.config.server.allow_secrets {
-        return Err(AppError::tool(
-            ErrorCode::VaultAccessDenied,
-            "Vault secret tools are disabled on this server.",
-        ));
-    }
     if !auth.scopes.can_request_secrets() {
         require_scopes(auth, &[AuthScope::ContextRead])?;
     }
     let document = parse_uuid(&input.id, "id")?;
     let request = parse_opt_uuid(input.request_id.as_deref(), "request_id")?;
     let target = input.target()?;
+    let cipher = SecretCipher::from_config(&deps.config).map_err(AppError::Internal)?;
+    if cipher.is_none() && matches!(target, SecretTarget::Field(_)) {
+        return Err(AppError::tool(
+            ErrorCode::VaultAccessDenied,
+            "This server has no key for secret fields.",
+        ));
+    }
     let reason = McpAuditReason::try_optional(input.reason.as_deref())?
         .map(McpAuditReason::into_inner)
         .unwrap_or_else(|| "mcp get_secret".into());
@@ -39,7 +40,6 @@ pub async fn get_secret(
         )
     })?;
     ctx.secret_client = Some(client.clone());
-    let cipher = SecretCipher::from_config(&deps.config).map_err(AppError::Internal)?;
     let reply = request_target(&deps.pools, cipher, &ctx, document, &target, request).await?;
     let base = deps.config.server.public_base_url_trimmed();
     let result = match reply {

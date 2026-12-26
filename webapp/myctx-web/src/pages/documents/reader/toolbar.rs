@@ -31,7 +31,6 @@ pub(super) fn ReaderTopbarAndConfirm(
     is_editing: Memo<bool>,
     secret_dirty: ReadSignal<bool>,
     upload_busy: ReadSignal<bool>,
-    secrets_enabled: bool,
     confirming_archive: ReadSignal<bool>,
     set_confirming_archive: WriteSignal<bool>,
     archive_reason: ReadSignal<String>,
@@ -233,11 +232,10 @@ pub(super) fn ReaderTopbarAndConfirm(
                             </button>
 
                             <Show when=move || {
-                                secrets_enabled
-                                    && doc_state
-                                        .get()
-                                        .and_then(Result::ok)
-                                        .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
+                                doc_state
+                                    .get()
+                                    .and_then(Result::ok)
+                                    .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
                             }>
                                 <button
                                     type="button"
@@ -464,11 +462,10 @@ pub(super) fn ReaderTopbarAndConfirm(
                     }}
                 </button>
                 <Show when=move || {
-                    secrets_enabled
-                        && doc_state
-                            .get()
-                            .and_then(Result::ok)
-                            .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
+                    doc_state
+                        .get()
+                        .and_then(Result::ok)
+                        .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
                 }>
                     <button
                         type="button"

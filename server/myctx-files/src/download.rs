@@ -235,9 +235,6 @@ impl FilesState {
 
     pub async fn redeem_secret_download(&self, tok: &str) -> Result<RedeemedFile, AppError> {
         let unavailable = || AppError::NotFound("Secret file unavailable.".into());
-        if !self.config.server.allow_secrets {
-            return Err(unavailable());
-        }
         let cap = self
             .links()
             .secret_download(tok)

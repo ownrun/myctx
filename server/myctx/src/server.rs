@@ -499,7 +499,6 @@ mod tests {
 [server]
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
-allow_secrets = false
 public_tool_list = {public_tool_list}
 
 [server.origins]
@@ -1017,7 +1016,6 @@ blob_dir = "{}"
             serde_json::from_slice(&to_bytes(me_resp.into_body(), 4096).await?)?;
         assert_eq!(me_body["authenticated"], false);
         assert_eq!(me_body["sources_enabled"], false);
-        assert_eq!(me_body["allow_secrets"], false);
         assert!(me_body.get("is_admin").is_none());
         assert!(me_body.get("can_access_vault").is_none());
         assert!(me_body.get("admin_ui_enabled").is_none());

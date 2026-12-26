@@ -6,8 +6,7 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     ALICE_USER_UUID, api_error, api_error_with_code, content_file_view, document_detail,
     empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
-    empty_secret_approvals, owner_member, secret_reveal_response, signed_in_me,
-    signed_in_secrets_me, vault_overview,
+    empty_secret_approvals, owner_member, secret_reveal_response, signed_in_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{DocumentUuid, FileUuid};
@@ -202,8 +201,7 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000921")?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json(
@@ -255,8 +253,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
     let archive_payloads: Arc<Mutex<Vec<ContentDocumentMutationRequest>>> =
         Arc::new(Mutex::new(Vec::new()));
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
 
@@ -661,8 +658,7 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
     )
     .await?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/circles", empty_circles_response()?)
@@ -755,8 +751,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
         .collect();
     let secret_data = Value::Object(secret_map);
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/circles", empty_circles_response()?)
@@ -855,8 +850,7 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
     let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
     let members = Arc::new(Mutex::new(vec![owner_member("alice")?]));
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     let mut circles = empty_circles_response()?;

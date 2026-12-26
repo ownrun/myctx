@@ -18,6 +18,15 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
 
+### Secrets
+
+The setting `server.allow_secrets` is gone. An old configuration file that still has it loads, and the server logs that the setting is ignored.
+
+- Secret files always work. Secret fields work when the server has [a key](docs/operations/secrets.md#enable-secrets).
+- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. The server reads the text of secret files for search. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
+- `myctx serve` no longer stops if the key is missing. If the database holds secret fields, it logs a warning.
+- `/api/me` no longer returns `allow_secrets`.
+
 ### Database setup
 
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.

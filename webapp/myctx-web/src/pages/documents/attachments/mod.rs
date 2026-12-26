@@ -36,7 +36,6 @@ pub fn AttachmentsPanel(
     highlight_file_id: Signal<Option<FileUuid>>,
     #[prop(into)] can_write: Signal<bool>,
     #[prop(into)] is_owner: Signal<bool>,
-    secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_upload_busy: Callback<bool>,
@@ -88,7 +87,7 @@ pub fn AttachmentsPanel(
     // Fetch document secret approvals so secret files can display approved agent access badges
     // (for any user with vault access, not only owners).
     Effect::new(move || {
-        if !secrets_enabled || !can_access_vault.get() {
+        if !can_access_vault.get() {
             approvals_gen.bump();
             set_file_approvals.set(Vec::new());
             return;
@@ -185,7 +184,6 @@ pub fn AttachmentsPanel(
 
             <UploadStagingAndProgress
                 upload=upload
-                secrets_enabled=secrets_enabled
             />
 
             <AttachmentFilterToolbar
@@ -211,7 +209,6 @@ pub fn AttachmentsPanel(
                         upload=upload
                         upload_input_ref=upload_input_ref
                         is_owner=is_owner_now
-                        secrets_enabled=secrets_enabled
                         can_access_vault=can_access_vault
                         max_upload_label=max_upload_label.clone()
                         on_preview=on_preview

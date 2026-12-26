@@ -27,7 +27,7 @@ Marking a file as secret limits who can open it. It does not encrypt the file.
 
 ## 2. Enable secrets
 
-Secrets are off until you create a key and set `allow_secrets`. Each server has one key. **Never replace a key that is in use**, because the secrets saved with it would be lost. The commands below never overwrite a key. If one reports that the file exists, keep that key.
+Secret fields are off until you give the server a key. Secret files work without one. Each server has one key. **Never replace a key that is in use**, because the secrets saved with it would be lost. The commands below never overwrite a key. If one reports that the file exists, keep that key.
 
 ### 2.1 Docker Compose
 
@@ -42,8 +42,7 @@ Run this from `examples/integrations/docker/`.
 
 2. [Back up the key](#back-up-the-key).
 3. In `docker-compose.yml`, uncomment `MYCTX_SECRETS_KEY_FILE` and both `secrets_key` entries.
-4. In `config.toml`, set `allow_secrets = true` under `[server]`.
-5. Restart and check.
+4. Restart and check.
 
    ```sh
    docker compose up -d --wait myctx worker
@@ -61,8 +60,7 @@ Run this from `examples/integrations/docker/`.
 
 2. [Back up the key](#back-up-the-key).
 3. Add `MYCTX_SECRETS_KEY_FILE=/etc/myctx/secrets_key` to `/etc/myctx/env`, a file owned by `root` with mode `0600`. In `/etc/systemd/system/myctx.service`, remove the `#` before `EnvironmentFile`. Then [make the unit of the worker again](../setup.md#systemd-worker).
-4. In `/etc/myctx/config.toml`, set `allow_secrets = true` under `[server]`.
-5. Restart with `sudo systemctl restart myctx`, then run [`doctor`](../operations.md#check-the-service).
+4. Restart with `sudo systemctl restart myctx`, then run [`doctor`](../operations.md#check-the-service).
 
 ### 2.3 Standalone stack
 
@@ -82,8 +80,7 @@ Run this from the directory that holds `compose.yaml` and `.env`.
    MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:?required}
    ```
 
-4. In the same file, add `allow_secrets = true` below `[server]`, with the same indentation as the lines around it.
-5. Restart and check.
+4. Restart and check.
 
    ```sh
    docker compose up -d --wait
@@ -119,9 +116,10 @@ If the key leaks together with a copy of the database, change the passwords and 
 
 Find the message in the [log](../operations.md#if-the-server-does-not-start).
 
+If the server starts but the secret fields are missing, look for a warning that says `nobody can read or change them without MYCTX_SECRETS_KEY_FILE`. The server did not get its key. If the key file exists, set the variable. If the file is missing, restore it from your copy.
+
 | Message | What to do |
 | --- | --- |
-| `requires MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY` | If the key file exists, set the variable. If the file is missing, restore it from your copy. [Create a key](#enable-secrets) only if this server never had one. |
 | `failed to read MYCTX_SECRETS_KEY_FILE` | Check the path and that the service user owns the file. |
 | `invalid MYCTX_SECRETS_KEY` | The file must hold 32 bytes as 64 hex characters or base64. |
 | `overly permissive` | Set the mode of the key file to `0400` or `0600`. |
@@ -132,4 +130,4 @@ Find the message in the [log](../operations.md#if-the-server-does-not-start).
 
 Search your password manager, backups and old servers first. Without the key, the secrets cannot be recovered.
 
-To run without secrets, remove `MYCTX_SECRETS_KEY_FILE` and set `allow_secrets = false`. Everything else keeps working. You cannot turn secrets on again with a new key, because the database still holds values from the old one and myctx cannot remove them yet.
+To run without secret fields, remove `MYCTX_SECRETS_KEY_FILE`. Everything else keeps working, including secret files. You cannot turn secret fields on again with a new key, because the database still holds values from the old one and myctx cannot remove them yet.

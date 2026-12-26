@@ -398,7 +398,6 @@ async fn index_target(
 /// supervisor also cancels workers waiting for their next inference.
 pub async fn run_indexer(
     profiles: BTreeMap<String, EmbeddingBackend>,
-    allow_secrets: bool,
     pools: DbPools,
     shutdown: watch::Receiver<bool>,
 ) {
@@ -407,7 +406,6 @@ pub async fn run_indexer(
         workers.spawn(run_profile(
             name,
             provider,
-            allow_secrets,
             pools.clone(),
             shutdown.clone(),
         ));
@@ -423,11 +421,10 @@ pub async fn run_indexer(
 async fn run_profile(
     name: String,
     provider: EmbeddingBackend,
-    allow_secrets: bool,
     pools: DbPools,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let protected = provider.accepts_protected_inputs() && allow_secrets;
+    let protected = provider.accepts_protected_inputs();
     let worker = Worker {
         name,
         model: provider.model_key(),

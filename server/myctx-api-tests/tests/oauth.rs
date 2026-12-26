@@ -240,7 +240,7 @@ struct MultiIdpServer {
 }
 
 impl MultiIdpServer {
-    async fn start(env: &TestServer, allow_secrets: bool) -> Result<Self> {
+    async fn start(env: &TestServer) -> Result<Self> {
         let idp = MockMultiIdp::start().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -251,7 +251,6 @@ impl MultiIdpServer {
 [server]
 bind_addr = "{addr}"
 public_base_url = "{server_url}"
-allow_secrets = {allow_secrets}
 
 [server.origins]
 base = "bundled"
@@ -417,7 +416,7 @@ impl Drop for MultiIdpServer {
 }
 
 pub async fn external_as(env: &TestServer) -> Result<()> {
-    let srv = MultiIdpServer::start(env, true).await?;
+    let srv = MultiIdpServer::start(env).await?;
 
     // 1. PRM advertises external AS and removed broker/admin routes return 404.
     let prm: Value = srv
@@ -634,7 +633,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
 }
 
 pub async fn console_providers(env: &TestServer) -> Result<()> {
-    let srv = MultiIdpServer::start(env, false).await?;
+    let srv = MultiIdpServer::start(env).await?;
 
     // 1. Browser OIDC login under group gate creates durable `mcp.web_sessions` row.
     let now = Timestamp::now().as_second();
@@ -660,7 +659,6 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .json()
         .await?;
     assert_eq!(me["authenticated"], true);
-    assert_eq!(me["allow_secrets"], false);
     assert!(me.get("is_admin").is_none());
     assert!(me.get("can_access_vault").is_none());
     let csrf = me["csrf_token"].as_str().context("csrf_token")?.to_string();
