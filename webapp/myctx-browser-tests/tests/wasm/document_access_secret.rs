@@ -205,6 +205,43 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
 }
 
 #[tokio::test]
+async fn owners_see_who_opened_a_secret_file_without_secret_fields() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000941")?;
+    let file1 = FileUuid::parse("01950000-0000-7000-8000-000000000942")?;
+    let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000943")?;
+    let mut doc = household_vault_doc(doc_id, file1, file2)?;
+    doc.secret_fields = Vec::new();
+    doc.can_reveal_secret = false;
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", vault_overview()?)
+        .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
+        .await?;
+    page.route_json(format!("**/api/content/documents/{doc_id}*"), doc)
+        .await?;
+    page.route_json(
+        format!("**/api/content/documents/{doc_id}/secret/reads"),
+        vec![SecretReadView {
+            read_at: "2026-12-20T12:00:00Z".parse()?,
+            person: Username::try_new("bob")?,
+            target: SecretReadTarget::File(Some("one.txt".to_string())),
+            reader: SecretReader::Console,
+        }],
+    )
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role("button", Some(NameMatch::regex_icase("Vault secret")))
+        .click()
+        .await?;
+    page.get_by_text("File: one.txt").wait_for().await?;
+    page.close().await
+}
+
+#[tokio::test]
 async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;

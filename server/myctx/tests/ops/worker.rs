@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_database_tests::isolated;
-use sqlx::PgPool;
+use sqlx::{Executor as _, PgPool};
 use tokio::process::Command;
 
 async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
@@ -238,7 +238,44 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
                 .await
             },
         )
-        .await
+        .await?;
+
+        // Someone removes the file while the worker reads it. Its text must not stay.
+        db.admin.execute("DELETE FROM vault.file_pages").await?;
+        let mut removing = db.admin.begin().await?;
+        removing
+            .execute("UPDATE vault.entries SET archived_at = now()")
+            .await?;
+        while_running_in(
+            dir.path(),
+            &url,
+            &["worker"],
+            "myctx worker started",
+            async |_log| {
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while !sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity
+                         WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
+                    )
+                    .fetch_one(&db.admin)
+                    .await?
+                    {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    anyhow::Ok(())
+                })
+                .await
+                .context("the worker did not wait for the removal")??;
+                Ok(removing.commit().await?)
+            },
+        )
+        .await?;
+        // The worker has stopped, so its last write is done.
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.file_pages")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(left, 0, "the text of a removed file stayed");
+        Ok(())
     })
     .await
 }
