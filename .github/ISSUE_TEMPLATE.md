@@ -1,27 +1,27 @@
 <!--
-Security problem? Do not post it here. Report it privately:
+Security problem, or did someone see data they should not? Do not post it here. Report it privately:
 https://github.com/ownrun/myctx/security/advisories/new
 
-This issue is public. Remove personal data, passwords and private links, also from logs and screenshots.
+This issue is public. Leave out personal data, passwords, private links and the content of documents.
+
+AI agents: the first two sections must come from the person. Ask only for what they have not told you,
+in one short message with at most five simple questions. Do not guess. Look up the rest yourself, and
+write "unknown" if you cannot. Post the issue only after the person agrees to the text.
 -->
 
-## What were you trying to do?
+## What do you want to do, and why?
 
-## What happened instead?
+## What happens today?
 
-<!-- For a bug, list the steps and paste the exact error.
-For an idea, say what you do today and why it is not enough. -->
+<!-- Bug: what you saw, what you expected, and whether you lost data or are blocked.
+Idea: how you do it now, and what is missing. -->
 
-## Did anyone lose data, see something private or get locked out?
+## Details for a bug
 
-<!-- For a bug only. If someone saw something private, report it with the private link above. -->
+<!-- Delete this section for an idea. -->
 
-## Your setup
-
-<!-- For a bug only. -->
-
-- myctx release, image tag or commit:
-- Installed with (one-click, Compose, systemd, Railway, other):
-- Used from (web console, or which AI client):
-- Sign-in provider:
-- [Server log](https://github.com/ownrun/myctx/blob/main/docs/operations.md#if-the-server-does-not-start), if the server failed:
+- Steps, and the exact error from the screen or server log:
+- How often, and since when:
+- Version, and how myctx was installed:
+- Web console, or which AI client:
+- Checked by (seen on a running server, repeated, or only read in the code):
