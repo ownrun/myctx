@@ -147,7 +147,7 @@ async fn try_search(
     times.outcome = Some("profile_unavailable");
     times.profile = Some(name.clone());
     let provider = profiles
-        .get(&name)
+        .get(name.as_str())
         .filter(|p| p.model_key() == model_key && p.accepts_protected_inputs() == trusted);
     let Some(provider) = provider else {
         unavailable(

@@ -17,6 +17,7 @@ use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_database_tests::enroll_embeddings;
 use myctx_store::embeddings::{model_identity, run_indexer};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
+use myctx_types::EmbeddingProfile;
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Executor as _, PgConnection};
@@ -238,7 +239,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
         } else {
             "[embeddings]\nmode='fallback'"
         },
-        [("default".into(), backend), ("green".into(), candidate)].into(),
+        [("default".parse()?, backend), ("green".parse()?, candidate)].into(),
         async |env| {
             if hybrid {
                 exercise_hybrid(env, &inputs).await
@@ -521,7 +522,7 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
     run_until(
         env,
         run_indexer(
-            [("default".into(), backend)].into(),
+            [("default".parse()?, backend)].into(),
             replacement.clone(),
             stop,
         ),
@@ -595,9 +596,10 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     if let EmbeddingBackend::OpenAiCompatible { trusted_local, .. } = &mut ordinary {
         *trusted_local = false;
     }
+    let profile: EmbeddingProfile = "default".parse()?;
     let index = |backend| {
         run_indexer(
-            [("default".into(), backend)].into(),
+            [(profile.clone(), backend)].into(),
             env.pools.clone(),
             stop.clone(),
         )
@@ -693,12 +695,22 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     let profiles = &env.config.secrets.embedding_profiles;
     let owner = connect(&env.context_url).await?;
     let manage = async |action: ModelAction| run_models(&owner, &action, profiles).await;
-    let activate = async |name: &str| manage(ModelAction::Activate { name: name.into() }).await;
+    let activate = async |name: &str| {
+        manage(ModelAction::Activate {
+            name: name.parse()?,
+        })
+        .await
+    };
     let jwt = env.alice_jwt()?;
     let search = || env.tool_ok(&jwt, "search_documents", json!({"query":"expenses"}));
     let (_shutdown, stop) = watch::channel(false);
     let workers = || run_indexer(profiles.clone(), env.pools.clone(), stop.clone());
-    let add = async |name: &str| manage(ModelAction::Add { name: name.into() }).await;
+    let add = async |name: &str| {
+        manage(ModelAction::Add {
+            name: name.parse()?,
+        })
+        .await
+    };
     assert!(add("green").await.is_err());
     add("default").await?;
     add("green").await?;
@@ -736,7 +748,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     let unrelated = || env.tool_ok(&jwt, "search_documents", json!({"query":"airfare"}));
     let cutoff = async |name: &str, distance: f64| {
         manage(ModelAction::Cutoff {
-            name: name.into(),
+            name: name.parse()?,
             distance,
         })
         .await
@@ -747,16 +759,18 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     cutoff("green", 1.5).await?;
     assert_eq!(unrelated().await?["documents"][0]["id"], doc.to_string());
     take_inputs(inputs).await;
-    let retire = || {
+    let retire = async || {
         manage(ModelAction::Retire {
-            name: "green".into(),
+            name: "green".parse()?,
         })
+        .await
     };
-    let purge = || {
+    let purge = async || {
         manage(ModelAction::Purge {
-            name: "green".into(),
+            name: "green".parse()?,
             yes: true,
         })
+        .await
     };
     assert!(retire().await.is_err());
     assert!(purge().await.is_err());

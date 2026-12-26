@@ -96,6 +96,8 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::s3_prefix(ValidationError::from(S3PrefixError::PathTraversal))]
 #[case::s3_region(ValidationError::from(S3RegionError::Empty))]
 #[case::generation_commitment(ValidationError::from(GenerationCommitmentError::InvalidHex))]
+#[case::audit_action(ValidationError::from(AuditActionError::Empty))]
+#[case::embedding_profile(ValidationError::from(EmbeddingProfileError::Empty))]
 #[case::age_recipient(ValidationError::from(AgeRecipientError::SecretKeyInConfig))]
 fn validation_error_display_is_non_empty(#[case] err: ValidationError) {
     assert!(!err.to_string().is_empty());

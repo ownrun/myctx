@@ -3,11 +3,11 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_core::RowEntityUuid;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 pub use myctx_core::types::generate_random_token as generate_token_256;
+use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{
     AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid,
     ShortDescription, SpaceName, UserId,
@@ -16,6 +16,7 @@ use rand::Rng;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
+use strum::{EnumString, IntoStaticStr};
 use uuid::Uuid;
 
 use crate::hash_capability_token;
@@ -45,6 +46,24 @@ pub struct DownloadCap {
     pub scopes: EffectiveScopes,
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
+}
+
+/// What a link lets its holder do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum FileLinkKind {
+    Download,
+    Secret,
+    Upload,
+}
+
+/// How an upload link was used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum UploadOutcome {
+    Published,
+    Multipart,
+    Exhausted,
 }
 
 /// 2-phase upload lock state preventing double-tap races while bounding retries.
@@ -186,7 +205,7 @@ impl<'a> FileLinks<'a> {
     async fn issue<T: Serialize + Sync>(
         &self,
         uid: UserId,
-        kind: &str,
+        kind: FileLinkKind,
         target: Uuid,
         payload: T,
         lifetime: Duration,
@@ -197,7 +216,7 @@ impl<'a> FileLinks<'a> {
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
                 .bind(hash_capability_token(&token).as_slice())
                 .bind(uid.as_uuid())
-                .bind(kind)
+                .bind(<&str>::from(kind))
                 .bind(target)
                 .bind(Json(payload))
                 .bind(lifetime_secs)
@@ -225,10 +244,13 @@ impl<'a> FileLinks<'a> {
         scopes: EffectiveScopes,
         approval: Option<ApprovedDownload>,
     ) -> Result<(String, Timestamp), AppError> {
-        let (kind, allowed): (&str, &[AuthScope]) = if approval.is_some() {
-            ("secret", &[AuthScope::ContextRead, AuthScope::VaultRead])
+        let (kind, allowed): (_, &[AuthScope]) = if approval.is_some() {
+            (
+                FileLinkKind::Secret,
+                &[AuthScope::ContextRead, AuthScope::VaultRead],
+            )
         } else {
-            ("download", &[AuthScope::VaultRead])
+            (FileLinkKind::Download, &[AuthScope::VaultRead])
         };
         let payload = Download {
             identity: Identity::new(role, actor, &scopes, allowed),
@@ -263,7 +285,7 @@ impl<'a> FileLinks<'a> {
         };
         self.issue(
             req.user_id,
-            "upload",
+            FileLinkKind::Upload,
             req.document_id.as_uuid(),
             payload,
             self.config.upload_ttl,
@@ -271,7 +293,7 @@ impl<'a> FileLinks<'a> {
         .await
     }
 
-    async fn lookup(&self, token: &str, kind: &str) -> Result<Option<PgRow>, AppError> {
+    async fn lookup(&self, token: &str, kind: FileLinkKind) -> Result<Option<PgRow>, AppError> {
         if token.len() != 43
             || !token
                 .bytes()
@@ -281,23 +303,27 @@ impl<'a> FileLinks<'a> {
         }
         Ok(sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
             .bind(hash_capability_token(token).as_slice())
-            .bind(kind)
+            .bind(<&str>::from(kind))
             .fetch_optional(self.pool)
             .await?)
     }
 
     pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, AppError> {
-        self.download(token, "download").await
+        self.download(token, FileLinkKind::Download).await
     }
 
     pub(crate) async fn secret_download(
         &self,
         token: &str,
     ) -> Result<Option<DownloadCap>, AppError> {
-        self.download(token, "secret").await
+        self.download(token, FileLinkKind::Secret).await
     }
 
-    async fn download(&self, token: &str, kind: &str) -> Result<Option<DownloadCap>, AppError> {
+    async fn download(
+        &self,
+        token: &str,
+        kind: FileLinkKind,
+    ) -> Result<Option<DownloadCap>, AppError> {
         let Some(row) = self.lookup(token, kind).await? else {
             return Ok(None);
         };
@@ -322,7 +348,7 @@ impl<'a> FileLinks<'a> {
     }
 
     pub async fn get_upload(&self, token: &str) -> Result<Option<UploadCap>, AppError> {
-        let Some(row) = self.lookup(token, "upload").await? else {
+        let Some(row) = self.lookup(token, FileLinkKind::Upload).await? else {
             return Ok(None);
         };
         let Json(payload): Json<Upload> = row.try_get("payload")?;
@@ -344,15 +370,10 @@ impl<'a> FileLinks<'a> {
             expires_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("expires_at")?
                 .to_jiff(),
-            state: match row.try_get::<Option<&str>, _>("outcome")? {
-                Some("published") => UploadState::Consumed,
-                Some("multipart") => UploadState::Multipart,
-                Some("exhausted") => UploadState::Exhausted,
-                Some(_) => {
-                    return Err(AppError::Internal(anyhow::anyhow!(
-                        "Unknown upload outcome"
-                    )));
-                }
+            state: match row.opt_validated("outcome")? {
+                Some(UploadOutcome::Published) => UploadState::Consumed,
+                Some(UploadOutcome::Multipart) => UploadState::Multipart,
+                Some(UploadOutcome::Exhausted) => UploadState::Exhausted,
                 None if row.try_get("busy")? => UploadState::InFlight { failed_attempts },
                 None => UploadState::Idle { failed_attempts },
             },

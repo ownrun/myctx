@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use myctx_types::StoreName;
+use myctx_types::{EmbeddingProfile, StoreName};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
@@ -65,7 +65,7 @@ impl fmt::Debug for StoreSecrets {
 /// Runtime secrets loaded strictly from environment variables or `*_FILE` paths (never in TOML).
 #[derive(Clone)]
 pub struct RuntimeSecrets {
-    pub embedding_profiles: BTreeMap<String, EmbeddingBackend>,
+    pub embedding_profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     pub db_url: SecretString,
     /// Per-provider confidential OIDC client secrets keyed by `OidcProviderId` string.
     pub oidc_client_secrets: HashMap<String, SecretString>,

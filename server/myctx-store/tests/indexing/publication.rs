@@ -55,7 +55,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let original = insert_document(env, "Original").await?;
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
-        [("default".into(), backend)].into(),
+        [("default".parse()?, backend)].into(),
         env.pools.clone(),
         stop,
     );

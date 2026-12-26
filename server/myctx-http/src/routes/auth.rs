@@ -106,7 +106,7 @@ fn auth_audit_entry_view(mut r: AuthAuditRow) -> AuthAuditEntryView {
     AuthAuditEntryView {
         id: r.id,
         occurred_at: r.occurred_at,
-        action: r.action,
+        action: r.action.into_inner(),
         actor: r.actor,
         provider_id: r.provider_id,
         session_id: r.session_id,

@@ -90,7 +90,9 @@ async fn with_search(
         };
         let (model, _) = model_identity(&backend);
         let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
-        secrets.embedding_profiles.insert("default".into(), backend);
+        secrets
+            .embedding_profiles
+            .insert("default".parse()?, backend);
         let config = Config::from_toml_and_secrets(
             r#"
 [server]

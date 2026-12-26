@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use myctx_core::config::DbRole;
 use myctx_core::types::AuthAuditRow;
 use myctx_oauth::WebSessionUser;
+use myctx_types::AuditAction;
 use myctx_types::UserId;
 use serde_json::json;
 use uuid::Uuid;
@@ -16,34 +17,37 @@ use crate::router;
 use crate::test_support::*;
 
 #[test]
-fn activity_uses_document_keys_for_old_and_current_events() {
+fn activity_uses_document_keys_for_old_and_current_events() -> anyhow::Result<()> {
     let details = |action: &str, details| {
-        auth_audit_entry_view(AuthAuditRow {
-            id: 1,
-            occurred_at: Timestamp::now(),
-            user_id: None,
-            action: action.into(),
-            actor: "console".into(),
-            provider_id: None,
-            session_id: None,
-            details,
-        })
-        .details
+        anyhow::Ok(
+            auth_audit_entry_view(AuthAuditRow {
+                id: 1,
+                occurred_at: Timestamp::now(),
+                user_id: None,
+                action: AuditAction::try_new(action)?,
+                actor: "console".into(),
+                provider_id: None,
+                session_id: None,
+                details,
+            })
+            .details,
+        )
     };
     let id = Uuid::now_v7();
     let old = json!({"item_id": id, "key": "item_id"});
     let current = json!({"document_id": id, "key": "item_id"});
-    assert_eq!(details("secret.request", old.clone()), current);
-    assert_eq!(details("secret.read", current.clone()), current);
+    assert_eq!(details("secret.request", old.clone())?, current);
+    assert_eq!(details("secret.read", current.clone())?, current);
     assert_eq!(
-        details("agent.access", json!({"items": [id], "circles": []})),
+        details("agent.access", json!({"items": [id], "circles": []}))?,
         json!({"documents": [id], "circles": []})
     );
     assert_eq!(
-        details("secret.deny", json!({"item_id": "old", "document_id": id})),
+        details("secret.deny", json!({"item_id": "old", "document_id": id}))?,
         json!({"document_id": id})
     );
-    assert_eq!(details("session.login", old.clone()), old);
+    assert_eq!(details("session.login", old.clone())?, old);
+    Ok(())
 }
 
 #[rstest::rstest]

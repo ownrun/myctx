@@ -2,19 +2,21 @@ pub use myctx_types::blob::BlobError;
 use myctx_types::{
     AgeRecipientError, AgentNameError, AllowedEmailError, ApprovalUuidError, AuditReasonError,
     AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentBodyError,
-    DocumentTitleError, DocumentUuidError, EmailDomainError, ExternalKeyError, FileUuidError,
-    GenerationCommitmentError, ImapFolderError, ImapUidError, ImapUidValidityError,
-    InvalidScopeCombination, InviteTtlHoursError, LinkRelationError, OidcIssuerError,
-    OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, S3BucketError, S3PrefixError,
-    S3RegionError, SecretFieldKeyError, SecretRequestUuidError, SessionUuidError, Sha256HexError,
-    ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError, SpaceNameError,
-    StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError, TagError,
-    UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
+    DocumentTitleError, DocumentUuidError, EmailDomainError, EmbeddingProfileError,
+    ExternalKeyError, FileUuidError, GenerationCommitmentError, ImapFolderError, ImapUidError,
+    ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError, LinkRelationError,
+    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, S3BucketError,
+    S3PrefixError, S3RegionError, SecretFieldKeyError, SecretRequestUuidError, SessionUuidError,
+    Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError,
+    SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
+    TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
 };
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 use strum::{IntoStaticStr, VariantArray};
+
+use crate::types::QuotaResource;
 
 /// Machine-readable error codes returned in server error JSON payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, IntoStaticStr, VariantArray)]
@@ -239,12 +241,12 @@ impl AppError {
         )
     }
 
-    pub fn quota_exceeded(resource: &str) -> Self {
+    pub fn quota_exceeded(resource: QuotaResource) -> Self {
         let message = match resource {
-            "documents" => "Document count quota exceeded.",
-            "content_bytes" => "Document text quota exceeded.",
-            "file_bytes" => "File storage quota exceeded.",
-            _ => "Usage quota exceeded.",
+            QuotaResource::Documents => "Document count quota exceeded.",
+            QuotaResource::ContentBytes => "Document text quota exceeded.",
+            QuotaResource::FileBytes => "File storage quota exceeded.",
+            QuotaResource::EmbeddingBytes => "Usage quota exceeded.",
         };
         Self::tool(ErrorCode::QuotaExceeded, message)
     }
@@ -264,7 +266,10 @@ impl AppError {
                         tracing::error!(sqlstate = %code, "database unavailable");
                         Self::ServiceUnavailable("Database unavailable. Please retry.".into())
                     }
-                    "LC429" => Self::quota_exceeded(detail),
+                    "LC429" => detail.parse().map_or_else(
+                        |_unknown| Self::tool(ErrorCode::QuotaExceeded, "Usage quota exceeded."),
+                        Self::quota_exceeded,
+                    ),
                     // no_data_found (e.g. context.admin_update_user / revoke_user_sessions / admin_create_invite)
                     "P0002" => {
                         if detail == "user_not_found" {
@@ -617,6 +622,7 @@ impl_from_validation_error!(
     SourceNameError,
     SourcePrefixError,
     UploadFilenameError,
+    EmbeddingProfileError,
     ShortDescriptionError,
     Sha256HexError,
     OidcProviderIdError,

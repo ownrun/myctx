@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, ErrorCode};
-use crate::types::{BlobPutResult, BoxFuture};
+use crate::types::{BlobPutResult, BoxFuture, QuotaResource};
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl UploadBudget {
             .content_bytes
             .is_some_and(|limit| title.trim_matches(' ').len() + body.len() > limit as usize)
         {
-            return Err(AppError::quota_exceeded("content_bytes"));
+            return Err(AppError::quota_exceeded(QuotaResource::ContentBytes));
         }
         Ok(())
     }
@@ -123,14 +123,14 @@ impl UploadBudget {
 
     pub fn check_size(&self, bytes: u64) -> Result<(), AppError> {
         if self.file_limit(bytes) < bytes {
-            return Err(AppError::quota_exceeded("file_bytes"));
+            return Err(AppError::quota_exceeded(QuotaResource::FileBytes));
         }
         Ok(())
     }
 
     pub fn stream_error(&self, maximum: u64, err: AppError) -> AppError {
         if matches!(err, AppError::PayloadTooLarge(_)) && self.file_limit(maximum) < maximum {
-            return AppError::quota_exceeded("file_bytes");
+            return AppError::quota_exceeded(QuotaResource::FileBytes);
         }
         err
     }
@@ -355,7 +355,7 @@ impl DbPools {
                 .await
                 .map_err(AppError::from_sqlx)?;
                 if file_bytes == Some(0) {
-                    return Err(AppError::quota_exceeded("file_bytes"));
+                    return Err(AppError::quota_exceeded(QuotaResource::FileBytes));
                 }
                 Ok(UploadBudget {
                     file_bytes,

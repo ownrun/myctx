@@ -139,7 +139,7 @@ async fn main() -> Result<()> {
     for &(mode, cases) in MODES {
         with_configured_server(
             &format!("[embeddings]\nmode='{mode}'"),
-            [("default".into(), backend.clone())].into(),
+            [("default".parse()?, backend.clone())].into(),
             async |env| {
                 load(env, &model, args.docs).await?;
                 for case in cases {

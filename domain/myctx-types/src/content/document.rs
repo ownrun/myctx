@@ -336,6 +336,66 @@ impl ShortDescription {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AuditActionError {
+    #[error("audit action must not be empty")]
+    Empty,
+    #[error("audit action exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("audit action must match ^[a-z][a-z_.]*$")]
+    InvalidCharacters,
+}
+
+/// What a log records, such as `session.login`. The logs keep names that the server no longer writes.
+#[nutype(
+    validate(with = AuditAction::validate, error = AuditActionError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct AuditAction(String);
+
+impl AuditAction {
+    const MAX_CHARS: usize = 64;
+
+    fn validate(s: &str) -> Result<(), AuditActionError> {
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(AuditActionError::Empty);
+        };
+        if !first.is_ascii_lowercase()
+            || !chars.all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.'))
+        {
+            return Err(AuditActionError::InvalidCharacters);
+        }
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(AuditActionError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
 single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 
 /// Reason for a change, kept in the audit log (`1..=500` chars, trimmed, no control chars).

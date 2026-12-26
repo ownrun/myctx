@@ -734,15 +734,19 @@ pub async fn get_imap_cursor(
     tx.commit().await.map_err(AppError::from_sqlx)?;
 
     row.map(|r| {
-        let watermark = |column| -> Result<u32, AppError> {
-            let value: i64 = r.try_get(column)?;
-            u32::try_from(value).map_err(|e| AppError::Internal(e.into()))
-        };
         Ok(ImapCursor {
             source_id: r.entity_uuid("source_id")?,
             folder: r.validated("folder")?,
-            uidvalidity: ImapUidValidity::new(watermark("uidvalidity")?),
-            last_uid: ImapUid::new(watermark("last_uid")?),
+            uidvalidity: r
+                .try_get::<Option<i64>, _>("uidvalidity")?
+                .map(ImapUidValidity::try_from)
+                .transpose()
+                .map_err(|e| AppError::Internal(e.into()))?,
+            last_uid: r
+                .try_get::<Option<i64>, _>("last_uid")?
+                .map(ImapUid::try_from)
+                .transpose()
+                .map_err(|e| AppError::Internal(e.into()))?,
         })
     })
     .transpose()
@@ -778,20 +782,19 @@ pub async fn advance_imap_cursor(
     .fetch_optional(&mut *tx)
     .await?;
     require_current_source(current.is_some())?;
-    let uidvalidity_i64 = uidvalidity.map_or(0i64, i64::from);
-    let last_uid_i64 = last_uid.map_or(0i64, i64::from);
     let result = if let Some(cursor) = previous {
         sqlx::query(
             "UPDATE ingest.imap_cursors SET uidvalidity=$3,last_uid=$4,updated_at=now()
-            WHERE source_id=$1 AND folder=$2 AND uidvalidity=$5 AND last_uid=$6
-              AND (uidvalidity<>$3 OR last_uid<=$4)",
+            WHERE source_id=$1 AND folder=$2
+              AND uidvalidity IS NOT DISTINCT FROM $5 AND last_uid IS NOT DISTINCT FROM $6
+              AND (uidvalidity IS DISTINCT FROM $3 OR last_uid IS NULL OR last_uid<=$4)",
         )
         .bind(source.id.as_uuid())
         .bind(folder.as_str())
-        .bind(uidvalidity_i64)
-        .bind(last_uid_i64)
-        .bind(cursor.uidvalidity.map_or(0i64, i64::from))
-        .bind(cursor.last_uid.map_or(0i64, i64::from))
+        .bind(uidvalidity.map(i64::from))
+        .bind(last_uid.map(i64::from))
+        .bind(cursor.uidvalidity.map(i64::from))
+        .bind(cursor.last_uid.map(i64::from))
         .execute(&mut *tx)
         .await?
     } else {
@@ -801,8 +804,8 @@ pub async fn advance_imap_cursor(
         )
         .bind(source.id.as_uuid())
         .bind(folder.as_str())
-        .bind(uidvalidity_i64)
-        .bind(last_uid_i64)
+        .bind(uidvalidity.map(i64::from))
+        .bind(last_uid.map(i64::from))
         .execute(&mut *tx)
         .await?
     };

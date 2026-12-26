@@ -6,7 +6,7 @@ use myctx_core::config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, collect_entity_uuids};
-use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, FileUuid, UserId};
+use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, EmbeddingProfile, FileUuid, UserId};
 use sqlx::{PgConnection, Row};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -18,7 +18,7 @@ const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
 
 struct Worker {
-    name: String,
+    name: EmbeddingProfile,
     model: String,
     provider: EmbeddingBackend,
 }
@@ -27,7 +27,7 @@ impl Worker {
     #[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
     async fn enabled(&self, pools: &DbPools) -> Result<bool, AppError> {
         sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
-            .bind(&self.name)
+            .bind(self.name.as_str())
             .bind(&self.model)
             .bind(self.provider.accepts_protected_inputs())
             .fetch_one(pools.main_pool())
@@ -441,7 +441,7 @@ async fn index_target(
 /// Each profile has independent leases and retry delays. Dropping the
 /// supervisor also cancels workers waiting for their next inference.
 pub async fn run_indexer(
-    profiles: BTreeMap<String, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     pools: DbPools,
     shutdown: watch::Receiver<bool>,
 ) {
@@ -458,7 +458,7 @@ pub async fn run_indexer(
 
 #[expect(clippy::disallowed_methods, reason = "the worker queue lives in mcp.*")]
 async fn run_profile(
-    name: String,
+    name: EmbeddingProfile,
     provider: EmbeddingBackend,
     pools: DbPools,
     mut shutdown: watch::Receiver<bool>,
@@ -533,7 +533,7 @@ async fn process_next(
     protected: bool,
 ) -> Result<Option<Progress>> {
     let job = sqlx::query("SELECT ticket,writers FROM mcp.claim_embedding_work($1,$2,$3,$4,$5)")
-        .bind(&worker.name)
+        .bind(worker.name.as_str())
         .bind(&worker.model)
         .bind(worker.provider.accepts_protected_inputs())
         .bind(protected)
