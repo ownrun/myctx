@@ -159,6 +159,9 @@ jobs:
     needs: checks
     if: needs.checks.outputs.lint == 'true'
     runs-on: ubuntu-26.04
+    env:
+      # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
+      DYLINT_RUSTFLAGS: -Fprefer-functional-iteration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,8 +182,14 @@ jobs:
           cache-directories: |
             ~/.dylint_drivers
             ~/.cargo/bin
-      - name: Check project rules with Dylint
-        run: .github/ci/dylint.sh --install
+      - name: Install Dylint
+        run: cargo install --locked --version 6.7.0 cargo-dylint
+      - name: Check project rules in all crates
+        run: cargo dylint --all --workspace -- --all-targets --locked
+      - name: Check project rules in the shared types, for the browser
+        run: cargo dylint --all -p myctx-types -- --no-default-features --target wasm32-unknown-unknown --locked
+      - name: Check project rules in the console, for the browser
+        run: cargo dylint --all -p myctx-wire -p myctx-text -p myctx-web -- --target wasm32-unknown-unknown --locked
 
   rust:
     name: Backend

@@ -26,7 +26,6 @@ server:
   - '!webapp/**'
 manifest: '**/Cargo.toml'
 lint:
-  - .github/ci/dylint.sh
   - dylint.toml
   - '**/*.rs'
   - rustfmt.toml
