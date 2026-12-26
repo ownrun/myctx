@@ -60,9 +60,9 @@ jobs:
           image=$(docker compose -f examples/compose.postgres.yaml config --images postgres)
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
-  rules:
-    name: Rules
-    uses: ./.github/workflows/rules.yml
+  lint:
+    name: Lint
+    uses: ./.github/workflows/lint.yml
 
   database:
     name: Database
@@ -98,7 +98,7 @@ jobs:
 
   ci:
     name: All checks passed
-    needs: [plan, rules, database, server, frontend, release-build]
+    needs: [plan, lint, database, server, frontend, release-build]
     # A skipped job was not needed. Without always(), this check would be skipped after a failure and count as passed.
     if: always()
     runs-on: ubuntu-26.04

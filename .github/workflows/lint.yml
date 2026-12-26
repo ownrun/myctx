@@ -1,6 +1,6 @@
-name: Rules
+name: Lint
 
-# CI calls this file for every pull request and commit on main.
+# Checks that do not run the product. CI calls this file for every pull request and commit on main.
 on:
   workflow_call:
 
@@ -58,7 +58,7 @@ jobs:
           "$RUNNER_TEMP/rumdl" check .
 
   rust:
-    name: Rust formatting and lints
+    name: Rust formatting and project rules
     runs-on: ubuntu-26.04
     env:
       # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.

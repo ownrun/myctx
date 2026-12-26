@@ -1,5 +1,5 @@
 # Which files start which part of CI on a pull request. Pushes to main and manual runs start everything.
-# Rules always runs. A file in no list starts nothing else, so add new folders here.
+# Lint always runs. A file in no list starts nothing else, so add new folders here.
 
 # Also starts the Database job, whose tests run the server's migration commands.
 server:
