@@ -48,7 +48,7 @@ def prepare(args):
             raise ValueError("bundled mode needs a distinct login host, --email and built-in HTTPS")
         if not re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+", args.email):
             raise ValueError("invalid administrator email")
-        files.append("rauthy.yaml")
+        files.append("compose.rauthy.yaml")
         env.update(
             RAUTHY_HOST=args.login,
             RAUTHY_ADMIN_EMAIL=args.email,

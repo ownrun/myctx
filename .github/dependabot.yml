@@ -32,9 +32,10 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "docker-compose"
-    directories: ["/examples", "/examples/demo"]
+    directories: ["/examples", "/examples/demo", "/one-click-deploy"]
     schedule:
       interval: "weekly"
     allow:
       - dependency-name: "pgvector/pgvector"
       - dependency-name: "dexidp/dex"
+      - dependency-name: "sebadob/rauthy"

@@ -48,7 +48,7 @@ services:
   caddy:
     ports: !override ["127.0.0.1::443"]
 YAML
-export COMPOSE_FILE=compose.yaml:local.yaml:rauthy.yaml:ports.yaml
+export COMPOSE_FILE=compose.yaml:local.yaml:compose.rauthy.yaml:ports.yaml
 docker compose config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]

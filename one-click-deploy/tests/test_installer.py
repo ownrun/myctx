@@ -61,7 +61,7 @@ class Installer(unittest.TestCase):
                 os.umask(previous)
             self.assertEqual((target / ".env").stat().st_mode & 0o777, 0o600)
             self.assertEqual({p.name for p in target.iterdir()},
-                             {".env", "compose.yaml", "https.yaml", "rauthy.yaml"})
+                             {".env", "compose.yaml", "https.yaml", "compose.rauthy.yaml"})
             env = dict(line.split("=", 1) for line in (target / ".env").read_text().splitlines())
             self.assertEqual(env["OIDC_ISSUER"], "https://auth.example.com/auth/v1")
             self.assertEqual(len({env[name] for name in env if name.endswith("_PASSWORD")}), 4)
