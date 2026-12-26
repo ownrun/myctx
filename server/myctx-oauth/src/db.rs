@@ -5,11 +5,11 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{
+use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_types::{
     AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject, SessionUuid,
     StoredOidcIssuer, UserId,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;

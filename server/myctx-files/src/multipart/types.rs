@@ -9,12 +9,11 @@ use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_core::validated::{
-    BlobId, DocumentUuid, EffectiveScopes, FileUuid, Sha256Hex, StoreId, StoreName, UploadUuid,
-    UserId, Username,
-};
 use myctx_core::{RowEntityUuid, RowTimestamp};
-use myctx_types::MultipartUploadStatus;
+use myctx_types::{
+    BlobId, DocumentUuid, EffectiveScopes, FileUuid, MultipartUploadStatus, Sha256Hex, StoreId,
+    StoreName, UploadUuid, UserId, Username,
+};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;

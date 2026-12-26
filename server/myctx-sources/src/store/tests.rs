@@ -1,6 +1,5 @@
 use jiff::Timestamp;
-use myctx_core::validated::SourceUuid;
-use myctx_core::validated::UserId;
+use myctx_types::{SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::types::MAX_TAGS;
@@ -249,7 +248,7 @@ fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
 fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> {
     let src_a = SourceUuid::now_v7();
     let src_b = SourceUuid::now_v7();
-    let doc_418 = myctx_core::validated::PaperlessDocId::try_new(418)?;
+    let doc_418 = myctx_types::PaperlessDocId::try_new(418)?;
     let valid = format_paperless_external_key(src_a, doc_418);
     assert_eq!(valid, format!("paperless:{}:418", src_a.as_uuid().simple()));
     assert_eq!(validate_paperless_external_key(src_a, &valid)?, doc_418);

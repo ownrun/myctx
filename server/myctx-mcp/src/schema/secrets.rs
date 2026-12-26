@@ -1,6 +1,6 @@
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::SecretFieldKey;
 use myctx_store::secrets::SecretTarget;
+use myctx_types::SecretFieldKey;
 use schemars::JsonSchema;
 use serde::Deserialize;
 

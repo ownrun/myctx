@@ -3,12 +3,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
 use myctx::types::parse_blob_sha256_uri;
-use myctx::validated::UserId;
 use myctx_postgres_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, WebClient, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
 };
 use myctx_test_support::mocks::TINY_PNG;
+use myctx_types::UserId;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;

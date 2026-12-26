@@ -12,13 +12,13 @@ use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::validated::{ShortDescription, UploadFilename};
 use myctx_files::ReservedUpload;
 use myctx_files::upload::{MAX_INLINE_BYTEA_BYTES, StagedUpload, UploadedFileResult};
 use myctx_files::{
     extract_and_validate_filename, format_bytes, normalize_and_validate_mime_type,
     resolve_upload_mime,
 };
+use myctx_types::{ShortDescription, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 

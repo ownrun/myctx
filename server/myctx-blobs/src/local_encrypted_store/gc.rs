@@ -8,7 +8,7 @@ use myctx_config::LocalEncryptedConfig;
 use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobRef, BoxFuture,
 };
-use myctx_types::validated::{BlobId, StoreName};
+use myctx_types::{BlobId, StoreName};
 use rustix::fs::FileType;
 use serde::Serialize;
 

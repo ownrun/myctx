@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use myctx_core::validated::SourceUuid;
+use myctx_types::SourceUuid;
 use sha2::{Digest as _, Sha256};
 use sqlx::Connection as _;
 

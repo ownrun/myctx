@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context as _, Result};
 use myctx_config::{FilesConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig, RecipientPolicy};
 use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
-use myctx_types::validated::{AgeRecipient, BlobId, StoreId, StoreName};
+use myctx_types::{AgeRecipient, BlobId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
 use tokio::io::AsyncReadExt as _;
 

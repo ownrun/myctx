@@ -183,7 +183,7 @@ impl FilesState {
                 let expected_sha256 = match req.expected_sha256.as_deref() {
                     Some(raw) if !raw.trim().is_empty() => {
                         let norm = raw.trim().to_ascii_lowercase();
-                        let sha = myctx_core::validated::Sha256Hex::try_new(&norm).map_err(
+                        let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(
                             |_invalid| {
                                 AppError::BadRequest(
                                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."

@@ -1,6 +1,6 @@
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-use myctx_core::validated::SourceUuid;
+use myctx_types::SourceUuid;
 
 use super::{EmailImportStatus, SourceSyncEngine};
 use crate::crypto::{EndpointBinding, PaperlessEndpointBinding};

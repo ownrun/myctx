@@ -5,7 +5,7 @@ mod tests;
 mod thread;
 
 pub use html::html_to_plain_text;
-use myctx_core::validated::SourceUuid;
+use myctx_types::SourceUuid;
 pub use parse::{
     AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
     ParseEmailWithSelectionError, ParsedEmail, PreparedEmailDocument, compute_external_key,

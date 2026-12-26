@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use myctx::store::secrets::{SecretCipher, check_encryption, encrypt_existing};
-use myctx::validated::DocumentUuid;
 use myctx_test_support::fixtures::TestServer;
+use myctx_types::DocumentUuid;
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};
 use uuid::Uuid;

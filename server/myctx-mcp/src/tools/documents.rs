@@ -4,10 +4,6 @@ use jiff::Timestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
-use myctx_core::validated::{
-    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
-    SpaceName, Tag,
-};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
@@ -25,6 +21,10 @@ use myctx_store::documents::{
 };
 use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, classify_file_storage, load_my_circles, load_whoami};
+use myctx_types::{
+    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
+    SpaceName, Tag,
+};
 use rmcp::model::CallToolResult;
 
 use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx};

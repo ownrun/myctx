@@ -2,9 +2,6 @@
 
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
-use myctx_core::validated::{
-    AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
-};
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
@@ -15,6 +12,9 @@ use myctx_sources::{
     EmailFeedHit, EmailFeedRequest, EmailImportStatus, EmailThreadMember, ImapMessageFetchRef,
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
+};
+use myctx_types::{
+    AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -116,7 +116,7 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             thread_count: None,
             thread_participants: Vec::new(),
             thread_messages: Vec::new(),
-            paperless_document_id: h.doc_id.map(myctx_core::validated::PaperlessDocId::get),
+            paperless_document_id: h.doc_id.map(myctx_types::PaperlessDocId::get),
             title: Some(h.subject),
             correspondent: h.correspondent,
             document_type: h.document_type,

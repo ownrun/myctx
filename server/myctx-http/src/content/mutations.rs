@@ -9,15 +9,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::AppError;
-use myctx_core::validated::{
-    AgentId, AgentName, ApprovalUuid, DocumentUuid, FileUuid, SecretFieldKey, UploadFilename,
-};
 use myctx_oauth::WebSessionUser;
 use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
     self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretRead,
     SingleApprovalAction, UpsertSecretParams,
+};
+use myctx_types::{
+    AgentId, AgentName, ApprovalUuid, DocumentUuid, FileUuid, SecretFieldKey, UploadFilename,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
@@ -125,7 +125,7 @@ enum MutationError {
     #[error(transparent)]
     Reason(#[from] myctx_core::error::AppError),
     #[error(transparent)]
-    Key(#[from] myctx_core::validated::SecretFieldKeyError),
+    Key(#[from] myctx_types::SecretFieldKeyError),
     #[error("`data` must be a JSON object.")]
     NotObject,
     #[error("`data` must contain at least one field.")]

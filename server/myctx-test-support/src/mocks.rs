@@ -10,7 +10,6 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
-use myctx_core::validated::PaperlessDocId;
 use myctx_sources::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
@@ -18,6 +17,7 @@ use myctx_sources::{
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };
+use myctx_types::PaperlessDocId;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;

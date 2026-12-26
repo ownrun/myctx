@@ -34,12 +34,12 @@ use myctx::sources::{
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
     SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
 };
-use myctx::validated::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use myctx::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
 use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
 };
+use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
@@ -499,7 +499,7 @@ struct SyncSourcesArgs {
     user: Option<String>,
     /// Sync only a single source UUID
     #[arg(long, conflicts_with = "user")]
-    source: Option<myctx_core::validated::SourceUuid>,
+    source: Option<myctx_types::SourceUuid>,
 }
 
 #[tokio::main]
@@ -1685,7 +1685,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .0;
         (updated, false)
     } else {
-        let new_id = myctx_core::validated::SourceUuid::now_v7();
+        let new_id = myctx_types::SourceUuid::now_v7();
         let aad_owner = owner_user_id.to_string();
         let binding = EndpointBinding {
             owner_role: &aad_owner,

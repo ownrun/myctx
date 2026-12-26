@@ -1,9 +1,9 @@
+use myctx_types::{SessionUuid, SourceUuid, UserId};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::db::{DbPools, TxContext};
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
-use crate::validated::{SessionUuid, SourceUuid, UserId};
 use crate::{RowEntityUuid, RowTimestamp};
 
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";

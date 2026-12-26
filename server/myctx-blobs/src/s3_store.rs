@@ -13,7 +13,7 @@ use myctx_types::blob::{
     BlobRef, BoxFuture, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     is_valid_sha256_hex, lcb2_ciphertext_len,
 };
-use myctx_types::validated::{BlobId, StoreName};
+use myctx_types::{BlobId, StoreName};
 use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use zeroize::Zeroizing;
@@ -1065,7 +1065,7 @@ mod tests {
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
-    use myctx_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::ExposeSecret as _;
 
     use super::*;

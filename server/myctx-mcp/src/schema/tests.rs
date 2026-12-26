@@ -1,8 +1,8 @@
-use myctx_core::validated::{
+use myctx_store::secrets::SecretTarget;
+use myctx_types::{
     DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation, McpAuditReason, SourceUuid,
     SpaceName, Tag, UploadFilename,
 };
-use myctx_store::secrets::SecretTarget;
 use rstest::rstest;
 use schemars::schema_for;
 use uuid::Uuid;
@@ -589,7 +589,7 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
 
 #[test]
 fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
-    let src_id = myctx_core::validated::SourceUuid::now_v7();
+    let src_id = myctx_types::SourceUuid::now_v7();
     let standalone = SourceSearchHit {
         source_id: src_id,
         source_name: "Gmail".to_string(),
@@ -651,7 +651,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     src_id.as_uuid().simple()
                 )),
                 import_status: myctx_sources::EmailImportStatus::Imported,
-                existing_document_id: Some(myctx_core::validated::DocumentUuid::now_v7()),
+                existing_document_id: Some(myctx_types::DocumentUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
@@ -688,7 +688,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 
 #[test]
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
-    use myctx_core::validated::{
+    use myctx_types::{
         ApprovalUuid, AuditReason, AuthTxUuid, CircleName, DisplayName, DocumentUuid, ExternalKey,
         FileUuid, ImapFolder, InviteTtlHours, LinkRelation, McpAuditReason, OidcIssuer,
         OidcSubject, SecretRequestUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName,

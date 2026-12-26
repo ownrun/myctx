@@ -8,12 +8,12 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_core::config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_core::validated::EffectiveScopes;
 use myctx_postgres_tests::enroll_embeddings;
 use myctx_store::documents::{
     DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_search_documents,
 };
 use myctx_store::embeddings::model_identity;
+use myctx_types::EffectiveScopes;
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
@@ -414,7 +414,7 @@ async fn check_revocation(
     let ctx = TxContext::read_only(
         env.alice_id,
         EffectiveScopes::from_external_scope_str("context:read")?
-            .with_agent(Some(myctx_core::validated::AgentId::try_new(&agent)?)),
+            .with_agent(Some(myctx_types::AgentId::try_new(&agent)?)),
         "search-test".into(),
         env.pools.default_statement_timeout(),
     );

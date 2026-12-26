@@ -6,8 +6,8 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 pub use myctx_core::types::{ListingMode, OriginFilter};
-use myctx_core::validated::{DocumentUuid, SpaceName};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{DocumentUuid, SpaceName};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 

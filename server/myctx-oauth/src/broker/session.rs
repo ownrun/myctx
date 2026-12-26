@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
 use myctx_core::types::AuthAuditAction;
-use myctx_core::validated::{
+use myctx_types::{
     AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
 };
 use rand::Rng as _;
@@ -145,7 +145,7 @@ pub struct WebSessionUser {
     pub session_id: SessionUuid,
     pub user_id: UserId,
     pub db_role: DbRole,
-    pub display_name: myctx_core::validated::DisplayName,
+    pub display_name: myctx_types::DisplayName,
     pub provider_id: Option<OidcProviderId>,
     pub oidc_issuer: StoredOidcIssuer,
     pub subject: OidcSubject,

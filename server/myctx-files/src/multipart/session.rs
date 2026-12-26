@@ -11,11 +11,11 @@ use myctx_core::types::{
     BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, MultipartUploadStatus,
     lcb2_ciphertext_len,
 };
-use myctx_core::validated::{
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobId, DocumentUuid, EffectiveScopes, FileUuid,
     ShortDescription, StoreId, StoreName, UploadUuid, UserId,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use rand::Rng as _;
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
@@ -485,11 +485,7 @@ impl FileTransfers {
         .bind(total_size_i64)
         .bind(part_size_i64)
         .bind(total_parts_i32)
-        .bind(
-            expected_sha256
-                .as_ref()
-                .map(myctx_core::validated::Sha256Hex::as_str),
-        )
+        .bind(expected_sha256.as_ref().map(myctx_types::Sha256Hex::as_str))
         .bind(expires_at.to_sqlx())
         .bind(caller.scopes.agent_id().map(AgentId::as_str))
         .bind(input.is_secret)

@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_types::validated::StoreName;
+use myctx_types::StoreName;
 use rustix::io::Errno;
 
 use super::dir::{

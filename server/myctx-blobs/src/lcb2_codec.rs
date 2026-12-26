@@ -12,7 +12,7 @@ use myctx_types::blob::{
     BlobError, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, is_valid_sha256_hex,
     lcb2_ciphertext_len,
 };
-use myctx_types::validated::{BlobId, Sha256Hex, StoreId, StoreName};
+use myctx_types::{BlobId, Sha256Hex, StoreId, StoreName};
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};

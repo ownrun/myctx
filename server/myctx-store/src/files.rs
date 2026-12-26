@@ -3,8 +3,8 @@
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{DocumentUuid, FileUuid};
 use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_types::{DocumentUuid, FileUuid};
 use sqlx::Row;
 
 use crate::{lock_active_document_for_share, require_vault_usage};

@@ -5,8 +5,8 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_event_in_tx};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::validated::{SourceUuid, UserId};
 use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_types::{SourceUuid, UserId};
 use sqlx::Row;
 use uuid::Uuid;
 

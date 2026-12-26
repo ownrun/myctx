@@ -9,6 +9,7 @@ use myctx_blobs::{
     check_local_plaintext_no_encrypted_artifacts, decrypt_gen_kek_envelope,
     read_and_validate_marker, validate_local_store_dirfd_overlaps,
 };
+use myctx_types::StoreName;
 use secrecy::ExposeSecret as _;
 
 use crate::config::{
@@ -19,7 +20,6 @@ use crate::config::{
 use crate::db::DbPools;
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
 use crate::self_check::{boot_self_check, verify_ingest_schema};
-use crate::validated::StoreName;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1124,9 +1124,9 @@ enabled = {enabled}
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
+        use myctx_types::{AgeRecipient, StoreId};
 
         use crate::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
-        use crate::validated::{AgeRecipient, StoreId};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");

@@ -1,12 +1,12 @@
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, AuthUser};
-use myctx_core::validated::{AuthScope, LinkRelation, McpAuditReason, ShortDescription, SpaceName};
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     InviteCircleMemberParams, LinkDocumentCircleParams,
 };
 use myctx_store::documents as documents_domain;
+use myctx_types::{AuthScope, LinkRelation, McpAuditReason, ShortDescription, SpaceName};
 use rmcp::model::CallToolResult;
 
 use super::{
@@ -93,7 +93,7 @@ pub async fn manage_circle(
         let known_users: Vec<String> = circles_domain::list_known_users(&deps.pools)
             .await?
             .into_iter()
-            .map(myctx_core::validated::Username::into_inner)
+            .map(myctx_types::Username::into_inner)
             .collect();
         let ro = ro_ctx(deps, auth);
 

@@ -6,8 +6,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use myctx_core::error::AppError;
-use myctx_core::validated::UploadUuid;
 use myctx_files::{LinkMultipartInput, MultipartCaller};
+use myctx_types::UploadUuid;
 
 use super::FilesState;
 use crate::error::HttpError as _;

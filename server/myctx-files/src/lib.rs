@@ -38,7 +38,7 @@ use myctx_blobs::StoreRegistry;
 use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::validated::UploadUuid;
+use myctx_types::UploadUuid;
 pub use rotate::{
     DEFAULT_ROTATE_GEN_CONCURRENCY, MAX_ROTATE_GEN_CONCURRENCY, RotateGenFailure,
     RotateGenReencryptOptions, RotateGenReencryptReport, run_keys_rotate_gen_reencrypt_encrypted,

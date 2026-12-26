@@ -10,7 +10,7 @@ use myctx_types::blob::{
     BlobDeleteBatchResult, BlobError, BlobListPage, BlobMeta, BlobPutResult, BlobRef, BoxFuture,
     LCB2_FOOTER_BYTES,
 };
-use myctx_types::validated::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncSeekExt as _};
 use zeroize::Zeroizing;

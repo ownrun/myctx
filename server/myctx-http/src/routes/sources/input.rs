@@ -1,9 +1,5 @@
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
-use myctx_core::validated::{
-    DocumentTitle, DocumentUuid, ImapFolder, LinkRelation, McpAuditReason, PaperlessDocId,
-    SourceName, SourceUuid, SpaceName, Tag,
-};
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
@@ -14,6 +10,10 @@ use myctx_sources::store::{
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
     ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
+};
+use myctx_types::{
+    DocumentTitle, DocumentUuid, ImapFolder, LinkRelation, McpAuditReason, PaperlessDocId,
+    SourceName, SourceUuid, SpaceName, Tag,
 };
 #[cfg(test)]
 pub use myctx_wire::sources::ThreadMessageInput;

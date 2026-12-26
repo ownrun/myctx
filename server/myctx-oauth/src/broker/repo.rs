@@ -11,8 +11,8 @@ use myctx_core::error::AppError;
 use myctx_core::error::McpErrorCode;
 use myctx_core::types::AuthAuditAction;
 #[cfg(any(test, feature = "test-util"))]
-use myctx_core::validated::{DisplayName, OidcSubject, StoredOidcIssuer};
-use myctx_core::validated::{EffectiveScopes, SessionUuid, UserId};
+use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
+use myctx_types::{EffectiveScopes, SessionUuid, UserId};
 use sqlx::Row as _;
 #[cfg(any(test, feature = "test-util"))]
 use tokio::sync::RwLock;
@@ -504,7 +504,7 @@ impl AuthRepo {
                 })
             })
             .await?;
-        let agent_id = myctx_core::validated::AgentId::try_new(id)
+        let agent_id = myctx_types::AgentId::try_new(id)
             .map_err(|err| anyhow::anyhow!("invalid agent_id from context.observe_agent: {err}"))?;
         Ok(
             EffectiveScopes::from_external_scope_str(&effective.join(" "))?

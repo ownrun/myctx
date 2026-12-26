@@ -6,12 +6,12 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::AppError;
 use myctx_core::types::AclRole;
-use myctx_core::validated::FileUuid;
 use myctx_store::documents::{
     DocumentListRow, DocumentsVaultCounts, catalog, history, load_document_version_detail,
     relations,
 };
 use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination};
+use myctx_types::FileUuid;
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, DocumentsQuery,

@@ -7,8 +7,8 @@ use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use myctx_core::db::DbPools;
-use myctx_core::validated::UserId;
 use myctx_postgres_tests::{begin_role_tx, isolated};
+use myctx_types::UserId;
 use sqlx::{PgPool, Postgres, Transaction};
 
 struct StoreFixture {

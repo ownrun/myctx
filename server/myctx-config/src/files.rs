@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use myctx_types::blob::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_types::validated::{
+use myctx_types::{
     AgeRecipient, BlobId, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
 use secrecy::SecretString;

@@ -6,7 +6,7 @@ use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
+use myctx_types::{AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -79,10 +79,8 @@ blob_dir = "{}"
 fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
     Ok(AuthUser {
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
-        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
-        issuer: myctx_core::validated::StoredOidcIssuer::try_new(
-            "https://id.ts.example.com/auth/v1",
-        )?,
+        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
+        issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
         db_role: DbRole::parse("alice")?,
         client_id: "claude-client".to_string(),
         secret_client: None,

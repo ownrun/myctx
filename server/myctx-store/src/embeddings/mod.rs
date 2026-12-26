@@ -10,7 +10,7 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::SearchMatch;
-use myctx_core::validated::FileUuid;
+use myctx_types::FileUuid;
 use sqlx::Row;
 use tokio::sync::Semaphore;
 
@@ -353,7 +353,7 @@ pub(crate) fn fuse(
 
 #[cfg(test)]
 mod tests {
-    use myctx_core::validated::DocumentUuid;
+    use myctx_types::DocumentUuid;
 
     use super::*;
 
@@ -368,7 +368,7 @@ mod tests {
     fn hit(id: u128, source: &str) -> anyhow::Result<DocumentListRow> {
         Ok(DocumentListRow {
             id: doc_id(id)?,
-            space: myctx_core::validated::SpaceName::try_new("example")?,
+            space: myctx_types::SpaceName::try_new("example")?,
             title: "example".into(),
             snippet: None,
             preview: Some(SearchPreview::Headline {

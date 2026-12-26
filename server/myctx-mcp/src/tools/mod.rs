@@ -13,8 +13,8 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::AuthScope;
 use myctx_sources::SourcesHandle;
+use myctx_types::AuthScope;
 use rmcp::model::{CallToolResult, ContentBlock};
 
 pub use self::documents::{get_document, manage_document, orient, save_document, search_documents};

@@ -20,7 +20,7 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BoxFuture};
-use myctx_core::validated::{DocumentUuid, EffectiveScopes, SourceUuid, UserId};
+use myctx_types::{DocumentUuid, EffectiveScopes, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,

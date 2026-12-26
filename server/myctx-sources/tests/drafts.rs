@@ -1,7 +1,7 @@
 use anyhow::Result;
-use myctx_core::validated::UserId;
 use myctx_postgres_tests::isolated;
 use myctx_sources::SourceDraft;
+use myctx_types::UserId;
 use sqlx::PgPool;
 
 #[tokio::test]

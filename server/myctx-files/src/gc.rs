@@ -9,8 +9,7 @@ use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::types::BlobRef;
-use myctx_core::validated::{BlobId, StoreId, StoreName};
-use myctx_types::StoreKind;
+use myctx_types::{BlobId, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
@@ -792,7 +791,7 @@ mod tests {
     use myctx_core::types::{
         BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BoxFuture,
     };
-    use myctx_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
     use secrecy::SecretString;
 
     use super::*;
@@ -802,7 +801,7 @@ mod tests {
         bucket: &str,
         prefix: &str,
         store_id: StoreId,
-        commitment: myctx_core::validated::GenerationCommitment,
+        commitment: myctx_types::GenerationCommitment,
         recipient: AgeRecipient,
     ) -> Result<S3StoreConfig> {
         Ok(S3StoreConfig {

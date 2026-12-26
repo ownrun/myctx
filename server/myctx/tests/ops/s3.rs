@@ -20,7 +20,6 @@ use myctx::files::{
     run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
 };
 use myctx::types::BlobRef;
-use myctx::validated::{BlobId, StoreId, StoreName};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
 use myctx_blobs::{
@@ -31,6 +30,7 @@ use myctx_test_support::fixtures::{
     TEST_OIDC_ISSUER, TestServer, VaultBlob, encryption_toml_block, insert_vault_file_owner,
     sha256_hex,
 };
+use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::SecretString;
 use serde_json::json;
 use sqlx::Row as _;

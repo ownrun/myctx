@@ -3,7 +3,7 @@ use std::io;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use myctx_types::validated::StoreName;
+use myctx_types::StoreName;
 use secrecy::ExposeSecret;
 
 use crate::Config;

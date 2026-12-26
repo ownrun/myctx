@@ -83,7 +83,7 @@ fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::err
 
     let sample = SecretRevealResponse {
         document_id: DocumentUuid::now_v7(),
-        space: myctx_core::validated::SpaceName::try_new("alice")?,
+        space: myctx_types::SpaceName::try_new("alice")?,
         version: 1,
         latest_version: 1,
         is_historical: false,
@@ -300,7 +300,7 @@ fn document_link_relation_validation_cases(#[case] raw: &str, #[case] expected: 
 
 #[test]
 fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
-    use myctx_core::validated::{LinkRelation, ShortDescription};
+    use myctx_types::{LinkRelation, ShortDescription};
 
     let a = DocumentUuid::now_v7();
     let b = DocumentUuid::now_v7();
@@ -531,15 +531,15 @@ async fn raw_approval_decision_rejects_enum_object_and_preserves_unknown_action_
 
 #[test]
 fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Result<()> {
-    use myctx_core::validated::{
-        AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId, SpaceName,
-        StoredOidcIssuer,
-    };
     use myctx_store::agents::{
         AgentDirectoryEntry, AgentDocumentEntry, AgentDocumentsPage as StoreAgentDocumentsPage,
         AgentTokenEntry,
     };
     use myctx_store::secrets::{InactiveAgent, SecretApprovalDecision, SecretApprovalEntry};
+    use myctx_types::{
+        AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId, SpaceName,
+        StoredOidcIssuer,
+    };
     use myctx_wire::agents::{
         AgentDocumentsPage as WireAgentDocumentsPage, AgentView, ApprovalDecision,
         InactiveAgentView, SecretApprovalView,

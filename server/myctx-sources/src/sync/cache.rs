@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::validated::{DocumentUuid, SourceUuid, SpaceName, UserId};
+use myctx_types::{DocumentUuid, SourceUuid, SpaceName, UserId};
 
 use super::types::EmailFeedSourceStatus;
 use crate::imap::ImapSearchHit;

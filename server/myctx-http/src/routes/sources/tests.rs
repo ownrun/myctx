@@ -1,10 +1,10 @@
 use anyhow::Context as _;
 use jiff::Timestamp;
-use myctx_core::validated::{SourceUuid, UserId};
 use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
     SyncMode, parse_sender_rules_lines,
 };
+use myctx_types::{SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::*;

@@ -7,20 +7,18 @@ pub use myctx_types::blob::{
     LCB2_FULL_RECORD_BYTES, LCB2_MAX_CHUNKS, LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
     is_managed_blob_uri, is_valid_sha256_hex, lcb2_ciphertext_len, parse_blob_sha256_uri,
 };
-pub use myctx_types::search::{AgentClientIdentity, SearchMatch, SecretFileRef};
 pub use myctx_types::{
-    AclRole, ApprovalAction, ApprovalDecision, CircleAccess, DocumentLinkDirection,
-    DocumentSortOrder, EmailImportStatus, FileKind, ImapTlsMode, ImportEmailStatus, ListingMode,
-    MultipartUploadStatus, OriginFilter, PreviewKind, ProviderRegistrationMode,
-    RelatedDocumentKind, SourceKind, SourceStatusFilter, StoreKind, SyncMode,
+    AclRole, AgentClientIdentity, ApprovalAction, ApprovalDecision, CircleAccess,
+    DocumentLinkDirection, DocumentSortOrder, EmailImportStatus, FileKind, ImapTlsMode,
+    ImportEmailStatus, ListingMode, MultipartUploadStatus, OriginFilter, PreviewKind,
+    ProviderRegistrationMode, RelatedDocumentKind, SearchMatch, SecretFileRef, SourceKind,
+    SourceStatusFilter, StoreKind, SyncMode,
 };
+use myctx_types::{EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 
 use crate::config::DbRole;
-use crate::validated::{
-    EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
-};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]

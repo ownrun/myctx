@@ -5,7 +5,7 @@ use anyhow::Result;
 use myctx_core::config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::validated::{AuthScope, EffectiveScopes, UserId};
+use myctx_types::{AuthScope, EffectiveScopes, UserId};
 use sqlx::PgConnection;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -227,7 +227,7 @@ async fn encode_parts(
     parts: &[Chunk],
 ) -> Result<Option<Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
-    let doc_id = myctx_core::validated::DocumentUuid::from_non_nil(id)?;
+    let doc_id = myctx_types::DocumentUuid::from_non_nil(id)?;
     if !pools
         .reserve_embedding_bytes(ctx, Some(doc_id), bytes)
         .await?

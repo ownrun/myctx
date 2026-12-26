@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_types::validated::is_loopback_url;
+use myctx_types::is_loopback_url;
 use serde::Deserialize;
 use url::Url;
 

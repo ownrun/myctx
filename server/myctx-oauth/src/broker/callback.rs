@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthAuditAction;
-use myctx_core::validated::{OidcEmail, SessionUuid, UserId};
+use myctx_types::{OidcEmail, SessionUuid, UserId};
 use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -586,14 +586,15 @@ async fn mint_callback_web_session(
         .take(MAX_USER_AGENT_CHARS)
         .collect();
 
-    let identity_issuer =
-        myctx_core::validated::StoredOidcIssuer::try_new(ctx.provider.config.issuer_trimmed())
-            .map_err(|err| {
-                tracing::error!(error = %err, "invalid provider issuer while minting web session");
-                retry(&ctx.tx.return_to, "Failed to create browser session.")
-            })?;
-    let identity_subject = myctx_core::validated::OidcSubject::try_new(&verified.claims.sub)
-        .map_err(|err| {
+    let identity_issuer = myctx_types::StoredOidcIssuer::try_new(
+        ctx.provider.config.issuer_trimmed(),
+    )
+    .map_err(|err| {
+        tracing::error!(error = %err, "invalid provider issuer while minting web session");
+        retry(&ctx.tx.return_to, "Failed to create browser session.")
+    })?;
+    let identity_subject =
+        myctx_types::OidcSubject::try_new(&verified.claims.sub).map_err(|err| {
             tracing::error!(error = %err, "invalid OIDC subject while minting web session");
             retry(&ctx.tx.return_to, "Failed to create browser session.")
         })?;

@@ -16,11 +16,11 @@ use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
-use myctx_core::validated::{AuthScope, UserId};
 use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::broker::{self, TestInvite};
 use myctx_oauth::db::UserIdentity;
 use myctx_oauth::{encode_identity_id, hash_token, probe_oidc_discovery_and_jwks};
+use myctx_types::{AuthScope, UserId};
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
@@ -375,30 +375,30 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     let cutoff = Timestamp::from_second(now - 60).context("cutoff")?;
     let users = vec![
         UserIdentity {
-            issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
-            subject: myctx_core::validated::OidcSubject::try_new("rauthy-sub-alice")?,
+            issuer: myctx_types::StoredOidcIssuer::try_new(public_issuer)?,
+            subject: myctx_types::OidcSubject::try_new("rauthy-sub-alice")?,
             email: "alice@example.com".to_string(),
             email_verified: true,
             tokens_valid_after: None,
             user: DbUser {
                 user_id: test_alice_id()?,
                 username: DbRole::parse("alice")?,
-                display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
+                display_name: myctx_types::DisplayName::try_new("Alice")?,
                 enabled: true,
                 tokens_valid_after: Some(cutoff),
                 merged_into_user_id: None,
             },
         },
         UserIdentity {
-            issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
-            subject: myctx_core::validated::OidcSubject::try_new("rauthy-sub-disabled")?,
+            issuer: myctx_types::StoredOidcIssuer::try_new(public_issuer)?,
+            subject: myctx_types::OidcSubject::try_new("rauthy-sub-disabled")?,
             email: "disabled@example.com".to_string(),
             email_verified: true,
             tokens_valid_after: None,
             user: DbUser {
                 user_id: test_disabled_id()?,
                 username: DbRole::parse("disabled_u")?,
-                display_name: myctx_core::validated::DisplayName::try_new("Disabled")?,
+                display_name: myctx_types::DisplayName::try_new("Disabled")?,
                 enabled: false,
                 tokens_valid_after: None,
                 merged_into_user_id: None,
@@ -711,15 +711,15 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
     let mut secrets = minimal_secrets();
     secrets.introspection_client_secret = Some(SecretString::from("introspect-sec"));
     let user = UserIdentity {
-        issuer: myctx_core::validated::StoredOidcIssuer::try_new(issuer)?,
-        subject: myctx_core::validated::OidcSubject::try_new("alice")?,
+        issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
+        subject: myctx_types::OidcSubject::try_new("alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
+            display_name: myctx_types::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,
@@ -820,15 +820,15 @@ required_scopes = ["context:read"]
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let initial_users = vec![UserIdentity {
-        issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
-        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+        issuer: myctx_types::StoredOidcIssuer::try_new(public_issuer)?,
+        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
+            display_name: myctx_types::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,
@@ -1034,15 +1034,15 @@ default_scopes = ["context:read", "context:write", "vault:read", "vault:write", 
     );
     let cfg = Arc::new(Config::from_toml_and_secrets(&toml, minimal_secrets())?);
     let initial_users = vec![UserIdentity {
-        issuer: myctx_core::validated::StoredOidcIssuer::try_new(public_issuer)?,
-        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+        issuer: myctx_types::StoredOidcIssuer::try_new(public_issuer)?,
+        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
+            display_name: myctx_types::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,
@@ -2137,15 +2137,15 @@ required_scopes = ["context:read"]
 
     let now = Timestamp::now().as_second();
     let users = vec![UserIdentity {
-        issuer: myctx_core::validated::StoredOidcIssuer::try_new(issuer.clone())?,
-        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+        issuer: myctx_types::StoredOidcIssuer::try_new(issuer.clone())?,
+        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         email: "alice@example.com".to_string(),
         email_verified: true,
         tokens_valid_after: None,
         user: DbUser {
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
-            display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
+            display_name: myctx_types::DisplayName::try_new("Alice")?,
             enabled: true,
             tokens_valid_after: None,
             merged_into_user_id: None,

@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_core::validated::ApprovalUuid;
+use myctx_types::ApprovalUuid;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha384};
 

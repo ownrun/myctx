@@ -7,9 +7,9 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
-use myctx_core::validated::{FileUuid, UploadFilename};
 use myctx_files::StagedUpload;
 use myctx_files::test_support::local_files;
+use myctx_types::{FileUuid, UploadFilename};
 
 use super::download::gateway_download;
 use super::multipart::verify_capability_multipart_origin;
@@ -107,7 +107,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
 
     // 3. Valid PDF with curl default Content-Type -> upgrades MIME to application/pdf & stores blob
     let pdf_bytes = b"%PDF-1.7\nraw put stream payload".to_vec();
-    let too_long = "x".repeat(myctx_core::validated::UploadFilename::MAX_CHARS);
+    let too_long = "x".repeat(myctx_types::UploadFilename::MAX_CHARS);
     assert!(matches!(
         stage_raw_body_stream(
             blobs.as_ref(),
@@ -271,7 +271,7 @@ async fn managed_blob_head_ignores_range_with_zero_s3_calls_and_handles_zero_byt
         FilesConfig, GenerationConfig, RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig,
         StoreEncryptionConfig,
     };
-    use myctx_core::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
     use secrecy::SecretString;
 
     let mock = MockS3Server::start("head-test").await?;
@@ -645,7 +645,7 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
     assert!(html.contains(r#"<script nonce="nonceXYZ">"#));
     assert!(html.contains(&format!(
         r#"maxlength="{}""#,
-        myctx_core::validated::ShortDescription::MAX_CHARS
+        myctx_types::ShortDescription::MAX_CHARS
     )));
     assert!(html.contains("var maxBytes = 26214400;"));
     assert!(html.contains("var multipartEnabled = true;"));

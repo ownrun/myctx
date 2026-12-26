@@ -2,12 +2,12 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use http::{StatusCode, header};
-use myctx::validated::{ShortDescription, UserId};
 use myctx_postgres_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str, json_uuid,
 };
 use myctx_test_support::mocks::TINY_PNG;
+use myctx_types::{ShortDescription, UserId};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1031,7 +1031,7 @@ pub async fn mcp_uploads(
         tx.clear_cached_statements().await?;
         verify_upload_preflight(
             &mut tx,
-            myctx::validated::DocumentUuid::parse(&up_document_id)?,
+            myctx_types::DocumentUuid::parse(&up_document_id)?,
             None,
             ReplaceMissingBehavior::NotFound,
         )

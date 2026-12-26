@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{PaperlessDocId, SourceUuid};
+use myctx_types::{PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
 use super::crud::insert_source_audit_in_tx;

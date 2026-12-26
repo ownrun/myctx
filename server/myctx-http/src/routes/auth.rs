@@ -10,11 +10,11 @@ use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthAuditRow;
-use myctx_core::validated::{SessionUuid, SpaceName};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
 };
 use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
+use myctx_types::{SessionUuid, SpaceName};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
     AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, LinkIdentityPayload, LoginQuery,
@@ -135,7 +135,7 @@ fn require_fresh_auth(state: &ConsoleState, session: &WebSessionUser) -> Result<
     let provider_id = session
         .provider_id
         .as_ref()
-        .map(myctx_core::validated::OidcProviderId::as_str)
+        .map(myctx_types::OidcProviderId::as_str)
         .unwrap_or_else(|| state.config.auth.default_provider().id_str());
     let reauth_url = format!("/login?provider={provider_id}&fresh=1");
     Err(api_reauth_error(

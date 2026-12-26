@@ -10,7 +10,7 @@ use myctx_blobs::{
     encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
 };
 use myctx_core::config::{Config, EncryptedStoreCliTarget, RecipientPolicy};
-use myctx_core::validated::{AgeRecipient, BlobId, GenerationCommitment, StoreId, StoreName};
+use myctx_types::{AgeRecipient, BlobId, GenerationCommitment, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 

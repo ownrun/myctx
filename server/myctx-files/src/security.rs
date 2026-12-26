@@ -1,5 +1,5 @@
 use myctx_core::error::AppError;
-use myctx_core::validated::UploadFilename;
+use myctx_types::UploadFilename;
 pub use myctx_types::mime::{
     INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, is_inline_preview_allowed,
     normalize_and_validate_mime_type, sanitize_filename, sniff_mime,

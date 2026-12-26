@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 
 use anyhow::{Context, Result};
-use myctx_types::validated::StoreName;
+use myctx_types::StoreName;
 use serde::Deserialize;
 
 use crate::auth::resolve_raw_auth;

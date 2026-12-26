@@ -14,7 +14,6 @@ use myctx::files::{FilesState, run_gc_blobs};
 use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
 use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
-use myctx::validated::UserId;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
 use myctx_test_support::fixtures::{
@@ -22,6 +21,7 @@ use myctx_test_support::fixtures::{
     extract_query_params, extract_set_cookie_pair, header_str,
 };
 use myctx_test_support::mocks::ed25519_test_key;
+use myctx_types::UserId;
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
