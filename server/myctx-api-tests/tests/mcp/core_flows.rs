@@ -1126,8 +1126,20 @@ pub async fn file_transfers(
         format!("/login?return_to={page}")
     );
     // A failed sign-in must show its error, not start another sign-in.
-    let failed = env.get(&format!("{page}?err=Denied")).await?;
-    assert_eq!(header_str(&failed, &header::LOCATION)?, "/?err=Denied");
+    let failed = env.get(&format!("{page}?err=sign_in_canceled")).await?;
+    assert_eq!(
+        header_str(&failed, &header::LOCATION)?,
+        "/?err=sign_in_canceled"
+    );
+    // Arbitrary unknown ?err= text is not reflected into a console flash redirect.
+    let forged = env
+        .get(&format!("{page}?err=Your+account+is+locked"))
+        .await?;
+    assert_eq!(forged.status(), StatusCode::FOUND);
+    assert_eq!(
+        header_str(&forged, &header::LOCATION)?,
+        format!("/login?return_to={page}")
+    );
     let alice = env.alice_web().await?;
     let opened = alice.get_status(&page, StatusCode::FOUND).await?;
     assert_eq!(header_str(&opened, &header::LOCATION)?, content);

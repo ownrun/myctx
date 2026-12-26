@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::agents::{
     AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision, SecretApprovalView,
 };
-use crate::auth::{LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
+use crate::auth::{ConsoleFlashError, LinkIdentityPayload, MeResponse, UploadCapabilitiesView};
 use crate::circles::{
     AclRole, CircleAccess, CreateCircleRequest, InviteCircleMemberRequest,
     MoveDocumentSpaceRequest, SetCircleAccessRequest,
@@ -1753,5 +1753,49 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     assert_eq!(login_q.provider.as_deref(), Some("BAD PROVIDER!"));
     assert_eq!(login_q.fresh.as_deref(), Some("maybe"));
 
+    Ok(())
+}
+
+#[test]
+fn console_flash_error_codes_roundtrip_and_reject_unknown_text() -> TestResult {
+    let mut seen = std::collections::HashSet::new();
+    ConsoleFlashError::VARIANTS
+        .iter()
+        .copied()
+        .try_for_each(|code| -> TestResult {
+            let token = code.as_str();
+            assert!(!token.is_empty());
+            assert_eq!(code.as_ref(), token);
+            assert!(
+                token
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "unexpected non-snake-case code: {token}"
+            );
+            assert!(seen.insert(token), "duplicate flash code: {token}");
+            assert_eq!(code.to_string(), token);
+            assert_eq!(ConsoleFlashError::from_code(token), Some(code));
+            assert_eq!(token.parse::<ConsoleFlashError>(), Ok(code));
+            let json = serde_json::to_string(&code)?;
+            assert_eq!(json, format!("\"{token}\""));
+            assert_eq!(serde_json::from_str::<ConsoleFlashError>(&json)?, code);
+            Ok(())
+        })?;
+
+    [
+        "",
+        "   ",
+        "Your account is locked. Call 555-0100",
+        "Session expired",
+        "Denied",
+        "SIGN_IN_CANCELED",
+        "sign_in_canceled\n",
+        "unknown_code",
+    ]
+    .into_iter()
+    .for_each(|bad| {
+        assert_eq!(ConsoleFlashError::from_code(bad), None, "accepted {bad:?}");
+        assert!(bad.parse::<ConsoleFlashError>().is_err());
+    });
     Ok(())
 }

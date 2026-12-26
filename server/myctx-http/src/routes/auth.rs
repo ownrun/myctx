@@ -17,8 +17,9 @@ use myctx_oauth::{ConsoleSessionError, WebSessionUser, encode_identity_id};
 use myctx_types::{SessionUuid, SpaceName};
 use myctx_wire::auth::{
     AuthActivityResponse, AuthAuditEntryView, AuthIdentitiesResponse, AuthInfoResponse,
-    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, LinkIdentityPayload, LoginQuery,
-    LogoutResponse, MeResponse, UploadCapabilitiesView, UserIdentityView, WebSessionView,
+    AuthProviderView, AuthProvidersResponse, AuthSessionsResponse, ConsoleFlashError,
+    LinkIdentityPayload, LoginQuery, LogoutResponse, MeResponse, UploadCapabilitiesView,
+    UserIdentityView, WebSessionView,
 };
 
 use super::sources::{SourceDefaultsView, invalidate_feed_cache, load_source_views};
@@ -210,7 +211,7 @@ async fn get_console_login(
         }
         Err(err) => {
             tracing::error!(error = %err, "failed to start OIDC web login for /");
-            redirect_with_err("Unable to start sign-in. Please retry.")
+            redirect_with_err(ConsoleFlashError::SignInStartFailed)
         }
     }
 }

@@ -14,7 +14,9 @@ use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use tokio::sync::{Mutex, RwLock};
 
-pub use self::callback::{CallbackError, CallbackQuery, SignIn, complete_callback};
+pub use self::callback::{
+    CallbackError, CallbackQuery, CallbackRedirectError, SignIn, complete_callback,
+};
 pub use self::invite::{InviteError, PendingInvite};
 pub use self::logout::{Backchannel, LogoutError};
 pub use self::oidc::{AccessTokenVerifyError, verify_access_token_detailed};

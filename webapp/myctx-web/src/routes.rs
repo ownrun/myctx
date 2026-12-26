@@ -3,6 +3,7 @@ use myctx_types::{
     LinkRelation, LinkRelationError, OidcProviderId, OriginFilter, SecretFieldId, SourcePrefix,
     SourceUuid, SpaceName, Tag,
 };
+use myctx_wire::auth::ConsoleFlashError;
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
 
@@ -1033,27 +1034,34 @@ impl FlashMessage {
     }
 }
 
-/// Extract an initial flash message from `?err=` or `?msg=` query parameters (e.g. after OIDC redirect).
+/// Map a server-emitted console URL flash error code to fixed console copy.
+pub const fn flash_error_message(code: ConsoleFlashError) -> &'static str {
+    match code {
+        ConsoleFlashError::SignInStartFailed => "Unable to start sign-in. Please retry.",
+        ConsoleFlashError::SignInCanceled => "Sign-in was canceled or denied.",
+        ConsoleFlashError::SignInFailed => "Upstream sign-in failed.",
+        ConsoleFlashError::MissingAuthCode => "Missing upstream authorization code.",
+        ConsoleFlashError::ProviderUnreachable => "Failed to contact identity provider.",
+        ConsoleFlashError::ProviderConfigError => "Upstream IdP configuration error.",
+        ConsoleFlashError::ProviderAuthError => "Upstream IdP client authentication error.",
+        ConsoleFlashError::TokenExchangeFailed => "Identity provider rejected authorization code.",
+        ConsoleFlashError::MissingIdToken => "Identity provider response missing id_token.",
+        ConsoleFlashError::IdTokenInvalid => "Identity token verification failed.",
+        ConsoleFlashError::SignInInterrupted => {
+            "Sign-in was interrupted by a sign-out. Please sign in again."
+        }
+        ConsoleFlashError::UserLookupFailed => "Failed to verify user mapping.",
+        ConsoleFlashError::SessionCreateFailed => "Failed to create browser session.",
+    }
+}
+
+/// Extract an initial flash message from a known `?err=<code>` query parameter (e.g. after OIDC
+/// redirect). Unknown codes and `?msg=` parameters are silently ignored.
 pub fn extract_url_flash(search: &str) -> Option<(FlashKind, String)> {
     let raw = search.strip_prefix('?').unwrap_or(search);
-    let mut err_msg = None;
-    let mut ok_msg = None;
-    form_urlencoded::parse(raw.as_bytes()).for_each(|(k, v)| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() || trimmed.len() > 500 || trimmed.chars().any(char::is_control) {
-            return;
-        }
-        if k == "err" && err_msg.is_none() {
-            err_msg = Some(trimmed.to_string());
-        } else if k == "msg" && ok_msg.is_none() {
-            ok_msg = Some(trimmed.to_string());
-        }
-    });
-    if let Some(msg) = err_msg {
-        Some((FlashKind::Err, msg))
-    } else {
-        ok_msg.map(|msg| (FlashKind::Ok, msg))
-    }
+    let (_, value) = form_urlencoded::parse(raw.as_bytes()).find(|(k, _)| k == "err")?;
+    let code = ConsoleFlashError::from_code(&value)?;
+    Some((FlashKind::Err, flash_error_message(code).to_string()))
 }
 
 /// Returns `true` when an API error requires transitioning to sign-in or fresh reauthentication
@@ -1495,15 +1503,43 @@ mod tests {
 
     #[test]
     fn url_flash_topbar_title_settings_rail_and_provider_login_work() -> anyhow::Result<()> {
+        ConsoleFlashError::VARIANTS
+            .iter()
+            .copied()
+            .for_each(|code| {
+                let expected = flash_error_message(code);
+                assert!(!expected.is_empty());
+                assert_eq!(
+                    extract_url_flash(&format!("?err={}", code.as_str())),
+                    Some((FlashKind::Err, expected.to_string()))
+                );
+            });
         assert_eq!(
-            extract_url_flash("?err=Access+denied&msg=Ignored"),
-            Some((FlashKind::Err, "Access denied".to_string()))
+            extract_url_flash("?tab=secrets&err=sign_in_canceled&msg=Ignored"),
+            Some((
+                FlashKind::Err,
+                "Sign-in was canceled or denied.".to_string()
+            ))
         );
-        assert_eq!(
-            extract_url_flash("?msg=Signed+out"),
-            Some((FlashKind::Ok, "Signed out".to_string()))
-        );
-        assert_eq!(extract_url_flash("?err=%20%20&msg=bad\nline"), None);
+        // Arbitrary phishing text, unknown codes, and ?msg= values are silently ignored.
+        [
+            "?err=Your+account+is+locked.+Call+555-0100",
+            "?err=Access+denied&msg=Ignored",
+            "?err=Session+expired",
+            "?err=Denied",
+            "?msg=Signed+out",
+            "?msg=Your+account+is+locked",
+            "?err=%20%20&msg=bad\nline",
+            "?err=unknown&err=sign_in_canceled",
+        ]
+        .into_iter()
+        .for_each(|search| {
+            assert_eq!(
+                extract_url_flash(search),
+                None,
+                "expected None for {search}"
+            );
+        });
         assert_eq!(
             FlashMessage::ok("Attached error_report.pdf."),
             FlashMessage {

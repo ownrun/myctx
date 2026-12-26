@@ -9,6 +9,7 @@ use myctx_browser_tests::fixtures::{
     empty_overview, signed_in_me, signed_out_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_wire::auth::ConsoleFlashError;
 use serde_json::json;
 use sha2::{Digest as _, Sha384};
 
@@ -401,12 +402,16 @@ async fn multi_provider_sign_in_url_error_flash_and_retry_recovery() -> Result<(
     )
     .await?;
 
-    page.goto(&env.url("/?err=Session+expired")).await?;
+    page.goto(&env.url(&format!(
+        "/?err={}",
+        ConsoleFlashError::SignInInterrupted.as_str()
+    )))
+    .await?;
     page.get_by_role("heading", Some(NameMatch::contains("Unable to connect")))
         .wait_for()
         .await?;
     page.get_by_role("alert", None)
-        .get_by_text("Session expired")
+        .get_by_text("Sign-in was interrupted by a sign-out. Please sign in again.")
         .wait_for()
         .await?;
     page.get_by_role("button", Some(NameMatch::exact("Retry")))
@@ -460,5 +465,23 @@ async fn network_disconnect_on_me_shows_connection_error_and_recovers_on_retry()
         .wait_for()
         .await?;
     assert_eq!(attempts.load(Ordering::Acquire), 2);
+    page.close().await
+}
+
+#[tokio::test]
+async fn unknown_url_flash_params_are_ignored_on_sign_in() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    page.route_json("**/api/me", signed_out_me()).await?;
+    page.route_json("**/api/auth/providers", auth_providers_response(Vec::new()))
+        .await?;
+
+    page.goto(&env.url("/?err=Your+account+is+locked.+Call+555-0100&msg=Fake+notice"))
+        .await?;
+    page.get_by_role("link", Some(NameMatch::contains("Continue to Demo")))
+        .wait_for()
+        .await?;
+    assert_eq!(page.locator(".flash").count().await?, 0);
+    assert_eq!(page.url().await?, env.url("/"));
     page.close().await
 }

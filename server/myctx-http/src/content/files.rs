@@ -18,6 +18,7 @@ use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
 use myctx_store::{file_history, load_active_file_meta};
 use myctx_types::{EffectiveScopes, FileUuid};
+use myctx_wire::auth::ConsoleFlashError;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};
@@ -183,7 +184,13 @@ pub(super) async fn open_file(
     let session = match session {
         Ok(session) => session,
         // Sign-in just failed and came back here. Show why instead of starting it again.
-        Err(_) if let Some(err) = query.get("err") => return redirect_with_err(err),
+        Err(_)
+            if let Some(code) = query
+                .get("err")
+                .and_then(|raw| ConsoleFlashError::from_code(raw)) =>
+        {
+            return redirect_with_err(code);
+        }
         Err(ConsoleSessionError::Unauthorized) => {
             return redirect_found(&format!("/login?return_to=/f/{file_id}"));
         }
