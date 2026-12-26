@@ -508,15 +508,11 @@ BEGIN
   END IF;
 
   -- Two-statement vault.files insert succeeds under switched role
-  INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
-  VALUES (
-    v_document_id,
-    'scan.pdf',
-    'Server blob test',
-    'application/pdf',
-    'blob:sha256/' || encode(sha256('dummy'::bytea), 'hex'),
-    encode(sha256('dummy'::bytea), 'hex')
+  PERFORM vault.add_blob(
+    encode(sha256('dummy'::bytea), 'hex'), 5, 'blob:sha256/' || encode(sha256('dummy'::bytea), 'hex')
   );
+  INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
+  VALUES (v_document_id, 'scan.pdf', 'Server blob test', 'application/pdf', encode(sha256('dummy'::bytea), 'hex'));
 
   -- 4. Switch to t_mcp_bob: cannot see alice's document, files, or mcp.web_sessions
   RESET ROLE;

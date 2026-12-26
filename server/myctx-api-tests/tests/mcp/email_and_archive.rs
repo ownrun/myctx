@@ -249,6 +249,43 @@ pub async fn on_demand_email(
             .starts_with("thread:")
     );
 
+    // A reply imports the thread again. The attachment that became secret must not come back
+    // as an ordinary file, which any assistant could open.
+    let thread_id = json_str(&imp_thread, "document_id")?;
+    let thread_url = format!("/api/content/documents/{thread_id}");
+    let detail = alice_web.get_json(&thread_url).await?;
+    let receipt = json_str(&json_arr(&detail, "files")?[0], "id")?.to_string();
+    let protection = format!("/api/content/files/{receipt}/protection");
+    alice_web
+        .put_status(&protection, json!({"is_secret":true}), StatusCode::OK)
+        .await?;
+    let reply = env
+        .tool_ok(
+            alice_jwt,
+            "import_source_document",
+            json!({
+                "source_id": manual_source_id,
+                "thread_messages": [
+                    { "folder": "INBOX", "uid": 202, "uidvalidity": 9001 },
+                    { "folder": "INBOX", "uid": 203, "uidvalidity": 9001 },
+                    { "folder": "INBOX", "uid": 204, "uidvalidity": 9001 }
+                ],
+                "reason": "import the reply"
+            }),
+        )
+        .await?;
+    assert_eq!(reply["document_id"], thread_id);
+    assert_eq!(reply["attachments_saved"], 0);
+    let detail = alice_web.get_json(&thread_url).await?;
+    assert!(json_str(&detail, "body")?.contains("REPLY-204"));
+    let files = json_arr(&detail, "files")?;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["id"], receipt);
+    assert_eq!(files[0]["is_secret"], true);
+    alice_web
+        .put_status(&protection, json!({"is_secret":false}), StatusCode::OK)
+        .await?;
+
     // 13.3c Importer-format keys belong to the source owner. The key is unused in both spaces,
     // so the relabel cannot fail on the unique index and the upsert cannot overwrite the thread.
     let fresh_thread_key = format!(
@@ -1908,38 +1945,16 @@ pub async fn archive_restore(
     )
     .await?;
 
-    let dup_f14_file_id = json_str(
-        &env.tool_ok(
-            alice_jwt,
-            "upload_file",
-            json!({
-                "document_id": mcp_res_id,
-                "filename": "f14-scan-dup.pdf",
-                "content_base64": B64_STD.encode(f14_pdf),
-                "reason": "attach duplicate blob uri"
-            }),
-        )
-        .await?,
-        "id",
-    )?
-    .to_string();
-
-    env.tool_err(
-        alice_jwt,
-        "manage_document",
-        json!({
-            "action": "restore",
-            "file_id": f14_file_id,
-            "reason": "duplicate active uri should conflict"
-        }),
-        "EXTERNAL_KEY_CONFLICT",
-    )
-    .await?;
-
+    // A document can have two files with the same contents, in any store.
     env.tool_ok(
         alice_jwt,
-        "manage_document",
-        json!({ "action": "archive", "file_id": dup_f14_file_id, "reason": "clear duplicate file uri" }),
+        "upload_file",
+        json!({
+            "document_id": mcp_res_id,
+            "filename": "f14-scan-copy.pdf",
+            "content_base64": B64_STD.encode(f14_pdf),
+            "reason": "attach the same contents under another name"
+        }),
     )
     .await?;
 

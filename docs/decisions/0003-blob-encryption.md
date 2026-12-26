@@ -14,7 +14,7 @@ Disk or bucket encryption alone exposes attachments to anyone with storage acces
 
 Encrypted stores share `LCB2`, an authenticated streaming format. Fresh per-blob data keys are wrapped under store generation keys, sealed to recipients by hybrid post-quantum `age` envelopes. Trusted configuration outside the store pins generation-key commitments.
 
-Immutable blobs are published before their database references commit, accepting unreferenced objects over a distributed transaction.
+Immutable blobs are published before their database references commit, accepting unreferenced objects over a distributed transaction. Files with the same contents [share one blob](0015-shared-contents.md).
 
 <a name="alternatives-considered"></a>
 

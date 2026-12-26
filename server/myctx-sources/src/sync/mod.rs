@@ -258,7 +258,6 @@ impl SourceSyncEngine {
         &self,
         actor: SyncActor<'_>,
         reason: String,
-        use_file_pool: bool,
         f: F,
     ) -> Result<T, AppError>
     where
@@ -266,11 +265,7 @@ impl SourceSyncEngine {
             &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
         ) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        let statement_timeout = if use_file_pool {
-            self.pools.file_statement_timeout()
-        } else {
-            self.pools.default_statement_timeout()
-        };
+        let statement_timeout = self.pools.default_statement_timeout();
         let ctx = match actor {
             SyncActor::User(auth) => TxContext::read_write(
                 auth.user_id,
@@ -288,11 +283,7 @@ impl SourceSyncEngine {
                 statement_timeout,
             ),
         };
-        if use_file_pool {
-            self.pools.with_file_user_tx(&ctx, f).await
-        } else {
-            self.pools.with_user_tx(&ctx, f).await
-        }
+        self.pools.with_user_tx(&ctx, f).await
     }
 
     async fn upsert_document_link_if_requested(
@@ -305,7 +296,7 @@ impl SourceSyncEngine {
         let Some(link) = link else {
             return Ok(false);
         };
-        self.run_write_tx(SyncActor::User(auth), reason, false, move |tx| {
+        self.run_write_tx(SyncActor::User(auth), reason, move |tx| {
             Box::pin(async move { upsert_document_link_in_tx(tx, document_id, &link).await })
         })
         .await

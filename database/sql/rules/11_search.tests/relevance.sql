@@ -2,6 +2,7 @@
 -- for each query. Run it before and after changing the ranking. The point is
 -- the overall order, so all misses are reported together with what won.
 BEGIN;
+\ir ../../helpers/blob.sql
 SELECT context.search_set_languages(ARRAY['english', 'german']::regconfig[]);
 INSERT INTO context.users (username) VALUES ('relevance');
 SELECT set_config('myctx.user_id', context.resolve_user_id('relevance')::text, true);
@@ -75,13 +76,13 @@ FROM (
     ('School lunch', 'The cafeteria closes early.', ARRAY['food'], '{}'),
     ('Weekend ideas', 'Try the Café near the station and walk back along the river.', ARRAY['weekend'], '{}')
 ) v (title, body, tags, search_aliases);
-INSERT INTO vault.files (document_id, filename, description, mime_type, data)
+INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
 SELECT
   id,
   'washing-machine-warranty.pdf',
   'Receipt for the kitchen appliance',
   'application/pdf',
-  'sample'
+  pg_temp.blob('sample')
 FROM context.documents
 WHERE title = 'Paper archive';
 INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)

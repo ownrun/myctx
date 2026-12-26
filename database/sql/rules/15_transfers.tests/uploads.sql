@@ -48,13 +48,13 @@ BEGIN
     END LOOP;
   END LOOP;
 
-  IF NOT pg_catalog.has_function_privilege('myctx_mcp', 'mcp.check_file_published(uuid, text)', 'EXECUTE') THEN
+  IF NOT pg_catalog.has_function_privilege('myctx_mcp', 'mcp.check_file_published(uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp lacks EXECUTE on mcp.check_file_published';
   END IF;
   IF pg_catalog.has_function_privilege('myctx_mcp', 'context.assert_upload_publishable(uuid, text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp must NOT have EXECUTE on context.assert_upload_publishable';
   END IF;
-  IF pg_catalog.has_function_privilege('myctx_user', 'mcp.check_file_published(uuid, text)', 'EXECUTE') THEN
+  IF pg_catalog.has_function_privilege('myctx_user', 'mcp.check_file_published(uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL: myctx_user must NOT have EXECUTE on mcp.check_file_published';
   END IF;
   IF NOT pg_catalog.has_function_privilege('myctx_user', 'context.assert_upload_publishable(uuid, text)', 'EXECUTE') THEN
@@ -75,7 +75,7 @@ BEGIN
   -- Verify myctx_user gets 42501 calling mcp.check_file_published and touching mcp.blob_uploads
   v_blocked := FALSE;
   BEGIN
-    PERFORM mcp.check_file_published(uuidv7(), v_ext_uri);
+    PERFORM mcp.check_file_published(uuidv7());
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -99,7 +99,7 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM mcp.check_file_published(uuidv7(), v_ext_uri);
+    PERFORM mcp.check_file_published(uuidv7());
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -373,7 +373,7 @@ BEGIN
 
   -- 6. Publish vault.files row and verify mcp.check_file_published (active AND soft-archived)
   SET LOCAL ROLE myctx_mcp;
-  SELECT mcp.check_file_published(v_file_id, v_ext_uri) INTO v_res;
+  SELECT mcp.check_file_published(v_file_id) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
     RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % before vault.files INSERT', v_res;
   END IF;
@@ -383,30 +383,23 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.actor', 'claude-mcp', true);
   PERFORM pg_catalog.set_config('myctx.reason', 'publish multipart upload', true);
 
-  INSERT INTO vault.files (
-    id, document_id, filename, mime_type, external_uri, checksum, external_size_bytes
-  ) VALUES (
-    v_file_id, v_document_id, 'archive.pdf', 'application/pdf', v_ext_uri, v_sha256, 25000000
-  );
+  PERFORM vault.add_blob(v_sha256, 25000000, v_ext_uri);
+  INSERT INTO vault.files (id, document_id, filename, mime_type, checksum)
+  VALUES (v_file_id, v_document_id, 'archive.pdf', 'application/pdf', v_sha256);
 
   -- Check active row as myctx_mcp (no user GUC, bypassing user RLS)
   SET LOCAL ROLE myctx_mcp;
-  SELECT mcp.check_file_published(v_file_id, v_ext_uri) INTO v_res;
+  SELECT mcp.check_file_published(v_file_id) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
     RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for active vault.files row', v_res;
   END IF;
-  SELECT mcp.check_file_published(v_file_id, 'store:wrong/v1/' || v_blob_id::text) INTO v_res;
-  IF v_res IS DISTINCT FROM FALSE THEN
-    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for wrong external_uri', v_res;
-  END IF;
-
   -- Soft-archive vault.files row and verify mcp.check_file_published STILL returns TRUE
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   UPDATE vault.files SET archived_at = now() WHERE id = v_file_id;
 
   SET LOCAL ROLE myctx_mcp;
-  SELECT mcp.check_file_published(v_file_id, v_ext_uri) INTO v_res;
+  SELECT mcp.check_file_published(v_file_id) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
     RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for soft-archived vault.files row', v_res;
   END IF;

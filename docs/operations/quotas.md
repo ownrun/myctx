@@ -26,10 +26,10 @@ An omitted limit is unlimited unless inherited. Zero blocks any increase. Loweri
 | --- | --- | --- |
 | `documents` | Number of retained documents | Original creator |
 | `content_bytes` | UTF-8 bytes of current titles and bodies | Original creator, including edits by collaborators |
-| `file_bytes` | Plaintext bytes per stored attachment, including inline, local and S3 copies | Uploader |
+| `file_bytes` | Plaintext bytes of each stored attachment, in any store | Uploader |
 | `embedding_bytes` | UTF-8 input to the encoder during the period | Document creator for indexing, person searching for queries |
 
-**Storage.** Archiving a document or replacing a file retains the old data and its charge. Restoring an earlier file version charges the person restoring it for a new copy, even when the copies share stored bytes. Sharing or moving a document does not create another charge. A link without a stored copy uses no file bytes. Two uploaded copies count twice even if the storage engine deduplicates them. Quotas exclude document revision history, metadata, secrets, indexes, extracted text, encryption overhead, staging and backups. Monitor free disk space separately.
+**Storage.** Archiving a document or replacing a file retains the old data and its charge. Restoring an earlier file version charges its full size again, to the person restoring it. Sharing or moving a document does not create another charge. A link without a stored copy uses no file bytes. Files with the same contents each count in full, although they share [one stored copy](../decisions/0015-shared-contents.md). Quotas exclude document revision history, metadata, secrets, indexes, extracted text, encryption overhead, staging and backups. Monitor free disk space separately.
 
 Over-limit writes return `QUOTA_EXCEEDED`. Uploads also have [per-file limits](../../examples/config/config.toml). A concurrent upload may consume remaining capacity between the initial check and the final database write. The final write checks again and rolls back on failure. Unreferenced staged blobs may need [garbage collection](storage.md#migrate-verify-and-collect-blobs).
 
@@ -56,6 +56,5 @@ Records and files with no identifiable creator count toward server limits only, 
 ```sql
 SELECT count(*) AS missing_sizes
 FROM vault.files
-WHERE data IS NULL AND external_size_bytes IS NULL
-  AND (external_uri LIKE 'blob:%' OR external_uri LIKE 'store:%');
+WHERE checksum <> '' AND size_bytes IS NULL;
 ```

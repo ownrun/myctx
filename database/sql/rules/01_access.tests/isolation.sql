@@ -1,6 +1,7 @@
 -- RLS, Circle & Personal Isolation, and Zero-DDL Circles
 
 BEGIN;
+\ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('t_alice'), ('t_bob'), ('t_kid_novault');
 
@@ -60,8 +61,8 @@ BEGIN
   INSERT INTO vault.secrets (document_id, data)
   VALUES (v_alice_id, '{"pin":"v1:0000000000000000:1234"}'::jsonb);
 
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-  VALUES (v_alice_id, 'alice.txt', 'text/plain', convert_to('private bytes', 'UTF8'));
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (v_alice_id, 'alice.txt', 'text/plain', pg_temp.blob(convert_to('private bytes', 'UTF8')));
 
   INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_family', ARRAY['shared'], 'Family WiFi', 'Guest network details')

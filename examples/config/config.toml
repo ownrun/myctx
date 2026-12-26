@@ -61,7 +61,7 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # Optional named stores. See docs/operations/storage.md for setup and key management.
 # default_store = "local_enc"
 #
-# # Optional legacy plaintext store kept for zero-downtime reads of existing blob:sha256/* rows:
+# # Unencrypted store. Keep it here while files still use it, also after default_store changes:
 # [files.stores.local]
 # type = "local"
 # blob_dir = "/var/lib/myctx/blobs"

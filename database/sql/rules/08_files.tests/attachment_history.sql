@@ -1,6 +1,7 @@
 -- Keep approval lifetimes independent. Exercise sharing in the same transaction
 -- as changes, including a late circle join and an earlier direct grant.
 BEGIN;
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('revision_owner'), ('revision_late'), ('revision_direct');
 DO $$
 DECLARE
@@ -24,8 +25,8 @@ BEGIN
   INSERT INTO context.documents(space,title) VALUES('revision_owner','Versions') RETURNING id INTO doc;
   INSERT INTO context.document_circles(document_id,circle,access) VALUES(doc,'revision_group','write');
   INSERT INTO context.document_members(document_id,user_id,role) VALUES(doc,direct_id,'read');
-  INSERT INTO vault.files(document_id,filename,data,mime_type)
-    VALUES(doc,'passport','original','text/plain') RETURNING id INTO first_file;
+  INSERT INTO vault.files(document_id,filename,checksum,mime_type)
+    VALUES(doc,'passport',pg_temp.blob('original'),'text/plain') RETURNING id INTO first_file;
   INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:a","code":"v1:0000000000000000:b"}');
 
   SET LOCAL myctx.scopes='context:read';
@@ -59,8 +60,8 @@ BEGIN
   SET LOCAL myctx.scopes='console:full';
 
   UPDATE vault.files SET archived_at=now(), superseded=true WHERE id=first_file;
-  INSERT INTO vault.files(document_id,filename,data,mime_type,attachment_id)
-    VALUES(doc,'renamed','second','text/plain',first_file) RETURNING id INTO head;
+  INSERT INTO vault.files(document_id,filename,checksum,mime_type,attachment_id)
+    VALUES(doc,'renamed',pg_temp.blob('second'),'text/plain',first_file) RETURNING id INTO head;
   UPDATE vault.files SET is_secret=true WHERE id=head;
   IF NOT (SELECT is_secret FROM vault.files WHERE id=first_file) THEN
     RAISE EXCEPTION 'earlier version left unprotected';
@@ -85,8 +86,8 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   UPDATE vault.files SET archived_at=now(),superseded=true WHERE id=head;
-  INSERT INTO vault.files(document_id,filename,data,mime_type,attachment_id)
-    VALUES(doc,'renamed','third','text/plain',first_file) RETURNING id INTO next_file;
+  INSERT INTO vault.files(document_id,filename,checksum,mime_type,attachment_id)
+    VALUES(doc,'renamed',pg_temp.blob('third'),'text/plain',first_file) RETURNING id INTO next_file;
   IF NOT EXISTS(SELECT FROM vault.files WHERE id=next_file AND is_secret AND revision=3) THEN
     RAISE EXCEPTION 'replacement failed to inherit protection';
   END IF;
@@ -105,8 +106,8 @@ BEGIN
   END IF;
   BEGIN
     UPDATE vault.files SET archived_at=now(),superseded=true WHERE id=next_file;
-    INSERT INTO vault.files(document_id,filename,data,mime_type,attachment_id)
-      SELECT doc,filename,data,mime_type,first_file FROM vault.files WHERE id=first_file;
+    INSERT INTO vault.files(document_id,filename,checksum,mime_type,attachment_id)
+      SELECT doc,filename,checksum,mime_type,first_file FROM vault.files WHERE id=first_file;
     RAISE EXCEPTION 'restore bypassed quota';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   IF NOT EXISTS(SELECT FROM vault.files WHERE id=next_file AND archived_at IS NULL AND is_secret) THEN

@@ -170,7 +170,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert!(!is_err, "local upload_file failed: {local_up}");
     let local_file_id = Uuid::parse_str(local_up["id"].as_str().context("missing local file id")?)?;
     let local_uri: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
             .bind(local_file_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -291,7 +291,6 @@ required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
-inline_threshold_bytes = 0
 max_blob_bytes = 20971520
 max_direct_upload_bytes = 1048576
 upload_cutoff_bytes = 2097152
@@ -565,15 +564,15 @@ recipients = [{recipients_toml}]
     // 6. Verify `vault.files` / `vault.active_files` persistence & Console JSON URI hiding
     // ------------------------------------------------------------------------
     let large_row = sqlx::query(
-        "SELECT external_uri, external_size_bytes, checksum
-         FROM vault.active_files
-         WHERE id = $1",
+        "SELECT b.uri, f.size_bytes, f.checksum
+         FROM vault.active_files f JOIN vault.blobs b ON b.sha256 = f.checksum
+         WHERE f.id = $1",
     )
     .bind(large_file_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
-    let large_uri: String = large_row.get("external_uri");
-    let large_ext_size: Option<i64> = large_row.get("external_size_bytes");
+    let large_uri: String = large_row.get("uri");
+    let large_ext_size: Option<i64> = large_row.get("size_bytes");
     let large_checksum: String = large_row.get("checksum");
     assert_eq!(large_ext_size, Some(large_len as i64));
     let large_blob_id = match BlobRef::parse(&large_uri) {
@@ -596,7 +595,7 @@ recipients = [{recipients_toml}]
     assert_eq!(
         mock_s3.request_count(),
         reqs_before_list,
-        "Console GET /api/content/documents/{{id}} must make 0 S3 calls when external_size_bytes is persisted"
+        "Console GET /api/content/documents/{{id}} must make 0 S3 calls to list files"
     );
     let console_document_json: Value = console_document_resp.json().await?;
     let console_files = console_document_json["files"]
@@ -1051,6 +1050,50 @@ recipients = [{recipients_toml}]
         let idx = bytes.len() - 200;
         bytes[idx] ^= 0x01;
     }));
+
+    // A damaged copy of the PNG stops its file. A new upload of the same bytes repairs that file
+    // too: it goes to a new address, and both files use it.
+    let png_uri = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1",
+        )
+        .bind(png_file_id)
+        .fetch_one(&owner_pool)
+    };
+    let damaged_uri = png_uri().await?;
+    let Some(BlobRef::StoreV1 { blob_id, .. }) = BlobRef::parse(&damaged_uri) else {
+        anyhow::bail!("expected an encrypted store, got {damaged_uri}")
+    };
+    let damaged_key = s3_store_v2.store_config().blob_object_key(blob_id);
+    assert!(mock_s3.mutate_object_bytes(&damaged_key, false, |bytes| {
+        let idx = bytes.len() - 200;
+        bytes[idx] ^= 0x01;
+    }));
+    let png_auth = program_auth(png_file_id).await?;
+    let open_png = async || {
+        let response = env
+            .http
+            .get(&raw_url)
+            .header(header::AUTHORIZATION, &png_auth)
+            .send()
+            .await?;
+        response.error_for_status()?.bytes().await
+    };
+    assert!(open_png().await.is_err());
+    let (is_err, again, _) = mcp_call_s3(
+        "upload_file",
+        json!({
+            "document_id": document_id_str,
+            "filename": "same bytes.png",
+            "mime_type": "image/png",
+            "content_base64": B64_STD.encode(&small_png),
+            "reason": "test"
+        }),
+    )
+    .await?;
+    assert!(!is_err, "{again}");
+    assert_ne!(png_uri().await?, damaged_uri);
+    assert_eq!(open_png().await?.as_ref(), small_png);
     owner_pool.close().await;
 
     // ------------------------------------------------------------------------

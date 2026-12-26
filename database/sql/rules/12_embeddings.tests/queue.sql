@@ -1,5 +1,6 @@
 -- Exercise the durable queue even on installations without pgvector.
 BEGIN;
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('queue_owner'), ('queue_writer');
 INSERT INTO context.embedding_users (user_id, include_files)
 SELECT
@@ -104,8 +105,8 @@ BEGIN
         VALUES ('default','v1',1024,true,'active'),('green','v2',1024,false,'indexing');
     IF EXISTS (SELECT FROM context.embedding_queue_state) THEN RAISE EXCEPTION 'Stale model state'; END IF;
     SET LOCAL ROLE myctx_user;
-    INSERT INTO vault.files(document_id,filename,mime_type,data)
-        VALUES (personal,'multi.pdf','application/pdf','fixture') RETURNING id INTO attachment;
+    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+        VALUES (personal,'multi.pdf','application/pdf',pg_temp.blob('fixture')) RETURNING id INTO attachment;
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal],2);
     before_count := pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)

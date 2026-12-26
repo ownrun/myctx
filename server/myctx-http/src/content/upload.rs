@@ -18,10 +18,11 @@ use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
+use myctx_core::types::BlobPutResult;
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_files::upload::{
-    CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadDestination,
-    UploadedFileResult, commit_staged_upload,
+    CommitUploadParams, ReplaceMissingBehavior, UploadDestination, UploadedFileResult,
+    commit_staged_upload,
 };
 use myctx_oauth::WebSessionUser;
 use myctx_types::{EffectiveScopes, FileUuid, UploadUuid};
@@ -346,7 +347,7 @@ struct ParsedSingleShotUpload {
     mime_type: String,
     description: String,
     reason: String,
-    staged: StagedUpload,
+    staged: BlobPutResult,
     _write_lock: Option<StoreLockGuard>,
 }
 
@@ -363,9 +364,6 @@ async fn parse_and_stage_single_shot_multipart(
         registry,
         budget,
         max_bytes,
-        // Always pass `inline_threshold = None` so Console single-shot uploads
-        // bypass `inline_threshold_bytes` (RFC 0008 Section 6.4).
-        inline_threshold: None,
         mime_policy: UploadMimePolicy::Declared {
             strict_allowlist: strict_mime_allowlist,
         },
@@ -446,7 +444,6 @@ async fn commit_single_shot_upload(
                 filename,
                 description,
                 mime_type,
-                allow_db_mime_autodetect: false,
                 replace_file_id,
             },
             staged,

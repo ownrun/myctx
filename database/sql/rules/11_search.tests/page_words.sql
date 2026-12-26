@@ -1,5 +1,6 @@
 -- Attachment pages match by words. Quoted phrases match as written.
 BEGIN;
+\ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 SELECT context.search_set_languages('{}');
 INSERT INTO context.users (username) VALUES ('words_owner');
@@ -21,8 +22,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   SET LOCAL ROLE myctx_user;
   INSERT INTO context.documents(space,title) VALUES ('words_owner','Holder');
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    SELECT id,'scan.pdf','application/pdf','sample' FROM context.documents WHERE title='Holder' RETURNING id INTO pdf;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    SELECT id,'scan.pdf','application/pdf',pg_temp.blob('sample') FROM context.documents WHERE title='Holder' RETURNING id INTO pdf;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,1,E'Annual rental\nagreement for the Café in Zürich. Total  amount due. Policy DEMO-1042. Invoices'
     FROM vault.files WHERE id=pdf;

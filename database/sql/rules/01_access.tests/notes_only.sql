@@ -1,6 +1,7 @@
 -- One role serves every request, so only the scopes keep a token for notes away from files, secrets
 -- and assistants. The lists come from the catalog: a new table needs a row here, a new function a call.
 BEGIN;
+\ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('n_mom');
 CREATE TEMP TABLE attempts (target text, call text) ON COMMIT DROP;
@@ -25,8 +26,8 @@ BEGIN
   INSERT INTO context.documents (space, title) VALUES ('n_mom', 'Bank') RETURNING id INTO doc;
   INSERT INTO context.documents (space, title) VALUES ('n_mom', 'Empty') RETURNING id INTO empty_doc;
   INSERT INTO vault.secrets (document_id, data) VALUES (doc, '{"code":"v1:0000000000000000:x"}');
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-    VALUES (doc, 'plan.txt', 'text/plain', 'x') RETURNING id, checksum INTO file, sha;
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+    VALUES (doc, 'plan.txt', 'text/plain', pg_temp.blob('x')) RETURNING id, checksum INTO file, sha;
   INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body) VALUES (file, sha, 1, 1, 'Tent');
   RESET ROLE;
   INSERT INTO vault.agents (user_id, agent_id, default_name, last_seen) VALUES (mom, 'a', 'Helper', now());
@@ -37,14 +38,16 @@ BEGIN
     VALUES (mom, doc, 'a', 'token', 'code', 1) RETURNING id INTO approval;
 
   INSERT INTO attempts VALUES
-    ('vault.files', format('INSERT INTO vault.files (document_id, filename, mime_type, data)
-      VALUES (%L, ''new.txt'', ''text/plain'', ''x'')', doc)),
+    ('vault.files', format('INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+      VALUES (%L, ''new.txt'', ''text/plain'', %L)', doc, sha)),
     ('vault.file_pages', format('INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
       VALUES (%L, %L, 1, 2, ''x'')', file, sha)),
     ('vault.secrets', format('INSERT INTO vault.secrets (document_id, data) VALUES (%L, ''{}'')', empty_doc)),
+    ('vault.add_blob(text,bigint,text)', format('SELECT ''added'' FROM vault.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
     ('vault.agent_includes(text,uuid)', format('SELECT vault.agent_includes(''a'', %L)', doc)),
     ('vault.decide_secret_request(uuid,text)', format('SELECT vault.decide_secret_request(%L, ''deny'')', approval)),
     ('vault.forget_agent(text)', 'SELECT vault.forget_agent(''a'')'),
+    ('vault.has_contents(uuid,text)', format('SELECT vault.has_contents(%L, %L)', doc, sha)),
     ('vault.limit_new_agents(boolean)', 'SELECT vault.limit_new_agents(true)'),
     ('vault.log_secret_read(uuid,integer,text,text[])',
       format('SELECT ''logged'' FROM vault.log_secret_read(%L, 1, ''n_mom'', ''{code}'')', doc)),

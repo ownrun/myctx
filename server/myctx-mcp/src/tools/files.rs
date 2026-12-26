@@ -1,20 +1,19 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
+use myctx_core::types::{AuthUser, FileStorageKind};
+use myctx_files::download::find_contents;
 use myctx_files::{
-    DirectUploadRequest, MintUploadRequest, UploadLinkTarget, resolve_file_size,
-    store_direct_upload, store_direct_upload_with_registry,
+    DirectUploadRequest, MintUploadRequest, UploadLinkTarget, store_direct_upload,
+    store_direct_upload_with_registry,
 };
-use myctx_store::files::{UploadDocument, check_upload_document, load_small_inline_file};
-use myctx_store::{FileSearch, browse_files, classify_file_storage, load_active_file_meta};
+use myctx_store::files::{UploadDocument, check_upload_document};
+use myctx_store::{FileSearch, browse_files, load_active_file_meta};
 use myctx_types::{
     AuditReason, AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, SpaceName,
     UploadFilename,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
-use tokio::io::AsyncReadExt;
 
 use super::{ToolDeps, json_success, require_scopes, ro_ctx};
 use crate::schema::files::{
@@ -52,8 +51,8 @@ pub async fn search_files(
             serde_json::json!({
                 "file_id": f.id, "document_id": f.document_id, "space": hit.space, "title": hit.title,
                 "filename": f.filename, "mime_type": f.mime_type, "description": f.description,
-                "size_bytes": f.size_bytes.or(f.external_size_bytes), "created_at": f.created_at,
-                "storage": classify_file_storage(f.has_data, f.external_uri.as_deref()),
+                "size_bytes": f.size_bytes(), "created_at": f.created_at,
+                "storage": f.storage(),
                 "page": hit.page, "excerpt": hit.excerpt,
             })
         })
@@ -87,18 +86,12 @@ pub async fn get_file(
         })
         .await?;
 
-    let storage = classify_file_storage(meta.raw.has_data, meta.raw.external_uri.as_deref());
-    let size_bytes = resolve_file_size(
-        deps.blobs.as_ref(),
-        meta.raw.size_bytes,
-        meta.raw.external_size_bytes,
-        meta.raw.external_uri.as_deref(),
-    )
-    .await;
+    let storage = meta.raw.storage();
+    let size_bytes = meta.raw.size_bytes();
 
     let base = deps.config.server.public_base_url_trimmed();
     let (token, download_expires_at) = match storage {
-        FileStorageKind::Blob | FileStorageKind::Inline => {
+        FileStorageKind::Blob => {
             let (tok, exp) = myctx_files::FileLinks::new(&deps.pools, &deps.config.files)
                 .mint_download(
                     file_id,
@@ -126,61 +119,15 @@ pub async fn get_file(
         } else if size_bytes.is_some_and(|sz| sz > max_bytes as u64) {
             skipped_reason = Some("exceeds_inline_image_limit");
         } else {
-            let bytes_opt: Option<Vec<u8>> = match storage {
-                FileStorageKind::Blob => {
-                    if let Some(blob_ref) =
-                        meta.raw.external_uri.as_deref().and_then(BlobRef::parse)
-                    {
-                        let persisted_size = meta
-                            .raw
-                            .external_size_bytes
-                            .and_then(|v| u64::try_from(v).ok());
-                        let expected_sha256 = if meta.raw.checksum.trim().is_empty() {
-                            None
-                        } else {
-                            Some(meta.raw.checksum.as_str())
-                        };
-                        let range = deps
-                            .blobs
-                            .open_verified_full(&blob_ref, persisted_size, expected_sha256)
-                            .await?;
-                        if range.total_size > max_bytes as u64 {
-                            skipped_reason = Some("exceeds_inline_image_limit");
-                            None
-                        } else {
-                            let mut buf = Vec::with_capacity(range.total_size as usize);
-                            let mut limited = range.reader.take((max_bytes as u64) + 1);
-                            limited.read_to_end(&mut buf).await.map_err(AppError::Io)?;
-                            if buf.len() > max_bytes {
-                                skipped_reason = Some("exceeds_inline_image_limit");
-                                None
-                            } else {
-                                Some(buf)
-                            }
-                        }
-                    } else {
-                        skipped_reason = Some("unavailable");
-                        None
-                    }
-                }
-                FileStorageKind::Inline => {
-                    // Use dedicated 2-conn legacy BYTEA pool (`idle_timeout = 30s`)
-                    let file_ctx = TxContext::read_only(
-                        auth.user_id,
-                        auth.scopes.clone(),
-                        auth.actor.clone(),
-                        deps.pools.file_statement_timeout(),
-                    )
-                    .with_credential_id(auth.credential_id.clone());
-                    let cap_i32 = max_bytes.min(i32::MAX as usize) as i32;
-                    let data =
-                        load_small_inline_file(&deps.pools, &file_ctx, file_id, cap_i32).await?;
-                    if data.is_none() {
+            let bytes_opt = match find_contents(&deps.pools, &deps.blobs, &ctx, file_id).await? {
+                Some(contents) => {
+                    let bytes = contents.read_all(max_bytes as u64).await?;
+                    if bytes.is_none() {
                         skipped_reason = Some("exceeds_inline_image_limit");
                     }
-                    data
+                    bytes
                 }
-                FileStorageKind::External => {
+                None => {
                     skipped_reason = Some("external_uri_only");
                     None
                 }
@@ -354,7 +301,7 @@ pub async fn upload_file(
             storage: uploaded.storage,
             size_bytes: Some(uploaded.size_bytes),
             checksum: uploaded.checksum.into_inner(),
-            external_uri: uploaded.external_uri,
+            external_uri: None,
             created_by: uploaded.created_by,
             created_at: uploaded.created_at,
         },

@@ -8,8 +8,8 @@ use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
-    BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, MultipartUploadStatus,
-    lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
+    MultipartUploadStatus, lcb2_ciphertext_len,
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
@@ -33,8 +33,8 @@ use super::types::{
 };
 use crate::security::{extract_and_validate_filename, normalize_and_validate_mime_type};
 use crate::upload::{
-    CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadDestination,
-    UploadedFileResult, commit_staged_upload_with_file_id,
+    CommitUploadParams, ReplaceMissingBehavior, UploadDestination, UploadedFileResult,
+    commit_staged_upload_with_file_id,
 };
 
 impl FileTransfers {
@@ -1241,8 +1241,6 @@ impl FileTransfers {
         caller: &MultipartCaller,
         session: &UploadSessionRow,
     ) -> Result<(UploadCompletion, UploadedFileResult), AppError> {
-        let external_uri = session.external_uri();
-
         // Check under advisory lock whether a prior attempt already committed `vault.files`.
         {
             let mut tx = self
@@ -1276,9 +1274,8 @@ impl FileTransfers {
                 }
                 Some(MultipartUploadStatus::ObjectCommitted) => {
                     let already_published: bool =
-                        sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
+                        sqlx::query_scalar("SELECT mcp.check_file_published($1)")
                             .bind(session.file_id.as_uuid())
-                            .bind(&external_uri)
                             .fetch_one(&mut *tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
@@ -1351,16 +1348,16 @@ impl FileTransfers {
                 filename: session.filename.clone(),
                 description: session.description.clone(),
                 mime_type: resolved_mime.clone(),
-                allow_db_mime_autodetect: false,
                 replace_file_id: session.replace_file_id,
             },
-            StagedUpload::Blob {
+            BlobPutResult {
                 blob_ref: BlobRef::StoreV1 {
                     store: store_name,
                     blob_id,
                 },
                 sha256_hex: computed_sha.clone(),
                 size_bytes: total_size_bytes,
+                stored_size_bytes: None,
             },
             Some(session.file_id),
         )
@@ -1409,13 +1406,11 @@ impl FileTransfers {
                     let recorded = async {
                         let mut tx = self.pools.main_pool().begin().await?;
                         acquire_upload_advisory_lock(&mut tx, session.file_id).await?;
-                        is_pub = sqlx::query_scalar::<_, bool>(
-                            "SELECT mcp.check_file_published($1, $2)",
-                        )
-                        .bind(session.file_id.as_uuid())
-                        .bind(&external_uri)
-                        .fetch_one(&mut *tx)
-                        .await?;
+                        is_pub =
+                            sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
+                                .bind(session.file_id.as_uuid())
+                                .fetch_one(&mut *tx)
+                                .await?;
                         let update = if is_pub {
                             "UPDATE mcp.blob_uploads
                              SET status = 'published', encrypted_dek = NULL, updated_at = now()
@@ -1477,9 +1472,8 @@ impl FileTransfers {
                            f.filename,
                            f.description,
                            f.mime_type,
-                           COALESCE(f.external_size_bytes, f.size_bytes::BIGINT, 0) AS size_bytes,
+                           COALESCE(f.size_bytes, 0) AS size_bytes,
                            f.checksum,
-                           f.external_uri,
                            context.person_name(f.created_by) AS created_by,
                            f.created_at
                          FROM vault.files f
@@ -1504,7 +1498,6 @@ impl FileTransfers {
                         size_bytes: size_i64.max(0) as u64,
                         checksum: row.validated("checksum")?,
                         storage: FileStorageKind::Blob,
-                        external_uri: row.get("external_uri"),
                         replaced_file_id: replace_file_id,
                         created_by: row.get("created_by"),
                         created_at: row.timestamp("created_at"),

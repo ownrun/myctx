@@ -436,9 +436,9 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         .await?;
     let moved_uri = moved.blob_ref.to_uri();
     let mut tx = ctx.context_pool.begin().await?;
-    sqlx::query("UPDATE vault.files SET external_uri = $1 WHERE id = $2")
+    sqlx::query("UPDATE vault.blobs SET uri = $1 WHERE sha256 = $2")
         .bind(&moved_uri)
-        .bind(f_g1_active)
+        .bind(moved.sha256_hex.as_str())
         .execute(&mut *tx)
         .await?;
     let commit_once_rotation_waits = Box::pin(async {
@@ -464,7 +464,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     assert_eq!(rot.reencrypted, 1);
     assert_eq!(rot.failed, 0);
     let uri_after: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
             .bind(f_g1_active)
             .fetch_one(&ctx.context_pool)
             .await?;
@@ -496,12 +496,12 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
 async fn phase_migrate_local_to_enc_and_recover(
     ctx: &LocalEncryptedE2eCtx,
 ) -> Result<(Uuid, Vec<u8>)> {
-    // 2. Seed a legacy `LocalPlaintext` row with EMPTY `checksum` -> migrate `local -> local_enc` with `verify: None`
+    // 2. Seed a `LocalPlaintext` row -> migrate `local -> local_enc` with `verify: None`
     let (_, cas_store) = ctx
         .registry
         .legacy_cas_store()
         .context("missing legacy LocalPlaintext store")?;
-    let pt_cas = b"%PDF-1.7\nlegacy plaintext payload with empty checksum\n%%EOF".to_vec();
+    let pt_cas = b"%PDF-1.7\nlegacy plaintext payload\n%%EOF".to_vec();
     let cas_put = cas_store
         .put(Box::pin(Cursor::new(pt_cas.clone())), 1024 * 1024)
         .await?;
@@ -510,12 +510,9 @@ async fn phase_migrate_local_to_enc_and_recover(
         &ctx.context_pool,
         f_cas,
         ctx.document_id,
-        "legacy-empty-sha.pdf",
+        "legacy-local.pdf",
         "application/pdf",
-        VaultBlob {
-            checksum: "",
-            ..VaultBlob::from(&cas_put)
-        },
+        VaultBlob::from(&cas_put),
         false,
     )
     .await?;
@@ -537,13 +534,15 @@ async fn phase_migrate_local_to_enc_and_recover(
     assert_eq!(mig_l2e.failed, 0);
     assert!(mig_l2e.verified);
 
-    let (migrated_uri, backfilled_sha): (String, String) =
-        sqlx::query_as("SELECT external_uri, checksum FROM vault.files WHERE id = $1")
-            .bind(f_cas)
-            .fetch_one(&ctx.context_pool)
-            .await?;
+    let (migrated_uri, kept_sha): (String, String) = sqlx::query_as(
+        "SELECT b.uri, f.checksum FROM vault.files f
+             JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1",
+    )
+    .bind(f_cas)
+    .fetch_one(&ctx.context_pool)
+    .await?;
     assert!(migrated_uri.starts_with("store:local_enc/v1/"));
-    assert_eq!(backfilled_sha, sha256_hex(&pt_cas));
+    assert_eq!(kept_sha, sha256_hex(&pt_cas));
 
     // Direct `recover-blob --store local_enc` (zero PG) recovers the migrated blob identically
     let BlobRef::StoreV1 {
@@ -727,7 +726,8 @@ async fn check_attachment(
     expected: &[u8],
 ) -> Result<()> {
     let uri: String = sqlx::query_scalar(
-        "SELECT external_uri FROM vault.files WHERE id = $1 AND document_id = $2",
+        "SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+         WHERE f.id = $1 AND f.document_id = $2",
     )
     .bind(file)
     .bind(document)

@@ -1,5 +1,6 @@
 -- An approval ends with the access or the secret it was given for, and only then.
 BEGIN;
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('la_owner'), ('la_reader');
 
 DO $$
@@ -29,8 +30,8 @@ BEGIN
   INSERT INTO context.documents (space, title) VALUES ('la_owner', 'both') RETURNING id INTO both_ways;
   INSERT INTO vault.secrets (document_id, data)
     SELECT id, '{"pin":"v1:0000000000000000:a","note":"v1:0000000000000000:b"}' FROM context.documents WHERE space = 'la_owner';
-  INSERT INTO vault.files (document_id, filename, mime_type, data, is_secret)
-    VALUES (direct, 'scan', 'text/plain', 'x', true) RETURNING id INTO secret_file;
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum, is_secret)
+    VALUES (direct, 'scan', 'text/plain', pg_temp.blob('x'), true) RETURNING id INTO secret_file;
   INSERT INTO context.document_members (document_id, user_id, role)
     VALUES (direct, reader_id, 'read'), (both_ways, reader_id, 'read');
   INSERT INTO context.document_circles (document_id, circle, access)

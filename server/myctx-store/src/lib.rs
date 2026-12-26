@@ -8,7 +8,7 @@ pub mod secrets;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind, is_managed_blob_uri};
+use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{CircleName, DocumentUuid, FileUuid, SpaceName, Username};
 use serde::{Deserialize, Serialize};
@@ -92,13 +92,27 @@ pub struct RawFileRow {
     pub filename: String,
     pub description: String,
     pub mime_type: String,
+    /// A link to another system, such as `paperless:doc/142`.
     pub external_uri: Option<String>,
-    pub has_data: bool,
-    pub size_bytes: Option<i64>,
-    pub external_size_bytes: Option<i64>,
+    size_bytes: Option<i64>,
+    /// Empty for a link without stored contents.
     pub checksum: String,
     pub created_by: String,
     pub created_at: Timestamp,
+}
+
+impl RawFileRow {
+    pub fn storage(&self) -> FileStorageKind {
+        if self.checksum.is_empty() {
+            FileStorageKind::External
+        } else {
+            FileStorageKind::Blob
+        }
+    }
+
+    pub fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes.and_then(|size| u64::try_from(size).ok())
+    }
 }
 
 /// Active file metadata joined with parent document summary.
@@ -187,16 +201,6 @@ impl VersionedMutationError {
             Self::VersionConflict(details) => details.into_app_error(Some(conflict_guidance)),
             Self::Other(err) => err,
         }
-    }
-}
-
-pub fn classify_file_storage(has_data: bool, external_uri: Option<&str>) -> FileStorageKind {
-    if external_uri.is_some_and(is_managed_blob_uri) {
-        FileStorageKind::Blob
-    } else if has_data {
-        FileStorageKind::Inline
-    } else {
-        FileStorageKind::External
     }
 }
 
@@ -454,9 +458,7 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> Result<RawFileRow, AppError> {
         description: r.get("description"),
         mime_type: r.get("mime_type"),
         external_uri: r.get("external_uri"),
-        has_data: r.get("has_data"),
         size_bytes: r.get("size_bytes"),
-        external_size_bytes: r.get("external_size_bytes"),
         checksum: r.get("checksum"),
         created_by: r.get("created_by"),
         created_at: r.timestamp("created_at"),
@@ -543,7 +545,7 @@ impl FileSearch {
 }
 
 // Keep the three attachment queries on one RLS-filtered metadata projection.
-// Only test the presence of inline data. Never return the bytes to a listing.
+// A listing never needs to know where the contents are.
 macro_rules! active_files_sql {
     ($sql:literal $(,)?) => {
         active_files_sql!("archived_at IS NULL", $sql)
@@ -552,8 +554,7 @@ macro_rules! active_files_sql {
         concat!(
             "WITH active_files AS (
                 SELECT id, document_id, revision, filename, description, mime_type, external_uri,
-                       data IS NOT NULL AS has_data, size_bytes::bigint AS size_bytes,
-                       external_size_bytes, checksum,
+                       size_bytes, checksum,
                        context.person_name(created_by) AS created_by, created_at, is_secret
                   FROM vault.files WHERE ",
             $filter,
@@ -732,8 +733,8 @@ pub async fn restore_file_revision(
     .ok_or_else(conflict)?;
     let restored: Uuid = sqlx::query_scalar(
         "INSERT INTO vault.files (attachment_id,document_id,filename,description,mime_type,
-                                  data,external_uri,external_size_bytes,checksum)
-         SELECT $1,document_id,filename,description,mime_type,data,external_uri,external_size_bytes,checksum
+                                  external_uri,checksum)
+         SELECT $1,document_id,filename,description,mime_type,external_uri,checksum
            FROM vault.files WHERE id=$2 AND id<>$3 AND superseded
              AND coalesce(attachment_id,id)=$1 AND document_id=$4
          RETURNING id",
@@ -897,28 +898,5 @@ mod tests {
                 .contains("get_document(include_archived=true)")
         );
         Ok(())
-    }
-
-    #[test]
-    fn classify_file_storage_recognizes_local_and_store_blobs() {
-        let sha_uri = format!("blob:sha256/{}", "a".repeat(64));
-        let store_uri = format!("store:myb2/v1/{}", Uuid::now_v7());
-        assert_eq!(
-            classify_file_storage(false, Some(&sha_uri)),
-            FileStorageKind::Blob
-        );
-        assert_eq!(
-            classify_file_storage(false, Some(&store_uri)),
-            FileStorageKind::Blob
-        );
-        assert_eq!(
-            classify_file_storage(false, Some("store:malformed/bad")),
-            FileStorageKind::External
-        );
-        assert_eq!(classify_file_storage(true, None), FileStorageKind::Inline);
-        assert_eq!(
-            classify_file_storage(false, Some("paperless:doc/42")),
-            FileStorageKind::External
-        );
     }
 }

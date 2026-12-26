@@ -96,8 +96,8 @@ BEGIN
   ASSERT context.set_document_key(v_doc_id, 'café-東京-key'), 'Unicode user key must pass';
 
   -- Valid vault.files boundary (1024 chars and Unicode).
-  INSERT INTO vault.files (document_id, filename, mime_type, external_uri, checksum)
-  VALUES (v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', 'blob:sha256/' || v_hash, v_hash)
+  INSERT INTO vault.files (document_id, filename, mime_type, external_uri)
+  VALUES (v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', 'paperless:doc/1')
   RETURNING id INTO v_file_id;
   UPDATE vault.files SET filename = 'résumé-東京.pdf' WHERE id = v_file_id;
 

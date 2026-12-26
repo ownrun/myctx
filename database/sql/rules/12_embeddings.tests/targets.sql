@@ -1,5 +1,6 @@
 -- A filename, a field name and an extracted passage have independent visibility.
 BEGIN;
+\ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('target_owner');
 INSERT INTO context.embedding_users VALUES (context.resolve_user_id('target_owner'), true);
@@ -21,8 +22,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
   INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:never-index-this"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    VALUES(doc,'travel.txt','text/plain','boarding') RETURNING id INTO attachment;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    VALUES(doc,'travel.txt','text/plain',pg_temp.blob('boarding')) RETURNING id INTO attachment;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,1,'boarding' FROM vault.files WHERE id=attachment;
   INSERT INTO context.target_embeddings

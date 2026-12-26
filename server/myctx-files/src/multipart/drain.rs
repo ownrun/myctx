@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
 use myctx_core::config::S3StoreCliConfig;
 use myctx_core::{RowEntityUuid, RowValidated};
-use myctx_types::{BlobId, FileUuid, MultipartUploadStatus, StoreId, StoreName, UploadUuid};
+use myctx_types::{FileUuid, MultipartUploadStatus, StoreId, StoreName, UploadUuid};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
@@ -110,7 +110,7 @@ pub async fn run_keys_drain_uploads(
         .context("failed acquiring drain-uploads advisory lock")?;
 
         let locked = sqlx::query(
-            "SELECT store_name, blob_id, s3_key, s3_upload_id, s3_etag,
+            "SELECT s3_key, s3_upload_id, s3_etag,
                     next_part_number, total_parts, status
              FROM mcp.blob_uploads
              WHERE id = $1
@@ -130,12 +130,6 @@ pub async fn run_keys_drain_uploads(
         let status: MultipartUploadStatus = locked
             .validated("status")
             .with_context(|| format!("unexpected mcp.blob_uploads status on row {upload_id}"))?;
-        let row_store_name: StoreName = locked
-            .validated("store_name")
-            .with_context(|| format!("invalid store_name on mcp.blob_uploads row {upload_id}"))?;
-        let row_blob_id: BlobId = locked
-            .entity_uuid("blob_id")
-            .with_context(|| format!("invalid blob_id on mcp.blob_uploads row {upload_id}"))?;
         let s3_key: String = locked.get("s3_key");
         let s3_upload_id: Option<String> = locked.get("s3_upload_id");
         let s3_etag: Option<String> = locked.get("s3_etag");
@@ -158,11 +152,9 @@ pub async fn run_keys_drain_uploads(
                     status,
                     MultipartUploadStatus::Initializing | MultipartUploadStatus::Open
                 );
-                let expected_uri = format!("store:{row_store_name}/v1/{row_blob_id}");
                 let is_published = may_have_assembled
-                    && sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1, $2)")
+                    && sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1)")
                         .bind(file_id.as_uuid())
-                        .bind(&expected_uri)
                         .fetch_one(&mut *tx)
                         .await
                         .context("failed calling mcp.check_file_published during drain-uploads")?;

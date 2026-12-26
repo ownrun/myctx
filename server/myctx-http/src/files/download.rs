@@ -9,6 +9,7 @@ use futures_util::StreamExt as _;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
+use myctx_files::download::StoredFile;
 use myctx_files::{FileTransfers, TransferSlot};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio_util::io::ReaderStream;
@@ -74,6 +75,15 @@ impl<'a> ManagedBlob<'a> {
             size: size.and_then(|n| n.try_into().ok()),
             checksum: (!checksum.trim().is_empty()).then_some(checksum),
         }
+    }
+
+    pub fn of(file: &'a StoredFile) -> Self {
+        Self::new(
+            file.store.as_ref(),
+            &file.blob,
+            file.size_bytes,
+            &file.checksum,
+        )
     }
 
     /// A HEAD request needs a slot only for a legacy metadata lookup.

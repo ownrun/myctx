@@ -1657,12 +1657,13 @@ async fn verify_many_file_matches(
     document: Uuid,
 ) -> Result<()> {
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
+    let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data)
-         SELECT $1, 'manyhits-'||n||'.txt','text/plain',('sample'||n)::bytea
-         FROM generate_series(1,60) n",
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+         SELECT $1, 'manyhits-'||n||'.txt','text/plain',$2 FROM generate_series(1,60) n",
     )
     .bind(document)
+    .bind(sample)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1733,18 +1734,20 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
     let (inline_file_id, paperless_file_id) = {
         let mut tx = env.begin_vault_tx(env.alice_id).await?;
+        let inline =
+            myctx_database_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
         let inline_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
              VALUES ($1, 'family-dossier.pdf', 'Legacy inline scan', 'application/pdf', $2)
              RETURNING id",
         )
         .bind(fam_document_id)
-        .bind(inline_pdf_bytes)
+        .bind(inline)
         .fetch_one(&mut *tx)
         .await?;
         let paperless_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
-             VALUES ($1, 'paperless-archive.pdf', 'External Paperless ref', 'application/pdf', 'paperless:doc/999', 'd41d8cd98f00b204e9800998ecf8427e')
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri)
+             VALUES ($1, 'paperless-archive.pdf', 'External Paperless ref', 'application/pdf', 'paperless:doc/999')
              RETURNING id",
         )
         .bind(fam_document_id)
@@ -2289,7 +2292,7 @@ async fn verify_preview_files_and_inline(
     );
     assert_eq!(range_dl.bytes().await?.as_ref(), b"%PDF-");
 
-    // Legacy inline BYTEA download (omits Accept-Ranges)
+    // Contents that an older version kept in the database
     let inline_dl = alice
         .get_status(
             &format!("/api/content/files/{}", fx.inline_file_id),
@@ -2305,10 +2308,7 @@ async fn verify_preview_files_and_inline(
         header_str(&inline_dl, &header::CONTENT_SECURITY_POLICY)?,
         sandbox_csp
     );
-    assert!(
-        inline_dl.headers().get(header::ACCEPT_RANGES).is_none(),
-        "legacy inline BYTEA downloads must omit Accept-Ranges"
-    );
+    assert_eq!(header_str(&inline_dl, &header::ACCEPT_RANGES)?, "bytes");
     assert_eq!(inline_dl.bytes().await?.as_ref(), fx.inline_pdf_bytes);
 
     // Uniform 404: external Paperless ref, Bob on Alice's file, non-vault kid on family file
@@ -2398,15 +2398,17 @@ async fn verify_preview_files_and_inline(
                 b"hello\x00world".as_slice(),
             ),
         ] {
+            let checksum =
+                myctx_database_tests::store_blob(&env.ephemeral_admin_pool, data).await?;
             let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
+                "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
                  VALUES ($1, $2, $3, $4, $5) RETURNING id",
             )
             .bind(fx.fam_document_id)
             .bind(fname)
             .bind(desc)
             .bind(mime)
-            .bind(data)
+            .bind(checksum)
             .fetch_one(&mut *tx)
             .await?;
             seeded.push(id);

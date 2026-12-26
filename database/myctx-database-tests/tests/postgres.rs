@@ -337,8 +337,9 @@ const NOTE_WITH_SECRET_AND_PAGE: &str = r#"
     INSERT INTO context.documents (space, title) VALUES ('ana', 'Garage');
     INSERT INTO vault.secrets (document_id, data)
         SELECT id, '{"spare":"v1:0000000000000000:1"}' FROM context.documents;
-    INSERT INTO vault.files (document_id, filename, mime_type, data)
-        SELECT id, 'scan.pdf', 'application/pdf', 'sample' FROM context.documents;
+    SELECT vault.add_blob(repeat('a', 64), 6, 'blob:sha256/' || repeat('a', 64));
+    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+        SELECT id, 'scan.pdf', 'application/pdf', repeat('a', 64) FROM context.documents;
     INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
         SELECT id, checksum, 1, 1, 'Sheds' FROM vault.files"#;
 

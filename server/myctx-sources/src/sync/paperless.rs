@@ -1,7 +1,10 @@
+use std::io::Cursor;
+
 use jiff::Timestamp;
 use myctx_core::RowEntityUuid as _;
+use myctx_core::db::add_blob;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
+use myctx_core::types::{AuthUser, BlobPutResult, IMPORTED_OCR_VERSION};
 use myctx_types::{ExternalKey, FileUuid, PaperlessDocId, SourceUuid, SpaceName};
 use sqlx::Row as _;
 
@@ -202,7 +205,7 @@ impl SourceSyncEngine {
             | ImportPreflight::ReadyToUpdate {
                 can_access_vault, ..
             } => {
-                let (pdf_bytes, filename) = if can_access_vault && effective_save_pdf {
+                let (pdf, write_lock, filename) = if can_access_vault && effective_save_pdf {
                     let downloaded = self
                         .paperless
                         .download_document_pdf(
@@ -212,12 +215,23 @@ impl SourceSyncEngine {
                             &self.config.sources.allowed_private_hosts,
                         )
                         .await?;
-                    (Some(downloaded.bytes), downloaded.filename)
+                    // Hold the store lock until the commit below.
+                    let write_lock = match &self.registry {
+                        Some(registry) => registry.acquire_default_write_lock().await?,
+                        None => None,
+                    };
+                    let pdf = self
+                        .blobs
+                        .put(
+                            Box::pin(Cursor::new(downloaded.bytes)),
+                            self.config.files.max_blob_bytes,
+                        )
+                        .await?;
+                    (Some(pdf), write_lock, downloaded.filename)
                 } else {
-                    (None, prepared.filename)
+                    (None, None, prepared.filename)
                 };
 
-                let has_inline_pdf = pdf_bytes.is_some();
                 let payload = OnDemandPaperlessInsert {
                     target_space: common.target_space,
                     title: prepared.title,
@@ -229,7 +243,7 @@ impl SourceSyncEngine {
                     external_uri: prepared.external_uri,
                     filename,
                     can_access_vault,
-                    pdf_bytes,
+                    pdf,
                     link: common.link_spec,
                 };
 
@@ -237,10 +251,10 @@ impl SourceSyncEngine {
                     .run_write_tx(
                         SyncActor::User(auth),
                         common.reason.into_inner(),
-                        has_inline_pdf,
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
                     )
                     .await?;
+                drop(write_lock);
 
                 if matches!(
                     outcome.outcome,
@@ -293,7 +307,7 @@ struct OnDemandPaperlessInsert {
     external_uri: String,
     filename: String,
     can_access_vault: bool,
-    pdf_bytes: Option<Vec<u8>>,
+    pdf: Option<BlobPutResult>,
     link: Option<ImportLink>,
 }
 
@@ -350,13 +364,16 @@ async fn insert_on_demand_paperless_in_tx(
     let mut attachments_saved = 0u32;
     let mut pdf_saved = false;
     if payload.can_access_vault {
-        let description = if payload.pdf_bytes.is_some() {
+        if let Some(pdf) = &payload.pdf {
+            add_blob(tx, pdf).await?;
+        }
+        let description = if payload.pdf.is_some() {
             "Paperless-ngx PDF copy"
         } else {
             "Paperless-ngx document reference"
         };
         let inserted = sqlx::query(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, data)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (document_id, external_uri)
                WHERE external_uri IS NOT NULL AND archived_at IS NULL
@@ -367,7 +384,7 @@ async fn insert_on_demand_paperless_in_tx(
         .bind(description)
         .bind("application/pdf")
         .bind(&payload.external_uri)
-        .bind(payload.pdf_bytes.as_deref())
+        .bind(payload.pdf.as_ref().map_or("", |pdf| pdf.sha256_hex.as_str()))
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -388,7 +405,7 @@ async fn insert_on_demand_paperless_in_tx(
                 .map_err(AppError::from_sqlx)?;
             }
             attachments_saved = 1;
-            pdf_saved = payload.pdf_bytes.is_some();
+            pdf_saved = payload.pdf.is_some();
         }
     }
 

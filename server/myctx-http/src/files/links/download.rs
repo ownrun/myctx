@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
 use myctx_files::DownloadCap;
-use myctx_files::download::load_legacy_inline_file_bytes;
+use myctx_files::download::find_contents;
 use myctx_types::FileUuid;
 
 use super::FilesState;
@@ -37,16 +37,11 @@ async fn secret_download(state: &FilesState, tok: &str) -> Result<Response, AppE
         return Ok(resp);
     }
     let blob = file
-        .external_uri
+        .uri
         .as_deref()
         .and_then(BlobRef::parse_uri)
         .ok_or_else(|| AppError::NotFound("Secret file unavailable.".into()))?;
-    let blob = ManagedBlob::new(
-        state.blobs.as_ref(),
-        &blob,
-        file.external_size_bytes,
-        &file.checksum,
-    );
+    let blob = ManagedBlob::new(state.blobs.as_ref(), &blob, file.size_bytes, &file.checksum);
     let headers = HeaderMap::new();
     let request = Download::reserved(file.slot, &headers, false);
     let mut resp = gateway_download(
@@ -120,92 +115,31 @@ async fn serve_link(
         Err(err) => return err.into_response(),
     };
 
-    // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
-    if let Some(uri) = file_meta.external_uri.as_deref()
-        && let Some(blob_ref) = BlobRef::parse_uri(uri)
-    {
-        let blob = ManagedBlob::new(
-            state.blobs.as_ref(),
-            &blob_ref,
-            file_meta.external_size_bytes,
-            &file_meta.checksum,
-        );
-        let request = match blob
-            .request(&state.transfers, req_headers, is_head, false)
-            .await
-        {
-            Ok(req) => req,
-            Err(err) => return err.into_response(),
-        };
-        return gateway_download(
-            blob,
-            request,
-            &file_meta.filename,
-            &file_meta.mime_type,
-            file_id,
-            cap.db_role.as_str(),
-        )
-        .await;
-    }
-
-    // Path 2: Legacy inline `vault.files.data` (BYTEA <= 25 MiB)
-    // Uses dedicated 2-conn BYTEA pool and omits `Accept-Ranges` to prevent Safari TOAST amplification.
-    if file_meta.has_data {
-        if is_head {
-            let size = file_meta.size_bytes.unwrap_or(0).max(0) as u64;
-            let mut resp = StatusCode::OK.into_response();
-            apply_file_download_headers(
-                resp.headers_mut(),
-                &file_meta.filename,
-                &file_meta.mime_type,
-                size,
-                false,
-            );
-            return resp;
+    let contents = match find_contents(&state.pools, &state.blobs, &tx_ctx, file_id).await {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            return AppError::NotFound("File has no server-stored content.".to_string())
+                .into_response();
         }
-
-        let permit = match state.transfers.acquire().await {
-            Ok(permit) => permit,
-            Err(err) => return err.into_response(),
-        };
-
-        let file_tx_ctx = TxContext::read_only(
-            cap.user_id,
-            cap.scopes.clone(),
-            cap.actor.clone(),
-            state.pools.file_statement_timeout(),
-        );
-        let bytes_res = load_legacy_inline_file_bytes(&state.pools, &file_tx_ctx, file_id).await;
-
-        let data = match bytes_res {
-            Ok(Some(b)) => b,
-            Ok(None) => return AppError::NotFound("File not found.".to_string()).into_response(),
-            Err(err) => return err.into_response(),
-        };
-        let len = data.len() as u64;
-        drop(permit);
-
-        let mut resp = (StatusCode::OK, Body::from(data)).into_response();
-        apply_file_download_headers(
-            resp.headers_mut(),
-            &file_meta.filename,
-            &file_meta.mime_type,
-            len,
-            false,
-        );
-        tracing::info!(
-            file_id = %file_id,
-            db_role = %cap.db_role,
-            mime_type = %file_meta.mime_type,
-            size_bytes = len,
-            storage = "inline",
-            status = 200,
-            "served legacy inline file"
-        );
-        return resp;
-    }
-
-    AppError::NotFound("File has no server-stored content.".to_string()).into_response()
+        Err(err) => return err.into_response(),
+    };
+    let blob = ManagedBlob::of(&contents);
+    let request = match blob
+        .request(&state.transfers, req_headers, is_head, false)
+        .await
+    {
+        Ok(req) => req,
+        Err(err) => return err.into_response(),
+    };
+    gateway_download(
+        blob,
+        request,
+        &file_meta.filename,
+        &file_meta.mime_type,
+        file_id,
+        cap.db_role.as_str(),
+    )
+    .await
 }
 
 pub async fn gateway_download(

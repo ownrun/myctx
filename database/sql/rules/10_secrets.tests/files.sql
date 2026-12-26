@@ -1,5 +1,6 @@
 -- A field and two same-named files must have independent approval lifetimes.
 BEGIN;
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('secret_file_owner');
 DO $$
 DECLARE
@@ -21,10 +22,10 @@ BEGIN
   PERFORM set_config('myctx.reason','exercise protected files',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES('secret_file_owner','Travel') RETURNING id INTO doc;
-  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
-    VALUES(doc,'pin','text/plain','first',true) RETURNING id INTO first_file;
-  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
-    VALUES(doc,'pin','text/plain','second',true) RETURNING id INTO second_file;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
+    VALUES(doc,'pin','text/plain',pg_temp.blob('first'),true) RETURNING id INTO first_file;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
+    VALUES(doc,'pin','text/plain',pg_temp.blob('second'),true) RETURNING id INTO second_file;
   IF NOT context.document_has_secret(doc) THEN RAISE EXCEPTION 'missing sharing confirmation'; END IF;
   INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:unrelated"}');
 
@@ -59,12 +60,11 @@ BEGIN
   SELECT data INTO payload FROM vault.redeem_secret_file(first_file,grant_id);
   IF payload IS DISTINCT FROM 'first'::bytea THEN RAISE EXCEPTION 'remembered download'; END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.files SET data='changed' WHERE id=first_file;
-  IF (SELECT data FROM vault.files WHERE id=first_file) IS DISTINCT FROM 'changed'::bytea THEN RAISE EXCEPTION 'replacement lost'; END IF;
+  UPDATE vault.files SET description='changed' WHERE id=first_file;
   PERFORM set_config('myctx.scopes','context:read',true);
   IF EXISTS(SELECT FROM vault.redeem_secret_file(first_file,grant_id)) OR
     vault.request_secret_target(doc,NULL,NULL,first_file)->>'status' IS DISTINCT FROM 'pending'
-    THEN RAISE EXCEPTION 'grant survived file replacement'; END IF;
+    THEN RAISE EXCEPTION 'grant survived a file change'; END IF;
   RESET ROLE;
   IF (SELECT count(*) FROM mcp.auth_audit_log WHERE user_id=uid AND action='secret.read'
       AND details->>'file_id'=first_file::text) <> 1 THEN RAISE EXCEPTION 'file read audit'; END IF;

@@ -13,7 +13,6 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
-use myctx_files::StagedUpload;
 use myctx_files::security::resolve_and_enforce_upload_policy;
 use myctx_types::EffectiveScopes;
 use tokio::io::AsyncReadExt as _;
@@ -203,18 +202,12 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
                     *slot.lock().await = Some(parsed);
                     return StatusCode::CREATED.into_response();
                 }
-                let (blob_ref_uri, sha256, size_bytes) = match parsed.staged {
-                    StagedUpload::Blob {
-                        blob_ref,
-                        sha256_hex,
-                        size_bytes,
-                    } => (blob_ref.to_uri(), sha256_hex, size_bytes),
-                    StagedUpload::Inline { .. } => {
-                        return console_multipart_err(AppError::Internal(anyhow::anyhow!(
-                            "single-shot upload must never stage inline"
-                        )));
-                    }
-                };
+                let staged = parsed.staged;
+                let (blob_ref_uri, sha256, size_bytes) = (
+                    staged.blob_ref.to_uri(),
+                    staged.sha256_hex,
+                    staged.size_bytes,
+                );
                 api_json(
                     StatusCode::CREATED,
                     &serde_json::json!({
@@ -551,7 +544,7 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> anyhow::Result<()> {
+async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
     use myctx_blobs::test_helpers::TestLocalEncFixture;
@@ -564,14 +557,12 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let files_toml = format!(
         "[files]\n\
          default_store = \"local_enc\"\n\
-         inline_threshold_bytes = 65536\n\
          max_blob_bytes = 1048576\n\
          multipart_strict_mime_allowlist = true\n\n\
          {}",
         fix.toml_block()
     );
     let files_cfg = Config::from_toml_files_only(&files_toml)?;
-    assert_eq!(files_cfg.inline_threshold_bytes, 65_536);
 
     let store = Arc::new(
         LocalEncryptedBlobStore::open(
@@ -609,7 +600,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     pdf_bytes.extend_from_slice(secret_marker);
     pdf_bytes.extend_from_slice(b"\n%%EOF\n");
 
-    // 1. Valid encrypted upload succeeds, bypasses inline_threshold_bytes, holds shared lock,
+    // 1. Valid encrypted upload succeeds, holds shared lock,
     //    writes ciphertext (never plaintext) to disk, and decrypts back identically.
     let body = build_multipart_body(
         boundary,
@@ -642,24 +633,12 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         "exclusive lock must be blocked while single-shot shared write lock is held"
     );
 
-    let (blob_ref, blob_id) = match &parsed.staged {
-        StagedUpload::Blob {
-            blob_ref: br @ BlobRef::StoreV1 { store, blob_id },
-            size_bytes,
-            ..
-        } => {
-            assert_eq!(store.as_str(), "local_enc");
-            assert_eq!(*size_bytes, pdf_bytes.len() as u64);
-            (br.clone(), *blob_id)
-        }
-        other => anyhow::bail!(
-            "expected encrypted StoreV1 blob bypassing inline_threshold_bytes, got {}",
-            match other {
-                StagedUpload::Inline { .. } => "Inline",
-                StagedUpload::Blob { .. } => "non-StoreV1 Blob",
-            }
-        ),
+    let BlobRef::StoreV1 { store, blob_id } = &parsed.staged.blob_ref else {
+        anyhow::bail!("expected an encrypted blob");
     };
+    assert_eq!(store.as_str(), "local_enc");
+    assert_eq!(parsed.staged.size_bytes, pdf_bytes.len() as u64);
+    let (blob_ref, blob_id) = (parsed.staged.blob_ref.clone(), *blob_id);
 
     // Ciphertext on disk must NOT contain plaintext marker.
     let (hh, jj) = blob_id.shard_components();
@@ -762,13 +741,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         .await
         .take()
         .context("expected staged encrypted upload for commit-error test")?;
-    let commit_err_blob_ref = match &parsed_for_commit_err.staged {
-        StagedUpload::Blob {
-            blob_ref: br @ BlobRef::StoreV1 { .. },
-            ..
-        } => br.clone(),
-        _ => anyhow::bail!("expected StoreV1 staged blob"),
-    };
+    let commit_err_blob_ref = parsed_for_commit_err.staged.blob_ref.clone();
 
     let unreachable_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(200))
@@ -1016,7 +989,6 @@ async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_comple
     let files_toml = format!(
         "[files]\n\
          default_store = \"local_enc\"\n\
-         inline_threshold_bytes = 0\n\
          max_blob_bytes = 1048576\n\n\
          {}",
         fix.toml_block()

@@ -1,5 +1,6 @@
 -- Derived terms must follow edits, grants and file protection in the same transaction.
 BEGIN;
+\ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('term_owner'), ('term_reader');
 DO $$
@@ -13,8 +14,8 @@ BEGIN
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.documents(space,title) VALUES ('term_owner','Café notes') RETURNING id INTO doc;
-    INSERT INTO vault.files(document_id,filename,description,mime_type,data)
-        VALUES (doc,'Résumé.txt','Café notes','text/plain','test') RETURNING id INTO attachment;
+    INSERT INTO vault.files(document_id,filename,description,mime_type,checksum)
+        VALUES (doc,'Résumé.txt','Café notes','text/plain',pg_temp.blob('test')) RETURNING id INTO attachment;
     IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc
                    AND normalized='cafe notes' AND words @@ to_tsquery('simple','cafe & notes'))
        OR NOT EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1) WHERE file_id=attachment)

@@ -1,8 +1,7 @@
-use myctx_core::types::{BlobRef, MAX_QUERY_CHARS};
+use myctx_core::types::MAX_QUERY_CHARS;
 use myctx_store::compute_body_pagination;
 use myctx_store::documents::DocumentSortOrder as SortOrder;
 use rstest::rstest;
-use uuid::Uuid;
 
 use super::*;
 use crate::content::dto::*;
@@ -301,47 +300,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
         (120_000, 200_000, false, None)
     );
     Ok(())
-}
-
-#[test]
-fn classify_file_for_ui_hides_blob_uri_and_keeps_external_refs() {
-    let hex = "a".repeat(64);
-    let blob_uri = format!("blob:sha256/{hex}");
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some(&blob_uri));
-    assert!(dl);
-    assert_eq!(blob_ref.as_ref().map(BlobRef::to_uri), Some(blob_uri));
-    assert_eq!(pub_uri, None);
-
-    let store_uri = format!("store:myb2/v1/{}", Uuid::now_v7());
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some(&store_uri));
-    assert!(dl);
-    assert_eq!(blob_ref.as_ref().map(BlobRef::to_uri), Some(store_uri));
-    assert_eq!(pub_uri, None);
-
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("store:malformed/bad"));
-    assert!(!dl);
-    assert_eq!(blob_ref, None);
-    assert_eq!(pub_uri, None);
-
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("blob:sha256/nothex"));
-    assert!(!dl);
-    assert_eq!(blob_ref, None);
-    assert_eq!(pub_uri, None);
-
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(true, None);
-    assert!(dl);
-    assert_eq!(blob_ref, None);
-    assert_eq!(pub_uri, None);
-
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("paperless:doc/142"));
-    assert!(!dl);
-    assert_eq!(blob_ref, None);
-    assert_eq!(pub_uri.as_deref(), Some("paperless:doc/142"));
-
-    let (dl, blob_ref, pub_uri) = classify_file_for_ui(false, Some("immich:asset/1234"));
-    assert!(!dl);
-    assert_eq!(blob_ref, None);
-    assert_eq!(pub_uri.as_deref(), Some("immich:asset/1234"));
 }
 
 #[rstest]

@@ -11,12 +11,12 @@ use myctx::config::{Config, S3Credentials, StoreSecrets};
 use myctx::db::TxContext;
 use myctx::error::{AppError, UploadErrorCode};
 use myctx::files::{
-    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, StagedUpload,
+    CommitUploadParams, FileTransfers, FilesState, MultipartCaller,
     commit_staged_upload_with_file_id, hash_capability_token,
 };
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::types::{BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx::types::{BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_test_support::fixtures::with_fixture;
@@ -138,7 +138,6 @@ required_scopes = ["context:read"]
 
 [files]
 default_store = "myb2"
-inline_threshold_bytes = 0
 max_blob_bytes = 33554432
 max_direct_upload_bytes = 1048576
 upload_cutoff_bytes = 2097152
@@ -646,14 +645,15 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
 
     // Verify DB state (`vault.files` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(
-        "SELECT external_uri, external_size_bytes, checksum, is_secret FROM vault.files WHERE id = $1",
+        "SELECT b.uri, f.size_bytes, f.checksum, f.is_secret
+         FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1",
     )
     .bind(file_12m_id)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert!(vf_row.get::<bool, _>("is_secret"));
-    let uri_12m: String = vf_row.get("external_uri");
-    let ext_sz_12m: i64 = vf_row.get("external_size_bytes");
+    let uri_12m: String = vf_row.get("uri");
+    let ext_sz_12m: i64 = vf_row.get("size_bytes");
     let db_sha_12m: String = vf_row.get("checksum");
     assert!(uri_12m.starts_with("store:myb2/v1/"));
     assert_eq!(ext_sz_12m, payload_12m.len() as i64);
@@ -1742,13 +1742,13 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
             mime_type: "application/pdf".to_string(),
-            allow_db_mime_autodetect: false,
             replace_file_id: None,
         },
-        StagedUpload::Blob {
+        BlobPutResult {
             blob_ref: BlobRef::parse(&uri_5b).context("invalid uri_5b")?,
             sha256_hex: myctx_types::Sha256Hex::try_new(sha_5b)?,
             size_bytes: payload_5b.len() as u64,
+            stored_size_bytes: None,
         },
         Some(myctx_types::FileUuid::from_non_nil(file_5b_id)?),
     )

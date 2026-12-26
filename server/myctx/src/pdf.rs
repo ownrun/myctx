@@ -7,12 +7,10 @@ use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::BlobRef;
-use myctx_files::download::load_legacy_inline_file_bytes;
+use myctx_files::download::find_contents;
 use myctx_store::FILE_EXTRACTOR_VERSION;
 use myctx_types::{AuthScope, EffectiveScopes, FileUuid, UserId};
 use reqwest::{Client, StatusCode, Url};
-use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -26,7 +24,7 @@ const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Not stored as an empty page, because that would delete text imported from Paperless.
 pub type UnreadableFiles = HashSet<(FileUuid, String)>;
 
-type FileCandidate = (Uuid, String, bool, Option<String>, Option<i64>, String);
+type FileCandidate = (Uuid, String, String);
 
 pub struct Extractor {
     endpoint: Option<Url>,
@@ -121,7 +119,7 @@ impl Extractor {
     pub async fn index_one(
         &self,
         pools: &DbPools,
-        blobs: &dyn BlobStore,
+        blobs: &Arc<dyn BlobStore>,
         user: UserId,
         cursor: &mut Option<FileUuid>,
         unreadable: &mut UnreadableFiles,
@@ -152,19 +150,18 @@ impl Extractor {
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
                     sqlx::query_as::<_, FileCandidate>(
-                    "SELECT f.id, f.checksum, f.has_data, f.external_uri, f.external_size_bytes, f.mime_type
+                    "SELECT f.id, f.checksum, f.mime_type
                      FROM vault.active_files f
                      CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
                      WHERE m.archived_at IS NULL
                        AND (($4 AND f.mime_type='application/pdf') OR (
                          (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
-                         AND COALESCE(f.size_bytes,f.external_size_bytes,0)<=$5
+                         AND COALESCE(f.size_bytes,0)<=$5
                          AND ($4 OR EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
                            AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
                        ))
                        AND ($1::uuid IS NULL OR f.id > $1)
-                       AND (f.has_data OR f.external_uri LIKE 'blob:%' OR f.external_uri LIKE 'store:%')
-                       AND COALESCE(f.size_bytes, f.external_size_bytes, 0) <= $2
+                       AND f.checksum <> '' AND COALESCE(f.size_bytes, 0) <= $2
                        AND NOT EXISTS (SELECT FROM vault.file_pages p WHERE p.file_id = f.id
                            AND p.checksum = f.checksum AND p.extractor = $3)
                        AND NOT EXISTS (SELECT FROM unnest($6::uuid[], $7::text[]) AS skip(id, checksum)
@@ -184,33 +181,18 @@ impl Extractor {
                 })
             })
             .await?;
-        let Some((raw_id, checksum, inline, uri, size, mime)) = candidate else {
+        let Some((raw_id, checksum, mime)) = candidate else {
             *cursor = None;
             return Ok(false);
         };
         let id = FileUuid::from_non_nil(raw_id)?;
         *cursor = Some(id);
-        let bytes = if inline {
-            load_legacy_inline_file_bytes(pools, &ctx, id)
-                .await?
-                .context("File changed")?
-        } else {
-            let key = uri
-                .as_deref()
-                .and_then(BlobRef::parse)
-                .context("Not a stored blob")?;
-            let len = size.and_then(|s| u64::try_from(s).ok());
-            let source = blobs.open_verified_full(&key, len, Some(&checksum)).await?;
-            anyhow::ensure!(source.total_size <= MAX_BYTES, "File too large");
-            let mut bytes = Vec::new();
-            source
-                .reader
-                .take(MAX_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await?;
-            anyhow::ensure!(bytes.len() as u64 == source.total_size, "Incomplete file");
-            bytes
-        };
+        let bytes = find_contents(pools, blobs, &ctx, id)
+            .await?
+            .context("File changed")?
+            .read_all(MAX_BYTES)
+            .await?
+            .context("File too large")?;
         let Some(pages) = self.pages(&mime, bytes).await? else {
             tracing::warn!(file_id = %id, "file text cannot be read; next try in a day or after a restart");
             unreadable.insert((id, checksum));
@@ -285,7 +267,7 @@ impl Extractor {
                         let mut cursor = cursors.remove(&u.user_id).flatten();
                         tokio::select! {
                             _ = shutdown.changed() => return,
-                            result = self.index_one(&pools, blobs.as_ref(), u.user_id, &mut cursor, &mut unreadable) => match result {
+                            result = self.index_one(&pools, &blobs, u.user_id, &mut cursor, &mut unreadable) => match result {
                                 Ok(processed) => busy |= processed,
                                 Err(err) => {
                                     failed = true;
@@ -320,7 +302,7 @@ impl Extractor {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
 

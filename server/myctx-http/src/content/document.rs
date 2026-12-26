@@ -6,21 +6,18 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
-use futures_util::stream::{self, StreamExt};
-use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AclRole;
-use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
-use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination};
+use myctx_store::{MemberOrder, compute_body_pagination};
 use myctx_types::{AuditReason, DocumentTitle, DocumentUuid, FileUuid, Tag};
 use serde::Deserialize;
 
 use super::dto::{
-    ContentDocumentDetailResponse, ContentFileView, DocumentDetailQuery,
-    UpdateContentDocumentRequest, document_circle_view, document_member_view,
+    ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
+    document_circle_view, document_member_view,
 };
 use super::file_view;
 use super::parsing::parse_detail_params;
@@ -63,31 +60,12 @@ fn detail_params(
     }
 }
 
-async fn resolve_files(blobs: &dyn BlobStore, files: Vec<RawFileRow>) -> Vec<ContentFileView> {
-    // Legacy blobs can require a remote stat. Bound the fan-out and keep the
-    // original order, including any file promoted by the focus_file parameter.
-    stream::iter(files)
-        .map(|file| async move {
-            let size = resolve_file_size(
-                blobs,
-                file.size_bytes,
-                file.external_size_bytes,
-                file.external_uri.as_deref(),
-            )
-            .await;
-            file_view(file, size)
-        })
-        .buffered(4)
-        .collect()
-        .await
-}
-
-async fn render_detail(
+fn render_detail(
     state: &ConsoleState,
     raw: DocumentDetailRecord,
     body_offset: i32,
 ) -> ContentDocumentDetailResponse {
-    let files = resolve_files(state.blobs.as_ref(), raw.files).await;
+    let files = raw.files.into_iter().map(file_view).collect();
 
     let returned_chars = raw.body.chars().count();
     let (body_total_chars, body_offset, body_truncated, next_body_offset) =
@@ -188,7 +166,7 @@ async fn get_api_content_document(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let detail = render_detail(&state, raw, params.body_offset).await;
+    let detail = render_detail(&state, raw, params.body_offset);
     Ok(api_json(StatusCode::OK, &detail))
 }
 
@@ -338,7 +316,7 @@ async fn patch_api_content_document(
             })
         })
         .await?;
-    let detail = render_detail(&state, raw, 0).await;
+    let detail = render_detail(&state, raw, 0);
     Ok(api_json(StatusCode::OK, &detail))
 }
 

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, ErrorCode};
-use crate::types::BoxFuture;
+use crate::types::{BlobPutResult, BoxFuture};
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -460,6 +460,24 @@ impl DbPools {
 }
 
 /// Parse a row that selects every `mcp.users_ro` column of `DbUser`.
+/// Record contents that a store has just written, before the files that use them. Lock the
+/// document first. With several blobs, go in the order of their checksums.
+pub async fn add_blob(
+    tx: &mut Transaction<'_, Postgres>,
+    blob: &BlobPutResult,
+) -> Result<(), AppError> {
+    let size = i64::try_from(blob.size_bytes)
+        .map_err(|_out_of_range| AppError::PayloadTooLarge("File is too large.".into()))?;
+    sqlx::query("SELECT vault.add_blob($1, $2, $3)")
+        .bind(blob.sha256_hex.as_str())
+        .bind(size)
+        .bind(blob.blob_ref.to_uri())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
 pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
     let raw_user_id: Uuid = row.get("user_id");
     let user_id = UserId::from_non_nil(raw_user_id).map_err(|err| {

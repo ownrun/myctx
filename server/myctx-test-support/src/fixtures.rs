@@ -341,7 +341,6 @@ required_scopes = ["context:read"]
 
 [files]
 blob_dir = "{blob_dir}"
-inline_threshold_bytes = 0
 max_blob_bytes = 10485760
 download_ttl = "15m"
 upload_ttl = "10m"
@@ -803,20 +802,27 @@ pub async fn insert_vault_file_owner(
         .execute(&mut *tx)
         .await?;
     sqlx::query(
+        "INSERT INTO vault.blobs (sha256, size_bytes, uri) VALUES ($1, $2, $3)
+         ON CONFLICT (sha256) DO UPDATE SET uri = EXCLUDED.uri",
+    )
+    .bind(blob.checksum)
+    .bind(i64::try_from(blob.size_bytes)?)
+    .bind(blob.uri)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
         "INSERT INTO vault.files (
            id, document_id, filename, description, mime_type,
-           data, external_uri, external_size_bytes, checksum, archived_at
+           checksum, archived_at
          ) VALUES (
            $1, $2, $3, 'e2e seeded file', $4,
-           NULL, $5, $6, $7, CASE WHEN $8 THEN now() ELSE NULL END
+           $5, CASE WHEN $6 THEN now() ELSE NULL END
          )",
     )
     .bind(file_id)
     .bind(document_id)
     .bind(filename)
     .bind(mime_type)
-    .bind(blob.uri)
-    .bind(i64::try_from(blob.size_bytes)?)
     .bind(blob.checksum)
     .bind(archived)
     .execute(&mut *tx)

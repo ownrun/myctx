@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_core::types::{BlobRef, MAX_QUERY_CHARS, PreviewKind};
+use myctx_core::types::{MAX_QUERY_CHARS, PreviewKind};
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
@@ -288,26 +288,6 @@ pub fn clean_browse_snippet(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Classify a file attachment for JSON presentation:
-/// - `downloadable = has_data || is_managed_blob_uri(external_uri)`
-/// - Hide server-internal `blob:sha256/*` and `store:<name>/v1/<uuidv7>` URIs from JSON
-///   (`external_uri: None`), keeping external references like `paperless:doc/142` or `immich:asset/...`.
-pub fn classify_file_for_ui(
-    has_data: bool,
-    external_uri: Option<&str>,
-) -> (bool, Option<BlobRef>, Option<String>) {
-    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse) {
-        (true, Some(blob_ref), None)
-    } else if let Some(uri) = external_uri
-        && (uri.starts_with("blob:") || uri.starts_with("store:"))
-    {
-        // Defensively hide even malformed internal `blob:` / `store:` URIs from Console JSON.
-        (has_data, None, None)
-    } else {
-        (has_data, None, external_uri.map(str::to_string))
-    }
 }
 
 pub fn parse_file_id(raw: &str) -> Result<FileUuid, ApiErr> {

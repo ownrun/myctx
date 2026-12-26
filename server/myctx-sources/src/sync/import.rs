@@ -4,15 +4,14 @@ use std::io::Cursor;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_blobs::StoreLockGuard;
-use myctx_core::db::{DbPools, TxContext, UploadTarget};
+use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AuthUser;
+use myctx_core::types::{AuthUser, BlobPutResult};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUid, McpAuditReason, SourceUuid,
     SpaceName, Username,
 };
-use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
 use super::feed::cmp_opt_dates_oldest_first;
@@ -29,7 +28,6 @@ use crate::email::{
 };
 use crate::store::{SourceAuditAction, SourceAuditActor};
 
-pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
 const MAX_ATTACHMENT_INDICES: usize = 64;
 
 impl SourceSyncEngine {
@@ -354,7 +352,7 @@ impl SourceSyncEngine {
                 version,
                 can_access_vault,
             } => {
-                let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
+                let (staged, write_lock) = stage_attachments_for_import(
                     self,
                     &self.read_ctx(auth),
                     &mut prepared.document,
@@ -378,7 +376,6 @@ impl SourceSyncEngine {
                     .run_write_tx(
                         SyncActor::User(auth),
                         common.reason.into_inner(),
-                        has_inline_bytea,
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
                     )
                     .await?;
@@ -471,7 +468,7 @@ impl SourceSyncEngine {
         should_stage: bool,
         clear_keys: &[S],
     ) -> Result<ImportEmailOutcome, AppError> {
-        let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
+        let (staged, write_lock) = stage_attachments_for_import(
             self,
             &self.read_ctx(auth),
             &mut document,
@@ -493,7 +490,6 @@ impl SourceSyncEngine {
             .run_write_tx(
                 SyncActor::User(auth),
                 common.reason.into_inner(),
-                has_inline_bytea,
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
             )
             .await?;
@@ -625,79 +621,42 @@ pub async fn stage_attachments_for_import(
     document: &mut PreparedEmailDocument,
     target: UploadTarget,
     should_stage: bool,
-) -> Result<(Vec<StagedAttachment>, bool, Option<StoreLockGuard>), AppError> {
+) -> Result<(Vec<StagedAttachment>, Option<StoreLockGuard>), AppError> {
     let attachments = std::mem::take(&mut document.attachments);
     if !should_stage || attachments.is_empty() {
-        return Ok((Vec::new(), false, None));
+        return Ok((Vec::new(), None));
     }
     let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
     let budget = engine.pools.upload_budget(ctx, target).await?;
     budget.check_content(&document.title, &document.body)?;
     budget.check_size(bytes)?;
-    let inline_threshold = engine
-        .config
-        .files
-        .inline_threshold_bytes
-        .min(MAX_INLINE_BYTEA_BYTES);
+    // Hold the store lock from the first write until the caller has committed.
+    let write_lock = match &engine.registry {
+        Some(registry) => registry.acquire_default_write_lock().await?,
+        None => None,
+    };
     let mut staged = Vec::with_capacity(attachments.len());
-    let mut has_inline_bytea = false;
-    let mut write_lock: Option<StoreLockGuard> = None;
     for att in attachments {
-        let len = att.bytes.len() as u64;
-        if inline_threshold > 0 && len <= inline_threshold {
-            has_inline_bytea = true;
-            let checksum = hex::encode(Sha256::digest(&att.bytes));
-            staged.push(StagedAttachment::Inline {
-                filename: att.filename,
-                mime_type: att.mime_type,
-                bytes: att.bytes,
-                checksum,
-            });
-        } else {
-            // Hold shared `.maintenance.lock` on `LocalEncrypted` default stores before
-            // `blobs.put` through the caller's PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
-            if write_lock.is_none()
-                && let Some(ref registry) = engine.registry
-            {
-                write_lock = registry.acquire_default_write_lock().await?;
-            }
-            // Content-addressed / encrypted blob fsync BEFORE Postgres `vault.files` commit.
-            let put = engine
-                .blobs
-                .put(
-                    Box::pin(Cursor::new(att.bytes)),
-                    engine.config.files.max_blob_bytes,
-                )
-                .await?;
-            let external_size_bytes = i64::try_from(put.size_bytes).map_err(|_out_of_range| {
-                AppError::PayloadTooLarge("Attachment size exceeds BIGINT maximum.".to_string())
-            })?;
-            staged.push(StagedAttachment::Blob {
-                filename: att.filename,
-                mime_type: att.mime_type,
-                external_uri: put.blob_ref.to_uri(),
-                external_size_bytes,
-                checksum: put.sha256_hex.into_inner(),
-            });
-        }
+        let blob = engine
+            .blobs
+            .put(
+                Box::pin(Cursor::new(att.bytes)),
+                engine.config.files.max_blob_bytes,
+            )
+            .await?;
+        staged.push(StagedAttachment {
+            filename: att.filename,
+            mime_type: att.mime_type,
+            blob,
+        });
     }
-    Ok((staged, has_inline_bytea, write_lock))
+    Ok((staged, write_lock))
 }
 
-pub enum StagedAttachment {
-    Blob {
-        filename: String,
-        mime_type: &'static str,
-        external_uri: String,
-        external_size_bytes: i64,
-        checksum: String,
-    },
-    Inline {
-        filename: String,
-        mime_type: &'static str,
-        bytes: Vec<u8>,
-        checksum: String,
-    },
+pub struct StagedAttachment {
+    filename: String,
+    mime_type: &'static str,
+    blob: BlobPutResult,
 }
 
 /// Query imported-document counts and up to 5 most recent active imported documents per source
@@ -1305,61 +1264,26 @@ pub async fn insert_staged_attachments_in_tx(
     document_id: DocumentUuid,
     attachments: Vec<StagedAttachment>,
 ) -> Result<u32, AppError> {
+    // Two imports with the same attachments must lock them in the same order.
+    let mut blobs: Vec<_> = attachments.iter().map(|att| &att.blob).collect();
+    blobs.sort_by(|a, b| a.sha256_hex.as_str().cmp(b.sha256_hex.as_str()));
+    for blob in blobs {
+        add_blob(tx, blob).await?;
+    }
     let mut attachments_saved = 0u32;
     for att in attachments {
-        let rows_affected = match att {
-            StagedAttachment::Blob {
-                filename,
-                mime_type,
-                external_uri,
-                external_size_bytes,
-                checksum,
-            } => sqlx::query(
-                "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, external_size_bytes, checksum)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 ON CONFLICT (document_id, external_uri)
-                   WHERE external_uri IS NOT NULL AND archived_at IS NULL
-                 DO NOTHING",
-            )
-            .bind(document_id.as_uuid())
-            .bind(&filename)
-            .bind("Email attachment")
-            .bind(mime_type)
-            .bind(&external_uri)
-            .bind(external_size_bytes)
-            .bind(&checksum)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected(),
-            StagedAttachment::Inline {
-                filename,
-                mime_type,
-                bytes,
-                checksum,
-            } => sqlx::query(
-                "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
-                 SELECT $1::uuid, $2::text, $3::text, $4::text, $5::bytea
-                 WHERE NOT EXISTS (
-                   SELECT 1
-                   FROM vault.files
-                   WHERE document_id = $1
-                     AND checksum = $6
-                     AND archived_at IS NULL
-                 )",
-            )
-            .bind(document_id.as_uuid())
-            .bind(&filename)
-            .bind("Email attachment")
-            .bind(mime_type)
-            .bind(bytes.as_slice())
-            .bind(&checksum)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .rows_affected(),
-        };
-        if rows_affected > 0 {
+        let inserted = sqlx::query(
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
+             SELECT $1, $2, 'Email attachment', $3, $4 WHERE NOT vault.has_contents($1, $4)",
+        )
+        .bind(document_id.as_uuid())
+        .bind(&att.filename)
+        .bind(att.mime_type)
+        .bind(att.blob.sha256_hex.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        if inserted.rows_affected() > 0 {
             attachments_saved = attachments_saved.saturating_add(1);
         }
     }

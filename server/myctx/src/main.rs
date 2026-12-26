@@ -96,7 +96,7 @@ enum Command {
     Doctor,
     /// Manage encrypted store generation keys (`init`, `inspect`, `rewrap`, `rotate-gen`, `drain-uploads`)
     Keys(KeysArgs),
-    /// Verify encrypted blobs referenced in vault.files (must run as DB owner `context`)
+    /// Read the contents in encrypted stores and check them against the database (must run as DB owner `context`)
     VerifyBlobs(VerifyBlobsArgs),
     /// Decrypt an LCB2 blob offline from disk or directly from an encrypted store (zero Postgres dependency)
     RecoverBlob(RecoverBlobArgs),
@@ -302,7 +302,7 @@ struct GcBlobsArgs {
 
 #[derive(Args)]
 struct MigrateBlobsArgs {
-    /// Source configured store name (e.g. `local`, `local_enc`, `myb2`, `my_r2`)
+    /// Source configured store name (e.g. `local`, `local_enc`, `myb2`, `my_r2`), or `database` for small files that older versions kept in PostgreSQL
     #[arg(long)]
     from: String,
     /// Destination configured store name (e.g. `local_enc`, `myb2`, `my_r2`, `local`)
@@ -326,7 +326,7 @@ struct MigrateBlobsArgs {
 
 #[derive(Args)]
 struct S3QualifyArgs {
-    /// Configured S3 store name from `[files.stores.<name>]`
+    /// Name of an encrypted store from `[files.stores.<name>]`
     #[arg(long)]
     store: String,
     /// Optional probe key prefix inside the bucket (defaults to `<store.prefix>/_qualify`)
@@ -384,10 +384,10 @@ struct KeysRewrapTarget {
 struct VerifyBlobsArgs {
     #[command(flatten)]
     target: VerifyBlobsTarget,
-    /// Randomly sample N files in vault.files per targeted store
+    /// Check N random stored contents in each store
     #[arg(long, conflicts_with = "all")]
     sample: Option<u64>,
-    /// Verify all files in vault.files per targeted store (default)
+    /// Check all stored contents in each store (default)
     #[arg(long, conflicts_with = "sample")]
     all: bool,
     /// Authenticate only the 160-byte EOF footer without streaming full encrypted payload
@@ -403,10 +403,10 @@ struct VerifyBlobsArgs {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct VerifyBlobsTarget {
-    /// Configured S3 store name from `[files.stores.<name>]`
+    /// Name of an encrypted store from `[files.stores.<name>]`
     #[arg(long)]
     store: Option<String>,
-    /// Verify every configured S3 store in deterministic sorted order
+    /// Check every encrypted store
     #[arg(long)]
     all_stores: bool,
 }

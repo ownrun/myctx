@@ -478,10 +478,10 @@ BEGIN
     END IF;
   ELSE
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
-      v_old := (to_jsonb(OLD) - ARRAY['data', 'document_id', 'created_by', 'created_at', 'id']) || jsonb_build_object('file_id', OLD.id);
+      v_old := (to_jsonb(OLD) - ARRAY['blob_sha256', 'document_id', 'created_by', 'created_at', 'id']) || jsonb_build_object('file_id', OLD.id);
     END IF;
     IF TG_OP IN ('INSERT', 'UPDATE') THEN
-      v_new := (to_jsonb(NEW) - ARRAY['data', 'document_id', 'created_by', 'created_at', 'id']) || jsonb_build_object('file_id', NEW.id);
+      v_new := (to_jsonb(NEW) - ARRAY['blob_sha256', 'document_id', 'created_by', 'created_at', 'id']) || jsonb_build_object('file_id', NEW.id);
     END IF;
     IF TG_OP = 'INSERT' THEN
       v_changed := ARRAY['filename', 'description', 'mime_type', 'external_uri', 'size_bytes', 'checksum'];

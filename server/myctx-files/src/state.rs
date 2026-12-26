@@ -5,14 +5,15 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_core::types::BlobPutResult;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
-    MultipartInitResponse, ReplaceMissingBehavior, StagedUpload, UploadCap, UploadDestination,
-    UploadState, UploadedFileResult, hash_capability_token,
+    MultipartInitResponse, ReplaceMissingBehavior, UploadCap, UploadDestination, UploadState,
+    UploadedFileResult, hash_capability_token,
 };
 
 /// File services shared by link redemption and uploads.
@@ -295,8 +296,7 @@ impl ReservedUpload<'_> {
         filename: String,
         description: Option<String>,
         mime_type: String,
-        allow_db_mime_autodetect: bool,
-        staged: StagedUpload,
+        staged: BlobPutResult,
         default_reason: &'static str,
     ) -> Result<UploadedFileResult, AppError> {
         let state = self.state;
@@ -317,7 +317,6 @@ impl ReservedUpload<'_> {
                 filename,
                 description: description.unwrap_or_else(|| cap.description.as_str().to_owned()),
                 mime_type,
-                allow_db_mime_autodetect,
                 replace_file_id: cap.target.replace_file_id(),
             },
             staged,

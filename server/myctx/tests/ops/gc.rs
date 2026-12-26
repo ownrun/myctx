@@ -1,10 +1,16 @@
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
-use myctx::files::{GcBlobsOptions, run_gc_blobs, run_gc_blobs_with_options};
-use myctx::types::parse_blob_sha256_uri;
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
+use myctx::files::{
+    GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
+};
+use myctx_blobs::StoreRegistry;
+use myctx_database_tests::store_blob;
+use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
+use myctx_types::StoreName;
 use serde_json::json;
+use sqlx::PgPool;
 
 pub async fn local_gc(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
@@ -31,10 +37,8 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     };
     let active = find("active.txt")?;
     let archived = find("archived.txt")?;
-    let active_blob_hex =
-        parse_blob_sha256_uri(json_str(active, "external_uri")?).context("active blob")?;
-    let archived_blob_hex =
-        parse_blob_sha256_uri(json_str(archived, "external_uri")?).context("archived blob")?;
+    let active_blob_hex = json_str(active, "checksum")?;
+    let archived_blob_hex = json_str(archived, "checksum")?;
     let result = env
         .tool_ok(
             &jwt,
@@ -64,6 +68,18 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .open(&orphan_path)?
         .set_modified(old_time)?;
 
+    // A record of contents that no file uses goes too.
+    let owner = PgPool::connect(&env.context_url).await?;
+    sqlx::query("INSERT INTO vault.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)")
+        .bind(&orphan_hex)
+        .execute(&owner)
+        .await?;
+    let records = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM vault.blobs WHERE sha256 = $1")
+            .bind(&orphan_hex)
+            .fetch_one(&owner)
+    };
+
     // gc-blobs MUST refuse to run as myctx_mcp!
     assert!(
         run_gc_blobs(&env.config, &env.proxy_url).await.is_err(),
@@ -72,7 +88,9 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 
     // Default 24h GC uses max(mtime, ctime) on Unix (RFC 0008), so a freshly created orphan
     // with backdated mtime is preserved while its ctime is still within the grace period.
+    assert_eq!(records().await?, 1);
     let default_gc_stats = run_gc_blobs(&env.config, &env.context_url).await?;
+    assert_eq!(records().await?, 0);
     assert_eq!(default_gc_stats.deleted, 0);
     assert_eq!(default_gc_stats.skipped_grace, 1);
     assert!(
@@ -105,6 +123,27 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         blob_path(archived_blob_hex).exists(),
         "soft-archived referenced blob must be preserved"
     );
+
+    // Move contents that an older version kept in the database into the store.
+    let old = store_blob(&env.ephemeral_admin_pool, "kept in the database").await?;
+    sqlx::query(
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+         VALUES ($1,'old.txt','text/plain',$2)",
+    )
+    .bind(json_uuid(&saved, "id")?)
+    .bind(&old)
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
+    let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
+    let options = MigrateBlobsOptions::new(
+        StoreName::parse_strict("database")?,
+        env.config.files.default_store.clone(),
+    );
+    let report = run_migrate_blobs(&registry, &env.config, &owner, options.clone()).await?;
+    assert_eq!((report.migrated, report.failed), (1, 0));
+    assert_eq!(std::fs::read(blob_path(&old))?, b"kept in the database");
+    let again = run_migrate_blobs(&registry, &env.config, &owner, options).await?;
+    assert_eq!(again.total_candidates, 0);
 
     Ok(())
 }

@@ -1,5 +1,6 @@
 -- Owners see who read a secret, with the agent's own name. New agents can start limited.
 BEGIN;
+\ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('v_mom'), ('v_dad'), ('v_lee');
 
@@ -22,8 +23,8 @@ BEGIN
   PERFORM set_config('myctx.actor', 'console', true);
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   INSERT INTO context.documents (space, title) VALUES ('v_mom', 'Bank') RETURNING id INTO v_doc;
-  INSERT INTO vault.files (document_id, filename, mime_type, data, is_secret)
-    VALUES (v_doc, 'codes.txt', 'text/plain', 'x', true) RETURNING id INTO v_file;
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum, is_secret)
+    VALUES (v_doc, 'codes.txt', 'text/plain', pg_temp.blob('x'), true) RETURNING id INTO v_file;
   INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_doc, v_dad, 'write');
 
   -- Dad's agent downloads the file. Its private name must not reach Mom.

@@ -4,7 +4,6 @@ use jiff::Timestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
-use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::circles::{
@@ -20,7 +19,7 @@ use myctx_store::documents::{
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
 use myctx_store::files::{archive_file, restore_file};
-use myctx_store::{MemberOrder, classify_file_storage, load_my_circles, load_whoami};
+use myctx_store::{MemberOrder, load_my_circles, load_whoami};
 use myctx_types::{
     AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
     SpaceName, Tag,
@@ -441,31 +440,23 @@ pub async fn get_document(
     )
     .await?;
 
-    // Resolve blob sizes from persisted metadata first (zero S3 calls); fall back to stat only for legacy rows.
-    let mut files = Vec::with_capacity(rec.files.len());
-    for rf in rec.files {
-        let storage = classify_file_storage(rf.has_data, rf.external_uri.as_deref());
-        let size_bytes = resolve_file_size(
-            deps.blobs.as_ref(),
-            rf.size_bytes,
-            rf.external_size_bytes,
-            rf.external_uri.as_deref(),
-        )
-        .await;
-        files.push(FileLinkInfo {
+    let files = rec
+        .files
+        .into_iter()
+        .map(|rf| FileLinkInfo {
+            storage: rf.storage(),
+            size_bytes: rf.size_bytes(),
             id: rf.id,
             document_id: rf.document_id,
             filename: rf.filename,
             description: rf.description,
             mime_type: rf.mime_type,
-            storage,
-            size_bytes,
             checksum: rf.checksum,
             external_uri: rf.external_uri,
             created_by: rf.created_by,
             created_at: rf.created_at,
-        });
-    }
+        })
+        .collect();
 
     let returned_chars = rec.body.chars().count() as u32;
     let end_pos = body_offset.saturating_add(returned_chars);

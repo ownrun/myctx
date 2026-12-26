@@ -300,13 +300,100 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
 const EMBEDDINGS: &str = "
     INSERT INTO context.users(username) VALUES ('ana');
     INSERT INTO context.documents(space,title) VALUES ('ana','Plan');
-    INSERT INTO vault.files(document_id,filename,mime_type,data)
-      SELECT id,'plan.txt','text/plain','text' FROM context.documents;
+    INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES (encode(sha256('text'),'hex'),4,'text');
+    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+      SELECT id,'plan.txt','text/plain',encode(sha256('text'),'hex') FROM context.documents;
     INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
       SELECT id,'compatible/v1/3/upgrade',0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.documents;
     INSERT INTO context.target_embeddings
       (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
       SELECT document_id,'compatible/v1/2/upgrade',id,filename,0,0,0,0,0,ARRAY[-0.5,3]::real[] FROM vault.files";
+
+// Before, every file had its own copy: in the database, in a local folder or in an encrypted store.
+#[tokio::test]
+async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = myctx::connect(&db.owner_url).await?;
+        let to_separate_copies = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20261228000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_separate_copies).await?;
+        owner
+            .execute(
+                "INSERT INTO context.users(username) VALUES ('ana');
+                 INSERT INTO context.documents(space,title) VALUES ('ana','Trip'), ('ana','Copy');
+                 CREATE TEMP TABLE old AS SELECT * FROM (VALUES
+                   ('Trip', 'old.pdf', NULL, 'store:main/v1/1', 4, repeat('a',64), 3),
+                   ('Copy', 'new.pdf', NULL, 'store:main/v1/2', 4, repeat('a',64), 2),
+                   ('Trip', 'local.pdf', NULL, 'blob:sha256/' || repeat('a',64), 4, '', 1),
+                   ('Trip', 'paper.pdf', 'text'::bytea, 'paperless:doc/1', NULL, encode(sha256('text'),'hex'), 1),
+                   ('Copy', 'paper.pdf', NULL, 'store:main/v1/3', 4, encode(sha256('text'),'hex'), 1),
+                   ('Trip', 'link.pdf', NULL, 'paperless:doc/2', NULL, 'd41d8cd9', 1)
+                 ) v(title, filename, data, uri, size, checksum, age);
+                 INSERT INTO vault.files
+                   (document_id,filename,mime_type,data,external_uri,external_size_bytes,checksum,created_at)
+                 SELECT d.id,filename,'application/pdf',data,uri,size,checksum,now()-age*interval '1 day'
+                 FROM old JOIN context.documents d USING (title)",
+            )
+            .await?;
+        cmd_migrate(&owner).await?;
+
+        type File = (String, String, Option<String>, Option<i64>, Option<String>, Option<Vec<u8>>);
+        let files: Vec<File> = sqlx::query_as(
+            "SELECT d.title, f.filename, f.external_uri, f.size_bytes, b.uri, b.data
+             FROM vault.files f JOIN context.documents d ON d.id = f.document_id
+             LEFT JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+             ORDER BY d.title, f.filename",
+        )
+        .fetch_all(&owner)
+        .await?;
+        let expected = [
+            ("Copy", "new.pdf", None, Some(4), Some("store:main/v1/2"), None),
+            ("Copy", "paper.pdf", None, Some(4), None, Some("text")),
+            ("Trip", "link.pdf", Some("paperless:doc/2"), None, None, None),
+            ("Trip", "local.pdf", None, Some(4), Some("store:main/v1/2"), None),
+            ("Trip", "old.pdf", None, Some(4), Some("store:main/v1/2"), None),
+            ("Trip", "paper.pdf", Some("paperless:doc/1"), Some(4), None, Some("text")),
+        ]
+        .map(|(title, name, link, size, uri, data)| -> File {
+            (
+                title.into(),
+                name.into(),
+                link.map(Into::into),
+                size,
+                uri.map(Into::into),
+                data.map(|text: &str| text.as_bytes().to_vec()),
+            )
+        });
+        assert_eq!(files, expected);
+
+        // One address cannot serve two files of a document in the old tables.
+        let error = cmd_revert(&owner, &to_separate_copies)
+            .await
+            .err()
+            .context("reverted shared contents")?;
+        assert!(format!("{error:#}").contains("same contents twice"), "{error:#}");
+        owner
+            .execute("UPDATE vault.files SET archived_at = now() WHERE filename = 'old.pdf'")
+            .await?;
+        cmd_revert(&owner, &to_separate_copies).await?;
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM vault.files
+             WHERE data = 'text' OR external_uri IN ('store:main/v1/2', 'paperless:doc/2')",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert_eq!(kept, 6);
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
 
 // An existing deployment can install pgvector after its last upgrade.
 #[tokio::test]

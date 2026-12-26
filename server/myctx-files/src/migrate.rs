@@ -1,16 +1,15 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Cursor;
 
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
-use myctx_blobs::blob_store::{BlobStore as _, encode_hex_lower};
+use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::RowEntityUuid;
 use myctx_core::config::{Config, StoreConfig};
-use myctx_core::types::{BlobPutResult, BlobRef, is_valid_sha256_hex};
-use myctx_types::{DocumentUuid, FileUuid, StoreName};
+use myctx_core::types::{BlobPutResult, BlobRef};
+use myctx_types::StoreName;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
 use tokio::io::AsyncReadExt as _;
 
@@ -21,6 +20,9 @@ pub const DEFAULT_MIGRATE_CONCURRENCY: usize = 4;
 
 /// Maximum permitted row concurrency for `migrate-blobs`.
 pub const MAX_MIGRATE_CONCURRENCY: usize = 16;
+
+/// `--from` name of the contents that older versions kept in the database.
+const DATABASE: &str = "database";
 
 /// Options controlling optional crash-resumable blob migration ([`run_migrate_blobs`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +76,9 @@ pub async fn open_registry_for_migrate_blobs(
 /// Per-file failure captured during [`run_migrate_blobs`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MigrateBlobFailure {
-    pub file_id: FileUuid,
-    pub external_uri: String,
+    pub sha256: String,
+    /// Empty for contents in the database.
+    pub uri: String,
     pub error: String,
 }
 
@@ -94,157 +97,12 @@ pub struct MigrateBlobsReport {
     pub failures: Vec<MigrateBlobFailure>,
 }
 
-/// Candidate `vault.files` row loaded for migration and preflight checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MigrateCandidateRow {
-    pub file_id: FileUuid,
-    pub document_id: DocumentUuid,
-    pub external_uri: String,
-    pub external_size_bytes: Option<u64>,
-    pub checksum: String,
-    pub is_archived: bool,
-}
-
-/// Conflict detected during `--to local` `uq_vault_files_document_uri` preflight validation
-/// (RFC 0006 Section 7.3 step 3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LocalPreflightConflict {
-    /// Active source row lacks a valid 64-hex SHA-256 checksum required for `blob:sha256/<hex>`.
-    InvalidChecksum {
-        file_id: FileUuid,
-        document_id: DocumentUuid,
-        checksum: String,
-    },
-    /// Two or more active source rows on the same document share a checksum and would violate
-    /// `uq_vault_files_document_uri` once rewritten to `blob:sha256/<checksum>`.
-    DuplicateActiveSource {
-        document_id: DocumentUuid,
-        target_uri: String,
-        file_ids: Vec<FileUuid>,
-    },
-    /// An active source row would collide with an already-existing active local row on the same document.
-    ExistingActiveLocalCollision {
-        document_id: DocumentUuid,
-        target_uri: String,
-        source_file_id: FileUuid,
-        existing_file_id: FileUuid,
-    },
-}
-
-/// Pure preflight validator for `--to local` migrations against `uq_vault_files_document_uri`
-/// (`UNIQUE (document_id, external_uri) WHERE external_uri IS NOT NULL AND archived_at IS NULL`).
-///
-/// Checks ALL active (`!is_archived`) source rows for:
-/// 1. Missing or invalid 64-hex SHA-256 `checksum`.
-/// 2. Duplicate `(document_id, lower(checksum))` pairs among active source rows.
-/// 3. Collisions with already-existing active destination-local rows (`existing_active_local`,
-///    supplied as `(file_id, document_id, external_uri)` tuples).
-pub fn check_local_destination_preflight(
-    candidates: &[MigrateCandidateRow],
-    existing_active_local: &[(FileUuid, DocumentUuid, String)],
-) -> Vec<LocalPreflightConflict> {
-    let mut conflicts = Vec::new();
-    let mut active_by_target: BTreeMap<(DocumentUuid, String), Vec<FileUuid>> = BTreeMap::new();
-    let mut active_valid_targets: Vec<(FileUuid, DocumentUuid, String)> = Vec::new();
-
-    candidates.iter().for_each(|row| {
-        if row.is_archived {
-            return;
-        }
-        let norm_checksum = row.checksum.trim().to_ascii_lowercase();
-        if !is_valid_sha256_hex(&norm_checksum) {
-            conflicts.push(LocalPreflightConflict::InvalidChecksum {
-                file_id: row.file_id,
-                document_id: row.document_id,
-                checksum: row.checksum.clone(),
-            });
-            return;
-        }
-        let target_uri = format!("blob:sha256/{norm_checksum}");
-        active_by_target
-            .entry((row.document_id, target_uri.clone()))
-            .or_default()
-            .push(row.file_id);
-        active_valid_targets.push((row.file_id, row.document_id, target_uri));
-    });
-
-    conflicts.extend(
-        active_by_target
-            .into_iter()
-            .filter(|(_, file_ids)| file_ids.len() > 1)
-            .map(|((document_id, target_uri), file_ids)| {
-                LocalPreflightConflict::DuplicateActiveSource {
-                    document_id,
-                    target_uri,
-                    file_ids,
-                }
-            }),
-    );
-
-    let existing_map: HashMap<(DocumentUuid, String), FileUuid> = existing_active_local
-        .iter()
-        .map(|(file_id, document_id, uri)| ((*document_id, uri.clone()), *file_id))
-        .collect();
-
-    active_valid_targets
-        .into_iter()
-        .for_each(|(source_file_id, document_id, target_uri)| {
-            if let Some(&existing_file_id) = existing_map.get(&(document_id, target_uri.clone()))
-                && existing_file_id != source_file_id
-            {
-                conflicts.push(LocalPreflightConflict::ExistingActiveLocalCollision {
-                    document_id,
-                    target_uri,
-                    source_file_id,
-                    existing_file_id,
-                });
-            }
-        });
-
-    conflicts
-}
-
-/// Format `--to local` preflight conflicts into a human-readable operator diagnostic listing all
-/// conflicting `file_id`s.
-pub fn format_local_preflight_conflicts(conflicts: &[LocalPreflightConflict]) -> String {
-    let mut lines = Vec::with_capacity(conflicts.len() + 1);
-    lines.push(format!(
-        "migrate-blobs --to local preflight failed with {} conflict(s) (no blobs copied or rows updated):",
-        conflicts.len()
-    ));
-    lines.extend(conflicts.iter().map(|conflict| match conflict {
-            LocalPreflightConflict::InvalidChecksum {
-                file_id,
-                document_id,
-                checksum,
-            } => {
-                format!(
-                    "  - invalid/missing SHA-256 checksum for active file_id={file_id} (document_id={document_id}, checksum={checksum:?})"
-                )
-            }
-            LocalPreflightConflict::DuplicateActiveSource {
-                document_id,
-                target_uri,
-                file_ids,
-            } => {
-                let ids: Vec<String> = file_ids.iter().map(FileUuid::to_string).collect();
-                format!(
-                    "  - duplicate active source rows on document_id={document_id} targeting {target_uri}: file_ids=[{}]",
-                    ids.join(", ")
-                )
-            }
-            LocalPreflightConflict::ExistingActiveLocalCollision {
-                document_id,
-                target_uri,
-                source_file_id,
-                existing_file_id,
-            } => {
-                format!(
-                    "  - active source file_id={source_file_id} collides with existing active local file_id={existing_file_id} on document_id={document_id} ({target_uri})"
-                )
-            }
-    }));
-    lines.join("\n")
+#[derive(sqlx::FromRow)]
+struct Candidate {
+    sha256: String,
+    /// `None` for contents in the database.
+    uri: Option<String>,
+    size_bytes: Option<i64>,
 }
 
 /// Copy one blob from `src_ref` to `to_store`, verifying plaintext size, SHA-256 checksum,
@@ -269,11 +127,30 @@ pub async fn copy_and_verify_single_blob(
         && stream.total_size != exp_size
     {
         anyhow::bail!(
-            "source blob {src_ref} size {} does not match expected external_size_bytes {exp_size}",
+            "source blob {src_ref} size {} does not match expected size {exp_size}",
             stream.total_size
         );
     }
 
+    write_and_verify(
+        registry,
+        stream,
+        to_store,
+        expected_size,
+        expected_sha256,
+        verify,
+    )
+    .await
+}
+
+async fn write_and_verify(
+    registry: &StoreRegistry,
+    stream: BlobRangeStream,
+    to_store: &StoreName,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    verify: bool,
+) -> Result<BlobPutResult> {
     let put = registry
         .put_to_store(to_store, stream.reader, stream.total_size)
         .await
@@ -292,7 +169,7 @@ pub async fn copy_and_verify_single_blob(
         && put.size_bytes != exp_size
     {
         anyhow::bail!(
-            "migrated blob size {} does not match vault.files.external_size_bytes {exp_size}",
+            "migrated blob size {} does not match vault.blobs.size_bytes {exp_size}",
             put.size_bytes
         );
     }
@@ -408,11 +285,9 @@ enum RowMigrateOutcome {
 /// **Safety invariants:**
 /// 1. Asserts PostgreSQL `current_user == "context"` (table owner) before querying or writing.
 /// 2. Rejects `from_store == to_store`, missing stores, and `legacy-read-only` S3 destinations.
-/// 3. Runs complete `uq_vault_files_document_uri` preflight validation for `--to local` BEFORE
-///    copying any blob or modifying any row.
-/// 4. Processes per `vault.files.id` row with bounded concurrency (zero cross-user dedup: S3
-///    destinations always mint a fresh `BlobId` and fresh `per_blob_dek` per row).
-/// 5. Never deletes source blobs during migration (crash-resumable and reversible).
+/// 3. Copies each `vault.blobs` row once, with bounded concurrency. The files that share these
+///    contents do not change.
+/// 4. Never deletes source blobs during migration (crash-resumable and reversible).
 pub async fn run_migrate_blobs(
     registry: &StoreRegistry,
     config: &Config,
@@ -432,12 +307,14 @@ pub async fn run_migrate_blobs(
         );
     }
 
-    let from_cfg = config.files.store(&opts.from_store).with_context(|| {
-        format!(
+    // Older versions kept small files in the database. A store may also have this name.
+    let from_cfg = config.files.store(&opts.from_store);
+    if from_cfg.is_none() && opts.from_store.as_str() != DATABASE {
+        anyhow::bail!(
             "migrate-blobs source store {:?} is not configured in [files.stores]",
             opts.from_store
-        )
-    })?;
+        );
+    }
     let to_cfg = config.files.store(&opts.to_store).with_context(|| {
         format!(
             "migrate-blobs destination store {:?} is not configured in [files.stores]",
@@ -445,7 +322,7 @@ pub async fn run_migrate_blobs(
         )
     })?;
 
-    if !registry.contains_store(&opts.from_store) {
+    if from_cfg.is_some() && !registry.contains_store(&opts.from_store) {
         anyhow::bail!(
             "migrate-blobs source store {:?} is not open in StoreRegistry",
             opts.from_store
@@ -458,9 +335,8 @@ pub async fn run_migrate_blobs(
         );
     }
 
-    let from_uses_cas = from_cfg.uses_legacy_cas();
     let to_uses_cas = to_cfg.uses_legacy_cas();
-    if from_uses_cas != registry.uses_legacy_cas(&opts.from_store) {
+    if from_cfg.is_some_and(|c| c.uses_legacy_cas() != registry.uses_legacy_cas(&opts.from_store)) {
         anyhow::bail!(
             "migrate-blobs source store {:?} type mismatch between config and StoreRegistry",
             opts.from_store
@@ -495,105 +371,28 @@ pub async fn run_migrate_blobs(
     // Strict RLS data-loss guard: must run as table owner `context`.
     assert_db_owner_context(pool).await?;
 
-    let uri_prefix = if from_uses_cas {
-        "blob:sha256/".to_string()
-    } else {
-        format!("store:{}/v1/", opts.from_store)
-    };
-
-    // Query ALL matching rows (active AND soft-archived) in deterministic order.
-    let raw_rows = sqlx::query(
-        "SELECT id, document_id, external_uri, external_size_bytes, checksum, (archived_at IS NOT NULL) AS is_archived
-         FROM vault.files
-         WHERE external_uri IS NOT NULL
-           AND starts_with(external_uri, $1)
-         ORDER BY created_at ASC, id ASC",
+    let uri_prefix = from_cfg.map(|cfg| {
+        if cfg.uses_legacy_cas() {
+            "blob:sha256/".to_string()
+        } else {
+            format!("store:{}/v1/", opts.from_store)
+        }
+    });
+    let candidates: Vec<Candidate> = sqlx::query_as(
+        "SELECT sha256, uri, size_bytes FROM vault.blobs
+         WHERE CASE WHEN $1::text IS NULL THEN uri IS NULL ELSE starts_with(uri, $1) END
+         ORDER BY created_at, sha256",
     )
     .bind(&uri_prefix)
     .fetch_all(pool)
     .await
-    .context("migrate-blobs failed querying candidate vault.files rows")?;
-
-    let candidates = raw_rows
-        .into_iter()
-        .map(|r| {
-            let file_id: FileUuid = r
-                .entity_uuid("id")
-                .context("invalid file id in vault.files")?;
-            let document_id: DocumentUuid = r
-                .entity_uuid("document_id")
-                .context("invalid document_id in vault.files")?;
-            let external_uri: String = r.try_get("external_uri")?;
-            let raw_size: Option<i64> = r.try_get("external_size_bytes")?;
-            let external_size_bytes = match raw_size {
-                Some(v) => Some(u64::try_from(v).with_context(|| {
-                    format!("vault.files row {file_id} has negative external_size_bytes ({v})")
-                })?),
-                None => None,
-            };
-            let checksum: String = r.try_get("checksum")?;
-            let is_archived: bool = r.try_get("is_archived")?;
-            Ok(MigrateCandidateRow {
-                file_id,
-                document_id,
-                external_uri,
-                external_size_bytes,
-                checksum,
-                is_archived,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    // Complete `uq_vault_files_document_uri` preflight ONLY when destination uses legacy CAS (`blob:sha256/*`).
-    if to_uses_cas {
-        let active_document_ids: Vec<_> = candidates
-            .iter()
-            .filter(|c| !c.is_archived)
-            .map(|c| c.document_id)
-            .collect::<HashSet<DocumentUuid>>()
-            .into_iter()
-            .map(DocumentUuid::into_uuid)
-            .collect();
-
-        let existing_active_local: Vec<(FileUuid, DocumentUuid, String)> =
-            if active_document_ids.is_empty() {
-                Vec::new()
-            } else {
-                let existing_rows = sqlx::query(
-                    "SELECT id, document_id, external_uri
-                     FROM vault.files
-                     WHERE document_id = ANY($1)
-                       AND archived_at IS NULL
-                       AND external_uri IS NOT NULL
-                       AND starts_with(external_uri, 'blob:sha256/')",
-                )
-                .bind(&active_document_ids)
-                .fetch_all(pool)
-                .await
-                .context("migrate-blobs failed querying existing active local vault.files rows")?;
-
-                existing_rows
-                    .into_iter()
-                    .map(|er| {
-                        Ok((
-                            er.entity_uuid("id")
-                                .context("invalid existing local file id in vault.files")?,
-                            er.entity_uuid("document_id")
-                                .context("invalid existing local document_id in vault.files")?,
-                            er.try_get("external_uri")?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            };
-
-        let conflicts = check_local_destination_preflight(&candidates, &existing_active_local);
-        if !conflicts.is_empty() {
-            anyhow::bail!("{}", format_local_preflight_conflicts(&conflicts));
-        }
-    }
+    .context("migrate-blobs failed querying vault.blobs")?;
 
     let total_candidates = candidates.len() as u64;
-    let verify = opts.resolve_verify(from_cfg, to_cfg);
+    let verify = match from_cfg {
+        Some(cfg) => opts.resolve_verify(cfg, to_cfg),
+        None => opts.verify.unwrap_or(true),
+    };
     if opts.dry_run {
         return Ok(MigrateBlobsReport {
             from_store: opts.from_store,
@@ -609,26 +408,10 @@ pub async fn run_migrate_blobs(
         });
     }
 
-    let from_store = opts.from_store.clone();
     let to_store = opts.to_store.clone();
 
     let outcomes: Vec<RowMigrateOutcome> = stream::iter(candidates)
-        .map(|row| {
-            let from_store = &from_store;
-            let to_store = &to_store;
-            async move {
-                migrate_one_row(
-                    registry,
-                    pool,
-                    row,
-                    from_store,
-                    from_uses_cas,
-                    to_store,
-                    verify,
-                )
-                .await
-            }
-        })
+        .map(|row| migrate_one_row(registry, pool, row, &to_store, verify))
         .buffer_unordered(opts.concurrency)
         .collect()
         .await;
@@ -652,7 +435,7 @@ pub async fn run_migrate_blobs(
             failures.push(failure);
         }
     });
-    failures.sort_by_key(|f| f.file_id);
+    failures.sort_by(|a, b| a.sha256.cmp(&b.sha256));
 
     tracing::info!(
         from_store = %opts.from_store,
@@ -683,37 +466,17 @@ pub async fn run_migrate_blobs(
 async fn migrate_one_row(
     registry: &StoreRegistry,
     pool: &PgPool,
-    row: MigrateCandidateRow,
-    from_store: &StoreName,
-    from_is_local: bool,
+    row: Candidate,
     to_store: &StoreName,
     verify: bool,
 ) -> RowMigrateOutcome {
-    let file_id = row.file_id;
-    let external_uri = row.external_uri.clone();
-
-    match migrate_one_row_inner(
-        registry,
-        pool,
-        &row,
-        from_store,
-        from_is_local,
-        to_store,
-        verify,
-    )
-    .await
-    {
+    match migrate_one_row_inner(registry, pool, &row, to_store, verify).await {
         Ok(outcome) => outcome,
         Err(err) => {
-            tracing::warn!(
-                file_id = %file_id,
-                external_uri = %external_uri,
-                error = %err,
-                "migrate-blobs failed migrating file row"
-            );
+            tracing::warn!(sha256 = %row.sha256, uri = ?row.uri, error = %err, "migrate-blobs failed");
             RowMigrateOutcome::Failed(MigrateBlobFailure {
-                file_id,
-                external_uri,
+                sha256: row.sha256,
+                uri: row.uri.unwrap_or_default(),
                 error: format!("{err:#}"),
             })
         }
@@ -723,109 +486,58 @@ async fn migrate_one_row(
 async fn migrate_one_row_inner(
     registry: &StoreRegistry,
     pool: &PgPool,
-    row: &MigrateCandidateRow,
-    from_store: &StoreName,
-    from_is_local: bool,
+    row: &Candidate,
     to_store: &StoreName,
     verify: bool,
 ) -> Result<RowMigrateOutcome> {
-    let src_ref = BlobRef::parse_uri(&row.external_uri).with_context(|| {
-        format!(
-            "invalid managed blob URI {:?} on vault.files row {}",
-            row.external_uri, row.file_id
-        )
-    })?;
-
-    match (&src_ref, from_is_local) {
-        (BlobRef::LocalSha256(_), true) => {}
-        (BlobRef::StoreV1 { store, .. }, false) if store == from_store => {}
-        _ => {
-            anyhow::bail!(
-                "source URI {:?} on vault.files row {} does not match source store {from_store:?}",
-                row.external_uri,
-                row.file_id
-            );
-        }
-    }
-
-    let expected_sha = {
-        let trimmed = row.checksum.trim();
-        if trimmed.is_empty() {
-            // When migrating a local `blob:sha256/<hex>` row with an empty checksum column,
-            // fall back to the content-addressed URI's SHA-256 so integrity is still verified.
-            match &src_ref {
-                BlobRef::LocalSha256(uri_sha) => Some(uri_sha.as_str().to_string()),
-                BlobRef::StoreV1 { .. } => None,
-            }
-        } else {
-            let lower = trimmed.to_ascii_lowercase();
-            if !is_valid_sha256_hex(&lower) {
-                anyhow::bail!(
-                    "vault.files row {} has invalid non-hex checksum {:?}",
-                    row.file_id,
-                    row.checksum
-                );
-            }
-            Some(lower)
-        }
-    };
+    let size = row.size_bytes.map(u64::try_from).transpose()?;
 
     // Hold destination shared write lock from staging/copy through PostgreSQL commit (RFC 0008 Section 5.5).
-    let _write_lock = registry
+    let write_lock = registry
         .acquire_write_lock(to_store)
         .await
         .with_context(|| {
             format!("migrate-blobs failed acquiring shared write lock for {to_store:?}")
         })?;
 
-    let put = copy_and_verify_single_blob(
-        registry,
-        &src_ref,
-        to_store,
-        row.external_size_bytes,
-        expected_sha.as_deref(),
-        verify,
-    )
-    .await?;
+    let put = if let Some(uri) = &row.uri {
+        let source = BlobRef::parse(uri).with_context(|| format!("invalid address {uri:?}"))?;
+        copy_and_verify_single_blob(registry, &source, to_store, size, Some(&row.sha256), verify)
+            .await?
+    } else {
+        let data: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT data FROM vault.blobs WHERE sha256 = $1")
+                .bind(&row.sha256)
+                .fetch_one(pool)
+                .await
+                .context("failed reading contents from the database")?;
+        let Some(data) = data else {
+            return Ok(RowMigrateOutcome::SkippedAlreadyMigrated);
+        };
+        let len = data.len() as u64;
+        let stream = BlobRangeStream {
+            reader: Box::pin(Cursor::new(data)),
+            total_size: len,
+            start: 0,
+            end_inclusive: len.saturating_sub(1),
+            content_length: len,
+        };
+        write_and_verify(registry, stream, to_store, size, Some(&row.sha256), verify).await?
+    };
 
-    let new_uri = put.blob_ref.to_uri();
-    let new_size_i64 = i64::try_from(put.size_bytes)
-        .context("migrated blob plaintext size exceeds PostgreSQL BIGINT max")?;
-
-    let mut tx = pool
-        .begin()
-        .await
-        .context("failed starting migrate-blobs PostgreSQL transaction")?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await
-        .context("failed setting myctx.actor GUC")?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'migrate-blobs', true)")
-        .execute(&mut *tx)
-        .await
-        .context("failed setting myctx.reason GUC")?;
-
+    // A newer upload of the same contents may have moved them already.
     let res = sqlx::query(
-        "UPDATE vault.files
-         SET external_uri = $1,
-             external_size_bytes = $2,
-             checksum = CASE WHEN btrim(checksum) = '' THEN $3 ELSE checksum END
-         WHERE id = $4 AND external_uri = $5",
+        "UPDATE vault.blobs SET uri = $1, size_bytes = $2, data = NULL
+         WHERE sha256 = $3 AND uri IS NOT DISTINCT FROM $4",
     )
-    .bind(&new_uri)
-    .bind(new_size_i64)
-    .bind(put.sha256_hex.as_str())
-    .bind(row.file_id.as_uuid())
-    .bind(&row.external_uri)
-    .execute(&mut *tx)
+    .bind(put.blob_ref.to_uri())
+    .bind(i64::try_from(put.size_bytes)?)
+    .bind(&row.sha256)
+    .bind(&row.uri)
+    .execute(pool)
     .await
-    .context("failed updating vault.files.external_uri")?;
-
-    tx.commit()
-        .await
-        .context("failed committing migrate-blobs PostgreSQL transaction")?;
-
-    drop(_write_lock);
+    .context("failed updating vault.blobs")?;
+    drop(write_lock);
 
     if res.rows_affected() == 0 {
         Ok(RowMigrateOutcome::SkippedAlreadyMigrated)
@@ -838,8 +550,8 @@ async fn migrate_one_row_inner(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
-    use std::io::Cursor;
     use std::sync::Arc;
 
     use myctx_blobs::blob_store::{BlobStore, LocalPlaintextBlobStore};
@@ -848,7 +560,7 @@ mod tests {
     use myctx_blobs::test_helpers::TestS3Fixture;
     use myctx_core::config::RecipientPolicy;
     use myctx_core::types::BlobError;
-    use myctx_types::{BlobId, DocumentUuid, FileUuid, StoreName};
+    use myctx_types::StoreName;
 
     use super::*;
 
@@ -871,172 +583,8 @@ mod tests {
         Ok((fx.mock, Arc::new(fx.store)))
     }
 
-    #[test]
-    fn preflight_local_detects_invalid_checksum_active_dupes_and_existing_local_collisions() {
-        let document_a = DocumentUuid::now_v7();
-        let document_b = DocumentUuid::now_v7();
-        let sha1 = "a".repeat(64);
-        let sha1_upper = "A".repeat(64);
-        let sha2 = "b".repeat(64);
-        let sha3 = "c".repeat(64);
-
-        let f_bad_sha = FileUuid::now_v7();
-        let f_dup_1 = FileUuid::now_v7();
-        let f_dup_2 = FileUuid::now_v7();
-        let f_archived_same = FileUuid::now_v7();
-        let f_other_document_same = FileUuid::now_v7();
-        let f_collides_existing = FileUuid::now_v7();
-        let f_existing_local = FileUuid::now_v7();
-        let f_clean = FileUuid::now_v7();
-
-        let candidates = vec![
-            // 1. Missing/invalid checksum on active row -> InvalidChecksum
-            MigrateCandidateRow {
-                file_id: f_bad_sha,
-                document_id: document_a,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(10),
-                checksum: "not-hex".to_string(),
-                is_archived: false,
-            },
-            // 2. Duplicate active source rows on same document (case-insensitive checksum match)
-            MigrateCandidateRow {
-                file_id: f_dup_1,
-                document_id: document_a,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(20),
-                checksum: sha1.clone(),
-                is_archived: false,
-            },
-            MigrateCandidateRow {
-                file_id: f_dup_2,
-                document_id: document_a,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(20),
-                checksum: sha1_upper,
-                is_archived: false,
-            },
-            // 3. Soft-archived row with same checksum on same document -> NOT a conflict!
-            MigrateCandidateRow {
-                file_id: f_archived_same,
-                document_id: document_a,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(20),
-                checksum: sha1.clone(),
-                is_archived: true,
-            },
-            // 4. Same checksum on DIFFERENT document -> NOT a conflict!
-            MigrateCandidateRow {
-                file_id: f_other_document_same,
-                document_id: document_b,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(20),
-                checksum: sha1.clone(),
-                is_archived: false,
-            },
-            // 5. Collides with existing active destination-local row on document_b
-            MigrateCandidateRow {
-                file_id: f_collides_existing,
-                document_id: document_b,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(30),
-                checksum: sha2.clone(),
-                is_archived: false,
-            },
-            // 6. Clean active row with no conflict
-            MigrateCandidateRow {
-                file_id: f_clean,
-                document_id: document_b,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(40),
-                checksum: sha3,
-                is_archived: false,
-            },
-        ];
-
-        let existing_active_local =
-            vec![(f_existing_local, document_b, format!("blob:sha256/{sha2}"))];
-
-        let conflicts = check_local_destination_preflight(&candidates, &existing_active_local);
-        assert_eq!(conflicts.len(), 3);
-        assert!(
-            conflicts.contains(&LocalPreflightConflict::InvalidChecksum {
-                file_id: f_bad_sha,
-                document_id: document_a,
-                checksum: "not-hex".to_string(),
-            })
-        );
-        assert!(
-            conflicts.contains(&LocalPreflightConflict::DuplicateActiveSource {
-                document_id: document_a,
-                target_uri: format!("blob:sha256/{sha1}"),
-                file_ids: vec![f_dup_1, f_dup_2],
-            })
-        );
-        assert!(
-            conflicts.contains(&LocalPreflightConflict::ExistingActiveLocalCollision {
-                document_id: document_b,
-                target_uri: format!("blob:sha256/{sha2}"),
-                source_file_id: f_collides_existing,
-                existing_file_id: f_existing_local,
-            })
-        );
-
-        let msg = format_local_preflight_conflicts(&conflicts);
-        assert!(msg.contains(&f_bad_sha.to_string()));
-        assert!(msg.contains(&f_dup_1.to_string()));
-        assert!(msg.contains(&f_dup_2.to_string()));
-        assert!(msg.contains(&f_collides_existing.to_string()));
-        assert!(msg.contains(&f_existing_local.to_string()));
-        assert!(!msg.contains(&f_archived_same.to_string()));
-        assert!(!msg.contains(&f_other_document_same.to_string()));
-        assert!(!msg.contains(&f_clean.to_string()));
-    }
-
-    #[test]
-    fn preflight_local_passes_when_only_archived_rows_share_checksum_or_distinct_documents() {
-        let document_a = DocumentUuid::now_v7();
-        let document_b = DocumentUuid::now_v7();
-        let sha = "d".repeat(64);
-        let candidates = vec![
-            MigrateCandidateRow {
-                file_id: FileUuid::now_v7(),
-                document_id: document_a,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(12),
-                checksum: sha.clone(),
-                is_archived: false,
-            },
-            MigrateCandidateRow {
-                file_id: FileUuid::now_v7(),
-                document_id: document_a,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(12),
-                checksum: sha.clone(),
-                is_archived: true,
-            },
-            MigrateCandidateRow {
-                file_id: FileUuid::now_v7(),
-                document_id: document_b,
-                external_uri: format!("store:myb2/v1/{}", BlobId::now_v7()),
-                external_size_bytes: Some(12),
-                checksum: sha,
-                is_archived: false,
-            },
-        ];
-        // Existing active local row on document_a has a different hash -> no collision
-        let existing = vec![(
-            FileUuid::now_v7(),
-            document_a,
-            format!("blob:sha256/{}", "e".repeat(64)),
-        )];
-        let conflicts = check_local_destination_preflight(&candidates, &existing);
-        assert!(conflicts.is_empty());
-    }
-
     #[tokio::test]
-    async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local_with_zero_cross_user_dedup()
-    -> Result<()> {
+    async fn copy_and_verify_supports_local_to_s3_s3_to_s3_s3_to_local() -> Result<()> {
         let local_root = myctx_blobs::test_helpers::TestTempDir::uncreated("migrate-local");
         let local = Arc::new(LocalPlaintextBlobStore::open(
             local_root.path().to_path_buf(),
@@ -1072,14 +620,13 @@ mod tests {
         assert!(!registry.is_local(&name_a));
         assert!(registry.is_s3(&name_a));
 
-        // Seed identical plaintext in local store (representing two separate vault.files rows)
+        // Seed identical plaintext in local store
         let payload = b"%PDF-1.7 identical family tax document bytes".to_vec();
         let local_put = registry
             .put_to_store(&local_name, Box::pin(Cursor::new(payload.clone())), 4096)
             .await?;
 
-        // 1. local -> s3_a TWICE (two separate rows sharing local content):
-        //    MUST allocate TWO distinct BlobIds and distinct ciphertexts (zero cross-user dedup!).
+        // 1. local -> s3_a twice: each copy has its own BlobId and its own key.
         let s3_a_row1 = copy_and_verify_single_blob(
             &registry,
             &local_put.blob_ref,
@@ -1100,7 +647,7 @@ mod tests {
         .await?;
         assert_ne!(
             s3_a_row1.blob_ref, s3_a_row2.blob_ref,
-            "S3 migration MUST allocate a fresh BlobId per row (zero cross-user dedup)"
+            "S3 migration MUST allocate a fresh BlobId per copy"
         );
         assert_eq!(s3_a_row1.sha256_hex, local_put.sha256_hex);
         assert_eq!(s3_a_row2.sha256_hex, local_put.sha256_hex);
@@ -1244,7 +791,7 @@ mod tests {
             .put_to_store(&local_name, Box::pin(Cursor::new(payload.clone())), 4096)
             .await?;
 
-        // 1. local_plaintext -> local_enc_a TWICE (zero cross-user dedup: distinct BlobIds)
+        // 1. local_plaintext -> local_enc_a TWICE (distinct BlobIds)
         let enc_a_1 = copy_and_verify_single_blob(
             &registry,
             &cas_put.blob_ref,
