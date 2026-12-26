@@ -19,7 +19,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `postgres/migrations/` - `sqlx` PostgreSQL 18 migrations, run as DB owner `context`.
 - `postgres/` - the `myctx-postgres-tests` crate provides disposable databases and discovers `tests/*.sql` at runtime. Keep manual benchmarks in `postgres/benchmarks/`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
-- `.github/ci/` - CI routing and regression tests.
+- `.github/ci/` - CI path lists, migration and dependency checks, and tests for the release scripts.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
 - `examples/` - CI-validated `config/config.toml` and integration templates.

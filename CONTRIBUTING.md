@@ -24,7 +24,7 @@ cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy.
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. [This list](.github/ci/paths.yml) decides which jobs a pull request starts.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |

@@ -104,11 +104,11 @@ jobs:
           cd dist
           sha256sum myctx-linux-x86_64 myctx-linux-arm64 myctx-image-linux-{amd64,arm64}.tar.gz myctx-demo.html > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.candidate || github.event_name == 'pull_request'
+        if: inputs.candidate
         with:
-          name: ${{ inputs.candidate && format('release-{0}', github.sha) || 'myctx-demo' }}
-          path: ${{ inputs.candidate && 'dist/' || 'dist/myctx-demo.html' }}
+          name: release-${{ github.sha }}
+          path: dist/
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: ${{ inputs.candidate && 14 || 3 }}
+          retention-days: 14

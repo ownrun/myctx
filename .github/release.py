@@ -50,10 +50,8 @@ def validate_release(tag, repo, sha, tags):
     notes(tag, repo, Path("CHANGELOG.md").read_text())
 
 
-def ci_preflight(event, ref, full):
-    # A PR checks release inputs, but only a complete main run can produce a bundle.
-    if not full:
-        return False
+def ci_preflight(event, ref):
+    # A PR checks release inputs, but only a main run can produce a bundle.
     tag = version()
     tags = subprocess.check_output(["git", "tag"], text=True).splitlines()
     if event == "pull_request":
@@ -217,6 +215,10 @@ def main(command):
         return
     if command == "metadata":
         print(json.dumps(registry_metadata(tag), indent=2))
+        return
+    if command == "candidate":
+        candidate = ci_preflight(os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"])
+        print(str(candidate).lower())
         return
     repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
     if command == "preflight":
