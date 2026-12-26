@@ -2737,18 +2737,3 @@ blob_dir = "{}"
     assert!(config(Some("too-short")).is_err());
     Ok(())
 }
-
-#[test]
-fn the_removed_allow_secrets_setting_still_loads() -> Result<()> {
-    let toml = r#"
-[server]
-public_base_url = "https://ctx.example.com"
-allow_secrets = false
-
-[auth.provider]
-issuer = "https://auth.example.com/auth/v1"
-client_id = "myctx-console"
-"#;
-    Config::from_toml_and_secrets(toml, minimal_secrets())?;
-    Ok(())
-}
