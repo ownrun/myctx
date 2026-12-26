@@ -12,6 +12,9 @@ COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/
 COPY webapp/myctx-text/src/lib.rs ./webapp/myctx-text/src/
 COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
+COPY database/dbtype ./database/dbtype
+COPY database/dbtype-lint/Cargo.toml ./database/dbtype-lint/
+COPY database/dbtype-lint/src/lib.rs ./database/dbtype-lint/src/
 COPY database/myctx-database ./database/myctx-database
 COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
 COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/

@@ -54,12 +54,13 @@ COPY --parents database/*/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-te
 RUN for crate in database/* server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
+COPY database/dbtype ./database/dbtype
 COPY webapp/myctx-text ./webapp/myctx-text
 COPY --exclude=dist webapp/myctx-web ./webapp/myctx-web
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find domain webapp -type f -exec touch {} + && \
+    find domain webapp database/dbtype -type f -exec touch {} + && \
     cargo fetch --locked --target wasm32-unknown-unknown && \
     cd webapp/myctx-web && \
     CARGO_INCREMENTAL=0 \
@@ -76,6 +77,9 @@ FROM base AS builder
 ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
+COPY database/dbtype ./database/dbtype
+COPY database/dbtype-lint/Cargo.toml ./database/dbtype-lint/
+COPY database/dbtype-lint/src/lib.rs ./database/dbtype-lint/src/
 COPY database/myctx-database ./database/myctx-database
 COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
 COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/

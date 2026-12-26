@@ -10,6 +10,9 @@ server/myctx-sources/tests
 server/myctx-store/tests
 server/myctx/tests
 webapp/myctx-browser-tests/tests
+!database/dbtype
+!database/dbtype-lint/Cargo.toml
+!database/dbtype-lint/src/lib.rs
 !database/myctx-database
 !database/myctx-database-tests/Cargo.toml
 !database/myctx-database-tests/src/lib.rs
