@@ -1172,9 +1172,7 @@ mod tests {
         assert!(page.next_cursor.is_none());
 
         // delete_batch deletes blob and never touches keys/gen-1.age
-        let del = store
-            .delete_batch(&page.entries)
-            .await?;
+        let del = store.delete_batch(&page.entries).await?;
         assert_eq!(del.deleted, vec![put.blob_ref.clone()]);
         assert!(del.failed.is_empty());
         assert!(store.stat(&put.blob_ref).await?.is_none());

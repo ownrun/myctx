@@ -7,9 +7,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context as _, Result};
 use myctx_config::{FilesConfig, LocalEncryptedConfig};
 use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult, BlobRef,
-    BoxFuture,
-    LCB2_FOOTER_BYTES,
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
+    BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
 };
 use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::SecretString;

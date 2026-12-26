@@ -714,19 +714,13 @@ async fn maintenance_mutations_fail_closed_after_exclusive_lock_dropped() -> Res
     // 1. LocalEncryptedGcStore::delete_batch requires an active exclusive lock.
     let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
     assert!(
-        gc_store
-            .delete_batch(&listed)
-            .await
-            .is_err(),
+        gc_store.delete_batch(&listed).await.is_err(),
         "delete_batch without acquiring exclusive lock must fail closed"
     );
     let gc_lock = gc_store.acquire_exclusive_lock().await?;
     drop(gc_lock);
     assert!(
-        gc_store
-            .delete_batch(&listed)
-            .await
-            .is_err(),
+        gc_store.delete_batch(&listed).await.is_err(),
         "delete_batch after dropping exclusive lock must fail closed"
     );
 
