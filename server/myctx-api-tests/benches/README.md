@@ -16,7 +16,7 @@ Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
 `--save /tmp/base.json` in the first and `--baseline /tmp/base.json` in the
 second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
 this for pull requests that change search code or migrations, copying the
-benchmark into the base checkout so both revisions answer the same requests.
+benchmark into the base revision so both revisions answer the same requests.
 Start it manually after other changes or to try another size.
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few
