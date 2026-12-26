@@ -13,7 +13,7 @@ use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextB
 use crate::encrypted_store::EncryptedStore;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::s3_store::S3EncryptedBlobStore;
-use crate::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
+use crate::safe_fs::validate_local_store_dirfd_overlaps;
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
@@ -384,33 +384,6 @@ impl StoreRegistry {
         Ok(managed.as_blob_store())
     }
 
-    /// Acquire the per-operation shared write lock for `store` (RFC 0008 Section 5.5).
-    ///
-    /// - For `LocalEncrypted`: acquires a shared flock on `<blob_dir>/.maintenance.lock` via
-    ///   bounded async retry (MUST be acquired BEFORE `BlobStore::put` and held until AFTER the
-    ///   PostgreSQL `vault.files` transaction commits).
-    /// - For `LocalPlaintext` and `S3Encrypted`: returns `Ok(None)`.
-    pub async fn acquire_write_lock(
-        &self,
-        store: &StoreName,
-    ) -> Result<Option<StoreLockGuard>, BlobError> {
-        match self.stores.get(store) {
-            Some(ManagedStore::LocalEncrypted(local_enc)) => {
-                let guard = local_enc.acquire_write_lock().await?;
-                Ok(Some(guard))
-            }
-            Some(ManagedStore::LocalPlaintext(_) | ManagedStore::S3Encrypted(_)) => Ok(None),
-            None => Err(BlobError::BadRequest(format!(
-                "Blob store {store:?} is not registered on this server."
-            ))),
-        }
-    }
-
-    /// Convenience helper acquiring the shared write lock on `self.default_store`.
-    pub async fn acquire_default_write_lock(&self) -> Result<Option<StoreLockGuard>, BlobError> {
-        self.acquire_write_lock(&self.default_store).await
-    }
-
     /// Mount-aware readiness check across ALL registered local stores (`LocalPlaintext` and
     /// `LocalEncrypted`) for `/readyz` (RFC 0008 Section 6.3).
     ///
@@ -704,7 +677,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registry_three_store_coexistence_write_lock_and_mount_health() -> Result<()> {
+    async fn registry_three_store_coexistence_and_mount_health() -> Result<()> {
         let s3_fx = TestS3Fixture::open_default("reg-3store", "my_s3").await?;
         let enc_fx =
             TestLocalEncFixture::open_new("reg3-enc", "local_enc", RecipientPolicy::PqRequired)
@@ -734,23 +707,6 @@ mod tests {
         assert!(registry.is_encrypted(&s3_fx.store_name));
         assert!(registry.encrypted_store(&enc_fx.store_name).is_some());
         assert!(registry.encrypted_store(&s3_fx.store_name).is_some());
-
-        // Write lock returns Some for LocalEncrypted, None for LocalPlaintext and S3Encrypted
-        assert!(
-            registry
-                .acquire_write_lock(&local_plaintext_name)
-                .await?
-                .is_none()
-        );
-        assert!(
-            registry
-                .acquire_write_lock(&s3_fx.store_name)
-                .await?
-                .is_none()
-        );
-        let lock = registry.acquire_default_write_lock().await?;
-        assert!(lock.is_some());
-        drop(lock);
 
         // Default write goes to LocalEncrypted
         let enc_put = registry

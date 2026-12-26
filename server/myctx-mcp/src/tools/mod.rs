@@ -8,7 +8,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
@@ -30,7 +30,6 @@ pub struct ToolDeps {
     pub config: Arc<Config>,
     pub pools: DbPools,
     pub blobs: Arc<dyn BlobStore>,
-    pub registry: Option<Arc<StoreRegistry>>,
     pub sources: Option<SourcesHandle>,
 }
 

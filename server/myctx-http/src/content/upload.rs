@@ -13,8 +13,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use myctx_blobs::BlobStore;
-use myctx_blobs::registry::StoreRegistry;
-use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
@@ -346,12 +344,10 @@ struct ParsedSingleShotUpload {
     description: String,
     reason: String,
     staged: BlobPutResult,
-    _write_lock: Option<StoreLockGuard>,
 }
 
 async fn parse_and_stage_single_shot_multipart(
     blobs: &dyn BlobStore,
-    registry: Option<&StoreRegistry>,
     strict_mime_allowlist: bool,
     multipart: Multipart,
     budget: UploadBudget,
@@ -359,7 +355,6 @@ async fn parse_and_stage_single_shot_multipart(
 ) -> Result<ParsedSingleShotUpload, AppError> {
     let opts = MultipartUploadOpts {
         blobs,
-        registry,
         budget,
         max_bytes,
         mime_policy: UploadMimePolicy::Declared {
@@ -382,32 +377,7 @@ async fn parse_and_stage_single_shot_multipart(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_SINGLE_SHOT_UPLOAD_REASON.to_string()),
         staged: parsed.staged,
-        _write_lock: parsed.write_lock,
     })
-}
-
-async fn run_commit_holding_write_lock<F, T>(
-    write_lock: Option<StoreLockGuard>,
-    commit_fut: F,
-) -> Result<T, AppError>
-where
-    F: std::future::Future<Output = Result<T, AppError>> + Send + 'static,
-    T: Send + 'static,
-{
-    // Spawn the commit future together with the shared `.maintenance.lock` guard onto an
-    // independent Tokio task. If the outer HTTP handler future is dropped mid-COMMIT (for
-    // example by `single_shot_timeout_middleware` or a client disconnect), dropping the
-    // `JoinHandle` detaches the task instead of cancelling it, so the shared write lock stays
-    // held until PostgreSQL finishes committing or rolling back and is released cleanly once
-    // the inner future returns.
-    tokio::spawn(async move {
-        let _write_lock = write_lock;
-        let result = commit_fut.await;
-        drop(_write_lock);
-        result
-    })
-    .await
-    .map_err(|err| AppError::Internal(err.into()))?
 }
 
 async fn commit_single_shot_upload(
@@ -429,25 +399,21 @@ async fn commit_single_shot_upload(
         description,
         reason: _,
         staged,
-        _write_lock,
     } = parsed;
 
-    run_commit_holding_write_lock(_write_lock, async move {
-        commit_staged_upload(
-            &pools,
-            &write_ctx,
-            CommitUploadParams {
-                is_secret,
-                destination,
-                filename,
-                description,
-                mime_type,
-                replace_file_id,
-            },
-            staged,
-        )
-        .await
-    })
+    commit_staged_upload(
+        &pools,
+        &write_ctx,
+        CommitUploadParams {
+            is_secret,
+            destination,
+            filename,
+            description,
+            mime_type,
+            replace_file_id,
+        },
+        staged,
+    )
     .await
 }
 
@@ -563,7 +529,6 @@ async fn upload_to(
 
     let parsed = match parse_and_stage_single_shot_multipart(
         state.blobs.as_ref(),
-        state.transfers.registry().map(AsRef::as_ref),
         state.config.files.multipart_strict_mime_allowlist,
         multipart,
         budget,
@@ -611,10 +576,7 @@ async fn upload_to(
 }
 
 /// Request timeout wrapper for single-shot Console attachment uploads returning a Console
-/// JSON error envelope (`408 Request Timeout`). Note that `post_api_content_document_file_upload`
-/// spawns its PostgreSQL commit together with the `.maintenance.lock` shared write guard onto
-/// an independent task so timeout-driven cancellation mid-`COMMIT` cannot release the write
-/// lock while the database commit outcome is unresolved.
+/// JSON error envelope (`408 Request Timeout`).
 async fn single_shot_timeout_middleware(
     State(timeout): State<Duration>,
     req: Request,

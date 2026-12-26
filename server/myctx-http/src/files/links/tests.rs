@@ -500,7 +500,6 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 async move {
                     match parse_and_stage_gateway_multipart(
                         blobs.as_ref(),
-                        None,
                         multipart,
                         Default::default(),
                         max_bytes,

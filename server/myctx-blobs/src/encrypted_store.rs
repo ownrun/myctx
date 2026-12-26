@@ -16,7 +16,6 @@ use crate::lcb2_codec::VerifiedBlobReport;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::s3::{PutCondition, S3Client};
 use crate::s3_store::S3EncryptedBlobStore;
-use crate::safe_fs::StoreLockGuard;
 
 /// Maximum pagination iterations when listing `keys/gen-*.age` envelopes in S3.
 const MAX_KEY_LIST_PAGES: usize = 1000;
@@ -28,8 +27,7 @@ pub enum EnvelopeVersion {
     /// endpoint omitted the `ETag` response header on GET (permitted for runtime opens; CAS
     /// replacement requires `Some(etag)`).
     S3Etag(Option<String>),
-    /// Lowercase 64-hex SHA-256 of the local `keys/gen-<N>.age` file (verified under exclusive
-    /// `.maintenance.lock` before atomic `renameat`).
+    /// Lowercase 64-hex SHA-256 of the local `keys/gen-<N>.age` file.
     LocalSha256(String),
 }
 
@@ -494,15 +492,6 @@ impl EncryptedStore {
         match self {
             Self::S3(s) => s.clone(),
             Self::Local(l) => l.clone(),
-        }
-    }
-
-    /// Acquire a shared write lock on `.maintenance.lock` for `Local` encrypted stores;
-    /// returns `Ok(None)` for `S3` stores (which do not use a local maintenance lock).
-    pub async fn acquire_write_lock(&self) -> Result<Option<StoreLockGuard>, BlobError> {
-        match self {
-            Self::Local(l) => l.acquire_write_lock().await.map(Some),
-            Self::S3(_) => Ok(None),
         }
     }
 

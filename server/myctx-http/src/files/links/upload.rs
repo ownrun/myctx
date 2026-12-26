@@ -9,7 +9,6 @@ use axum::response::{Html, IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use myctx_blobs::BlobStore;
-use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
 use myctx_files::ReservedUpload;
@@ -38,14 +37,12 @@ pub struct RawUploadQuery {
 
 pub async fn parse_and_stage_gateway_multipart(
     blobs: &dyn BlobStore,
-    registry: Option<&StoreRegistry>,
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
 ) -> Result<ParsedUpload, AppError> {
     let opts = MultipartUploadOpts {
         blobs,
-        registry,
         budget,
         max_bytes,
         mime_policy: UploadMimePolicy::SniffedAllowlist,
@@ -299,12 +296,10 @@ async fn upload_from_link(
         .await?;
     let maximum = state.config.files.max_blob_bytes;
     let limit = budget.file_limit(maximum);
-    let registry = state.transfers.registry().map(AsRef::as_ref);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
             parse_and_stage_gateway_multipart(
                 state.blobs.as_ref(),
-                registry,
                 multipart,
                 budget,
                 maximum,
@@ -318,10 +313,6 @@ async fn upload_from_link(
             mime_type,
             description,
         } => {
-            let write_lock = match registry {
-                Some(registry) => registry.acquire_default_write_lock().await?,
-                None => None,
-            };
             let (filename, mime_type, staged) = stage_raw_body_stream(
                 state.blobs.as_ref(),
                 body,
@@ -338,7 +329,6 @@ async fn upload_from_link(
                     description: description.map(ShortDescription::into_inner),
                     reason: None,
                     staged,
-                    write_lock,
                 },
                 "Programmatic file upload",
             )

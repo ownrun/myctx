@@ -113,11 +113,10 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let registry = files.transfers.registry().cloned();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = myctx_mcp::streamable_http_service_with_registry(
+    let mcp_service = myctx_mcp::streamable_http_service(
         config.clone(),
         pools.clone(),
         blobs.clone(),
-        registry.clone(),
         sources.clone(),
     )?;
     let mcp_cors = build_mcp_cors(&config)?;

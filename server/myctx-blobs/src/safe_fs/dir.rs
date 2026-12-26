@@ -457,64 +457,6 @@ impl SafeDir {
         Ok(File::from(fd))
     }
 
-    /// Open or create the permanent `.maintenance.lock` file (`0600`, no symlinks, regular file).
-    pub fn open_or_create_lock_file_0600(&self, name: &str) -> io::Result<File> {
-        validate_single_component(name)?;
-        let fd = openat(
-            &*self.fd,
-            name,
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map_err(io::Error::from)?;
-        let st = fstat(&fd).map_err(io::Error::from)?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!("lock file {:?} is not a regular file", self.path.join(name)),
-            ));
-        }
-        if (st.st_mode & 0o777) != 0o600 {
-            fchmod(&fd, Mode::from_raw_mode(0o600)).map_err(io::Error::from)?;
-        }
-        Ok(File::from(fd))
-    }
-
-    /// Open an existing `.maintenance.lock` file without creating or mutating it.
-    pub fn open_existing_lock_file(&self, name: &str, writable: bool) -> io::Result<File> {
-        validate_single_component(name)?;
-        let access = if writable {
-            OFlags::RDWR
-        } else {
-            OFlags::RDONLY
-        };
-        let fd = openat(
-            &*self.fd,
-            name,
-            access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
-        let st = fstat(&fd).map_err(io::Error::from)?;
-        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!("lock file {:?} is not a regular file", self.path.join(name)),
-            ));
-        }
-        if (st.st_mode & 0o077) != 0 {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                format!(
-                    "lock file {:?} has overly permissive mode {:04o}",
-                    self.path.join(name),
-                    st.st_mode & 0o777
-                ),
-            ));
-        }
-        Ok(File::from(fd))
-    }
-
     /// Atomically publish `src_dir/src_name` to `dst_dir/dst_name` without replacing an existing
     /// file (RFC 0008 Section 5.3).
     ///
@@ -562,8 +504,7 @@ impl SafeDir {
 
     /// Atomically replace `dst_dir/dst_name` with `src_dir/src_name` via `renameat`.
     ///
-    /// Strictly intended for `keys rewrap` CAS envelope replacement under exclusive
-    /// `.maintenance.lock` after verifying expected SHA-256. NEVER use for immutable blobs.
+    /// Only for [`Self::write_and_replace_atomic_0600`]. NEVER use for immutable blobs.
     pub fn replace_atomic(
         src_dir: &Self,
         src_name: &str,
@@ -654,12 +595,14 @@ impl SafeDir {
     /// Stage `payload` into an exclusive `0600` temp file `tmp_name`, flush + `sync_fd`, and
     /// atomically replace `final_name` in the same directory via `renameat` + dir sync.
     ///
-    /// Strictly for CAS envelope rewrapping under an exclusive lock; NEVER for immutable blobs.
+    /// The temp file is also the lock: while it exists, nobody else can replace `final_name` with
+    /// the same `tmp_name`. `check` runs in between. NEVER use this for immutable blobs.
     pub fn write_and_replace_atomic_0600(
         &self,
         tmp_name: &str,
         final_name: &str,
         payload: &[u8],
+        check: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let (mut tmp_file, mut guard) = self
             .create_exclusive_temp_file_0600(tmp_name.to_string())
@@ -669,6 +612,7 @@ impl SafeDir {
                     self.path.join(tmp_name).display()
                 )
             })?;
+        check()?;
         tmp_file
             .write_all(payload)
             .with_context(|| format!("failed writing staging file {tmp_name}"))?;

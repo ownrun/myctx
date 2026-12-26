@@ -254,7 +254,7 @@ fn resolve_physical_path(norm: &Path) -> Result<PathBuf> {
 ///   is an absolute path with no `.`/`..` components, resolves cleanly without symlink loops, and
 ///   neither it nor its physical target equals or resides inside any backup path.
 /// - Emits restic glob-escaped (`\`, `*`, `?`, `[`, `]`) literal exclude patterns for `.tmp`,
-///   `.maintenance.lock`, and all validated identity paths (both link and physical target).
+///   `.maintenance.lock` (left by older versions), and all validated identity paths (both link and physical target).
 pub fn build_backup_manifest(config_path: &Path) -> Result<BackupManifest> {
     let env_vars = collect_identity_env_vars_from_process()?;
     let borrowed: Vec<(&str, &str)> = env_vars

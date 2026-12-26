@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
-use myctx_blobs::registry::StoreRegistry;
 use myctx_config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
@@ -445,46 +444,9 @@ async fn publish_upload(
 }
 
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
-///
-/// Prefer [`store_direct_upload_with_registry`] whenever a [`StoreRegistry`] is available so
-/// `LocalEncrypted` default stores hold the shared `.maintenance.lock` from staging through
-/// PostgreSQL commit (RFC 0008 Section 5.5).
 pub async fn store_direct_upload(
     pools: &DbPools,
     blobs: &Arc<dyn BlobStore>,
-    files_config: &FilesConfig,
-    auth: &AuthUser,
-    req: DirectUploadRequest,
-) -> Result<UploadedFileResult, AppError> {
-    store_direct_upload_inner(pools, blobs, None, files_config, auth, req).await
-}
-
-/// Store a direct (in-memory) file upload using a concrete [`StoreRegistry`], holding the shared
-/// `.maintenance.lock` on `LocalEncrypted` default stores from `BlobStore::put` through
-/// PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
-pub async fn store_direct_upload_with_registry(
-    pools: &DbPools,
-    registry: &Arc<StoreRegistry>,
-    files_config: &FilesConfig,
-    auth: &AuthUser,
-    req: DirectUploadRequest,
-) -> Result<UploadedFileResult, AppError> {
-    let blobs: Arc<dyn BlobStore> = registry.clone();
-    store_direct_upload_inner(
-        pools,
-        &blobs,
-        Some(registry.as_ref()),
-        files_config,
-        auth,
-        req,
-    )
-    .await
-}
-
-async fn store_direct_upload_inner(
-    pools: &DbPools,
-    blobs: &Arc<dyn BlobStore>,
-    registry: Option<&StoreRegistry>,
     files_config: &FilesConfig,
     auth: &AuthUser,
     req: DirectUploadRequest,
@@ -528,10 +490,6 @@ async fn store_direct_upload_inner(
         .await?;
 
     pools.check_file_size(&preflight_ctx, size_bytes).await?;
-    let _write_lock = match registry {
-        Some(reg) => reg.acquire_default_write_lock().await?,
-        None => None,
-    };
     let staged = blobs
         .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;

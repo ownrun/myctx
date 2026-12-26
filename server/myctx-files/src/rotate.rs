@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
-use myctx_blobs::{BlobStore as _, EncryptedStore, StoreLockGuard};
+use myctx_blobs::{BlobStore as _, EncryptedStore};
 use myctx_config::RecipientPolicy;
 use myctx_core::owner::assert_owner;
 use myctx_types::{BlobRef, StoreId, StoreName};
@@ -66,8 +66,7 @@ enum RotateGenRowOutcome {
 }
 
 /// Crash-resumable leak-response re-encryption on any [`EncryptedStore`] (`LocalEncrypted` or
-/// `S3Encrypted`), acquiring the store's shared `.maintenance.lock` around each row's copy +
-/// PostgreSQL commit on `LocalEncrypted` stores (RFC 0008 Section 5.5).
+/// `S3Encrypted`).
 pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     store: &EncryptedStore,
     pool: &PgPool,
@@ -290,13 +289,6 @@ async fn rotate_gen_one_row_inner(
         return Ok(RotateGenRowOutcome::DryRunMatched);
     }
 
-    // Hold shared `.maintenance.lock` on `LocalEncrypted` stores around copy + PG commit
-    // (RFC 0008 Section 5.5).
-    let write_lock: Option<StoreLockGuard> = store
-        .acquire_write_lock()
-        .await
-        .with_context(|| format!("failed acquiring write lock for store {store_name:?}"))?;
-
     let stream = store
         .open_range(&old_ref, 0, None, expected_size, Some(&cand.sha256))
         .await
@@ -345,7 +337,6 @@ async fn rotate_gen_one_row_inner(
     .execute(pool)
     .await
     .context("failed updating vault.blobs during rotate-gen")?;
-    drop(write_lock);
 
     if res.rows_affected() == 0 {
         Ok(RotateGenRowOutcome::SkippedConcurrentChange)

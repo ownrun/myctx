@@ -59,7 +59,7 @@ After an interrupted `init` or a lost snippet:
 
 ## 4. Maintenance
 
-Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection; local stores serialize writes through `.maintenance.lock`.
+Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection. People can keep uploading files during garbage collection.
 
 <a name="change-recipients"></a>
 

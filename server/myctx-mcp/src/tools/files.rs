@@ -5,7 +5,6 @@ use myctx_core::types::AuthUser;
 use myctx_files::download::find_contents;
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, UploadLinkTarget, store_direct_upload,
-    store_direct_upload_with_registry,
 };
 use myctx_store::files::{UploadDocument, check_upload_document};
 use myctx_store::{FileSearch, browse_files, load_active_file_meta};
@@ -283,12 +282,8 @@ pub async fn upload_file(
         replace_file_id,
         reason,
     };
-    let uploaded = if let Some(ref registry) = deps.registry {
-        store_direct_upload_with_registry(&deps.pools, registry, &deps.config.files, auth, req)
-            .await?
-    } else {
-        store_direct_upload(&deps.pools, &deps.blobs, &deps.config.files, auth, req).await?
-    };
+    let uploaded =
+        store_direct_upload(&deps.pools, &deps.blobs, &deps.config.files, auth, req).await?;
 
     let output = UploadFileOutput {
         file: FileLinkInfo {

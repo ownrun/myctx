@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use myctx_blobs::{
     EncryptedStore, GenKekEnvelope, KeyEnvelopeBackend, LocalEncryptedBlobStore, ParsedIdentities,
-    S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend, StoreLockGuard, decrypt_gen_kek_envelope,
+    S3Client, S3EncryptedBlobStore, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     decrypt_gen_kek_envelope_bootstrap, encode_hex_lower, encrypt_gen_kek_envelope,
     init_local_encrypted_store, inspect_local_encrypted_store,
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
@@ -49,19 +49,18 @@ pub fn render_encryption_toml_snippet(
     out
 }
 
-async fn open_key_envelope_backend_for_maintenance(
+fn open_key_envelope_backend_for_maintenance(
     bundle: &EncryptedStoreCliConfig,
     store_id: StoreId,
-) -> Result<(Box<dyn KeyEnvelopeBackend>, Option<StoreLockGuard>)> {
+) -> Result<Box<dyn KeyEnvelopeBackend>> {
     match &bundle.target {
         EncryptedStoreCliTarget::Local(local) => {
-            let (backend, lock) = open_local_key_envelope_backend_for_maintenance(
+            let backend = open_local_key_envelope_backend_for_maintenance(
                 &local.blob_dir,
                 &bundle.store_name,
                 store_id,
-            )
-            .await?;
-            Ok((Box::new(backend), Some(lock)))
+            )?;
+            Ok(Box::new(backend))
         }
         EncryptedStoreCliTarget::S3 { store, credentials } => {
             let client = S3Client::new(store, credentials).with_context(|| {
@@ -70,10 +69,10 @@ async fn open_key_envelope_backend_for_maintenance(
                     bundle.store_name
                 )
             })?;
-            Ok((
-                Box::new(S3KeyEnvelopeBackend::new(client, (**store).clone())),
-                None,
-            ))
+            Ok(Box::new(S3KeyEnvelopeBackend::new(
+                client,
+                (**store).clone(),
+            )))
         }
     }
 }
@@ -496,7 +495,7 @@ pub struct KeysRewrapOutcome {
 
 /// Re-wrap one (`Some(gen_id)`) or all (`None`) configured generations in any encrypted store
 /// (`LocalEncrypted` or `S3Encrypted`) to the store's current PQ `recipients`, using strict CAS
-/// (`If-Match` on S3; exclusive `.maintenance.lock` + SHA-256 CAS + atomic `renameat` on local).
+/// (`If-Match` on S3; a temp file that only one command can create + SHA-256 CAS + atomic `renameat` on local).
 ///
 /// - `identity_override_path` selects ONLY the decryption identity override (never implicitly
 ///   trusted as the new server identity when `verify_identity_path` is supplied).
@@ -600,8 +599,7 @@ pub async fn run_keys_rewrap_encrypted_with_parsed_identities(
         );
     }
 
-    let (backend, _maintenance_lock) =
-        open_key_envelope_backend_for_maintenance(bundle, store_id).await?;
+    let backend = open_key_envelope_backend_for_maintenance(bundle, store_id)?;
 
     let mut rewrapped = Vec::with_capacity(targets.len());
     for g in &targets {
@@ -697,7 +695,6 @@ pub async fn run_keys_rewrap_encrypted_with_parsed_identities(
     }
 
     drop(decrypt_identities);
-    drop(_maintenance_lock);
 
     Ok(KeysRewrapOutcome {
         store_name: bundle.store_name.to_string(),
@@ -733,8 +730,7 @@ pub async fn run_keys_rotate_gen_init_encrypted(
     let store_id = enc.require_store_id()?;
     let config_min_next_gen = enc.require_min_next_gen()?;
 
-    let (backend, _maintenance_lock) =
-        open_key_envelope_backend_for_maintenance(bundle, store_id).await?;
+    let backend = open_key_envelope_backend_for_maintenance(bundle, store_id)?;
     let listed = backend.list_generations().await?;
     if !listed.non_canonical.is_empty() {
         anyhow::bail!(
@@ -797,7 +793,6 @@ pub async fn run_keys_rotate_gen_init_encrypted(
                 "failed publishing new generation key {object_key:?} exclusively (refusing to overwrite existing key)"
             )
         })?;
-    drop(_maintenance_lock);
 
     Ok(KeysInitOutcome {
         store_name: bundle.store_name.clone(),

@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
@@ -17,9 +16,7 @@ use super::store::open_verified_local_root;
 use crate::blob_store::BlobStoreGc;
 use crate::encrypted_store::extract_encrypted_blob_id;
 use crate::safe_fs::{
-    DEFAULT_LOCK_TIMEOUT, MAINTENANCE_LOCK_FILE, SafeDir, StoreLockGuard, StoreLockHandle,
-    StoreLockMode, WeakStoreLock, acquire_store_lock, checked_stat_effective_timestamp,
-    invalid_timestamp_sentinel,
+    SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel,
 };
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
@@ -41,8 +38,7 @@ pub struct TmpSweepStats {
 /// - Requires ZERO `age` private identities and structurally NEVER opens or enumerates `keys/`.
 /// - Validates `.myctx-store` `store_id == config.encryption.store_id` AND fails closed if
 ///   `initial_store_name != configured store_name`.
-/// - Provides sorted within-shard `BlobStoreGc::list_page` and exclusive-lock `.tmp/*.part`
-///   orphan sweeps with strict timestamp safety.
+/// - Provides sorted within-shard `BlobStoreGc::list_page` and `.tmp/*.part` orphan sweeps with strict timestamp safety.
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedGcStore {
     store_name: StoreName,
@@ -51,7 +47,6 @@ pub struct LocalEncryptedGcStore {
     blobs_dir: SafeDir,
     tmp_dir: SafeDir,
     marker: LocalStoreMarker,
-    active_exclusive_lock: Arc<Mutex<Option<WeakStoreLock>>>,
 }
 
 impl LocalEncryptedGcStore {
@@ -76,14 +71,6 @@ impl LocalEncryptedGcStore {
         let tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
             format!("gc-blobs failed opening .tmp/ in local encrypted store {store_name:?}")
         })?;
-        let _lock_check = root_dir
-            .open_existing_lock_file(MAINTENANCE_LOCK_FILE, true)
-            .with_context(|| {
-                format!(
-                    "gc-blobs failed opening {MAINTENANCE_LOCK_FILE} in local encrypted store {store_name:?}"
-                )
-            })?;
-
         Ok(Self {
             store_name,
             store_config,
@@ -91,7 +78,6 @@ impl LocalEncryptedGcStore {
             blobs_dir,
             tmp_dir,
             marker,
-            active_exclusive_lock: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -111,75 +97,16 @@ impl LocalEncryptedGcStore {
         &self.marker
     }
 
-    /// Acquire the exclusive `.maintenance.lock` for this store.
-    pub async fn acquire_exclusive_lock(&self) -> Result<StoreLockGuard, BlobError> {
-        self.acquire_exclusive_lock_with_timeout(DEFAULT_LOCK_TIMEOUT)
-            .await
-    }
-
-    /// Acquire the exclusive `.maintenance.lock` with an explicit timeout.
-    pub async fn acquire_exclusive_lock_with_timeout(
-        &self,
-        timeout: Duration,
-    ) -> Result<StoreLockGuard, BlobError> {
-        let guard = acquire_store_lock(
-            &self.root_dir,
-            &self.store_name,
-            StoreLockMode::Exclusive,
-            timeout,
-            false,
-        )
-        .await?;
-        *self
-            .active_exclusive_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard.downgrade());
-        Ok(guard)
-    }
-
-    fn upgrade_active_exclusive_lock(&self) -> Result<StoreLockHandle, BlobError> {
-        let slot = self
-            .active_exclusive_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match slot.as_ref() {
-            Some(weak) => match weak.upgrade() {
-                Some(handle) if handle.mode() == StoreLockMode::Exclusive => Ok(handle),
-                _ => Err(BlobError::Internal(anyhow::anyhow!(
-                    "exclusive maintenance lock for store {:?} was released before GC mutation",
-                    self.store_name
-                ))),
-            },
-            None => Err(BlobError::Internal(anyhow::anyhow!(
-                "GC mutation on LocalEncryptedGcStore {:?} requires an active exclusive maintenance lock",
-                self.store_name
-            ))),
-        }
-    }
-
-    /// Sweep orphaned `.tmp/*.part` staging files under the caller's held exclusive
-    /// `.maintenance.lock`, enforcing the exact same `grace_period`, `cutoff_now`, checked
+    /// Sweep orphaned `.tmp/*.part` staging files, enforcing the exact same `grace_period`, `cutoff_now`, checked
     /// `max(mtime, ctime)` timestamps (skipping invalid/future even at zero grace), and `dry_run`.
     pub async fn sweep_tmp_orphans(
         &self,
-        held_exclusive_lock: &StoreLockGuard,
         grace_period: Duration,
         cutoff_now: SystemTime,
         dry_run: bool,
     ) -> Result<TmpSweepStats, BlobError> {
-        if held_exclusive_lock.store_name() != &self.store_name
-            || held_exclusive_lock.mode() != StoreLockMode::Exclusive
-        {
-            return Err(BlobError::Internal(anyhow::anyhow!(
-                "sweep_tmp_orphans requires an exclusive lock for store {:?}",
-                self.store_name
-            )));
-        }
-
-        let lock_handle = held_exclusive_lock.clone_handle();
         let tmp_dir = self.tmp_dir.clone();
         tokio::task::spawn_blocking(move || -> Result<TmpSweepStats, BlobError> {
-            let _lock = lock_handle;
             let mut stats = TmpSweepStats::default();
             let mut names = tmp_dir.read_dir_names().map_err(BlobError::Io)?;
             names.sort();
@@ -278,11 +205,8 @@ impl BlobStoreGc for LocalEncryptedGcStore {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
         let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
-        let lock_res = self.upgrade_active_exclusive_lock();
         Box::pin(async move {
-            let lock_handle = lock_res?;
             tokio::task::spawn_blocking(move || {
-                let _lock = lock_handle;
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)
             })
             .await
