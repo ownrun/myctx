@@ -46,7 +46,7 @@ fn clean_browse_snippet_cases(#[case] raw: &str, #[case] expected: &str) {
 
 #[test]
 fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
-    let defaults = parse_documents_params(&DocumentsQuery::default())?;
+    let defaults = parse_documents_params(&RawDocumentsQuery::default())?;
     assert_eq!(defaults.query, None);
     assert_eq!(defaults.space, None);
     assert!(defaults.tags.is_empty());
@@ -59,7 +59,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(defaults.offset, 0);
 
     // Empty strings treated cleanly as omitted
-    let empties = parse_documents_params(&DocumentsQuery {
+    let empties = parse_documents_params(&RawDocumentsQuery {
         q: Some("   ".into()),
         space: Some("".into()),
         tag: Some("  ".into()),
@@ -75,7 +75,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(empties, defaults);
 
     // Out-of-range values clamp cleanly; multi-tag merges legacy `tag` + `tags` with Unicode folding & dedup
-    let clamped_hi = parse_documents_params(&DocumentsQuery {
+    let clamped_hi = parse_documents_params(&RawDocumentsQuery {
         q: Some("  Passport  ".into()),
         space: Some(" Family ".into()),
         tag: Some(" Travel ".into()),
@@ -102,7 +102,7 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.limit, 50);
     assert_eq!(clamped_hi.offset, 5000);
 
-    let clamped_lo = parse_documents_params(&DocumentsQuery {
+    let clamped_lo = parse_documents_params(&RawDocumentsQuery {
         origin: Some("note".into()),
         expiring_days: Some("-10".into()),
         limit: Some("0".into()),
@@ -124,7 +124,7 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
         .collect::<Vec<_>>()
         .join(",");
     assert!(
-        parse_documents_params(&DocumentsQuery {
+        parse_documents_params(&RawDocumentsQuery {
             tags: Some(eleven_tags),
             ..Default::default()
         })
@@ -136,7 +136,7 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(
-        parse_documents_params(&DocumentsQuery {
+        parse_documents_params(&RawDocumentsQuery {
             tags: Some(ten_tags),
             ..Default::default()
         })?
@@ -147,7 +147,7 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
 
     // Invalid origin allowlist
     assert!(
-        parse_documents_params(&DocumentsQuery {
+        parse_documents_params(&RawDocumentsQuery {
             origin: Some("sms".into()),
             ..Default::default()
         })
@@ -159,7 +159,7 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
         .into_iter()
         .for_each(|bad| {
             assert!(
-                parse_documents_params(&DocumentsQuery {
+                parse_documents_params(&RawDocumentsQuery {
                     source_prefix: Some(bad.into()),
                     ..Default::default()
                 })
@@ -194,7 +194,7 @@ fn invalid_integer_preserves_the_parse_error_without_echoing_the_input() -> anyh
 #[test]
 fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result<()> {
     let too_long = "a".repeat(MAX_QUERY_CHARS + 1);
-    let Err(err) = parse_documents_params(&DocumentsQuery {
+    let Err(err) = parse_documents_params(&RawDocumentsQuery {
         q: Some(too_long),
         ..Default::default()
     }) else {
@@ -204,7 +204,7 @@ fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result
 
     let at_limit = "a".repeat(MAX_QUERY_CHARS);
     assert!(
-        parse_documents_params(&DocumentsQuery {
+        parse_documents_params(&RawDocumentsQuery {
             q: Some(at_limit),
             ..Default::default()
         })
@@ -212,14 +212,14 @@ fn documents_query_rejects_oversized_q_and_malformed_numbers() -> anyhow::Result
     );
 
     assert!(
-        parse_documents_params(&DocumentsQuery {
+        parse_documents_params(&RawDocumentsQuery {
             limit: Some("abc".into()),
             ..Default::default()
         })
         .is_err()
     );
     assert!(
-        parse_documents_params(&DocumentsQuery {
+        parse_documents_params(&RawDocumentsQuery {
             include_archived: Some("maybe".into()),
             ..Default::default()
         })
@@ -250,36 +250,36 @@ fn parse_sort_param_cases(
 
 #[test]
 fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
-    let defaults = parse_detail_params(&DocumentDetailQuery::default())?;
+    let defaults = parse_detail_params(&DocumentDetailQuery::default());
     assert_eq!(defaults.body_offset, 0);
     assert_eq!(defaults.max_body_chars, 50_000);
     assert!(!defaults.include_archived);
 
     let clamped = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
-        body_offset: Some("-50".into()),
-        max_body_chars: Some("500".into()),
-        include_archived: Some("1".into()),
-    })?;
+        body_offset: Some(-50),
+        max_body_chars: Some(500),
+        include_archived: Some(true),
+    });
     assert_eq!(clamped.body_offset, 0);
     assert_eq!(clamped.max_body_chars, 1_000);
     assert!(clamped.include_archived);
 
     let clamped_hi = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
-        body_offset: Some("1000".into()),
-        max_body_chars: Some("999999".into()),
+        body_offset: Some(1000),
+        max_body_chars: Some(999_999),
         include_archived: None,
-    })?;
+    });
     assert_eq!(clamped_hi.body_offset, 1000);
     assert_eq!(clamped_hi.max_body_chars, 100_000);
 
     let max_offset = parse_detail_params(&DocumentDetailQuery {
         focus_file: None,
-        body_offset: Some(i32::MAX.to_string()),
+        body_offset: Some(i64::from(i32::MAX)),
         max_body_chars: None,
         include_archived: None,
-    })?;
+    });
     assert_eq!(max_offset.body_offset, i32::MAX - 1);
     assert_eq!(
         normalize_opt_filter(Some("  Школа ")).as_deref(),
@@ -370,16 +370,110 @@ fn classify_preview_kind_cases(
 }
 
 #[test]
-fn version_detail_query_clamping() -> anyhow::Result<()> {
-    let defaults = parse_version_detail_params(&VersionDetailQuery::default())?;
+fn version_detail_query_clamping() {
+    let defaults = parse_version_detail_params(&VersionDetailQuery::default());
     assert_eq!(defaults.body_offset, 0);
     assert_eq!(defaults.max_body_chars, 50_000);
 
     let clamped = parse_version_detail_params(&VersionDetailQuery {
-        body_offset: Some(i32::MAX.to_string()),
-        max_body_chars: Some("500".into()),
-    })?;
+        body_offset: Some(i64::from(i32::MAX)),
+        max_body_chars: Some(500),
+    });
     assert_eq!(clamped.body_offset, i32::MAX - 1);
     assert_eq!(clamped.max_body_chars, 1_000);
+}
+
+#[test]
+fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> anyhow::Result<()> {
+    use axum::extract::Query;
+    use axum::http::Uri;
+    use myctx_types::{DocumentSortOrder, FileKind, OriginFilter, SourcePrefix, SpaceName};
+    use myctx_wire::circles::CirclesListQuery;
+
+    let uri = |s: &str| -> anyhow::Result<Uri> { Ok(s.parse::<Uri>()?) };
+
+    // OverviewQuery: blank space -> None, valid space -> normalized SpaceName.
+    let Query(ov_blank) =
+        Query::<OverviewQuery>::try_from_uri(&uri("/api/content/overview?space=")?)?;
+    assert_eq!(ov_blank.space, None);
+    let Query(ov_ok) =
+        Query::<OverviewQuery>::try_from_uri(&uri("/api/content/overview?space=Family")?)?;
+    assert_eq!(ov_ok.space, Some(SpaceName::try_new("family")?));
+
+    // DocumentsQuery via Axum Query<T>: empty strings, truthy flags, case-insensitive enums.
+    let Query(docs_empty) = Query::<DocumentsQuery>::try_from_uri(&uri(
+        "/api/content/documents?q=&space=&origin=&source_prefix=&expiring_days=&include_archived=&sort=&limit=&offset=",
+    )?)?;
+    assert_eq!(docs_empty.space, None);
+    assert_eq!(docs_empty.origin, None);
+    assert_eq!(docs_empty.source_prefix, None);
+    assert_eq!(docs_empty.expiring_days, None);
+    assert_eq!(docs_empty.include_archived, None);
+    assert_eq!(docs_empty.sort, None);
+    assert_eq!(docs_empty.limit, None);
+    assert_eq!(docs_empty.offset, None);
+
+    let Query(docs_full) = Query::<DocumentsQuery>::try_from_uri(&uri(
+        "/api/content/documents?space=Family&origin=EMAIL&source_prefix=019A2B3C&expiring_days=30&include_archived=1&sort=TITLE&limit=25&offset=10",
+    )?)?;
+    assert_eq!(docs_full.space, Some(SpaceName::try_new("family")?));
+    assert_eq!(docs_full.origin, Some(OriginFilter::Email));
+    assert_eq!(
+        docs_full.source_prefix,
+        Some(SourcePrefix::try_new("019a2b3c")?)
+    );
+    assert_eq!(docs_full.expiring_days, Some(30));
+    assert_eq!(docs_full.include_archived, Some(true));
+    assert_eq!(docs_full.sort, Some(DocumentSortOrder::Title));
+    assert_eq!(docs_full.limit, Some(25));
+    assert_eq!(docs_full.offset, Some(10));
+
+    // FilesQuery: case-insensitive kind, blank space/limit, invalid kind rejected.
+    let Query(files_ok) = Query::<FilesQuery>::try_from_uri(&uri(
+        "/api/content/files?kind=PDF&space=Family&limit=10",
+    )?)?;
+    assert_eq!(files_ok.kind, Some(FileKind::Pdf));
+    assert_eq!(files_ok.space, Some(SpaceName::try_new("family")?));
+    assert_eq!(files_ok.limit, Some(10));
+    let Query(files_blank) =
+        Query::<FilesQuery>::try_from_uri(&uri("/api/content/files?kind=&space=&limit=")?)?;
+    assert_eq!(files_blank.kind, None);
+    assert_eq!(files_blank.space, None);
+    assert_eq!(files_blank.limit, None);
+    assert!(Query::<FilesQuery>::try_from_uri(&uri("/api/content/files?kind=exe")?).is_err());
+
+    // DocumentDetailQuery, VersionDetailQuery, FileDownloadQuery, CirclesListQuery.
+    let Query(det) = Query::<DocumentDetailQuery>::try_from_uri(&uri(
+        "/api/content/documents/x?focus_file=&body_offset=-50&max_body_chars=500&include_archived=yes",
+    )?)?;
+    assert_eq!(det.focus_file, None);
+    assert_eq!(det.body_offset, Some(-50));
+    assert_eq!(det.max_body_chars, Some(500));
+    assert_eq!(det.include_archived, Some(true));
+
+    let Query(ver) = Query::<VersionDetailQuery>::try_from_uri(&uri(
+        "/api/content/documents/x/versions/1?body_offset=&max_body_chars=2000",
+    )?)?;
+    assert_eq!(ver.body_offset, None);
+    assert_eq!(ver.max_body_chars, Some(2000));
+
+    let Query(dl) = Query::<FileDownloadQuery>::try_from_uri(&uri(
+        "/api/content/files/x?history_of=&inline=1",
+    )?)?;
+    assert_eq!(dl.history_of, None);
+    assert_eq!(dl.inline, Some(true));
+    assert!(
+        Query::<FileDownloadQuery>::try_from_uri(&uri("/api/content/files/x?inline=maybe")?)
+            .is_err()
+    );
+
+    let Query(circ) =
+        Query::<CirclesListQuery>::try_from_uri(&uri("/api/circles?include_archived=0")?)?;
+    assert_eq!(circ.include_archived, Some(false));
+    assert!(
+        Query::<CirclesListQuery>::try_from_uri(&uri("/api/circles?include_archived=maybe")?)
+            .is_err()
+    );
+
     Ok(())
 }

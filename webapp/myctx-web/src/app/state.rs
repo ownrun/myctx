@@ -570,7 +570,7 @@ impl AppState {
                 let client = ConsoleApi::new(csrf_token);
                 let res = client
                     .documents(&DocumentsQuery {
-                        limit: Some("5".to_string()),
+                        limit: Some(5),
                         ..DocumentsQuery::default()
                     })
                     .await;

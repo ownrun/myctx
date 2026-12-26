@@ -5,12 +5,42 @@ use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
 use myctx_types::FileUuid;
+use serde::Deserialize;
 
 use super::dto::{
-    DocumentDetailQuery, DocumentsQuery, ParsedDetailParams, ParsedVersionDetailParams,
-    SnippetSegment, VersionDetailQuery,
+    DocumentDetailQuery, ParsedDetailParams, ParsedVersionDetailParams, SnippetSegment,
+    VersionDetailQuery,
 };
 use crate::http::{ApiErr, bad_request, parse_opt_bool};
+
+/// Raw query extractor for `GET /api/content/documents` so semantic validation preserves exact
+/// field-specific `QueryError` messages (such as `"Invalid sort parameter."`) and permissive
+/// space filtering.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RawDocumentsQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub space: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub tags: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub source_prefix: Option<String>,
+    #[serde(default)]
+    pub expiring_days: Option<String>,
+    #[serde(default)]
+    pub include_archived: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub limit: Option<String>,
+    #[serde(default)]
+    pub offset: Option<String>,
+}
 
 pub const DEFAULT_PAGE_SIZE: i64 = 30;
 const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
@@ -116,7 +146,7 @@ fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> 
         .ok_or(QueryError::Sort)
 }
 
-pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, QueryError> {
+pub fn parse_documents_params(q: &RawDocumentsQuery) -> Result<ListingParams, QueryError> {
     let query =
         q.q.as_deref()
             .map(str::trim)
@@ -159,38 +189,30 @@ pub fn parse_documents_params(q: &DocumentsQuery) -> Result<ListingParams, Query
     })
 }
 
-fn parse_body_page(offset: Option<&str>, size: Option<&str>) -> Result<(i32, i32), QueryError> {
-    let offset = parse_opt_i64(offset, "body_offset")?
-        .unwrap_or(0)
-        .clamp(0, i64::from(i32::MAX - 1));
-    let size = parse_opt_i64(size, "max_body_chars")?
-        .unwrap_or(50_000)
-        .clamp(1_000, 100_000);
-    Ok((offset as i32, size as i32))
+fn clamp_body_page(offset: Option<i64>, size: Option<i64>) -> (i32, i32) {
+    let offset = offset.unwrap_or(0).clamp(0, i64::from(i32::MAX - 1));
+    let size = size.unwrap_or(50_000).clamp(1_000, 100_000);
+    (offset as i32, size as i32)
 }
 
-pub fn parse_detail_params(q: &DocumentDetailQuery) -> Result<ParsedDetailParams, QueryError> {
-    let (body_offset, max_body_chars) =
-        parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
-    let include_archived = parse_opt_bool(q.include_archived.as_deref(), "include_archived")?;
+pub fn parse_detail_params(q: &DocumentDetailQuery) -> ParsedDetailParams {
+    let (body_offset, max_body_chars) = clamp_body_page(q.body_offset, q.max_body_chars);
+    let include_archived = q.include_archived.unwrap_or(false);
 
-    Ok(ParsedDetailParams {
+    ParsedDetailParams {
         body_offset,
         max_body_chars,
         include_archived,
-    })
+    }
 }
 
-pub fn parse_version_detail_params(
-    q: &VersionDetailQuery,
-) -> Result<ParsedVersionDetailParams, QueryError> {
-    let (body_offset, max_body_chars) =
-        parse_body_page(q.body_offset.as_deref(), q.max_body_chars.as_deref())?;
+pub fn parse_version_detail_params(q: &VersionDetailQuery) -> ParsedVersionDetailParams {
+    let (body_offset, max_body_chars) = clamp_body_page(q.body_offset, q.max_body_chars);
 
-    Ok(ParsedVersionDetailParams {
+    ParsedVersionDetailParams {
         body_offset,
         max_body_chars,
-    })
+    }
 }
 
 fn normalize_mime_essence(mime_type: &str) -> String {

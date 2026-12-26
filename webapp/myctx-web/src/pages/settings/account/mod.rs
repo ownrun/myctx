@@ -762,7 +762,7 @@ pub fn AccountSettingsView(
                                                     let ua = format_user_agent_label(&s.user_agent);
                                                     let ua_confirm = ua.clone();
                                                     let prov_name = provider_display_name(
-                                                        (!s.provider_id.is_empty()).then_some(s.provider_id.as_str()),
+                                                        s.provider_id.as_ref().map(OidcProviderId::as_str),
                                                         s.issuer.as_str(),
                                                         &all_providers,
                                                     );

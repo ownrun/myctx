@@ -17,7 +17,8 @@ use myctx_store::secrets::{
     SingleApprovalAction, UpsertSecretParams,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, DocumentUuid, FileUuid, SecretFieldKey, UploadFilename,
+    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, SecretFieldKey,
+    UploadFilename,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
@@ -38,7 +39,7 @@ use crate::http::ConsoleRouter;
 use crate::http::no_cache_json;
 use crate::http::{
     ApiErr, ApiResult, api_error_with_code, api_json, bad_request, parse_document_id, parse_json,
-    parse_uuid, validate_reason,
+    parse_uuid,
 };
 use crate::session::Session;
 
@@ -110,6 +111,10 @@ const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 // 10. POST /api/content/documents/bulk-archive
 // ============================================================================
 
+fn reason_or_default(reason: Option<&AuditReason>, default: &'static str) -> String {
+    reason.map_or_else(|| default.to_string(), |r| r.as_str().to_string())
+}
+
 #[derive(Debug, thiserror::Error)]
 enum MutationError {
     #[error("At least one document ID is required.")]
@@ -122,8 +127,6 @@ enum MutationError {
     Version,
     #[error("expected_version must be >= 0.")]
     ExpectedVersion,
-    #[error(transparent)]
-    Reason(#[from] myctx_core::error::AppError),
     #[error(transparent)]
     Key(#[from] myctx_types::SecretFieldKeyError),
     #[error("`data` must be a JSON object.")]
@@ -192,7 +195,7 @@ async fn mutate_document_archive_state(
     } else {
         "Restored from web console"
     };
-    let reason = validate_reason(req.reason.as_deref(), default_reason).map_err(bad_request)?;
+    let reason = reason_or_default(req.reason.as_ref(), default_reason);
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let res = documents_domain::set_document_archived(
@@ -222,8 +225,7 @@ async fn post_api_content_bulk_archive(
 ) -> ApiResult {
     let req = parse_json(payload)?;
     let dedup_ids = validate_bulk_archive_ids(&req.ids).map_err(bad_request)?;
-    let reason = validate_reason(req.reason.as_deref(), "Bulk archived from web console")
-        .map_err(bad_request)?;
+    let reason = reason_or_default(req.reason.as_ref(), "Bulk archived from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let res =
@@ -253,7 +255,7 @@ fn parse_secret_reveal_body(body: &Bytes) -> Result<(Option<i32>, String), Mutat
     {
         return Err(MutationError::Version);
     }
-    let reason = validate_reason(req.reason.as_deref(), "Revealed secret in web console")?;
+    let reason = reason_or_default(req.reason.as_ref(), "Revealed secret in web console");
     Ok((req.version, reason))
 }
 
@@ -316,7 +318,7 @@ fn validate_put_secret_payload(
     {
         return Err(MutationError::ExpectedVersion);
     }
-    let reason = validate_reason(req.reason.as_deref(), "Updated secret in web console")?;
+    let reason = reason_or_default(req.reason.as_ref(), "Updated secret in web console");
 
     let Some(map) = req.data.as_object() else {
         return Err(MutationError::NotObject);
@@ -501,7 +503,7 @@ fn validate_create_document_link(
         .as_ref()
         .map(|n| n.as_str().to_string())
         .unwrap_or_default();
-    let reason = validate_reason(req.reason.as_deref(), "Linked document in web console")?;
+    let reason = reason_or_default(req.reason.as_ref(), "Linked document in web console");
     Ok(ValidatedCreateDocumentLink {
         from_id,
         to_id: req.to_id,
@@ -529,10 +531,7 @@ fn validate_delete_document_link(
     }
     let direction = req.direction.unwrap_or_default();
     let relation = req.relation.as_str().to_string();
-    let reason = validate_reason(
-        req.reason.as_deref(),
-        "Removed document link in web console",
-    )?;
+    let reason = reason_or_default(req.reason.as_ref(), "Removed document link in web console");
     let (from_id, to_id) = match direction {
         DocumentLinkDirection::Outgoing => (document_id, req.to_id),
         DocumentLinkDirection::Incoming => (req.to_id, document_id),

@@ -7,7 +7,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, McpErrorCode};
-use myctx_types::{AuditReason, DocumentUuid};
+use myctx_types::DocumentUuid;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -124,9 +124,10 @@ pub fn parse_opt_bool(raw: Option<&str>, name: &'static str) -> Result<bool, Inv
     }
 }
 
+#[cfg(test)]
 pub fn validate_reason(raw: Option<&str>, default: &'static str) -> Result<String, AppError> {
-    AuditReason::parse_or_default(raw, default)
-        .map(AuditReason::into_inner)
+    myctx_types::AuditReason::parse_or_default(raw, default)
+        .map(myctx_types::AuditReason::into_inner)
         .map_err(AppError::from)
 }
 

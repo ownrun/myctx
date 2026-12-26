@@ -382,7 +382,9 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
         vec![PutSecretRequest {
             data: json!({ "pin": "1111" }),
             expected_version: Some(2),
-            reason: Some("Restored secret from v1".to_string()),
+            reason: Some(myctx_types::AuditReason::try_new(
+                "Restored secret from v1",
+            )?),
         }]
     );
 

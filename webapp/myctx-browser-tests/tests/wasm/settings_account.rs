@@ -92,10 +92,11 @@ fn two_sessions(
     other_session_id: SessionUuid,
 ) -> Result<Vec<WebSessionView>> {
     let issuer = myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?;
+    let dex = myctx_types::OidcProviderId::try_new("dex")?;
     Ok(vec![
         WebSessionView {
             id: current_session_id,
-            provider_id: "dex".to_string(),
+            provider_id: Some(dex.clone()),
             issuer: issuer.clone(),
             user_agent: "Chrome Desktop".to_string(),
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0),
@@ -106,7 +107,7 @@ fn two_sessions(
         },
         WebSessionView {
             id: other_session_id,
-            provider_id: "dex".to_string(),
+            provider_id: Some(dex),
             issuer,
             user_agent: "Mobile Browser".to_string(),
             created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 0, 0, 0),

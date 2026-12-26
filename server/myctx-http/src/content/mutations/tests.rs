@@ -9,6 +9,8 @@ use crate::content::dto::*;
 
 #[test]
 fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> {
+    use crate::http::validate_reason;
+
     assert_eq!(access_role(3), AclRole::Owner);
     assert_eq!(access_role(2), AclRole::Write);
     assert_eq!(access_role(1), AclRole::Read);
@@ -262,11 +264,11 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
         .is_err()
     );
     assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::json!({"k": "v"}),
-            expected_version: Some(1),
-            reason: Some("bad\nreason".to_string()),
-        })
+        serde_json::from_value::<PutSecretRequest>(serde_json::json!({
+            "data": {"k": "v"},
+            "expected_version": 1,
+            "reason": "bad\nreason"
+        }))
         .is_err()
     );
 
@@ -453,7 +455,7 @@ fn document_link_create_and_delete_validation() -> anyhow::Result<()> {
             to_id: b,
             relation: LinkRelation::try_new("evidence_for")?,
             direction: Some(DocumentLinkDirection::Incoming),
-            reason: Some("  Cleanup duplicate link ".to_string()),
+            reason: Some(AuditReason::try_new("  Cleanup duplicate link ")?),
         },
     )?;
     assert_eq!(del_in.from_id, b);
@@ -537,8 +539,8 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
     };
     use myctx_store::secrets::{InactiveAgent, SecretApprovalDecision, SecretApprovalEntry};
     use myctx_types::{
-        AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, SecretFieldId, SpaceName,
-        StoredOidcIssuer,
+        AgentId, ApprovalUuid, AuthScope, CircleName, ConnectionId, DocumentUuid, SecretFieldId,
+        SpaceName, StoredOidcIssuer,
     };
     use myctx_wire::agents::{
         AgentDocumentsPage as WireAgentDocumentsPage, AgentView, ApprovalDecision,
@@ -569,7 +571,7 @@ fn typed_store_agent_and_approval_entries_match_wire_contracts() -> anyhow::Resu
         circles: vec![CircleName::try_new("family")?],
         tokens: vec![AgentTokenEntry {
             until: ts,
-            scopes: vec!["context:read".to_string()],
+            scopes: vec![AuthScope::ContextRead],
         }],
     };
     let wire_agent: AgentView = serde_json::from_value(serde_json::to_value(&dir_entry)?)?;

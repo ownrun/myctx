@@ -101,14 +101,27 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
             let Ok(payload) = req.post_data_as::<SourcePayload>() else {
                 return RouteAction::json_status(400, api_error("Invalid SourcePayload"));
             };
-            let mut source =
-                paperless_source_view(created_id, payload.name.clone(), payload.save_pdf);
-            source.default_tags = payload.default_tags.clone();
+            let mut source = paperless_source_view(
+                created_id,
+                payload.name.as_str().to_string(),
+                payload.save_pdf,
+            );
+            source.default_tags = payload
+                .default_tags
+                .iter()
+                .map(|t| t.as_str().to_string())
+                .collect();
             source.save_attachments = false;
             source.max_initial_messages = 0;
             source.poll_interval = std::time::Duration::ZERO;
             source.base_url = Some(payload.base_url.clone());
-            source.include_tags = Some(payload.include_tags.clone());
+            source.include_tags = Some(
+                payload
+                    .include_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
+            );
             *created_payload_route.lock().await = Some(payload);
             RouteAction::json_status(201, SourceEnvelope { source })
         }

@@ -3,15 +3,20 @@ use std::fmt;
 use jiff::Timestamp;
 pub use myctx_types::{
     AclRole, ApprovalAction, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
-    ListingMode, MultipartUploadStatus, PreviewKind, RelatedDocumentKind, SearchMatch,
+    ListingMode, MultipartUploadStatus, OriginFilter, PreviewKind, RelatedDocumentKind,
+    SearchMatch,
 };
 use myctx_types::{
-    AgentName, ApprovalUuid, CircleName, DocumentUuid, FileUuid, LinkRelation, SecretFieldKey,
-    Sha256Hex, ShortDescription, SpaceName, StoreName, UploadFilename, UploadUuid, Username,
+    AgentName, ApprovalUuid, AuditReason, CircleName, DocumentTitle, DocumentUuid, FileUuid,
+    LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, SourcePrefix, SpaceName, StoreName,
+    UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{DocumentCircleView, DocumentMemberView};
+use crate::{
+    DocumentCircleView, DocumentMemberView, deserialize_opt_blank_as_none,
+    deserialize_opt_query_bool, deserialize_opt_query_i64, deserialize_opt_trimmed_blank_as_none,
+};
 
 // ============================================================================
 // Query parameter schemas
@@ -19,8 +24,8 @@ use crate::{DocumentCircleView, DocumentMemberView};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverviewQuery {
-    #[serde(default)]
-    pub space: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub space: Option<SpaceName>,
     #[serde(default)]
     pub tags: Option<String>,
 }
@@ -29,67 +34,67 @@ pub struct OverviewQuery {
 pub struct DocumentsQuery {
     #[serde(default)]
     pub q: Option<String>,
-    #[serde(default)]
-    pub space: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub space: Option<SpaceName>,
     #[serde(default)]
     pub tag: Option<String>,
     #[serde(default)]
     pub tags: Option<String>,
-    #[serde(default)]
-    pub origin: Option<String>,
-    #[serde(default)]
-    pub source_prefix: Option<String>,
-    #[serde(default)]
-    pub expiring_days: Option<String>,
-    #[serde(default)]
-    pub include_archived: Option<String>,
-    #[serde(default)]
-    pub sort: Option<String>,
-    #[serde(default)]
-    pub limit: Option<String>,
-    #[serde(default)]
-    pub offset: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
+    pub origin: Option<OriginFilter>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub source_prefix: Option<SourcePrefix>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub expiring_days: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub include_archived: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
+    pub sort: Option<DocumentSortOrder>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub limit: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub offset: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentDetailQuery {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub focus_file: Option<FileUuid>,
-    #[serde(default)]
-    pub body_offset: Option<String>,
-    #[serde(default)]
-    pub max_body_chars: Option<String>,
-    #[serde(default)]
-    pub include_archived: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub body_offset: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub max_body_chars: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub include_archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDownloadQuery {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub history_of: Option<FileUuid>,
-    #[serde(default)]
-    pub inline: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub inline: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionDetailQuery {
-    #[serde(default)]
-    pub body_offset: Option<String>,
-    #[serde(default)]
-    pub max_body_chars: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub body_offset: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
+    pub max_body_chars: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesQuery {
     #[serde(default)]
     pub q: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub space: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_trimmed_blank_as_none")]
+    pub kind: Option<FileKind>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub space: Option<SpaceName>,
     #[serde(default)]
     pub before: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
     pub limit: Option<i64>,
 }
 
@@ -245,21 +250,21 @@ pub struct ContentDocumentDetailResponse {
 pub struct UpdateContentDocumentRequest {
     pub expected_version: i32,
     #[serde(default)]
-    pub title: Option<String>,
+    pub title: Option<DocumentTitle>,
     #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentDocumentMutationRequest {
     pub expected_version: i32,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,8 +279,8 @@ pub struct ContentDocumentMutationResponse {
 #[serde(deny_unknown_fields)]
 pub struct ContentBulkArchiveRequest {
     pub ids: Vec<DocumentUuid>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,8 +297,8 @@ pub struct CreateDocumentLinkRequest {
     pub relation: LinkRelation,
     #[serde(default)]
     pub note: Option<ShortDescription>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,8 +318,8 @@ pub struct DeleteDocumentLinkRequest {
     pub relation: LinkRelation,
     #[serde(default)]
     pub direction: Option<DocumentLinkDirection>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,8 +332,8 @@ pub struct DeleteDocumentLinkResponse {
 pub struct SecretRevealRequest {
     #[serde(default)]
     pub version: Option<i32>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -405,8 +410,8 @@ pub struct PutSecretRequest {
     pub data: serde_json::Value,
     #[serde(default)]
     pub expected_version: Option<i32>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 impl fmt::Debug for PutSecretRequest {
@@ -616,8 +621,12 @@ pub struct MultipartInitRequest {
     pub expected_sha256: Option<Sha256Hex>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace_file_id: Option<FileUuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_blank_as_none"
+    )]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

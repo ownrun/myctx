@@ -195,11 +195,8 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
 
     let p = build_imap_payload(&valid_imap)?;
     assert_eq!(p.name, "Personal Gmail");
-    assert_eq!(p.folders, vec!["INBOX".to_string()]);
-    assert_eq!(
-        p.default_tags,
-        vec!["email".to_string(), "work".to_string()]
-    );
+    assert_eq!(p.folders, vec!["INBOX"]);
+    assert_eq!(p.default_tags, vec!["email", "work"]);
     assert_eq!(
         p.sender_rules_text,
         "bank@example.com|Statement=finance\nalerts@example.com"
@@ -256,10 +253,7 @@ fn imap_and_paperless_payload_builders_enforce_rules_and_redact_debug() -> anyho
     let p = build_paperless_payload(&valid_pl)?;
     assert_eq!(p.kind, Some(myctx_wire::sources::SourceKindWire::Paperless));
     assert_eq!(p.base_url, "https://paperless.example.com");
-    assert_eq!(
-        p.include_tags,
-        vec!["tax".to_string(), "medical".to_string()]
-    );
+    assert_eq!(p.include_tags, vec!["tax", "medical"]);
     assert!(p.save_pdf);
 
     // Paperless edit with URL change requires re-entering API token.

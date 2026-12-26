@@ -1460,3 +1460,298 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
+    use myctx_types::{
+        AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder, McpAuditReason,
+        OidcProviderId, OriginFilter, SourceName, SourcePrefix, Tag,
+    };
+
+    use crate::agents::AgentTokenView;
+    use crate::auth::{LoginQuery, WebSessionView};
+    use crate::circles::{CirclesListQuery, OptionalReasonRequest};
+    use crate::content::{
+        DocumentDetailQuery, DocumentsQuery, FileDownloadQuery, FilesQuery, OverviewQuery,
+        VersionDetailQuery,
+    };
+    use crate::sources::{
+        EmailFeedPayload, EmailFeedSourceStatusView, EmailImportPayload, EmailPreviewPayload,
+        EmailSearchPayload, EmailThreadImportPayload, PaperlessImportPayload,
+    };
+
+    // EmailFeedSourceStatusView.uidvalidity treats 0 and null/omitted as None.
+    let src_id = Uuid::now_v7();
+    let imap_status: EmailFeedSourceStatusView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Inbox",
+        "kind": "imap",
+        "folder": "INBOX",
+        "uidvalidity": 42,
+        "ok": true
+    }))?;
+    assert_eq!(imap_status.uidvalidity, ImapUidValidity::new(42));
+    assert_eq!(serde_json::to_value(&imap_status)?["uidvalidity"], 42);
+
+    let zero_status: EmailFeedSourceStatusView = serde_json::from_value(serde_json::json!({
+        "source_id": src_id,
+        "source_name": "Paperless",
+        "kind": "paperless",
+        "folder": "",
+        "uidvalidity": 0,
+        "ok": true
+    }))?;
+    assert_eq!(zero_status.uidvalidity, None);
+    assert_eq!(serde_json::to_value(&zero_status)?["uidvalidity"], 0);
+
+    // SourcePayload validates SourceName, skips blanks in folders/tags, and rejects invalid items.
+    let src_payload: SourcePayload = serde_json::from_value(serde_json::json!({
+        "name": "  Family Inbox  ",
+        "folders": ["inbox", "  ", "Receipts"],
+        "default_tags": ["Email", "   ", "Family"],
+        "include_tags": ["", "Taxes"]
+    }))?;
+    assert_eq!(src_payload.name, SourceName::try_new("Family Inbox")?);
+    assert_eq!(
+        src_payload.folders,
+        vec![
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("Receipts")?
+        ]
+    );
+    assert_eq!(
+        src_payload.default_tags,
+        vec![Tag::try_new("email")?, Tag::try_new("family")?]
+    );
+    assert_eq!(src_payload.include_tags, vec![Tag::try_new("taxes")?]);
+    assert!(serde_json::from_value::<SourcePayload>(serde_json::json!({ "name": "   " })).is_err());
+    assert!(
+        serde_json::from_value::<SourcePayload>(serde_json::json!({
+            "name": "Inbox",
+            "folders": ["bad\nfolder"]
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<SourcePayload>(serde_json::json!({
+            "name": "Inbox",
+            "default_tags": ["bad\ttag"]
+        }))
+        .is_err()
+    );
+
+    // Source email/paperless folder, link_note, and McpAuditReason (<= 200 chars).
+    let search_blank: EmailSearchPayload =
+        serde_json::from_value(serde_json::json!({ "folder": "   " }))?;
+    assert_eq!(search_blank.folder, None);
+    let feed_folder: EmailFeedPayload =
+        serde_json::from_value(serde_json::json!({ "folder": "inbox" }))?;
+    assert_eq!(feed_folder.folder, Some(ImapFolder::try_new("INBOX")?));
+    assert!(
+        serde_json::from_value::<EmailPreviewPayload>(serde_json::json!({
+            "folder": "   ",
+            "uid": 1,
+            "uidvalidity": 1
+        }))
+        .is_err()
+    );
+
+    let import_ok: EmailImportPayload = serde_json::from_value(serde_json::json!({
+        "folder": "inbox",
+        "uid": 1,
+        "uidvalidity": 2,
+        "link_note": "  Receipt PDF  ",
+        "reason": "  Imported from feed  "
+    }))?;
+    assert_eq!(import_ok.folder, ImapFolder::try_new("INBOX")?);
+    assert_eq!(
+        import_ok.link_note,
+        Some(ShortDescription::try_new("Receipt PDF")?)
+    );
+    assert_eq!(
+        import_ok.reason,
+        Some(McpAuditReason::try_new("Imported from feed")?)
+    );
+
+    let pl_blank: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
+        "doc_id": 5,
+        "link_note": "   ",
+        "reason": "  "
+    }))?;
+    assert_eq!(pl_blank.link_note, None);
+    assert_eq!(pl_blank.reason, None);
+    assert!(
+        serde_json::from_value::<EmailThreadImportPayload>(serde_json::json!({
+            "messages": [{ "folder": "INBOX", "uid": 1, "uidvalidity": 1 }],
+            "reason": "r".repeat(201)
+        }))
+        .is_err()
+    );
+
+    // UpdateContentDocumentRequest.title & AuditReason (<= 500 chars) + blank reason as None.
+    let patch: UpdateContentDocumentRequest = serde_json::from_value(serde_json::json!({
+        "expected_version": 2,
+        "title": "  New Title  ",
+        "reason": "   "
+    }))?;
+    assert_eq!(patch.title, Some(DocumentTitle::try_new("New Title")?));
+    assert_eq!(patch.reason, None);
+    assert!(
+        serde_json::from_value::<UpdateContentDocumentRequest>(serde_json::json!({
+            "expected_version": 2,
+            "title": "   "
+        }))
+        .is_err()
+    );
+    let reason_req: OptionalReasonRequest =
+        serde_json::from_value(serde_json::json!({ "reason": "  Cleanup  " }))?;
+    assert_eq!(reason_req.reason, Some(AuditReason::try_new("Cleanup")?));
+    assert!(
+        serde_json::from_value::<OptionalReasonRequest>(serde_json::json!({
+            "reason": "r".repeat(501)
+        }))
+        .is_err()
+    );
+
+    // WebSessionView.provider_id accepts Some(OidcProviderId), null, and legacy empty string.
+    let session_typed: WebSessionView = serde_json::from_value(serde_json::json!({
+        "id": Uuid::now_v7(),
+        "provider_id": "dex",
+        "issuer": "https://idp.example.com",
+        "user_agent": "Chrome",
+        "created_at": "2026-12-20T00:00:00Z",
+        "last_seen_at": "2026-12-20T01:00:00Z",
+        "idle_expires_at": "2026-12-21T01:00:00Z",
+        "absolute_expires_at": "2026-12-27T00:00:00Z",
+        "is_current": true
+    }))?;
+    assert_eq!(
+        session_typed.provider_id,
+        Some(OidcProviderId::try_new("dex")?)
+    );
+    let session_legacy_blank: WebSessionView = serde_json::from_value(serde_json::json!({
+        "id": Uuid::now_v7(),
+        "provider_id": "",
+        "issuer": "https://idp.example.com",
+        "user_agent": "Chrome",
+        "created_at": "2026-12-20T00:00:00Z",
+        "last_seen_at": "2026-12-20T01:00:00Z",
+        "idle_expires_at": "2026-12-21T01:00:00Z",
+        "absolute_expires_at": "2026-12-27T00:00:00Z",
+        "is_current": false
+    }))?;
+    assert_eq!(session_legacy_blank.provider_id, None);
+
+    // AgentTokenView.scopes strictly parses known AuthScope values.
+    let token: AgentTokenView = serde_json::from_value(serde_json::json!({
+        "until": "2026-12-21T00:00:00Z",
+        "scopes": ["context:read", "vault:write"]
+    }))?;
+    assert_eq!(
+        token.scopes,
+        vec![AuthScope::ContextRead, AuthScope::VaultWrite]
+    );
+    assert!(
+        serde_json::from_value::<AgentTokenView>(serde_json::json!({
+            "until": "2026-12-21T00:00:00Z",
+            "scopes": ["unknown:scope"]
+        }))
+        .is_err()
+    );
+
+    // Query structs roundtrip both typed JSON and stringified query values.
+    let docs_q: DocumentsQuery = serde_json::from_value(serde_json::json!({
+        "space": " Family ",
+        "origin": " EMAIL ",
+        "source_prefix": "019A2B3C4D5E",
+        "expiring_days": "30",
+        "include_archived": "1",
+        "sort": " TITLE ",
+        "limit": 25,
+        "offset": "10"
+    }))?;
+    assert_eq!(docs_q.space, Some(SpaceName::try_new("family")?));
+    assert_eq!(docs_q.origin, Some(OriginFilter::Email));
+    assert_eq!(
+        docs_q.source_prefix,
+        Some(SourcePrefix::try_new("019a2b3c4d5e")?)
+    );
+    assert_eq!(docs_q.expiring_days, Some(30));
+    assert_eq!(docs_q.include_archived, Some(true));
+    assert_eq!(docs_q.sort, Some(DocumentSortOrder::Title));
+    assert_eq!(docs_q.limit, Some(25));
+    assert_eq!(docs_q.offset, Some(10));
+    let docs_q_roundtrip: DocumentsQuery = serde_json::from_value(serde_json::to_value(&docs_q)?)?;
+    assert_eq!(docs_q_roundtrip, docs_q);
+
+    let docs_blank: DocumentsQuery = serde_json::from_value(serde_json::json!({
+        "space": "",
+        "origin": " ",
+        "source_prefix": "",
+        "expiring_days": "",
+        "include_archived": "",
+        "sort": "  ",
+        "limit": "",
+        "offset": ""
+    }))?;
+    assert_eq!(docs_blank, DocumentsQuery::default());
+
+    let files_q: FilesQuery = serde_json::from_value(serde_json::json!({
+        "kind": " PDF ",
+        "space": "home",
+        "limit": "15"
+    }))?;
+    assert_eq!(files_q.kind, Some(FileKind::Pdf));
+    assert_eq!(files_q.space, Some(SpaceName::try_new("home")?));
+    assert_eq!(files_q.limit, Some(15));
+
+    let overview_q: OverviewQuery = serde_json::from_value(serde_json::json!({
+        "space": ""
+    }))?;
+    assert_eq!(overview_q.space, None);
+
+    let detail_q: DocumentDetailQuery = serde_json::from_value(serde_json::json!({
+        "focus_file": "",
+        "body_offset": "-5",
+        "max_body_chars": 50000,
+        "include_archived": "yes"
+    }))?;
+    assert_eq!(detail_q.focus_file, None);
+    assert_eq!(detail_q.body_offset, Some(-5));
+    assert_eq!(detail_q.max_body_chars, Some(50000));
+    assert_eq!(detail_q.include_archived, Some(true));
+
+    let ver_q: VersionDetailQuery = serde_json::from_value(serde_json::json!({
+        "body_offset": "",
+        "max_body_chars": "2000"
+    }))?;
+    assert_eq!(ver_q.body_offset, None);
+    assert_eq!(ver_q.max_body_chars, Some(2000));
+
+    let dl_q: FileDownloadQuery = serde_json::from_value(serde_json::json!({
+        "history_of": "",
+        "inline": "0"
+    }))?;
+    assert_eq!(dl_q.history_of, None);
+    assert_eq!(dl_q.inline, Some(false));
+
+    let circles_q: CirclesListQuery =
+        serde_json::from_value(serde_json::json!({ "include_archived": "TrUe" }))?;
+    assert_eq!(circles_q.include_archived, Some(true));
+    assert!(
+        serde_json::from_value::<CirclesListQuery>(serde_json::json!({
+            "include_archived": "maybe"
+        }))
+        .is_err()
+    );
+
+    // LoginQuery stays permissive for unknown provider / non-truthy fresh query strings.
+    let login_q: LoginQuery = serde_json::from_value(serde_json::json!({
+        "provider": "BAD PROVIDER!",
+        "fresh": "maybe"
+    }))?;
+    assert_eq!(login_q.provider.as_deref(), Some("BAD PROVIDER!"));
+    assert_eq!(login_q.fresh.as_deref(), Some("maybe"));
+
+    Ok(())
+}

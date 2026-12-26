@@ -15,7 +15,8 @@ use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination};
-use myctx_types::{DocumentTitle, DocumentUuid, FileUuid, Tag};
+use myctx_types::{AuditReason, DocumentTitle, DocumentUuid, FileUuid, Tag};
+use serde::Deserialize;
 
 use super::dto::{
     ContentDocumentDetailResponse, ContentFileView, DocumentDetailQuery,
@@ -26,8 +27,7 @@ use super::parsing::parse_detail_params;
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
 use crate::http::{
-    ApiErr, ApiResult, api_error, api_error_with_code, api_json, bad_request, parse_document_id,
-    parse_query, validate_reason,
+    ApiErr, ApiResult, api_error, api_error_with_code, api_json, parse_document_id, parse_query,
 };
 use crate::session::Session;
 
@@ -159,7 +159,7 @@ async fn get_api_content_document(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let query = parse_query(query)?;
-    let params = parse_detail_params(&query).map_err(bad_request)?;
+    let params = parse_detail_params(&query);
     let tx_ctx = state.read_tx(session.user_id);
     let raw = match documents_domain::get_document_detail(
         &state.pools,
@@ -203,6 +203,37 @@ struct ValidatedUpdateDocument {
     reason: String,
 }
 
+/// Raw HTTP body for `PATCH /api/content/documents/{id}` so JSON syntax/unknown-field
+/// rejections stay HTTP 400 while semantic domain validation (`DocumentTitle`, `AuditReason`,
+/// `Tag`, body bounds) returns HTTP 422 `invalid_input`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawUpdateContentDocumentInput {
+    expected_version: i32,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
+    type Error = AppError;
+
+    fn try_from(raw: RawUpdateContentDocumentInput) -> Result<Self, Self::Error> {
+        Ok(Self {
+            expected_version: raw.expected_version,
+            title: raw.title.map(DocumentTitle::try_new).transpose()?,
+            body: raw.body,
+            tags: raw.tags,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
+        })
+    }
+}
+
 fn validate_update_document_request(
     req: UpdateContentDocumentRequest,
 ) -> Result<ValidatedUpdateDocument, AppError> {
@@ -217,11 +248,7 @@ fn validate_update_document_request(
         ));
     }
 
-    let title = req
-        .title
-        .map(DocumentTitle::try_new)
-        .transpose()?
-        .map(DocumentTitle::into_inner);
+    let title = req.title.map(DocumentTitle::into_inner);
 
     if let Some(body) = &req.body {
         if body.contains('\0') {
@@ -242,7 +269,10 @@ fn validate_update_document_request(
         .map(Tag::normalize_document_tags)
         .transpose()?;
 
-    let reason = validate_reason(req.reason.as_deref(), "Edited in web console")?;
+    let reason = req.reason.map_or_else(
+        || "Edited in web console".to_string(),
+        AuditReason::into_inner,
+    );
 
     Ok(ValidatedUpdateDocument {
         expected_version: req.expected_version,
@@ -282,10 +312,11 @@ async fn patch_api_content_document(
     State(state): State<Arc<ConsoleState>>,
     Path(raw_id): Path<String>,
     Session(session): Session,
-    payload: Result<Json<UpdateContentDocumentRequest>, JsonRejection>,
+    payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let req = parse_patch_json(payload)?;
+    let raw = parse_patch_json(payload)?;
+    let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
     let params = detail_params(document_id, 0, MAX_DOCUMENT_BODY_CHARS as i32, true, None);

@@ -124,8 +124,8 @@ pub fn FilesView(
         };
         let req = FilesQuery {
             q: query.get_untracked(),
-            kind: kind.get_untracked().query_value().map(str::to_owned),
-            space: space.get_untracked().map(SpaceName::into_inner),
+            kind: kind.get_untracked().0,
+            space: space.get_untracked(),
             before: cursor,
             limit: None,
         };

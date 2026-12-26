@@ -56,7 +56,10 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
             until: expiry,
-            scopes: vec!["context:read".to_string(), "context:write".to_string()],
+            scopes: vec![
+                myctx_types::AuthScope::ContextRead,
+                myctx_types::AuthScope::ContextWrite,
+            ],
         }],
     }));
     let saved_payload: Arc<Mutex<Option<AgentLimitsRequest>>> = Arc::new(Mutex::new(None));
@@ -276,7 +279,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         circles: Vec::new(),
                         tokens: vec![AgentTokenView {
                             until: expiry,
-                            scopes: vec!["context:read".to_string()],
+                            scopes: vec![myctx_types::AuthScope::ContextRead],
                         }],
                     },
                     AgentView {
@@ -601,10 +604,10 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
             tokens: vec![AgentTokenView {
                 until: expiry,
                 scopes: vec![
-                    "context:read".to_string(),
-                    "context:write".to_string(),
-                    "vault:read".to_string(),
-                    "sources:read".to_string(),
+                    myctx_types::AuthScope::ContextRead,
+                    myctx_types::AuthScope::ContextWrite,
+                    myctx_types::AuthScope::VaultRead,
+                    myctx_types::AuthScope::SourcesRead,
                 ],
             }],
         }],

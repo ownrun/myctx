@@ -71,7 +71,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     // Partial updates: title-only, empty body, empty tags (clears tags), default reason.
     let title_only = validate_update_document_request(UpdateContentDocumentRequest {
         expected_version: 1,
-        title: Some("Renamed".to_string()),
+        title: Some(DocumentTitle::try_new("Renamed")?),
         body: None,
         tags: None,
         reason: None,
@@ -81,13 +81,10 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert_eq!(title_only.tags, None);
     assert_eq!(title_only.reason, "Edited in web console");
 
-    let empty_body = validate_update_document_request(UpdateContentDocumentRequest {
-        expected_version: 2,
-        title: None,
-        body: Some(String::new()),
-        tags: None,
-        reason: Some("   ".to_string()),
-    })?;
+    let empty_body_raw: RawUpdateContentDocumentInput =
+        serde_json::from_str(r#"{"expected_version": 2, "body": "", "reason": "   "}"#)?;
+    let empty_body =
+        validate_update_document_request(UpdateContentDocumentRequest::try_from(empty_body_raw)?)?;
     assert_eq!(empty_body.body.as_deref(), Some(""));
     assert_eq!(empty_body.reason, "Edited in web console");
 
@@ -109,11 +106,12 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     );
 
     // Invalid expected_version (< 1).
+    let ok_title = DocumentTitle::try_new("Ok")?;
     [0, -1, i32::MIN].into_iter().for_each(|bad_ver| {
         assert!(
             validate_update_document_request(UpdateContentDocumentRequest {
                 expected_version: bad_ver,
-                title: Some("Ok".to_string()),
+                title: Some(ok_title.clone()),
                 body: None,
                 tags: None,
                 reason: None,
@@ -129,7 +127,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
             title: None,
             body: None,
             tags: None,
-            reason: Some("Reason without fields".to_string()),
+            reason: Some(AuditReason::try_new("Reason without fields")?),
         })
         .is_err()
     );
@@ -138,7 +136,9 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_version: 1,
-            title: Some("a".repeat(DocumentTitle::MAX_CHARS)),
+            title: Some(DocumentTitle::try_new(
+                "a".repeat(DocumentTitle::MAX_CHARS)
+            )?),
             body: None,
             tags: None,
             reason: None,
@@ -156,7 +156,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     .into_iter()
     .for_each(|bad_title| {
         assert!(
-            validate_update_document_request(UpdateContentDocumentRequest {
+            UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
                 expected_version: 1,
                 title: Some(bad_title),
                 body: None,
@@ -259,7 +259,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
 
     // Reason bounds and control chars.
     assert!(
-        validate_update_document_request(UpdateContentDocumentRequest {
+        UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
             expected_version: 1,
             title: Some("Ok".to_string()),
             body: None,
@@ -269,7 +269,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         .is_err()
     );
     assert!(
-        validate_update_document_request(UpdateContentDocumentRequest {
+        UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
             expected_version: 1,
             title: Some("Ok".to_string()),
             body: None,
@@ -294,10 +294,11 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
     //    (matching auth_api's exact layering), plus 400 / 413 / 422 responses.
     async fn test_patch_handler(
         axum::extract::Path(raw_id): axum::extract::Path<String>,
-        payload: Result<Json<UpdateContentDocumentRequest>, JsonRejection>,
+        payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
     ) -> crate::http::ApiResult {
         let _id = crate::http::parse_document_id(&raw_id)?;
-        let req = parse_patch_json(payload)?;
+        let raw = parse_patch_json(payload)?;
+        let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
         let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
         Ok(api_json(
             StatusCode::OK,

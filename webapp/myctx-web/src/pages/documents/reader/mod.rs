@@ -224,7 +224,7 @@ pub fn DocumentReaderView(
                     id,
                     &DocumentDetailQuery {
                         focus_file,
-                        include_archived: Some("1".to_string()),
+                        include_archived: Some(true),
                         ..DocumentDetailQuery::default()
                     },
                 )

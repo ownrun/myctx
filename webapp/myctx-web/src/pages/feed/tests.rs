@@ -277,7 +277,12 @@ fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Resu
             .map(myctx_types::LinkRelation::as_str),
         Some("evidence_for")
     );
-    assert_eq!(c.link_note.as_deref(), Some("Attached bill"));
+    assert_eq!(
+        c.link_note
+            .as_ref()
+            .map(myctx_types::ShortDescription::as_str),
+        Some("Attached bill")
+    );
 
     // Invalid title fails cleanly with typed error variant.
     let err = build_custom_import_fields(&CustomImportInput {

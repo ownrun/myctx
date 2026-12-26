@@ -36,6 +36,155 @@ where
     raw.parse::<T>().map(Some).map_err(serde::de::Error::custom)
 }
 
+pub(crate) fn deserialize_opt_trimmed_blank_as_none<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    let Some(raw) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<T>()
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+pub(crate) fn deserialize_vec_skip_blank<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    let Some(raw) = Option::<Vec<String>>::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    raw.into_iter()
+        .filter(|item| !item.trim().is_empty())
+        .map(|item| item.parse::<T>().map_err(serde::de::Error::custom))
+        .collect()
+}
+
+pub(crate) fn deserialize_opt_query_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptQueryI64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptQueryI64Visitor {
+        type Value = Option<i64>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an optional integer or numeric string")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+            Ok(Some(value))
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            i64::try_from(value).map(Some).map_err(E::custom)
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed.parse::<i64>().map(Some).map_err(E::custom)
+        }
+    }
+
+    deserializer.deserialize_option(OptQueryI64Visitor)
+}
+
+pub(crate) fn deserialize_opt_query_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptQueryBoolVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptQueryBoolVisitor {
+        type Value = Option<bool>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an optional boolean or flag string (1/0/true/false/yes/no)")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+            Ok(Some(value))
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            let trimmed = value.trim();
+            match trimmed {
+                "" => Ok(None),
+                "0" => Ok(Some(false)),
+                "1" => Ok(Some(true)),
+                _ if trimmed.eq_ignore_ascii_case("true")
+                    || trimmed.eq_ignore_ascii_case("yes") =>
+                {
+                    Ok(Some(true))
+                }
+                _ if trimmed.eq_ignore_ascii_case("false")
+                    || trimmed.eq_ignore_ascii_case("no") =>
+                {
+                    Ok(Some(false))
+                }
+                _ => Err(E::custom("invalid boolean query flag")),
+            }
+        }
+    }
+
+    deserializer.deserialize_option(OptQueryBoolVisitor)
+}
+
 /// Generic `{ "ok": true }` acknowledgment envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OkResponse {

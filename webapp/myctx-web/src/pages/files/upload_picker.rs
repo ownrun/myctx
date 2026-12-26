@@ -202,8 +202,8 @@ impl UploadPickerState {
                 let res = client
                     .documents(&DocumentsQuery {
                         q: (!trimmed.is_empty()).then_some(trimmed),
-                        limit: Some("8".to_string()),
-                        sort: Some("updated".to_string()),
+                        limit: Some(8),
+                        sort: Some(myctx_wire::content::DocumentSortOrder::Updated),
                         ..DocumentsQuery::default()
                     })
                     .await;

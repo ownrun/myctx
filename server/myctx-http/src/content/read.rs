@@ -11,16 +11,15 @@ use myctx_store::documents::{
     relations,
 };
 use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body_pagination};
-use myctx_types::FileUuid;
+use myctx_types::{FileUuid, SpaceName};
 
 use super::dto::{
-    ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, DocumentsQuery,
-    FileListEntry, FileVersionsResponse, FilesQuery, FilesResponse, OverviewQuery, TagSummary,
-    VersionDetailQuery,
+    ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, FileListEntry,
+    FileVersionsResponse, FilesQuery, FilesResponse, OverviewQuery, TagSummary, VersionDetailQuery,
 };
 use super::file_view;
 use super::parsing::{
-    DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, clean_browse_snippet, normalize_opt_filter,
+    DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, RawDocumentsQuery, clean_browse_snippet,
     parse_documents_params, parse_search_snippet, parse_tags_filter, parse_version_detail_params,
 };
 use crate::ConsoleState;
@@ -56,7 +55,7 @@ async fn get_api_content_overview(
     Session(session): Session,
 ) -> ApiResult {
     let query = parse_query(query)?;
-    let space_filter = normalize_opt_filter(query.space.as_deref());
+    let space_filter = query.space.map(SpaceName::into_inner);
     let tags_filter = parse_tags_filter(query.tags.as_deref(), None).map_err(bad_request)?;
 
     let tx_ctx = state.read_tx(session.user_id);
@@ -107,7 +106,7 @@ fn document_list_row_to_summary(
 
 async fn get_api_content_documents(
     State(state): State<Arc<ConsoleState>>,
-    query: Result<Query<DocumentsQuery>, QueryRejection>,
+    query: Result<Query<RawDocumentsQuery>, QueryRejection>,
     Session(session): Session,
 ) -> ApiResult {
     let query = parse_query(query)?;
@@ -192,9 +191,14 @@ async fn get_api_content_files(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_SIZE);
-    let kind = FileSearch::parse_kind(query.kind).map_err(bad_request)?;
-    let search =
-        FileSearch::new(query.q, kind, query.space, query.before, limit).map_err(bad_request)?;
+    let search = FileSearch::new(
+        query.q,
+        query.kind,
+        query.space.map(SpaceName::into_inner),
+        query.before,
+        limit,
+    )
+    .map_err(bad_request)?;
     let tx_ctx = state.read_tx(session.user_id);
     let page = state
         .pools
@@ -261,7 +265,7 @@ async fn get_api_content_document_version(
         .filter(|&v| v >= 1)
         .ok_or_else(|| bad_request("Invalid version number."))?;
     let query = parse_query(query)?;
-    let params = parse_version_detail_params(&query).map_err(bad_request)?;
+    let params = parse_version_detail_params(&query);
     let tx_ctx = state.read_tx(session.user_id);
 
     let res = state

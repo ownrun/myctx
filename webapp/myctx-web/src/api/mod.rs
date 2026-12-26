@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, CircleName, DocumentUuid, FileUuid, OidcProviderId,
-    SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
+    AgentId, AgentName, ApprovalUuid, AuditReason, CircleName, DocumentUuid, FileUuid,
+    OidcProviderId, SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
 };
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
@@ -304,7 +304,7 @@ impl ConsoleApi {
                     self.document(
                         id,
                         &DocumentDetailQuery {
-                            include_archived: include_arch.then(|| "1".to_string()),
+                            include_archived: include_arch.then_some(true),
                             ..DocumentDetailQuery::default()
                         },
                     )
@@ -334,8 +334,8 @@ impl ConsoleApi {
                     .document(
                         id,
                         &DocumentDetailQuery {
-                            body_offset: Some(offset.to_string()),
-                            include_archived: include_arch.then(|| "1".to_string()),
+                            body_offset: Some(offset),
+                            include_archived: include_arch.then_some(true),
                             ..DocumentDetailQuery::default()
                         },
                     )
@@ -456,7 +456,7 @@ impl ConsoleApi {
                     id,
                     version,
                     &VersionDetailQuery {
-                        body_offset: Some(offset.to_string()),
+                        body_offset: Some(offset),
                         max_body_chars: None,
                     },
                 )
@@ -768,7 +768,7 @@ impl ConsoleApi {
     pub fn archive_circle(
         &self,
         name: &CircleName,
-        reason: Option<String>,
+        reason: Option<AuditReason>,
     ) -> ApiCall<CircleEnvelope> {
         let encoded = encode_path_segment(name.as_str());
         self.call(
@@ -815,7 +815,7 @@ impl ConsoleApi {
         &self,
         name: &CircleName,
         member: &Username,
-        reason: Option<String>,
+        reason: Option<AuditReason>,
     ) -> ApiCall<RemoveCircleMemberResponse> {
         let encoded_circle = encode_path_segment(name.as_str());
         let encoded_member = encode_path_segment(member.as_str());
@@ -1162,20 +1162,37 @@ pub fn build_single_shot_upload_path(
 
 pub fn build_documents_path(query: &DocumentsQuery) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    let pairs: [(&str, Option<&str>); 11] = [
+    let pairs: [(&str, Option<&str>); 7] = [
         ("q", query.q.as_deref()),
-        ("space", query.space.as_deref()),
+        (
+            "space",
+            query.space.as_ref().map(myctx_types::SpaceName::as_str),
+        ),
         ("tag", query.tag.as_deref()),
         ("tags", query.tags.as_deref()),
-        ("origin", query.origin.as_deref()),
-        ("source_prefix", query.source_prefix.as_deref()),
-        ("expiring_days", query.expiring_days.as_deref()),
-        ("include_archived", query.include_archived.as_deref()),
-        ("sort", query.sort.as_deref()),
-        ("limit", query.limit.as_deref()),
-        ("offset", query.offset.as_deref()),
+        ("origin", query.origin.map(|o| o.as_str())),
+        (
+            "source_prefix",
+            query
+                .source_prefix
+                .as_ref()
+                .map(myctx_types::SourcePrefix::as_str),
+        ),
+        ("sort", query.sort.map(|s| s.as_str())),
     ];
     append_non_empty(&mut ser, &pairs);
+    if let Some(days) = query.expiring_days {
+        ser.append_pair("expiring_days", &days.to_string());
+    }
+    if let Some(archived) = query.include_archived {
+        ser.append_pair("include_archived", if archived { "1" } else { "0" });
+    }
+    if let Some(limit) = query.limit {
+        ser.append_pair("limit", &limit.to_string());
+    }
+    if let Some(offset) = query.offset {
+        ser.append_pair("offset", &offset.to_string());
+    }
     let qs = ser.finish();
     if qs.is_empty() {
         "/api/content/documents".to_string()
@@ -1189,12 +1206,15 @@ pub fn build_document_detail_path(id: DocumentUuid, query: &DocumentDetailQuery)
     if let Some(focus) = query.focus_file {
         ser.append_pair("focus_file", &focus.to_string());
     }
-    let pairs: [(&str, Option<&str>); 3] = [
-        ("body_offset", query.body_offset.as_deref()),
-        ("max_body_chars", query.max_body_chars.as_deref()),
-        ("include_archived", query.include_archived.as_deref()),
-    ];
-    append_non_empty(&mut ser, &pairs);
+    if let Some(offset) = query.body_offset {
+        ser.append_pair("body_offset", &offset.to_string());
+    }
+    if let Some(max_chars) = query.max_body_chars {
+        ser.append_pair("max_body_chars", &max_chars.to_string());
+    }
+    if let Some(archived) = query.include_archived {
+        ser.append_pair("include_archived", if archived { "1" } else { "0" });
+    }
     let qs = ser.finish();
     if qs.is_empty() {
         format!("/api/content/documents/{id}")
@@ -1209,11 +1229,11 @@ pub fn build_version_detail_path(
     query: &VersionDetailQuery,
 ) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    if let Some(offset) = query.body_offset.as_deref().filter(|s| !s.is_empty()) {
-        ser.append_pair("body_offset", offset);
+    if let Some(offset) = query.body_offset {
+        ser.append_pair("body_offset", &offset.to_string());
     }
-    if let Some(max_chars) = query.max_body_chars.as_deref().filter(|s| !s.is_empty()) {
-        ser.append_pair("max_body_chars", max_chars);
+    if let Some(max_chars) = query.max_body_chars {
+        ser.append_pair("max_body_chars", &max_chars.to_string());
     }
     let qs = ser.finish();
     if qs.is_empty() {
@@ -1251,8 +1271,11 @@ pub fn build_files_path(query: &FilesQuery) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
     let pairs: [(&str, Option<&str>); 4] = [
         ("q", query.q.as_deref()),
-        ("kind", query.kind.as_deref()),
-        ("space", query.space.as_deref()),
+        ("kind", query.kind.map(|k| k.as_str())),
+        (
+            "space",
+            query.space.as_ref().map(myctx_types::SpaceName::as_str),
+        ),
         ("before", query.before.as_deref()),
     ];
     append_non_empty(&mut ser, &pairs);
@@ -1269,22 +1292,26 @@ pub fn build_files_path(query: &FilesQuery) -> String {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::{
+        DocumentSortOrder, FileKind, ImapFolder, OriginFilter, SourceName, SourcePrefix, SpaceName,
+    };
+
     use super::*;
 
     #[test]
-    fn query_builders_serialize_all_fields() {
+    fn query_builders_serialize_all_fields() -> anyhow::Result<()> {
         let docs = DocumentsQuery {
             q: Some("tax".to_string()),
-            space: Some("family".to_string()),
+            space: Some(SpaceName::try_new("family")?),
             tag: Some("2026".to_string()),
             tags: Some("a,b".to_string()),
-            origin: Some("email".to_string()),
-            source_prefix: Some("imap:".to_string()),
-            expiring_days: Some("30".to_string()),
-            include_archived: Some("1".to_string()),
-            sort: Some("updated_desc".to_string()),
-            limit: Some("50".to_string()),
-            offset: Some("100".to_string()),
+            origin: Some(OriginFilter::Email),
+            source_prefix: Some(SourcePrefix::try_new("deadbeef")?),
+            expiring_days: Some(30),
+            include_archived: Some(true),
+            sort: Some(DocumentSortOrder::Updated),
+            limit: Some(50),
+            offset: Some(100),
         };
         let path = build_documents_path(&docs);
         [
@@ -1293,10 +1320,10 @@ mod tests {
             "tag=2026",
             "tags=a%2Cb",
             "origin=email",
-            "source_prefix=imap%3A",
+            "source_prefix=deadbeef",
             "expiring_days=30",
             "include_archived=1",
-            "sort=updated_desc",
+            "sort=updated",
             "limit=50",
             "offset=100",
         ]
@@ -1307,8 +1334,8 @@ mod tests {
 
         let files = FilesQuery {
             q: Some("invoice".to_string()),
-            kind: Some("pdf".to_string()),
-            space: Some("home".to_string()),
+            kind: Some(FileKind::Pdf),
+            space: Some(SpaceName::try_new("home")?),
             before: Some("cursor-1".to_string()),
             limit: Some(25),
         };
@@ -1331,15 +1358,16 @@ mod tests {
             doc_id,
             &DocumentDetailQuery {
                 focus_file: Some(file_id),
-                body_offset: Some("50000".to_string()),
-                max_body_chars: Some("50000".to_string()),
-                include_archived: Some("1".to_string()),
+                body_offset: Some(50000),
+                max_body_chars: Some(50000),
+                include_archived: Some(true),
             },
         );
         assert!(detail_path.contains("body_offset=50000"));
         assert!(detail_path.contains("max_body_chars=50000"));
         assert!(detail_path.contains("include_archived=1"));
         assert!(detail_path.contains(&format!("focus_file={file_id}")));
+        Ok(())
     }
 
     #[test]
@@ -1381,7 +1409,7 @@ mod tests {
         assert!(!circles_call.request().requires_csrf());
 
         let circle_name = CircleName::try_new("my-circle")?;
-        let archive_call = api.archive_circle(&circle_name, Some("done".to_string()));
+        let archive_call = api.archive_circle(&circle_name, Some(AuditReason::try_new("done")?));
         assert_eq!(archive_call.request().method(), HttpMethod::Post);
         assert_eq!(
             archive_call.request().path(),
@@ -1442,7 +1470,7 @@ mod tests {
         assert_eq!(draft_call.request().effect_kind(), Effect::Mutation);
         assert!(!draft_call.request().requires_csrf());
 
-        let payload = SourcePayload::default();
+        let payload = SourcePayload::new(SourceName::try_new("Inbox")?);
         let create_src = api.create_source(&payload);
         assert_eq!(create_src.request().method(), HttpMethod::Post);
         assert_eq!(create_src.request().path(), "/api/sources");
@@ -1503,7 +1531,7 @@ mod tests {
         let email_prev = api.preview_source_email(
             src_id,
             &EmailPreviewPayload {
-                folder: "INBOX".to_string(),
+                folder: ImapFolder::try_new("INBOX")?,
                 uid: myctx_types::ImapUid::try_new(1)?,
                 uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
                 max_body_chars: None,
@@ -1519,7 +1547,7 @@ mod tests {
         let email_imp = api.import_source_email(
             src_id,
             &EmailImportPayload {
-                folder: "INBOX".to_string(),
+                folder: ImapFolder::try_new("INBOX")?,
                 uid: myctx_types::ImapUid::try_new(1)?,
                 uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
                 space: None,

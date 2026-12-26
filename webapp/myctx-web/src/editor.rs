@@ -1,4 +1,4 @@
-use myctx_types::{DocumentTitle, Tag, ValidationError};
+use myctx_types::{AuditReason, DocumentTitle, Tag, ValidationError};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -212,8 +212,8 @@ impl EditorState {
     /// Build a minimal `PATCH` payload for only the changed fields, validating inputs.
     /// Returns `Ok(None)` when nothing changed relative to the acknowledged server state.
     pub fn build_patch(&self) -> Result<Option<UpdateContentDocumentRequest>, ValidationError> {
-        let valid_title = DocumentTitle::try_new(&self.draft_title)?.into_inner();
-        let title_change = (valid_title != self.acked_title).then_some(valid_title);
+        let valid_title = DocumentTitle::try_new(&self.draft_title)?;
+        let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
             Some(self.draft_body.clone())
@@ -245,7 +245,7 @@ impl EditorState {
         }
 
         let reason_text = build_auto_edit_reason(
-            title_change.as_deref(),
+            title_change.as_ref().map(DocumentTitle::as_str),
             &self.acked_body,
             body_change.as_deref(),
             &self.acked_tags,
@@ -257,7 +257,7 @@ impl EditorState {
             title: title_change,
             body: body_change,
             tags: tags_change,
-            reason: Some(reason_text),
+            reason: AuditReason::try_new(reason_text).ok(),
         }))
     }
 
@@ -624,7 +624,10 @@ mod tests {
         ed.set_title("Updated title".to_string());
         let (_, req) = ed.begin_save().context("expected save request")?;
         assert_eq!(req.expected_version, 3);
-        assert_eq!(req.title.as_deref(), Some("Updated title"));
+        assert_eq!(
+            req.title.as_ref().map(DocumentTitle::as_str),
+            Some("Updated title")
+        );
         assert_eq!(req.body, None);
         assert_eq!(req.tags, None);
         Ok(())
@@ -716,7 +719,10 @@ mod tests {
 
         ed.set_title("New title".to_string());
         let (_, req) = ed.begin_save().context("expected save request")?;
-        assert_eq!(req.title.as_deref(), Some("New title"));
+        assert_eq!(
+            req.title.as_ref().map(DocumentTitle::as_str),
+            Some("New title")
+        );
         assert_eq!(req.tags, None);
         Ok(())
     }
@@ -774,7 +780,9 @@ mod tests {
         ed.remove_tag("review");
         let patch = ed.build_patch().ok().flatten();
         assert_eq!(
-            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            patch
+                .as_ref()
+                .and_then(|p| p.reason.as_ref().map(AuditReason::as_str)),
             Some("Updated tags (+new-tag, -review)")
         );
 
@@ -783,7 +791,9 @@ mod tests {
         ed_title.set_title("Renamed Doc".to_string());
         let patch = ed_title.build_patch().ok().flatten();
         assert_eq!(
-            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            patch
+                .as_ref()
+                .and_then(|p| p.reason.as_ref().map(AuditReason::as_str)),
             Some("Renamed to \"Renamed Doc\"")
         );
 
@@ -792,14 +802,18 @@ mod tests {
         ed_body.set_body(String::new());
         let patch = ed_body.build_patch().ok().flatten();
         assert_eq!(
-            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            patch
+                .as_ref()
+                .and_then(|p| p.reason.as_ref().map(AuditReason::as_str)),
             Some("Cleared body")
         );
 
         ed_body.set_body("First 50000 chars\n\n## Action items\n- Call carrier".to_string());
         let patch = ed_body.build_patch().ok().flatten();
         assert_eq!(
-            patch.as_ref().and_then(|p| p.reason.as_deref()),
+            patch
+                .as_ref()
+                .and_then(|p| p.reason.as_ref().map(AuditReason::as_str)),
             Some("Updated body (+3 lines; added \"Action items\")")
         );
         Ok(())

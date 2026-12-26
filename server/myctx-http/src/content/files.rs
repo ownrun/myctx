@@ -27,8 +27,7 @@ use crate::files::headers::build_content_disposition;
 use crate::files::links::html_error_page;
 use crate::http::ConsoleRouter;
 use crate::http::{
-    ApiErr, ApiResult, api_error, api_json, bad_request, parse_opt_bool, parse_query,
-    redirect_found, redirect_with_err,
+    ApiErr, ApiResult, api_error, api_json, parse_query, redirect_found, redirect_with_err,
 };
 use crate::http_util::extract_cookie;
 use crate::session::Session;
@@ -255,8 +254,7 @@ async fn get_api_content_file(
     let is_head = method == Method::HEAD;
     let file_id = parse_file_id(&raw_id)?;
     let query = parse_query(query)?;
-    let inline_requested =
-        parse_opt_bool(query.inline.as_deref(), "inline").map_err(bad_request)?;
+    let inline_requested = query.inline.unwrap_or(false);
 
     let tx_ctx = state.read_tx(session.user_id);
 
