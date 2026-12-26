@@ -56,11 +56,11 @@ persist() {
   docker compose exec -T postgres psql -X -U postgres -d context -v seed="$1" -v blob="$hash" < "$fixture"
 }
 persist true
-docker compose exec -T myctx /usr/local/bin/myctx local-qualify --store local
 docker compose down
 docker compose up -d --wait --wait-timeout 90 --pull never myctx worker
 docker compose run --rm --pull never admin db check
 check_health
 persist false
-# The worker shares the files that the server stored before the restart.
+# The worker has the files from before the restart, and its user can work in their folder.
 docker compose cp "worker:$blob_dir/$shard/$hash" - | tar xO | cmp - "$scratch/poles.txt"
+docker compose exec -T worker /usr/local/bin/myctx local-qualify --store local
