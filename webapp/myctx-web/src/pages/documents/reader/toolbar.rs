@@ -88,7 +88,7 @@ pub(super) fn ReaderTopbarAndConfirm(
         });
     });
 
-    let execute_archive_toggle = move |reason: Option<String>| {
+    let execute_archive_toggle = move |reason: Option<myctx_types::AuditReason>| {
         if is_editing.get_untracked()
             || secret_dirty.get_untracked()
             || upload_busy.get_untracked()
@@ -550,7 +550,13 @@ pub(super) fn ReaderTopbarAndConfirm(
                         on:submit=move |ev: ev::SubmitEvent| {
                             ev.prevent_default();
                             let r = archive_reason.get_untracked();
-                            let reason = (!r.trim().is_empty()).then(|| r.trim().to_string());
+                            let reason = match myctx_types::AuditReason::try_optional(Some(&r)) {
+                                Ok(reason) => reason,
+                                Err(err) => {
+                                    let _ = on_flash.try_run(FlashMessage::err(err.to_string()));
+                                    return;
+                                }
+                            };
                             execute_archive_toggle(reason);
                         }
                     >

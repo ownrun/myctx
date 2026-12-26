@@ -6,8 +6,14 @@ use myctx_types::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::deserialize_opt_blank_as_none;
 use crate::sources::{SourceDefaultsView, SourceView};
 
+/// Query parameters accepted by the browser redirect endpoint `GET /login`.
+///
+/// Fields stay permissive `Option<String>` so unknown `provider` values render the HTML
+/// unknown-provider error page instead of an Axum `QueryRejection` text error, and any
+/// non-truthy `fresh` value is treated as `false`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginQuery {
     #[serde(default)]
@@ -23,7 +29,8 @@ pub struct LoginQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebSessionView {
     pub id: SessionUuid,
-    pub provider_id: String,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub provider_id: Option<OidcProviderId>,
     pub issuer: StoredOidcIssuer,
     pub user_agent: String,
     pub created_at: Timestamp,

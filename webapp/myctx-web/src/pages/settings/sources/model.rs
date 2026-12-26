@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
-use myctx_types::{SourceName, SourceNameError, SourceUuid};
+use myctx_types::{
+    ImapFolder, ImapFolderError, SourceName, SourceNameError, SourceUuid, Tag, TagError,
+};
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDraftView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
@@ -78,6 +80,8 @@ pub(super) fn format_source_subtitle(src: &SourceView) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceFormError {
     InvalidName(SourceNameError),
+    InvalidFolder(ImapFolderError),
+    InvalidTag(TagError),
     MissingUsername,
     MissingHost,
     InvalidPort,
@@ -103,6 +107,8 @@ impl fmt::Display for SourceFormError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidName(err) => write!(f, "{err}"),
+            Self::InvalidFolder(err) => write!(f, "{err}"),
+            Self::InvalidTag(err) => write!(f, "{err}"),
             Self::MissingUsername => write!(f, "Email address is required."),
             Self::MissingHost => write!(f, "IMAP host is required."),
             Self::InvalidPort => write!(f, "Port must be a whole number between 1 and 65535."),
@@ -155,6 +161,8 @@ impl Error for SourceFormError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::InvalidName(err) => Some(err),
+            Self::InvalidFolder(err) => Some(err),
+            Self::InvalidTag(err) => Some(err),
             _ => None,
         }
     }
@@ -490,9 +498,7 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
             username.to_string()
         }
     };
-    let name = SourceName::try_new(raw_name)
-        .map_err(SourceFormError::InvalidName)?
-        .into_inner();
+    let name = SourceName::try_new(raw_name).map_err(SourceFormError::InvalidName)?;
 
     let password_required = !input.is_edit || input.connection_changed;
     if password_required && input.password.is_empty() {
@@ -530,16 +536,23 @@ pub fn build_imap_payload(input: &ImapFormInput) -> Result<SourcePayload, Source
         Ok(())
     })?;
 
-    let mut folders = parse_csv_list(&input.folders_csv, false);
+    let mut folders: Vec<ImapFolder> = parse_csv_list(&input.folders_csv, false)
+        .into_iter()
+        .map(ImapFolder::try_new)
+        .collect::<Result<_, _>>()
+        .map_err(SourceFormError::InvalidFolder)?;
     if folders.is_empty() {
-        folders.push("INBOX".to_string());
+        folders.push(ImapFolder::try_new("INBOX").map_err(SourceFormError::InvalidFolder)?);
     }
-    let default_tags = parse_csv_list(&input.default_tags_csv, true);
+    let default_tags: Vec<Tag> = parse_csv_list(&input.default_tags_csv, true)
+        .into_iter()
+        .map(Tag::try_new)
+        .collect::<Result<_, _>>()
+        .map_err(SourceFormError::InvalidTag)?;
     let sender_rules_text = serialize_rule_rows(&input.rules);
 
-    let mut payload = SourcePayload::default();
+    let mut payload = SourcePayload::new(name);
     payload.kind = Some(SourceKindWire::Imap);
-    payload.name = name;
     payload.host = host.to_string();
     payload.port = port;
     payload.tls_mode = input.tls_mode;
@@ -589,9 +602,7 @@ impl fmt::Debug for PaperlessFormInput {
 pub fn build_paperless_payload(
     input: &PaperlessFormInput,
 ) -> Result<SourcePayload, SourceFormError> {
-    let name = SourceName::try_new(input.name.trim())
-        .map_err(SourceFormError::InvalidName)?
-        .into_inner();
+    let name = SourceName::try_new(input.name.trim()).map_err(SourceFormError::InvalidName)?;
     let base_url = validate_paperless_url(&input.base_url)?;
     let api_token = input.api_token.trim();
 
@@ -612,13 +623,23 @@ pub fn build_paperless_payload(
         });
     }
 
-    let mut payload = SourcePayload::default();
+    let default_tags: Vec<Tag> = parse_csv_list(&input.default_tags_csv, true)
+        .into_iter()
+        .map(Tag::try_new)
+        .collect::<Result<_, _>>()
+        .map_err(SourceFormError::InvalidTag)?;
+    let include_tags: Vec<Tag> = parse_csv_list(&input.include_tags_csv, true)
+        .into_iter()
+        .map(Tag::try_new)
+        .collect::<Result<_, _>>()
+        .map_err(SourceFormError::InvalidTag)?;
+
+    let mut payload = SourcePayload::new(name);
     payload.kind = Some(SourceKindWire::Paperless);
-    payload.name = name;
     payload.base_url = base_url;
     payload.api_token = api_token.to_string();
-    payload.default_tags = parse_csv_list(&input.default_tags_csv, true);
-    payload.include_tags = parse_csv_list(&input.include_tags_csv, true);
+    payload.default_tags = default_tags;
+    payload.include_tags = include_tags;
     payload.save_pdf = input.save_pdf;
     payload.sync_mode = Some(SyncModeWire::Manual);
     payload.enabled = input.enabled;

@@ -1,14 +1,17 @@
 use jiff::Timestamp;
 pub use myctx_types::{AclRole, CircleAccess};
-use myctx_types::{CircleName, DocumentUuid, ShortDescription, SpaceName, Username};
+use myctx_types::{AuditReason, CircleName, DocumentUuid, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
 
-use crate::{DocumentCircleView, DocumentMemberView};
+use crate::{
+    DocumentCircleView, DocumentMemberView, deserialize_opt_blank_as_none,
+    deserialize_opt_query_bool,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CirclesListQuery {
-    #[serde(default)]
-    pub include_archived: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub include_archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +52,8 @@ pub struct CreateCircleRequest {
     pub description: Option<ShortDescription>,
     #[serde(default)]
     pub auto_co_own: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,15 +63,15 @@ pub struct UpdateCircleRequest {
     pub description: Option<ShortDescription>,
     #[serde(default)]
     pub auto_co_own: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OptionalReasonRequest {
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,8 +79,8 @@ pub struct OptionalReasonRequest {
 pub struct RestoreCircleRequest {
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,16 +90,16 @@ pub struct InviteCircleMemberRequest {
     pub role: AclRole,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetRoleRequest {
     pub role: AclRole,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +117,8 @@ pub struct AddDocumentMemberRequest {
     pub role: AclRole,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,16 +129,16 @@ pub struct LinkDocumentCircleRequest {
     pub access: Option<CircleAccess>,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetCircleAccessRequest {
     pub access: CircleAccess,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,8 +156,8 @@ pub struct MoveDocumentSpaceRequest {
     pub space: SpaceName,
     #[serde(default)]
     pub confirm_share_secret: Option<bool>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

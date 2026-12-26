@@ -3,9 +3,9 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapUid, ImapUidValidity,
-    LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription, ShortDescriptionError,
-    SourceUuid, SpaceName,
+    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapFolder, ImapUid,
+    ImapUidValidity, LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription,
+    ShortDescriptionError, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -508,7 +508,7 @@ pub(super) struct CustomImportFields {
     pub(super) tags: Vec<String>,
     pub(super) link_to_id: Option<DocumentUuid>,
     pub(super) link_relation: Option<LinkRelation>,
-    pub(super) link_note: Option<String>,
+    pub(super) link_note: Option<ShortDescription>,
 }
 
 pub(super) fn build_custom_import_fields(
@@ -547,11 +547,7 @@ pub(super) fn build_custom_import_fields(
             if trimmed.is_empty() {
                 None
             } else {
-                Some(
-                    ShortDescription::try_new(trimmed)
-                        .map_err(FeedImportError::LinkNote)?
-                        .into_inner(),
-                )
+                Some(ShortDescription::try_new(trimmed).map_err(FeedImportError::LinkNote)?)
             }
         } else {
             None
@@ -632,8 +628,13 @@ pub(super) async fn dismiss_hit_on_server(
                 None => match cache.get(&m_key).map(|p| p.external_key.clone()) {
                     Some(k) => k,
                     None => {
+                        let Ok(folder) = ImapFolder::try_new(&m.folder) else {
+                            out.error =
+                                Some(ApiClientError::local("Missing IMAP folder on feed item."));
+                            break;
+                        };
                         let prev_req = EmailPreviewPayload {
-                            folder: m.folder.clone(),
+                            folder,
                             uid: m.uid,
                             uidvalidity: m.uidvalidity,
                             max_body_chars: Some(256),
@@ -689,8 +690,12 @@ pub(super) async fn dismiss_hit_on_server(
                 ));
                 return out;
             };
+            let Ok(folder) = ImapFolder::try_new(&hit.folder) else {
+                out.error = Some(ApiClientError::local("Missing IMAP folder on feed item."));
+                return out;
+            };
             let prev_req = EmailPreviewPayload {
-                folder: hit.folder.clone(),
+                folder,
                 uid,
                 uidvalidity,
                 max_body_chars: Some(256),

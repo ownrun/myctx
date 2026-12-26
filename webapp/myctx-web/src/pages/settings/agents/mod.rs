@@ -1198,7 +1198,11 @@ pub fn AgentsSettingsView(
                                             let scope_line = if tok.scopes.is_empty() {
                                                 "No permissions".to_string()
                                             } else {
-                                                tok.scopes.join(", ")
+                                                tok.scopes
+                                                    .iter()
+                                                    .map(|s| s.as_str())
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ")
                                             };
                                             let exp_rel = format_relative_future_ts(tok.until);
                                             let exp_raw = format_ts_iso(tok.until);

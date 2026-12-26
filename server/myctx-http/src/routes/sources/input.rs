@@ -12,8 +12,8 @@ use myctx_sources::sync::{
     ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
 };
 use myctx_types::{
-    DocumentTitle, DocumentUuid, ImapFolder, LinkRelation, McpAuditReason, PaperlessDocId,
-    SourceName, SourceUuid, SpaceName, Tag,
+    DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, PaperlessDocId, ShortDescription,
+    SourceUuid, SpaceName, Tag,
 };
 #[cfg(test)]
 pub use myctx_wire::sources::ThreadMessageInput;
@@ -62,8 +62,10 @@ fn validate_email_search_term(
 pub fn parse_email_search_payload(
     payload: &EmailSearchPayload,
 ) -> Result<ImapSearchRequest, AppError> {
-    let folder = ImapFolder::try_optional(payload.folder.as_deref())?
-        .map(ImapFolder::into_inner)
+    let folder = payload
+        .folder
+        .as_ref()
+        .map(|f| f.as_str().to_string())
         .unwrap_or_default();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let from = validate_email_search_term(payload.from.as_deref(), "from")?;
@@ -96,7 +98,7 @@ pub fn parse_email_search_payload(
 
 pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedRequest, AppError> {
     let kind = payload.kind;
-    let folder = ImapFolder::try_optional(payload.folder.as_deref())?.map(ImapFolder::into_inner);
+    let folder = payload.folder.as_ref().map(|f| f.as_str().to_string());
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let before = payload.before;
     let limit = payload
@@ -122,14 +124,23 @@ pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedR
 pub fn parse_email_preview_payload(
     payload: &EmailPreviewPayload,
 ) -> Result<(ImapMessageFetchRef, usize), AppError> {
-    let message =
-        ImapMessageFetchRef::try_from_typed(&payload.folder, payload.uid, payload.uidvalidity)?;
+    let message = ImapMessageFetchRef {
+        folder: payload.folder.clone(),
+        uid: payload.uid,
+        uidvalidity: payload.uidvalidity,
+    };
     let max_body_chars = preview_limit(payload.max_body_chars);
     Ok((message, max_body_chars))
 }
 
-fn nonblank(value: Option<&str>) -> Option<&str> {
-    value.filter(|s| !s.trim().is_empty())
+fn resolve_import_reason(
+    reason: Option<&McpAuditReason>,
+    default_reason: &'static str,
+) -> Result<McpAuditReason, AppError> {
+    match reason {
+        Some(r) => Ok(r.clone()),
+        None => Ok(McpAuditReason::try_new(default_reason)?),
+    }
 }
 
 fn parse_import_options(
@@ -138,19 +149,18 @@ fn parse_import_options(
     tags: &[String],
     link_to_id: Option<DocumentUuid>,
     link_relation: Option<&LinkRelation>,
-    link_note: Option<&str>,
-    reason: &str,
+    link_note: Option<&ShortDescription>,
+    reason: McpAuditReason,
 ) -> Result<ImportOptions, AppError> {
+    let note = link_note
+        .map(ShortDescription::as_str)
+        .filter(|s| !s.is_empty());
     Ok(ImportOptions {
         space,
         title,
         tags: Tag::normalize_document_tags(tags)?,
-        link: ImportLink::parse(
-            link_to_id,
-            link_relation.map(LinkRelation::as_str),
-            nonblank(link_note),
-        )?,
-        reason: McpAuditReason::try_new(reason)?,
+        link: ImportLink::parse(link_to_id, link_relation.map(LinkRelation::as_str), note)?,
+        reason,
     })
 }
 
@@ -170,8 +180,11 @@ pub fn parse_email_import_payload(
     source_id: SourceUuid,
     payload: &EmailImportPayload,
 ) -> Result<ImportEmailRequest, AppError> {
-    let message =
-        ImapMessageFetchRef::try_from_typed(&payload.folder, payload.uid, payload.uidvalidity)?;
+    let message = ImapMessageFetchRef {
+        folder: payload.folder.clone(),
+        uid: payload.uid,
+        uidvalidity: payload.uidvalidity,
+    };
     let attachment_indices = payload
         .attachment_indices
         .as_deref()
@@ -184,8 +197,8 @@ pub fn parse_email_import_payload(
         &payload.tags,
         payload.link_to_id,
         payload.link_relation.as_ref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_IMPORT_REASON),
+        payload.link_note.as_ref(),
+        resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_IMPORT_REASON)?,
     )?;
 
     Ok(ImportEmailRequest {
@@ -205,7 +218,7 @@ pub fn parse_email_thread_import_payload(
         .messages
         .iter()
         .map(|m| ImportThreadMessageInput {
-            folder: m.folder.clone(),
+            folder: m.folder.as_str().to_string(),
             uid: m.uid.get(),
             uidvalidity: m.uidvalidity.get(),
         })
@@ -218,8 +231,8 @@ pub fn parse_email_thread_import_payload(
         &payload.tags,
         payload.link_to_id,
         payload.link_relation.as_ref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_THREAD_IMPORT_REASON),
+        payload.link_note.as_ref(),
+        resolve_import_reason(payload.reason.as_ref(), DEFAULT_EMAIL_THREAD_IMPORT_REASON)?,
     )?;
 
     Ok(ImportEmailThreadRequest {
@@ -240,8 +253,11 @@ pub fn parse_paperless_import_payload(
         &payload.tags,
         payload.link_to_id,
         payload.link_relation.as_ref(),
-        payload.link_note.as_deref(),
-        nonblank(payload.reason.as_deref()).unwrap_or("Selective Paperless import via web console"),
+        payload.link_note.as_ref(),
+        resolve_import_reason(
+            payload.reason.as_ref(),
+            "Selective Paperless import via web console",
+        )?,
     )?;
 
     Ok(ImportPaperlessRequest {
@@ -258,7 +274,7 @@ pub fn parse_source_payload(
     require_secret: bool,
     default_sync_mode: SyncMode,
 ) -> Result<SourceChange, AppError> {
-    let name = SourceName::try_new(&payload.name)?.into_inner();
+    let name = payload.name.as_str().to_string();
     let kind = payload.kind.unwrap_or(SourceKind::Imap);
     let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
 
@@ -278,8 +294,16 @@ pub fn parse_source_payload(
                 host: payload.host.clone(),
                 port: payload.port,
                 tls_mode,
-                folders: payload.folders.clone(),
-                default_tags: payload.default_tags.clone(),
+                folders: payload
+                    .folders
+                    .iter()
+                    .map(|f| f.as_str().to_string())
+                    .collect(),
+                default_tags: payload
+                    .default_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
                 sender_rules,
                 only_matching_rules: payload.only_matching_rules,
                 save_attachments: payload.save_attachments,
@@ -313,8 +337,16 @@ pub fn parse_source_payload(
         SourceKind::Paperless => {
             let mut cfg = PaperlessSourceConfig {
                 base_url: payload.base_url.clone(),
-                default_tags: payload.default_tags.clone(),
-                include_tags: payload.include_tags.clone(),
+                default_tags: payload
+                    .default_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
+                include_tags: payload
+                    .include_tags
+                    .iter()
+                    .map(|t| t.as_str().to_string())
+                    .collect(),
                 save_pdf: payload.save_pdf,
                 sync_mode,
             };

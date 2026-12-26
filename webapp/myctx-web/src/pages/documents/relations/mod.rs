@@ -116,8 +116,8 @@ pub fn RelationsPanel(
             let res = client
                 .documents(&DocumentsQuery {
                     q: (!is_empty_q).then_some(trimmed),
-                    sort: is_empty_q.then(|| DocumentSortOrder::Updated.as_str().to_string()),
-                    limit: Some("8".to_string()),
+                    sort: is_empty_q.then_some(DocumentSortOrder::Updated),
+                    limit: Some(8),
                     ..DocumentsQuery::default()
                 })
                 .await;

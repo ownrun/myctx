@@ -279,7 +279,7 @@ pub fn SecretPanel(
                     doc_id,
                     &SecretRevealRequest {
                         version,
-                        reason: Some("Console secret reveal".to_string()),
+                        reason: myctx_types::AuditReason::try_new("Console secret reveal").ok(),
                     },
                 )
                 .await;
@@ -376,10 +376,17 @@ pub fn SecretPanel(
             .or(d.secret_version)
             .unwrap_or(0);
         let r = reason.get_untracked();
+        let audit_reason = match myctx_types::AuditReason::try_optional(Some(&r)) {
+            Ok(reason) => reason,
+            Err(err) => {
+                set_save_error.set(Some(err.to_string()));
+                return;
+            }
+        };
         let req = PutSecretRequest {
             data,
             expected_version: Some(latest_ver),
-            reason: (!r.trim().is_empty()).then(|| r.trim().to_string()),
+            reason: audit_reason,
         };
         set_busy.set(true);
         spawn_local(async move {
@@ -446,7 +453,10 @@ pub fn SecretPanel(
                         d.id,
                         &SecretRevealRequest {
                             version: Some(ver),
-                            reason: Some(format!("Console restore preview from v{ver}")),
+                            reason: myctx_types::AuditReason::try_new(format!(
+                                "Console restore preview from v{ver}"
+                            ))
+                            .ok(),
                         },
                     )
                     .await
@@ -474,7 +484,8 @@ pub fn SecretPanel(
             let req = PutSecretRequest {
                 data,
                 expected_version: Some(latest_ver),
-                reason: Some(format!("Restored secret from v{ver}")),
+                reason: myctx_types::AuditReason::try_new(format!("Restored secret from v{ver}"))
+                    .ok(),
             };
             let res = client.put_document_secret(d.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {

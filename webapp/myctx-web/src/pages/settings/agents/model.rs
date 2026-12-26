@@ -83,7 +83,7 @@ pub(super) fn is_agent_connected(agent: &AgentView, now_ms: f64) -> bool {
 }
 
 pub(super) fn active_agent_scopes_from_exp_ms<'a>(
-    tokens: impl IntoIterator<Item = (f64, &'a [String])>,
+    tokens: impl IntoIterator<Item = (f64, &'a [AuthScope])>,
     now_ms: f64,
 ) -> HashSet<AuthScope> {
     if !now_ms.is_finite() {
@@ -92,11 +92,7 @@ pub(super) fn active_agent_scopes_from_exp_ms<'a>(
     tokens
         .into_iter()
         .filter(|(until_ms, _)| until_ms.is_finite() && *until_ms > now_ms)
-        .flat_map(|(_, scopes)| {
-            scopes
-                .iter()
-                .filter_map(|raw| AuthScope::parse_external(raw))
-        })
+        .flat_map(|(_, scopes)| scopes.iter().copied())
         .collect()
 }
 

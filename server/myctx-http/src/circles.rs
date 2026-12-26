@@ -13,7 +13,7 @@ use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
-use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
+use myctx_types::{AuditReason, CircleName, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,
@@ -26,10 +26,7 @@ use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
 use crate::content::{document_circle_view, document_member_view};
-use crate::http::{
-    ApiErr, ApiResult, ConsoleRouter, bad_request, parse_document_id, parse_json, parse_opt_bool,
-    parse_query, validate_reason,
-};
+use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
 use crate::http::{api_error, api_json};
 use crate::session::Session;
 
@@ -111,6 +108,10 @@ fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
     }
 }
 
+fn reason_or_default(reason: Option<AuditReason>, default: &'static str) -> String {
+    reason.map_or_else(|| default.to_string(), AuditReason::into_inner)
+}
+
 // Raw HTTP input DTOs keep JSON syntax/unknown-field rejections distinct from semantic
 // domain validation (`AppError::Validation` -> HTTP 400 with `code: "invalid_input"`).
 
@@ -134,7 +135,7 @@ impl TryFrom<RawCreateCircleInput> for CreateCircleRequest {
             name: CircleName::try_new(raw.name)?,
             description: raw.description.map(ShortDescription::try_new).transpose()?,
             auto_co_own: raw.auto_co_own,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -157,7 +158,7 @@ impl TryFrom<RawUpdateCircleInput> for UpdateCircleRequest {
         Ok(Self {
             description: raw.description.map(ShortDescription::try_new).transpose()?,
             auto_co_own: raw.auto_co_own,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -188,7 +189,7 @@ impl TryFrom<RawLinkDocumentCircleInput> for LinkDocumentCircleRequest {
             circle,
             access,
             confirm_share_secret: raw.confirm_share_secret,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -212,7 +213,7 @@ impl TryFrom<RawInviteCircleMemberInput> for InviteCircleMemberRequest {
             member: Username::parse_normalized(&raw.member)?,
             role: parse_acl_role_enum(&raw.role)?,
             confirm_share_secret: raw.confirm_share_secret,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -231,7 +232,7 @@ impl TryFrom<RawSetRoleInput> for SetRoleRequest {
     fn try_from(raw: RawSetRoleInput) -> Result<Self, Self::Error> {
         Ok(Self {
             role: parse_acl_role_enum(&raw.role)?,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -255,7 +256,7 @@ impl TryFrom<RawAddDocumentMemberInput> for AddDocumentMemberRequest {
             member: Username::parse_normalized(&raw.member)?,
             role: parse_acl_role_enum(&raw.role)?,
             confirm_share_secret: raw.confirm_share_secret,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -274,7 +275,7 @@ impl TryFrom<RawSetCircleAccessInput> for SetCircleAccessRequest {
     fn try_from(raw: RawSetCircleAccessInput) -> Result<Self, Self::Error> {
         Ok(Self {
             access: parse_circle_access_enum(&raw.access)?,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -296,7 +297,7 @@ impl TryFrom<RawMoveDocumentSpaceInput> for MoveDocumentSpaceRequest {
         Ok(Self {
             space: SpaceName::try_new(raw.space)?,
             confirm_share_secret: raw.confirm_share_secret,
-            reason: raw.reason,
+            reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
     }
 }
@@ -345,7 +346,7 @@ fn parse_optional_body<T: Default + DeserializeOwned>(body: &Bytes) -> Result<T,
 
 fn parse_optional_reason_body(body: &Bytes, default: &'static str) -> Result<String, AppError> {
     let parsed: OptionalReasonRequest = parse_optional_body(body)?;
-    validate_reason(parsed.reason.as_deref(), default)
+    Ok(reason_or_default(parsed.reason, default))
 }
 
 // ============================================================================
@@ -358,8 +359,7 @@ async fn get_api_circles(
     Session(session): Session,
 ) -> ApiResult {
     let query = parse_query(query)?;
-    let include_archived = parse_opt_bool(query.include_archived.as_deref(), "include_archived")
-        .map_err(bad_request)?;
+    let include_archived = query.include_archived.unwrap_or(false);
     let known_users = circles_domain::list_known_users(&state.pools)
         .await
         .map_err(|err| {
@@ -400,7 +400,7 @@ async fn post_api_create_circle(
         .description
         .map(ShortDescription::into_inner)
         .unwrap_or_default();
-    let reason = validate_reason(req.reason.as_deref(), "Created circle from web console")?;
+    let reason = reason_or_default(req.reason, "Created circle from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let circle = circles_domain::create_circle(
         &state.pools,
@@ -435,7 +435,7 @@ async fn put_api_update_circle(
         )
         .into());
     }
-    let reason = validate_reason(req.reason.as_deref(), "Updated circle from web console")?;
+    let reason = reason_or_default(req.reason, "Updated circle from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let circle = circles_domain::update_circle(
         &state.pools,
@@ -472,7 +472,7 @@ async fn post_api_restore_circle(
     body: Bytes,
 ) -> ApiResult {
     let req: RestoreCircleRequest = parse_optional_body(&body)?;
-    let reason = validate_reason(req.reason.as_deref(), "Restored circle from web console")?;
+    let reason = reason_or_default(req.reason, "Restored circle from web console");
     let confirmed = req.confirm_share_secret.unwrap_or(false);
     mutate_circle_archive_state(state, raw_name, session, reason, false, confirmed).await
 }
@@ -515,10 +515,7 @@ async fn post_api_invite_circle_member(
     let req = InviteCircleMemberRequest::try_from(raw)?;
     let member = req.member.into_inner();
     let role = req.role;
-    let reason = validate_reason(
-        req.reason.as_deref(),
-        "Invited circle member from web console",
-    )?;
+    let reason = reason_or_default(req.reason, "Invited circle member from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let circle = circles_domain::invite_circle_member(
         &state.pools,
@@ -552,10 +549,7 @@ async fn put_api_set_circle_member_role(
     let member = normalize_member_role(&raw_member)?;
     let req = SetRoleRequest::try_from(raw)?;
     let new_role = req.role;
-    let reason = validate_reason(
-        req.reason.as_deref(),
-        "Updated circle member role from web console",
-    )?;
+    let reason = reason_or_default(req.reason, "Updated circle member role from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let circle = circles_domain::set_circle_member_role(
         &state.pools,
@@ -632,7 +626,7 @@ async fn post_api_add_document_member(
     let req = AddDocumentMemberRequest::try_from(parse_json(payload)?)?;
     let member = req.member.into_inner();
     let role = req.role;
-    let reason = validate_reason(req.reason.as_deref(), "Shared document from web console")?;
+    let reason = reason_or_default(req.reason, "Shared document from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let acl = circles_domain::add_document_member(
         &state.pools,
@@ -661,10 +655,7 @@ async fn put_api_set_document_member_role(
     let member = normalize_member_role(&raw_member)?;
     let req = SetRoleRequest::try_from(raw)?;
     let new_role = req.role;
-    let reason = validate_reason(
-        req.reason.as_deref(),
-        "Updated document member role from web console",
-    )?;
+    let reason = reason_or_default(req.reason, "Updated document member role from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let acl = circles_domain::set_document_member_role(
         &state.pools,
@@ -725,10 +716,7 @@ async fn post_api_link_document_circle(
     let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
     let circle = req.circle.into_inner();
     let access = req.access.unwrap_or(CircleAccess::Write);
-    let reason = validate_reason(
-        req.reason.as_deref(),
-        "Linked document to circle from web console",
-    )?;
+    let reason = reason_or_default(req.reason, "Linked document to circle from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
     let acl = circles_domain::link_document_circle(
         &state.pools,
@@ -758,10 +746,10 @@ async fn put_api_set_document_circle_access(
     let circle = normalize_circle_name(&raw_circle)?;
     let req = SetCircleAccessRequest::try_from(raw)?;
     let access = req.access;
-    let reason = validate_reason(
-        req.reason.as_deref(),
+    let reason = reason_or_default(
+        req.reason,
         "Updated document circle access from web console",
-    )?;
+    );
     let tx_ctx = state.write_tx(session.user_id, reason);
     let acl = circles_domain::set_document_circle_access(
         &state.pools,
@@ -806,7 +794,7 @@ async fn put_api_move_document_space(
     let document_id = parse_document_id(&raw_id)?;
     let req = MoveDocumentSpaceRequest::try_from(parse_json(payload)?)?;
     let space = req.space.into_inner();
-    let reason = validate_reason(req.reason.as_deref(), "Moved document space in web console")?;
+    let reason = reason_or_default(req.reason, "Moved document space in web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
 
     let moved = circles_domain::move_document_space(
@@ -890,6 +878,8 @@ mod tests {
 
     #[tokio::test]
     async fn reason_and_description_validation_and_deny_unknown_fields() -> anyhow::Result<()> {
+        use crate::http::validate_reason;
+
         assert_eq!(validate_reason(None, "default")?, "default");
         assert_eq!(validate_reason(Some("  "), "default")?, "default");
         assert!(validate_reason(Some(&"a".repeat(500)), "d").is_ok());
@@ -979,7 +969,10 @@ mod tests {
         )?)?;
         assert_eq!(parsed.space.as_str(), "family-2026");
         assert_eq!(parsed.confirm_share_secret, Some(true));
-        assert_eq!(parsed.reason.as_deref(), Some("Promote to family"));
+        assert_eq!(
+            parsed.reason.as_ref().map(AuditReason::as_str),
+            Some("Promote to family")
+        );
 
         let max_len =
             MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(

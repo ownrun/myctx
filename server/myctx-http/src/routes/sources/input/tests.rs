@@ -4,46 +4,44 @@ use anyhow::Context as _;
 use axum::http::StatusCode;
 use jiff::civil::date;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
-use myctx_types::{DocumentTitle, ImapUid, ImapUidValidity, LinkRelation, SpaceName};
+use myctx_types::{
+    DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation, McpAuditReason,
+    ShortDescription, SourceName, SpaceName, Tag,
+};
 
 use super::*;
 use crate::error::HttpError as _;
 use crate::test_support::*;
 
-fn sample_payload() -> SourcePayload {
-    SourcePayload {
-        kind: None,
-        name: "Alice Private Inbox".to_string(),
-        host: "IMAP.GMAIL.COM".to_string(),
-        port: 993,
-        tls_mode: ImapTlsMode::Implicit,
-        username: "alice@gmail.com".to_string(),
-        password: "super-secret-password".to_string(),
-        folders: vec!["INBOX".to_string(), "receipts".to_string()],
-        default_tags: vec!["email".to_string(), "personal".to_string()],
-        sender_rules_text: "school-portal.example=school\n@school.edu|trip=kids,trip".to_string(),
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: Some(25),
-        poll_interval: Some(Duration::from_secs(600)),
-        sync_mode: None,
-        enabled: true,
-        base_url: String::new(),
-        api_token: String::new(),
-        include_tags: Vec::new(),
-        save_pdf: false,
-    }
+fn sample_payload() -> anyhow::Result<SourcePayload> {
+    let mut payload = SourcePayload::new(SourceName::try_new("Alice Private Inbox")?);
+    payload.host = "IMAP.GMAIL.COM".to_string();
+    payload.port = 993;
+    payload.tls_mode = ImapTlsMode::Implicit;
+    payload.username = "alice@gmail.com".to_string();
+    payload.password = "super-secret-password".to_string();
+    payload.folders = vec![
+        ImapFolder::try_new("INBOX")?,
+        ImapFolder::try_new("receipts")?,
+    ];
+    payload.default_tags = vec![Tag::try_new("email")?, Tag::try_new("personal")?];
+    payload.sender_rules_text =
+        "school-portal.example=school\n@school.edu|trip=kids,trip".to_string();
+    payload.max_initial_messages = Some(25);
+    payload.poll_interval = Some(Duration::from_secs(600));
+    Ok(payload)
 }
 
 #[test]
-fn source_payload_debug_redacts_password_and_api_token() {
-    let mut payload = sample_payload();
+fn source_payload_debug_redacts_password_and_api_token() -> anyhow::Result<()> {
+    let mut payload = sample_payload()?;
     payload.api_token = "plx-super-secret-token".to_string();
     let dbg = format!("{payload:?}");
     assert!(!dbg.contains("super-secret-password"));
     assert!(!dbg.contains("plx-super-secret-token"));
     assert!(dbg.contains("[REDACTED]"));
     assert!(dbg.contains("Alice Private Inbox"));
+    Ok(())
 }
 
 #[test]
@@ -51,7 +49,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     let cfg = test_config()?;
 
     // Valid create payload (omitted sync_mode uses supplied default, e.g. SyncMode::Manual)
-    let payload = sample_payload();
+    let payload = sample_payload()?;
     let parsed = parse_source_payload(&payload, &cfg, true, SyncMode::Manual)?;
     assert_eq!(parsed.name, "Alice Private Inbox");
     let parsed_cfg = parsed.config.as_imap().context("expected IMAP config")?;
@@ -76,7 +74,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     assert_eq!(creds.password, "super-secret-password");
 
     // Explicit sync_mode overrides default; invalid value is rejected at deserialization
-    let mut auto_payload = sample_payload();
+    let mut auto_payload = sample_payload()?;
     auto_payload.sync_mode = Some(SyncMode::Auto);
     let auto_parsed = parse_source_payload(&auto_payload, &cfg, true, SyncMode::Manual)?;
     assert_eq!(auto_parsed.config.sync_mode(), SyncMode::Auto);
@@ -90,7 +88,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     );
 
     // Blank password rejected on create (require_secret = true), allowed on edit (require_secret = false)
-    let mut blank_pw = sample_payload();
+    let mut blank_pw = sample_payload()?;
     blank_pw.password.clear();
     assert!(parse_source_payload(&blank_pw, &cfg, true, SyncMode::Manual).is_err());
     let edit_parsed = parse_source_payload(&blank_pw, &cfg, false, SyncMode::Manual)?;
@@ -100,7 +98,7 @@ fn parse_source_payload_validates_fields_and_password_requirement() -> anyhow::R
     ));
 
     // Port 0 rejected
-    let mut bad_port = sample_payload();
+    let mut bad_port = sample_payload()?;
     bad_port.port = 0;
     assert!(parse_source_payload(&bad_port, &cfg, true, SyncMode::Manual).is_err());
 
@@ -183,9 +181,9 @@ fn connection_endpoint_changed_cases(
 }
 
 #[test]
-fn email_search_payload_debug_redacts_query_from_subject() {
+fn email_search_payload_debug_redacts_query_from_subject() -> anyhow::Result<()> {
     let payload = EmailSearchPayload {
-        folder: Some("INBOX".to_string()),
+        folder: Some(ImapFolder::try_new("INBOX")?),
         query: Some("secret passport number".to_string()),
         from: Some("private-bank@example.com".to_string()),
         subject: Some("Confidential statement".to_string()),
@@ -200,6 +198,7 @@ fn email_search_payload_debug_redacts_query_from_subject() {
     assert!(!dbg.contains("Confidential statement"));
     assert!(dbg.contains("[REDACTED]"));
     assert!(dbg.contains("INBOX"));
+    Ok(())
 }
 
 #[test]
@@ -265,14 +264,7 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
-    let crlf_folder = EmailSearchPayload {
-        folder: Some("INBOX\nEXAMINE".to_string()),
-        ..Default::default()
-    };
-    let Err(err) = parse_email_search_payload(&crlf_folder) else {
-        anyhow::bail!("expected 400 for CRLF folder");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    assert!(serde_json::from_str::<EmailSearchPayload>(r#"{"folder":"INBOX\nEXAMINE"}"#).is_err());
 
     // Invalid date strings rejected at JSON deserialization; inverted date range -> 400
     ["2026/01/01", "not-a-date", "2026-02-30"]
@@ -309,7 +301,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
         EmailFeedPayload {
             source_id: None,
             kind: None,
-            folder: Some("INBOX".to_string()),
+            folder: Some(ImapFolder::try_new("INBOX")?),
             query: Some("super-secret-tax-id".to_string()),
             before: Some(date(2026, 12, 10)),
             limit: Some(25),
@@ -350,14 +342,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
 
     assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"before":"2026-13-40"}"#).is_err());
 
-    let crlf_folder = EmailFeedPayload {
-        folder: Some("INBOX\r\nNOOP".to_string()),
-        ..Default::default()
-    };
-    assert!(matches!(
-        parse_email_feed_payload(&crlf_folder),
-        Err(err) if err.status_code() == StatusCode::BAD_REQUEST
-    ));
+    assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"folder":"INBOX\r\nNOOP"}"#).is_err());
 
     assert!(serde_json::from_str::<EmailFeedPayload>(r#"{"extra":1}"#).is_err());
     assert!(
@@ -369,7 +354,7 @@ fn email_feed_and_triage_payloads_validate_redact_and_reject_unknown_fields() ->
 #[test]
 fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
     let p = EmailPreviewPayload {
-        folder: "  INBOX  ".to_string(),
+        folder: ImapFolder::try_new("  INBOX  ")?,
         uid: ImapUid::try_new(42)?,
         uidvalidity: ImapUidValidity::try_new(9001)?,
         max_body_chars: None,
@@ -382,7 +367,7 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
 
     // Clamps below 100 and above 50_000
     let low = EmailPreviewPayload {
-        folder: "INBOX".to_string(),
+        folder: ImapFolder::try_new("INBOX")?,
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         max_body_chars: Some(10),
@@ -390,26 +375,18 @@ fn parse_email_preview_payload_validates_and_clamps() -> anyhow::Result<()> {
     assert_eq!(parse_email_preview_payload(&low)?.1, 100);
 
     let high = EmailPreviewPayload {
-        folder: "INBOX".to_string(),
+        folder: ImapFolder::try_new("INBOX")?,
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         max_body_chars: Some(999_999),
     };
     assert_eq!(parse_email_preview_payload(&high)?.1, 50_000);
 
-    // Empty folder -> 400
-    let empty_folder = EmailPreviewPayload {
-        folder: "   ".to_string(),
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        max_body_chars: None,
-    };
-    let Err(err) = parse_email_preview_payload(&empty_folder) else {
-        anyhow::bail!("expected 400 for empty folder");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
-
-    // uid == 0 and uidvalidity == 0 are rejected at JSON deserialization (HTTP 400)
+    // Empty folder, uid == 0, and uidvalidity == 0 are rejected at JSON deserialization (HTTP 400)
+    assert!(
+        serde_json::from_str::<EmailPreviewPayload>(r#"{"folder":"   ","uid":1,"uidvalidity":1}"#)
+            .is_err()
+    );
     assert!(
         serde_json::from_str::<EmailPreviewPayload>(
             r#"{"folder":"INBOX","uid":0,"uidvalidity":1}"#
@@ -464,7 +441,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
 
     // Full payload with tag normalization, selective attachment_indices dedup, & link
     let full = EmailImportPayload {
-        folder: "Receipts".to_string(),
+        folder: ImapFolder::try_new("Receipts")?,
         uid: ImapUid::try_new(8)?,
         uidvalidity: ImapUidValidity::try_new(456)?,
         space: Some(SpaceName::try_new("  Family ")?),
@@ -479,8 +456,8 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         attachment_indices: Some(vec![2, 0, 2, 1]),
         link_to_id: Some(target_id),
         link_relation: Some(LinkRelation::try_new("Evidence_For")?),
-        link_note: Some("  Ticket PDF ".to_string()),
-        reason: Some("  Import flight ticket ".to_string()),
+        link_note: Some(ShortDescription::try_new("  Ticket PDF ")?),
+        reason: Some(McpAuditReason::try_new("  Import flight ticket ")?),
     };
     let req_full = parse_email_import_payload(source_id, &full)?;
     assert_eq!(
@@ -506,7 +483,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
 
     // Reject link_relation/link_note when link_to_id is absent
     let orphan_link = EmailImportPayload {
-        folder: "INBOX".to_string(),
+        folder: ImapFolder::try_new("INBOX")?,
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
@@ -524,7 +501,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
     };
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
-    // Invalid space, invalid link_relation, and zero uid/uidvalidity are rejected at JSON deserialization (HTTP 400)
+    // Invalid space, invalid link_relation, overlong reason, and zero uid/uidvalidity are rejected at JSON deserialization (HTTP 400)
     assert!(
         serde_json::from_str::<EmailImportPayload>(
             r#"{"folder":"INBOX","uid":1,"uidvalidity":1,"space":"bad space!"}"#
@@ -545,25 +522,15 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         serde_json::from_str::<EmailImportPayload>(r#"{"folder":"INBOX","uid":0,"uidvalidity":1}"#)
             .is_err()
     );
-
-    let long_reason = EmailImportPayload {
-        folder: "INBOX".to_string(),
-        uid: ImapUid::try_new(1)?,
-        uidvalidity: ImapUidValidity::try_new(1)?,
-        space: None,
-        title: None,
-        tags: vec![],
-        save_attachments: None,
-        attachment_indices: None,
-        link_to_id: None,
-        link_relation: None,
-        link_note: None,
-        reason: Some("r".repeat(201)),
-    };
-    let Err(err) = parse_email_import_payload(source_id, &long_reason) else {
-        anyhow::bail!("expected 400 for overlong reason");
-    };
-    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+    assert!(
+        serde_json::from_value::<EmailImportPayload>(serde_json::json!({
+            "folder": "INBOX",
+            "uid": 1,
+            "uidvalidity": 1,
+            "reason": "r".repeat(201)
+        }))
+        .is_err()
+    );
     Ok(())
 }
 
@@ -594,7 +561,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
 
     // Exactly 64 entries is accepted
     let at_limit = EmailImportPayload {
-        folder: "INBOX".to_string(),
+        folder: ImapFolder::try_new("INBOX")?,
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
@@ -615,7 +582,7 @@ fn parse_email_import_payload_validates_attachment_indices_and_limit() -> anyhow
 
     // > 64 entries is rejected with 400 Bad Request even if entries are duplicates
     let over_limit = EmailImportPayload {
-        folder: "INBOX".to_string(),
+        folder: ImapFolder::try_new("INBOX")?,
         uid: ImapUid::try_new(1)?,
         uidvalidity: ImapUidValidity::try_new(1)?,
         space: None,
@@ -696,11 +663,12 @@ fn parse_email_thread_import_payload_validates_bounds_dedup_and_fields() -> anyh
     assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
 
     // > 25 messages rejected with 400
+    let inbox = ImapFolder::try_new("INBOX")?;
     let over = EmailThreadImportPayload {
         messages: (1..=26)
             .map(|uid| {
                 Ok(ThreadMessageInput {
-                    folder: "INBOX".to_string(),
+                    folder: inbox.clone(),
                     uid: ImapUid::try_new(uid)?,
                     uidvalidity: ImapUidValidity::try_new(9001)?,
                 })

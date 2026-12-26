@@ -1,15 +1,15 @@
 use jiff::Timestamp;
-pub use myctx_types::ApprovalDecision;
 use myctx_types::{
     AclRole, AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, FileUuid,
     SecretFieldId, SpaceName, StoredOidcIssuer,
 };
+pub use myctx_types::{ApprovalDecision, AuthScope};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenView {
     pub until: Timestamp,
-    pub scopes: Vec<String>,
+    pub scopes: Vec<AuthScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

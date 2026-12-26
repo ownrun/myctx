@@ -232,15 +232,15 @@ pub fn DocumentsView(
         let has_q = q.as_deref().is_some_and(|s| !s.trim().is_empty());
         let req = DocumentsQuery {
             q,
-            space: sp.map(SpaceName::into_inner),
+            space: sp,
             tag: single_tag,
             tags: multi_tags,
-            origin: origin_val.map(|o| o.as_str().to_string()),
-            source_prefix: src_val.map(SourcePrefix::into_inner),
-            expiring_days: (exp && !has_q).then(|| "90".to_string()),
-            include_archived: arch.then(|| "1".to_string()),
-            sort: Some(sort_val.as_str().to_string()),
-            offset: offset.map(|o| o.to_string()),
+            origin: origin_val,
+            source_prefix: src_val,
+            expiring_days: (exp && !has_q).then_some(90),
+            include_archived: arch.then_some(true),
+            sort: Some(sort_val),
+            offset,
             ..DocumentsQuery::default()
         };
 
@@ -523,10 +523,10 @@ pub fn DocumentsView(
             return;
         };
         let req = DocumentsQuery {
-            space: sp.map(SpaceName::into_inner),
-            expiring_days: Some("30".to_string()),
-            sort: Some("expiring".to_string()),
-            limit: Some("20".to_string()),
+            space: sp,
+            expiring_days: Some(30),
+            sort: Some(DocumentSortOrder::Expiring),
+            limit: Some(20),
             ..DocumentsQuery::default()
         };
         spawn_local(async move {

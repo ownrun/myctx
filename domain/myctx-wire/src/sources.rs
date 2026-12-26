@@ -4,8 +4,9 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    DocumentTitle, DocumentUuid, ExternalKey, ImapUid, ImapUidValidity, LinkRelation,
-    PaperlessDocId, SourceUuid, SpaceName, Username,
+    DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
+    McpAuditReason, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, Tag,
+    Username,
 };
 pub use myctx_types::{
     EmailImportStatus as EmailImportStatusWire, ImapTlsMode as ImapTlsModeWire,
@@ -15,7 +16,7 @@ pub use myctx_types::{
 use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::deserialize_opt_blank_as_none;
+use crate::{deserialize_opt_blank_as_none, deserialize_vec_skip_blank};
 
 mod serde_duration_secs {
     use std::time::Duration;
@@ -133,7 +134,7 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadMessageInput {
-    pub folder: String,
+    pub folder: ImapFolder,
     pub uid: ImapUid,
     pub uidvalidity: ImapUidValidity,
 }
@@ -143,7 +144,8 @@ pub struct SourcePayload {
     #[serde(default)]
     #[zeroize(skip)]
     pub kind: Option<SourceKindWire>,
-    pub name: String,
+    #[zeroize(skip)]
+    pub name: SourceName,
     #[serde(default)]
     pub host: String,
     #[serde(default = "default_imap_port")]
@@ -155,10 +157,12 @@ pub struct SourcePayload {
     pub username: String,
     #[serde(default)]
     pub password: String,
-    #[serde(default)]
-    pub folders: Vec<String>,
-    #[serde(default)]
-    pub default_tags: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_skip_blank")]
+    #[zeroize(skip)]
+    pub folders: Vec<ImapFolder>,
+    #[serde(default, deserialize_with = "deserialize_vec_skip_blank")]
+    #[zeroize(skip)]
+    pub default_tags: Vec<Tag>,
     #[serde(default)]
     pub sender_rules_text: String,
     #[serde(default)]
@@ -183,17 +187,18 @@ pub struct SourcePayload {
     pub base_url: String,
     #[serde(default)]
     pub api_token: String,
-    #[serde(default)]
-    pub include_tags: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_skip_blank")]
+    #[zeroize(skip)]
+    pub include_tags: Vec<Tag>,
     #[serde(default)]
     pub save_pdf: bool,
 }
 
-impl Default for SourcePayload {
-    fn default() -> Self {
+impl SourcePayload {
+    pub fn new(name: SourceName) -> Self {
         Self {
             kind: None,
-            name: String::new(),
+            name,
             host: String::new(),
             port: default_imap_port(),
             tls_mode: ImapTlsModeWire::Implicit,
@@ -246,8 +251,8 @@ impl fmt::Debug for SourcePayload {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailSearchPayload {
-    #[serde(default)]
-    pub folder: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub folder: Option<ImapFolder>,
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]
@@ -282,7 +287,7 @@ impl fmt::Debug for EmailSearchPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailPreviewPayload {
-    pub folder: String,
+    pub folder: ImapFolder,
     pub uid: ImapUid,
     pub uidvalidity: ImapUidValidity,
     #[serde(default)]
@@ -292,7 +297,7 @@ pub struct EmailPreviewPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmailImportPayload {
-    pub folder: String,
+    pub folder: ImapFolder,
     pub uid: ImapUid,
     pub uidvalidity: ImapUidValidity,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
@@ -309,10 +314,10 @@ pub struct EmailImportPayload {
     pub link_to_id: Option<DocumentUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_relation: Option<LinkRelation>,
-    #[serde(default)]
-    pub link_note: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub link_note: Option<ShortDescription>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<McpAuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,10 +336,10 @@ pub struct EmailThreadImportPayload {
     pub link_to_id: Option<DocumentUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_relation: Option<LinkRelation>,
-    #[serde(default)]
-    pub link_note: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub link_note: Option<ShortDescription>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<McpAuditReason>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,8 +349,8 @@ pub struct EmailFeedPayload {
     pub source_id: Option<SourceUuid>,
     #[serde(default)]
     pub kind: Option<SourceKindWire>,
-    #[serde(default)]
-    pub folder: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub folder: Option<ImapFolder>,
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_iso_date")]
@@ -394,10 +399,10 @@ pub struct PaperlessImportPayload {
     pub link_to_id: Option<DocumentUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_relation: Option<LinkRelation>,
-    #[serde(default)]
-    pub link_note: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub link_note: Option<ShortDescription>,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub reason: Option<McpAuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -597,8 +602,8 @@ pub struct EmailFeedSourceStatusView {
     pub kind: SourceKindWire,
     #[serde(default)]
     pub folder: String,
-    #[serde(default)]
-    pub uidvalidity: Option<u32>,
+    #[serde(default, with = "serde_opt_zero_as_none")]
+    pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     #[serde(default)]
     pub error: Option<String>,

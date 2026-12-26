@@ -5,7 +5,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::to_raw_uuids;
 use myctx_core::types::AclRole;
-use myctx_types::{AgentId, CircleName, DocumentUuid, SpaceName, StoredOidcIssuer};
+use myctx_types::{AgentId, AuthScope, CircleName, DocumentUuid, SpaceName, StoredOidcIssuer};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
@@ -28,7 +28,7 @@ pub struct AgentDocumentsFilter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenEntry {
     pub until: Timestamp,
-    pub scopes: Vec<String>,
+    pub scopes: Vec<AuthScope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +232,7 @@ mod tests {
         assert_eq!(entry.circles, vec![CircleName::try_new("family")?]);
         assert_eq!(entry.documents, vec![doc_id]);
         assert_eq!(entry.tokens.len(), 1);
+        assert_eq!(entry.tokens[0].scopes, vec![AuthScope::ContextRead]);
 
         assert!(
             serde_json::from_value::<AgentDirectoryEntry>(serde_json::json!({

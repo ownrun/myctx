@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, SourceUuid, SpaceName};
+use myctx_types::{DocumentUuid, ImapFolder, McpAuditReason, SourceUuid, SpaceName};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
@@ -82,8 +82,8 @@ impl FeedState {
         let payload = EmailFeedPayload {
             source_id: src_id,
             kind: if src_id.is_none() { kind } else { None },
-            folder: if src_id.is_some() && !folder.trim().is_empty() {
-                Some(folder)
+            folder: if src_id.is_some() {
+                ImapFolder::try_new(&folder).ok()
             } else {
                 None
             },
@@ -171,6 +171,12 @@ impl FeedState {
         let Some((expected_seq, preview_gen_arc)) = self.preview_gen.current_token() else {
             return;
         };
+        let Ok(folder) = ImapFolder::try_new(&member.folder) else {
+            self.set_thread_errors.update(|m| {
+                m.insert(m_key, "Missing IMAP folder on feed item.".to_string());
+            });
+            return;
+        };
         self.set_thread_loading.update(|s| {
             s.insert(m_key.clone());
         });
@@ -178,7 +184,7 @@ impl FeedState {
             m.remove(&m_key);
         });
         let req = EmailPreviewPayload {
-            folder: member.folder,
+            folder,
             uid: member.uid,
             uidvalidity: member.uidvalidity,
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
@@ -340,9 +346,15 @@ impl FeedState {
                 .set(Some("Missing IMAP message UID on feed item.".to_string()));
             return;
         };
+        let Ok(folder) = ImapFolder::try_new(&hit.folder) else {
+            self.set_preview_loading.set(false);
+            self.set_preview_error
+                .set(Some("Missing IMAP folder on feed item.".to_string()));
+            return;
+        };
         self.set_preview_loading.set(true);
         let req = EmailPreviewPayload {
-            folder: hit.folder,
+            folder,
             uid,
             uidvalidity,
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
@@ -563,7 +575,10 @@ impl FeedState {
                             link_to_id: custom.link_to_id,
                             link_relation: custom.link_relation,
                             link_note: custom.link_note,
-                            reason: Some("Selective Paperless import via web console".to_string()),
+                            reason: McpAuditReason::try_new(
+                                "Selective Paperless import via web console",
+                            )
+                            .ok(),
                         };
                         client.import_paperless(hit.source_id, &req).await
                     }
@@ -572,37 +587,51 @@ impl FeedState {
                     )),
                 }
             } else if is_chain {
-                let messages: Vec<ThreadMessageInput> = hit
+                let messages: Result<Vec<ThreadMessageInput>, _> = hit
                     .thread_messages
                     .iter()
                     .take(MAX_THREAD_IMPORT_MESSAGES)
-                    .map(|m| ThreadMessageInput {
-                        folder: m.folder.clone(),
-                        uid: m.uid,
-                        uidvalidity: m.uidvalidity,
+                    .map(|m| {
+                        Ok::<_, myctx_types::ImapFolderError>(ThreadMessageInput {
+                            folder: ImapFolder::try_new(&m.folder)?,
+                            uid: m.uid,
+                            uidvalidity: m.uidvalidity,
+                        })
                     })
                     .collect();
-                let req = EmailThreadImportPayload {
-                    messages,
-                    space: custom.space,
-                    title: custom.title,
-                    tags: custom.tags,
-                    save_attachments: Some(true),
-                    link_to_id: custom.link_to_id,
-                    link_relation: custom.link_relation,
-                    link_note: custom.link_note,
-                    reason: Some("Email chain import via web console".to_string()),
-                };
-                client.import_source_email_thread(hit.source_id, &req).await
+                match messages {
+                    Ok(messages) => {
+                        let req = EmailThreadImportPayload {
+                            messages,
+                            space: custom.space,
+                            title: custom.title,
+                            tags: custom.tags,
+                            save_attachments: Some(true),
+                            link_to_id: custom.link_to_id,
+                            link_relation: custom.link_relation,
+                            link_note: custom.link_note,
+                            reason: McpAuditReason::try_new("Email chain import via web console")
+                                .ok(),
+                        };
+                        client.import_source_email_thread(hit.source_id, &req).await
+                    }
+                    Err(_) => Err(ApiClientError::local(
+                        "Missing IMAP folder on thread message.",
+                    )),
+                }
             } else {
-                match (hit.uid, hit.uidvalidity) {
-                    (Some(uid), Some(uidvalidity)) => {
+                match (
+                    ImapFolder::try_new(&hit.folder).ok(),
+                    hit.uid,
+                    hit.uidvalidity,
+                ) {
+                    (Some(folder), Some(uid), Some(uidvalidity)) => {
                         let save_attachments = match &selected_att {
                             Some(v) => Some(!v.is_empty()),
                             None => Some(true),
                         };
                         let req = EmailImportPayload {
-                            folder: hit.folder,
+                            folder,
                             uid,
                             uidvalidity,
                             space: custom.space,
@@ -613,7 +642,10 @@ impl FeedState {
                             link_to_id: custom.link_to_id,
                             link_relation: custom.link_relation,
                             link_note: custom.link_note,
-                            reason: Some("Selective email import via web console".to_string()),
+                            reason: McpAuditReason::try_new(
+                                "Selective email import via web console",
+                            )
+                            .ok(),
                         };
                         client.import_source_email(hit.source_id, &req).await
                     }
@@ -715,8 +747,13 @@ impl FeedState {
         let m_key = member_preview_key(hit.source_id, &member);
         let space = Some(self.import_space.get_untracked());
         let active_link = self.link_target_id.get_untracked();
+        let Ok(folder) = ImapFolder::try_new(&member.folder) else {
+            self.set_action_error
+                .set(Some("Missing IMAP folder on feed item.".to_string()));
+            return;
+        };
         let req = EmailImportPayload {
-            folder: member.folder,
+            folder,
             uid: member.uid,
             uidvalidity: member.uidvalidity,
             space,
@@ -728,7 +765,10 @@ impl FeedState {
             link_relation: active_link
                 .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
             link_note: None,
-            reason: Some("Single message import from email chain via web console".to_string()),
+            reason: McpAuditReason::try_new(
+                "Single message import from email chain via web console",
+            )
+            .ok(),
         };
         self.set_mutating.set(true);
         self.set_action_error.set(None);
@@ -928,8 +968,14 @@ impl FeedState {
                         None => match cache_snapshot.get(&m_key).map(|p| p.external_key.clone()) {
                             Some(k) => k,
                             None => {
+                                let Ok(folder) = ImapFolder::try_new(&m.folder) else {
+                                    err_out = Some(ApiClientError::local(
+                                        "Missing IMAP folder on feed item.",
+                                    ));
+                                    break;
+                                };
                                 let prev_req = EmailPreviewPayload {
-                                    folder: m.folder.clone(),
+                                    folder,
                                     uid: m.uid,
                                     uidvalidity: m.uidvalidity,
                                     max_body_chars: Some(256),
@@ -980,10 +1026,14 @@ impl FeedState {
                     &cache_snapshot,
                 ) {
                     Some(k) => Ok(k),
-                    None => match (hit.uid, hit.uidvalidity) {
-                        (Some(uid), Some(uidvalidity)) => {
+                    None => match (
+                        ImapFolder::try_new(&hit.folder).ok(),
+                        hit.uid,
+                        hit.uidvalidity,
+                    ) {
+                        (Some(folder), Some(uid), Some(uidvalidity)) => {
                             let prev_req = EmailPreviewPayload {
-                                folder: hit.folder.clone(),
+                                folder,
                                 uid,
                                 uidvalidity,
                                 max_body_chars: Some(256),
@@ -1249,23 +1299,30 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: Some(
-                                        "Batch Paperless import via web console".to_string(),
-                                    ),
+                                    reason: McpAuditReason::try_new(
+                                        "Batch Paperless import via web console",
+                                    )
+                                    .ok(),
                                 },
                             )
                             .await
                     } else if is_chain {
-                        let messages = hit
+                        let Ok(messages) = hit
                             .thread_messages
                             .iter()
                             .take(MAX_THREAD_IMPORT_MESSAGES)
-                            .map(|m| ThreadMessageInput {
-                                folder: m.folder.clone(),
-                                uid: m.uid,
-                                uidvalidity: m.uidvalidity,
+                            .map(|m| {
+                                Ok::<_, myctx_types::ImapFolderError>(ThreadMessageInput {
+                                    folder: ImapFolder::try_new(&m.folder)?,
+                                    uid: m.uid,
+                                    uidvalidity: m.uidvalidity,
+                                })
                             })
-                            .collect();
+                            .collect::<Result<Vec<_>, _>>()
+                        else {
+                            failed += 1;
+                            continue;
+                        };
                         client
                             .import_source_email_thread(
                                 hit.source_id,
@@ -1278,14 +1335,17 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: Some(
-                                        "Batch email chain import via web console".to_string(),
-                                    ),
+                                    reason: McpAuditReason::try_new(
+                                        "Batch email chain import via web console",
+                                    )
+                                    .ok(),
                                 },
                             )
                             .await
                     } else {
-                        let (Some(uid), Some(uidvalidity)) = (hit.uid, hit.uidvalidity) else {
+                        let (Ok(folder), Some(uid), Some(uidvalidity)) =
+                            (ImapFolder::try_new(&hit.folder), hit.uid, hit.uidvalidity)
+                        else {
                             failed += 1;
                             continue;
                         };
@@ -1293,7 +1353,7 @@ impl FeedState {
                             .import_source_email(
                                 hit.source_id,
                                 &EmailImportPayload {
-                                    folder: hit.folder.clone(),
+                                    folder,
                                     uid,
                                     uidvalidity,
                                     space: target_sp.clone(),
@@ -1304,7 +1364,10 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: Some("Batch email import via web console".to_string()),
+                                    reason: McpAuditReason::try_new(
+                                        "Batch email import via web console",
+                                    )
+                                    .ok(),
                                 },
                             )
                             .await
@@ -1436,7 +1499,7 @@ impl FeedState {
         spawn_local(async move {
             let query = DocumentsQuery {
                 q: Some(trimmed),
-                limit: Some("8".to_string()),
+                limit: Some(8),
                 ..DocumentsQuery::default()
             };
             let res = client.documents(&query).await;

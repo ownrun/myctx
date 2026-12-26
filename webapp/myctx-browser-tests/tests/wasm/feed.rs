@@ -39,7 +39,7 @@ fn imap_source_status(
         source_name: source_name.to_string(),
         kind: SourceKindWire::Imap,
         folder: folder.to_string(),
-        uidvalidity: Some(7),
+        uidvalidity: ImapUidValidity::new(7),
         ok: true,
         error: None,
         hit_count,
@@ -59,7 +59,7 @@ fn paperless_source_status(
         source_name: source_name.to_string(),
         kind: SourceKindWire::Paperless,
         folder: folder.to_string(),
-        uidvalidity: Some(0),
+        uidvalidity: None,
         ok: true,
         error: None,
         hit_count,
@@ -789,7 +789,10 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                     return RouteAction::json_status(400, api_error("Invalid EmailPreviewPayload"));
                 };
                 let folder = body.folder;
-                preview_folders_route.lock().await.push(folder.clone());
+                preview_folders_route
+                    .lock()
+                    .await
+                    .push(folder.as_str().to_string());
                 let is_archive = folder == "Archive";
                 let Ok(external_key) = ExternalKey::try_new(if is_archive {
                     "email:archive-42"
@@ -801,7 +804,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                 RouteAction::json(GetEmailOutcomeView {
                     source_id: imap_id,
                     source_name: "Personal Mail".to_string(),
-                    folder,
+                    folder: folder.into_inner(),
                     uid: body.uid,
                     uidvalidity: body.uidvalidity,
                     from: if is_archive {
@@ -1100,7 +1103,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
         .build()?;
 
     let mut source_status = imap_source_status(src_id, "Personal Mail", "INBOX", 2, 2);
-    source_status.uidvalidity = Some(1);
+    source_status.uidvalidity = ImapUidValidity::new(1);
 
     let mut hit_alpha = imap_feed_hit(
         src_id,
@@ -1195,7 +1198,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
             RouteAction::json(GetEmailOutcomeView {
                 source_id: src_id,
                 source_name: "Personal Mail".to_string(),
-                folder: payload.folder,
+                folder: payload.folder.into_inner(),
                 uid,
                 uidvalidity: payload.uidvalidity,
                 from: "Lee <lee@example.com>".to_string(),

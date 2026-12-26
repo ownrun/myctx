@@ -1,4 +1,6 @@
-use myctx_types::{ApprovalUuid, ConnectionId, SecretFieldId, SpaceName, StoredOidcIssuer};
+use myctx_types::{
+    ApprovalUuid, AuthScope, ConnectionId, SecretFieldId, SpaceName, StoredOidcIssuer,
+};
 use myctx_wire::agents::AgentDocumentView;
 use myctx_wire::circles::AclRole;
 use uuid::Uuid;
@@ -229,9 +231,9 @@ fn checks_agent_connection_and_active_scopes_from_expiry_timestamps() {
         now
     ));
 
-    let expired_scopes = vec!["sharing:write".to_string()];
-    let active_a = vec!["context:read".to_string(), "vault:read".to_string()];
-    let active_b = vec!["context:read".to_string(), "context:write".to_string()];
+    let expired_scopes = vec![AuthScope::SharingWrite];
+    let active_a = vec![AuthScope::ContextRead, AuthScope::VaultRead];
+    let active_b = vec![AuthScope::ContextRead, AuthScope::ContextWrite];
     let scopes = active_agent_scopes_from_exp_ms(
         [
             (now - 5_000.0, expired_scopes.as_slice()),

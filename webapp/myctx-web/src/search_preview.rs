@@ -57,8 +57,8 @@ impl SearchPreviewHandle {
         let state_bg = state.clone();
         let req = DocumentsQuery {
             q: Some(query.clone()),
-            sort: Some("relevance".to_string()),
-            offset: Some("0".to_string()),
+            sort: Some(myctx_wire::content::DocumentSortOrder::Relevance),
+            offset: Some(0),
             ..DocumentsQuery::default()
         };
         spawn_local(async move {

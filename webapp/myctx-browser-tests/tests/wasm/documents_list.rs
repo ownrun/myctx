@@ -588,7 +588,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
         recorded_after,
         vec![ContentBulkArchiveRequest {
             ids: vec![owned_id],
-            reason: Some("Expired policy".to_string()),
+            reason: Some(myctx_types::AuditReason::try_new("Expired policy")?),
         }]
     );
 

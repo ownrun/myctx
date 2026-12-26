@@ -148,7 +148,8 @@ impl InlineSecretController {
                     self.id,
                     &SecretRevealRequest {
                         version: None,
-                        reason: Some("Console inline secret reveal".to_string()),
+                        reason: myctx_types::AuditReason::try_new("Console inline secret reveal")
+                            .ok(),
                     },
                 )
                 .await;

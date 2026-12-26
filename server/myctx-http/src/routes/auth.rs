@@ -57,8 +57,7 @@ fn web_session_view(
     let provider_id = config
         .auth
         .provider_by_issuer(&rec.identity_issuer)
-        .map(|p| p.id_str().to_string())
-        .unwrap_or_default();
+        .map(|p| p.id.clone());
     WebSessionView {
         id: rec.id,
         provider_id,

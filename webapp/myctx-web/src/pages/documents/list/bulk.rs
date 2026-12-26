@@ -153,7 +153,13 @@ pub(super) fn BulkActionBar(
             return;
         };
         let reason_str = bulk.bulk_reason.get_untracked();
-        let reason = (!reason_str.trim().is_empty()).then(|| reason_str.trim().to_string());
+        let reason = match myctx_types::AuditReason::try_optional(Some(&reason_str)) {
+            Ok(reason) => reason,
+            Err(err) => {
+                let _ = on_flash.try_run(FlashMessage::err(err.to_string()));
+                return;
+            }
+        };
         bulk.set_bulk_busy.set(true);
         spawn_local(async move {
             let res = client

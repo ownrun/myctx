@@ -351,7 +351,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
         payloads_after,
         vec![ContentDocumentMutationRequest {
             expected_version: 2,
-            reason: Some("Replaced router".to_string()),
+            reason: Some(myctx_types::AuditReason::try_new("Replaced router")?),
         }]
     );
 
@@ -430,7 +430,7 @@ async fn setup_policy_notes_editor(
                     let mut doc = server_doc_route.lock().await;
                     doc.version += 1;
                     if let Some(title) = body.title {
-                        doc.title = title;
+                        doc.title = title.into_inner();
                     }
                     if let Some(tags) = body.tags {
                         doc.tags = tags;
