@@ -93,7 +93,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
         "INSERT INTO mcp.blob_uploads (
            id, file_id, user_id, actor, document_id,
            store_name, store_id, blob_id, s3_key, s3_upload_id,
-           upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
+           chunks_per_part,
            gen_id, gen_commitment, encrypted_dek,
            filename, description, declared_mime_type, resolved_mime_type, reason,
            total_size_bytes, part_size_bytes, total_parts,
@@ -101,7 +101,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
          ) VALUES (
            $1, $2, $3, 'e2e-phase3', $4,
            $5, $6, $7, $8, $9,
-           'proxied', 'encrypted', 2, 1048576, 5,
+           5,
            $10, $11, $12,
            'multipart-test.pdf', 'phase3 upload', 'application/pdf', $13, 'phase3 e2e',
            $14, $15, $16,

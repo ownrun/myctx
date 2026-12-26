@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::FileUuid;
+use myctx_types::{FileUuid, PageNumber};
 use myctx_wire::content::{ContentFileTextResponse, ContentFileView, PreviewKind};
 
 use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
@@ -20,7 +20,7 @@ use crate::ui::modal::ModalShell;
 pub struct PreviewTarget {
     pub file: ContentFileView,
     pub history_of: Option<FileUuid>,
-    pub page: Option<u32>,
+    pub page: Option<PageNumber>,
 }
 
 impl PreviewTarget {
@@ -33,7 +33,7 @@ impl PreviewTarget {
     }
 
     #[must_use]
-    pub const fn with_page(mut self, page: Option<u32>) -> Self {
+    pub const fn with_page(mut self, page: Option<PageNumber>) -> Self {
         self.page = page;
         self
     }

@@ -477,8 +477,8 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
 
     if let Some((issuer, subject)) = oidc_pair {
         sqlx::query(
-            "INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
-             VALUES ($1, $2, $3, '', FALSE)",
+            "INSERT INTO mcp.user_identities (issuer, subject, user_id)
+             VALUES ($1, $2, $3)",
         )
         .bind(&issuer)
         .bind(&subject)

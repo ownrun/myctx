@@ -84,8 +84,7 @@ pub(super) fn FilesTable(
                             let dl_url = build_file_download_url(fid, false, None);
                             let preview_file = entry.file.clone();
                             let preview_file_name = entry.file.clone();
-                            let page_u32 = entry.page.and_then(|p| u32::try_from(p).ok());
-                            let page_badge = entry.page;
+                            let page = entry.page;
                             let excerpt = entry.excerpt;
                             let type_label = format_file_type_label(
                                 &entry.file.mime_type,
@@ -113,7 +112,7 @@ pub(super) fn FilesTable(
                                                             on:click=move |_| {
                                                                 let _ = on_preview.try_run(
                                                                     PreviewTarget::new(preview_file_name.clone(), None)
-                                                                        .with_page(page_u32),
+                                                                        .with_page(page),
                                                                 );
                                                             }
                                                         >
@@ -142,7 +141,7 @@ pub(super) fn FilesTable(
                                                 {entry.title.clone()}
                                             </button>
 
-                                            {page_badge.map(|p| {
+                                            {page.map(|p| {
                                                 let text = match excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                                                     Some(ex) => format!("Page {p} \u{00B7} {ex}"),
                                                     None => format!("Page {p}"),
@@ -177,7 +176,7 @@ pub(super) fn FilesTable(
                                                     aria-label=format!("Preview {fname_aria}")
                                                     on:click=move |_| {
                                                         let _ = on_preview.try_run(
-                                                            PreviewTarget::new(pf.clone(), None).with_page(page_u32),
+                                                            PreviewTarget::new(pf.clone(), None).with_page(page),
                                                         );
                                                     }
                                                 >

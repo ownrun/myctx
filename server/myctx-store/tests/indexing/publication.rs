@@ -30,7 +30,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         dimensions: 3,
         token_file: None,
     };
-    let (model, _) = model_identity(&backend);
+    let (model, _) = model_identity(&backend)?;
     let started = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
     let app = Router::new().route(
@@ -73,7 +73,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         let next: Uuid = sqlx::query_scalar(
             "SELECT ticket FROM mcp.claim_embedding_work('default',$1,true,true,$2)",
         )
-        .bind(&model)
+        .bind(model.as_str())
         .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
         .fetch_one(env.pools.main_pool())
         .await?;

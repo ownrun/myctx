@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
     empty_documents_response, empty_overview, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{DocumentUuid, FileUuid};
+use myctx_types::{DocumentUuid, FileUuid, PageNumber};
 use myctx_wire::content::{ContentDocumentsResponse, ListingMode, SearchMatch, SnippetSegment};
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
@@ -219,7 +219,7 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
         doc.matches = Some(vec![SearchMatch::File {
             file_id,
             filename: "policy-2026.pdf".to_string(),
-            page: Some(2),
+            page: PageNumber::try_new(2).ok(),
             excerpt: Some("Deductible schedule".to_string()),
         }]);
         RouteAction::json(ContentDocumentsResponse {
@@ -573,7 +573,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                     SearchMatch::File {
                         file_id: FileUuid::from_non_nil(Uuid::from_u128(0x3000_0000 + i))?,
                         filename: format!("policy-appendix-{i:02}a.pdf"),
-                        page: Some(1),
+                        page: PageNumber::try_new(1).ok(),
                         excerpt: Some(format!(
                             "Matched policy review excerpt on page 1 of appendix {i:02}a."
                         )),
@@ -581,7 +581,7 @@ async fn command_palette_overflowing_results_do_not_squish_or_overlap_snippets()
                     SearchMatch::File {
                         file_id: FileUuid::from_non_nil(Uuid::from_u128(0x4000_0000 + i))?,
                         filename: format!("policy-appendix-{i:02}b.pdf"),
-                        page: Some(1),
+                        page: PageNumber::try_new(1).ok(),
                         excerpt: Some(format!(
                             "Matched policy review excerpt on page 1 of appendix {i:02}b."
                         )),

@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
     space_summary, vault_overview,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{DocumentUuid, FileUuid};
+use myctx_types::{DocumentUuid, FileUuid, PageNumber};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{FileStorageKind, UploadedFileView};
 use tokio::sync::Mutex;
@@ -100,7 +100,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 else {
                     return RouteAction::Abort;
                 };
-                entry.page = Some(1);
+                entry.page = PageNumber::try_new(1).ok();
                 entry.excerpt = Some("Policy declarations".to_string());
                 resp.files.push(entry);
             }

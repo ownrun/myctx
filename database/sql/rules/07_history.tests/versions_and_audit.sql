@@ -23,7 +23,6 @@ DECLARE
   v_audit_before  INTEGER;
   v_audit_after   INTEGER;
   v_sha           TEXT;
-  v_mime          TEXT;
   v_blocked       BOOLEAN;
   v_leaked        BOOLEAN;
 BEGIN
@@ -230,13 +229,10 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read allowed logging for unauthorized space'; END IF;
 
-  -- Vault files: mime_type normalization, with the checksum of the contents
+  -- Vault files: the checksum of the contents
   INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-  VALUES (v_id, 'scan.pdf', 'Front', ' Application/PDF ', pg_temp.blob(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')))
-  RETURNING mime_type, checksum INTO v_mime, v_sha;
-  IF v_mime <> 'application/pdf' THEN
-    RAISE EXCEPTION 'FAIL: vault.files mime_type not normalized (got %)', v_mime;
-  END IF;
+  VALUES (v_id, 'scan.pdf', 'Front', 'application/pdf', pg_temp.blob(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')))
+  RETURNING checksum INTO v_sha;
   IF v_sha IS DISTINCT FROM encode(sha256(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')), 'hex') THEN
     RAISE EXCEPTION 'FAIL: vault.files checksum sha256 mismatch';
   END IF;

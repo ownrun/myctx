@@ -1694,6 +1694,8 @@ pub async fn delete_document_link(
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::PageNumber;
+
     use super::*;
 
     #[test]
@@ -1713,7 +1715,7 @@ mod tests {
                 SearchMatch::SecretFile {
                     file_id,
                     filename: "id.pdf".to_string(),
-                    page: Some(2),
+                    page: PageNumber::try_new(2).ok(),
                 },
                 SearchMatch::File {
                     file_id,

@@ -5,7 +5,7 @@
 -- how far a match may be for each model. NULL uses the default.
 CREATE TABLE context.embedding_models (
   name context.embedding_profile PRIMARY KEY,
-  model text NOT NULL CHECK (length(model) >= 1 AND length(model) <= 128) UNIQUE,
+  model context.embedding_model_key NOT NULL UNIQUE,
   dimensions integer NOT NULL CHECK (dimensions >= 2 AND dimensions <= 4096),
   modality text DEFAULT 'text' NOT NULL CHECK (modality = 'text'),
   trusted_local boolean NOT NULL,
@@ -33,7 +33,7 @@ ALTER TABLE context.embedding_circles ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE context.document_embeddings (
   document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
-  model text NOT NULL CHECK (length(model) >= 1 AND length(model) <= 128),
+  model context.embedding_model_key NOT NULL,
   chunk_no integer NOT NULL CHECK (chunk_no >= 0),
   start_char integer NOT NULL CHECK (start_char >= 0),
   end_char integer NOT NULL,
@@ -61,7 +61,7 @@ ALTER TABLE context.document_embeddings ENABLE ROW LEVEL SECURITY;
 -- passage on an extracted page. Only documents have title/body vectors.
 CREATE TABLE context.target_embeddings (
   document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
-  model text NOT NULL,
+  model context.embedding_model_key NOT NULL,
   chunk_no integer NOT NULL,
   start_char integer NOT NULL,
   end_char integer NOT NULL,
@@ -87,7 +87,6 @@ CREATE TABLE context.target_embeddings (
     AND ('Infinity'::real > all(embedding))
     AND (0::real <> any(embedding))
   ),
-  CONSTRAINT document_embeddings_model_check CHECK (length(model) >= 1 AND length(model) <= 128),
   CONSTRAINT document_embeddings_start_char_check CHECK (start_char >= 0)
 );
 -- A label can be too long for an index entry, so index its hash.
@@ -100,7 +99,7 @@ ALTER TABLE context.target_embeddings ENABLE ROW LEVEL SECURITY;
 -- Track the shape of each backfill, including the unregistered default.
 CREATE TABLE context.embedding_queue_state (
   profile context.embedding_profile PRIMARY KEY,
-  model text NOT NULL,
+  model context.embedding_model_key NOT NULL,
   protected boolean NOT NULL,
   extractors integer[] NOT NULL,
   last_seen timestamptz DEFAULT '-infinity' NOT NULL

@@ -265,7 +265,7 @@ pub async fn list_user_identities(
                         "invalid mcp.user_identities.subject: {err}"
                     ))
                 })?,
-                email: row.get("email"),
+                email: row.get::<Option<_>, _>("email").unwrap_or_default(),
                 email_verified: row.get("email_verified"),
                 created_at: row.timestamp("created_at"),
                 last_login_at: row.opt_timestamp("last_login_at"),
@@ -731,7 +731,7 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
             "invalid mcp.user_identities.subject: {err}"
         ))
     })?;
-    let email: String = row.get("email");
+    let email = row.get::<Option<String>, _>("email").unwrap_or_default();
     let email_verified: bool = row.get("email_verified");
     let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");
     let user = parse_db_user_row(row)?;

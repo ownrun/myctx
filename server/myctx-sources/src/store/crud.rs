@@ -6,15 +6,16 @@ use myctx_core::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_a
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, UserId};
+use myctx_types::{
+    CredentialKeyVersion, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, UserId,
+};
 use sqlx::Row;
 
 use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
 };
 use crate::crypto::{
-    CredentialKeyVersion, EncryptedCredentials, EndpointBinding, PaperlessEndpointBinding,
-    SourceCipher,
+    EncryptedCredentials, EndpointBinding, PaperlessEndpointBinding, SourceCipher,
 };
 
 pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
@@ -27,8 +28,8 @@ pub fn parse_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord, App
     let aad_owner: String = row.get("aad_owner");
     let kind: SourceKind = row.validated("kind")?;
     let raw_key_version: i16 = row.get("key_version");
-    let key_version =
-        CredentialKeyVersion::try_from(raw_key_version).map_err(AppError::Internal)?;
+    let key_version = CredentialKeyVersion::try_from(raw_key_version)
+        .map_err(|e| AppError::Internal(e.into()))?;
     let config_val: serde_json::Value = row.get("config");
     let config = SourceConfig::from_kind_and_json(kind, config_val)?;
 
@@ -355,8 +356,8 @@ pub async fn update_source_tx(
     let existing_creds_enc: Vec<u8> = existing_row.get("credentials_enc");
     let existing_creds_nonce: Vec<u8> = existing_row.get("credentials_nonce");
     let existing_key_version_raw: i16 = existing_row.get("key_version");
-    let existing_key_version =
-        CredentialKeyVersion::try_from(existing_key_version_raw).map_err(AppError::Internal)?;
+    let existing_key_version = CredentialKeyVersion::try_from(existing_key_version_raw)
+        .map_err(|e| AppError::Internal(e.into()))?;
     let prev_config = SourceConfig::from_kind_and_json(existing_kind, existing_config_val).ok();
 
     if preserve_existing_sync_mode && let Some(prev) = &prev_config {

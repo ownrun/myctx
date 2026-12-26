@@ -13,6 +13,7 @@ use crate::ids::{
     ApprovalUuidError, AuthTxUuidError, DocumentUuidError, FileUuidError, SecretRequestUuidError,
     SessionUuidError, SourceUuidError, UploadUuidError, UserIdError,
 };
+use crate::mime::MimeTypeError;
 use crate::sources::{
     ImapFolderError, ImapUidError, ImapUidValidityError, PaperlessDocIdError, SourceNameError,
     SourcePrefixError,
@@ -82,6 +83,8 @@ pub enum ValidationError {
     AuditAction(#[from] AuditActionError),
     #[error(transparent)]
     EmbeddingProfile(#[from] EmbeddingProfileError),
+    #[error(transparent)]
+    MimeType(#[from] MimeTypeError),
     #[error(transparent)]
     ImapFolder(#[from] ImapFolderError),
     #[error(transparent)]

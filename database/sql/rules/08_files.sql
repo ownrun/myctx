@@ -162,7 +162,6 @@ DECLARE
 BEGIN
   NEW.description  := btrim(COALESCE(NEW.description, ''));
   NEW.external_uri := NULLIF(btrim(COALESCE(NEW.external_uri, '')), '');
-  NEW.mime_type    := lower(btrim(COALESCE(NEW.mime_type, '')));
 
   IF TG_OP = 'INSERT' THEN
     NEW.created_by := v_actor;

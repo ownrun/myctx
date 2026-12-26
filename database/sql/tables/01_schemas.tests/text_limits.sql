@@ -234,12 +234,12 @@ BEGIN
 
   INSERT INTO mcp.blob_uploads (
     user_id, actor, document_id, store_name, store_id, blob_id, s3_key,
-    upload_mode, encryption_mode, chunks_per_part, gen_id, gen_commitment,
+    chunks_per_part, gen_id, gen_commitment,
     encrypted_dek, filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
   )
   VALUES (
     v_alice_uid, 'test-client', v_doc_id, 'primary', uuidv7(), uuidv7(), 'blobs/test',
-    'proxied', 'encrypted', 5, 1, v_hash,
+    5, 1, v_hash,
     v_dek, repeat('b', 1020) || '.bin', 'Upload', 1024, 5242880, 1, now() + interval '1 hour'
   )
   RETURNING id INTO v_upload_id;

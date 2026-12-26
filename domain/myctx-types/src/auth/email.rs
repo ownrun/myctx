@@ -185,7 +185,7 @@ impl AllowedEmail {
         let Some((local, domain)) = s.split_once('@') else {
             return Err(AllowedEmailError::InvalidFormat);
         };
-        if local.is_empty() || domain.contains('@') {
+        if local.is_empty() || domain.is_empty() || domain.contains('@') {
             return Err(AllowedEmailError::InvalidFormat);
         }
         Ok(domain)

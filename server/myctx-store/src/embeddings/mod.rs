@@ -10,7 +10,7 @@ use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::SearchMatch;
-use myctx_types::FileUuid;
+use myctx_types::{EmbeddingModelKey, FileUuid};
 use sqlx::Row;
 use tokio::sync::Semaphore;
 
@@ -72,11 +72,11 @@ pub(crate) async fn search(
 
 enum Selection<'a> {
     Active {
-        default: Option<&'a str>,
+        default: Option<&'a EmbeddingModelKey>,
         trusted: bool,
     },
     Pinned {
-        key: &'a str,
+        key: &'a EmbeddingModelKey,
         trusted: bool,
     },
 }
@@ -85,13 +85,13 @@ async fn set_search_scope(
     conn: &mut sqlx::PgConnection,
     selection: Selection<'_>,
     q: &SearchDocumentsQuery,
-) -> Result<Option<(String, String, bool)>, AppError> {
+) -> Result<Option<(String, EmbeddingModelKey, bool)>, AppError> {
     let (key, trusted, resolve) = match selection {
         Selection::Active { default, trusted } => (default, trusted, true),
         Selection::Pinned { key, trusted } => (Some(key), trusted, false),
     };
-    sqlx::query_as(include_str!("scope.sql"))
-        .bind(key)
+    let scope: Option<(String, String, bool)> = sqlx::query_as(include_str!("scope.sql"))
+        .bind(key.map(EmbeddingModelKey::as_str))
         .bind(&q.space)
         .bind(&q.tags)
         .bind(crate::FILE_EXTRACTOR_VERSION)
@@ -101,7 +101,11 @@ async fn set_search_scope(
         .bind(resolve)
         .fetch_optional(conn)
         .await
-        .map_err(AppError::from_sqlx)
+        .map_err(AppError::from_sqlx)?;
+    scope
+        .map(|(name, key, trusted)| Ok((name, EmbeddingModelKey::try_new(key)?, trusted)))
+        .transpose()
+        .map_err(AppError::Internal)
 }
 
 async fn try_search(
@@ -114,7 +118,11 @@ async fn try_search(
     let query = q.query.as_deref()?;
     let profiles = &cfg.secrets.embedding_profiles;
     let default = profiles.get("default");
-    let default_key = default.map(EmbeddingProvider::model_key);
+    let default_key = default
+        .map(EmbeddingProvider::model_key)
+        .transpose()
+        .map_err(|e| unavailable("configuration", None, &e))
+        .ok()?;
     let trusted = default.is_some_and(|p| p.accepts_protected_inputs());
     let filters = q.clone();
     times.outcome = Some("readiness_error");
@@ -123,14 +131,14 @@ async fn try_search(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let selection = Selection::Active {
-                    default: default_key.as_deref(),
+                    default: default_key.as_ref(),
                     trusted,
                 };
                 let Some(profile) = set_search_scope(tx, selection, &filters).await? else {
                     return Ok(None);
                 };
                 let ready = sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
-                    .bind(&profile.1)
+                    .bind(profile.1.as_str())
                     .bind(crate::FILE_EXTRACTOR_VERSION)
                     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
                     .fetch_one(&mut **tx)
@@ -146,9 +154,9 @@ async fn try_search(
     let (name, model_key, trusted) = ready?;
     times.outcome = Some("profile_unavailable");
     times.profile = Some(name.clone());
-    let provider = profiles
-        .get(name.as_str())
-        .filter(|p| p.model_key() == model_key && p.accepts_protected_inputs() == trusted);
+    let provider = profiles.get(name.as_str()).filter(|p| {
+        p.model_key().as_ref() == Ok(&model_key) && p.accepts_protected_inputs() == trusted
+    });
     let Some(provider) = provider else {
         unavailable(
             "configuration",
@@ -205,7 +213,7 @@ async fn try_search(
                 set_search_scope(tx, selection, &q).await?;
                 sqlx::query(include_str!("rank.sql"))
                     .bind(vector.as_slice())
-                    .bind(model_key)
+                    .bind(model_key.as_str())
                     .bind(q.sql_limit)
                     .bind(crate::FILE_EXTRACTOR_VERSION)
                     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
@@ -348,7 +356,7 @@ pub(crate) fn fuse(
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::DocumentUuid;
+    use myctx_types::{DocumentUuid, PageNumber};
 
     use super::*;
 
@@ -467,7 +475,7 @@ mod tests {
             SearchMatch::File {
                 file_id: file_a,
                 filename: "a.pdf".to_string(),
-                page: Some(4),
+                page: PageNumber::try_new(4).ok(),
                 excerpt: None,
             },
             SearchMatch::SecretField {
@@ -487,7 +495,7 @@ mod tests {
                 SearchMatch::File {
                     file_id: file_a,
                     filename: "a.pdf".to_string(),
-                    page: Some(4),
+                    page: PageNumber::try_new(4).ok(),
                     excerpt: None,
                 },
                 SearchMatch::SecretField {

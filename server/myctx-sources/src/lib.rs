@@ -8,8 +8,8 @@ pub mod store;
 pub mod sync;
 
 pub use crypto::{
-    CredentialKeyVersion, EncryptedCredentials, EndpointBinding, ImapCredentials,
-    PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
+    EncryptedCredentials, EndpointBinding, ImapCredentials, PaperlessCredentials,
+    PaperlessEndpointBinding, SourceCipher,
 };
 pub use draft::SourceDraft;
 pub use email::{

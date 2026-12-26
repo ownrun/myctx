@@ -26,7 +26,12 @@ BEGIN
   ('external_key', ARRAY['a', repeat('é', 200)], same_text || ARRAY['', repeat('é', 201)]),
   ('stored_oidc_issuer', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
   ('oidc_subject', ARRAY['a', repeat('é', 512)], same_text || ARRAY['', repeat('é', 513)]),
+  ('embedding_model_key', ARRAY['a', repeat('é', 128)], same_text || ARRAY['', repeat('é', 129)]),
   ('document_body', ARRAY['', E' a\n\tb ', repeat('é', 250000)], ARRAY[repeat('é', 250001)]),
+  (
+    'imap_folder', ARRAY['a', 'INBOX', 'inbox/a', repeat('é', 200)],
+    same_text || ARRAY['', 'inbox', 'Inbox', repeat('é', 201)]
+  ),
   ('username', ARRAY['a', 'a_1', repeat('a', 63)], same_name || ARRAY['a-b', repeat('a', 64)]),
   ('space_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
   ('circle_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
@@ -51,6 +56,21 @@ BEGIN
     'secret_field_key', ARRAY['a', ' a ', repeat('é', 128)],
     ARRAY['', '  ', chr(160), E'a\nb', 'a' || chr(127), repeat('é', 129)]
   ),
+  (
+    'oidc_email',
+    ARRAY[
+      'a@example.com', 'A.b+c@Mail.Example.com', 'é@example.com', 'a@localhost', 'a@' || repeat('a', 63) || '.com',
+      repeat('a', 308) || '@example.com'
+    ],
+    ARRAY[
+      '', 'a', '@example.com', 'a@', 'a@b@example.com', ' a@example.com', 'a@example.com ', 'a b@example.com', E'a@example.com\n',
+      repeat('a', 309) || '@example.com'
+    ]
+  ),
+  (
+    'mime_type', ARRAY['a/b', 'application/pdf', 'image/svg+xml', repeat('a', 126) || '/b'],
+    ARRAY['', 'a', 'a/', '/b', 'a/b/c', 'A/b', 'a/b; c=d', ' a/b', 'a/b ', '.a/b', repeat('a', 127) || '/b']
+  ),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
   ('approval_decision', ARRAY['pending', 'once', 'always'], ARRAY['', 'Once', 'never']),
@@ -70,7 +90,9 @@ BEGIN
     ARRAY['', '\x' || repeat('00', 31), '\x' || repeat('00', 33)]
   ),
   ('imap_uid', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
-  ('imap_uid_validity', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']);
+  ('imap_uid_validity', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
+  ('credential_key_version', ARRAY['1', '2'], ARRAY['0', '3']),
+  ('page_number', ARRAY['1', '100'], ARRAY['0', '-1', '101']);
 
   SELECT string_agg(typname, ', ') INTO untested FROM pg_type
   WHERE typtype = 'd' AND typnamespace = 'context'::regnamespace AND typname NOT IN (SELECT name FROM cases);

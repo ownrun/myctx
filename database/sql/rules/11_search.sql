@@ -283,7 +283,7 @@ BEGIN
           AND context._page_read_cost(p.file_id)
         ORDER BY p.file_id,p.extractor,p.page_no
     )
-    SELECT f.document_id,'file'::text,f.id,f.filename::text,hit.page_no,hit.extractor
+    SELECT f.document_id,'file'::text,f.id,f.filename::text,hit.page_no::integer,hit.extractor
     FROM files f LEFT JOIN hits hit ON hit.file_id=f.id
     WHERE strpos(f.normalized,needle)>0 OR strpos(f.description,needle)>0 OR hit.page_no IS NOT NULL;
 END;

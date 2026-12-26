@@ -6,7 +6,9 @@ use myctx_core::config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, collect_entity_uuids};
-use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, EmbeddingProfile, FileUuid, UserId};
+use myctx_types::{
+    AuthScope, DocumentUuid, EffectiveScopes, EmbeddingModelKey, EmbeddingProfile, FileUuid, UserId,
+};
 use sqlx::{PgConnection, Row};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -19,7 +21,7 @@ const OVERLAP: usize = 160;
 
 struct Worker {
     name: EmbeddingProfile,
-    model: String,
+    model: EmbeddingModelKey,
     provider: EmbeddingBackend,
 }
 
@@ -28,7 +30,7 @@ impl Worker {
     async fn enabled(&self, pools: &DbPools) -> Result<bool, AppError> {
         sqlx::query_scalar("SELECT mcp.embedding_worker_enabled($1,$2,$3)")
             .bind(self.name.as_str())
-            .bind(&self.model)
+            .bind(self.model.as_str())
             .bind(self.provider.accepts_protected_inputs())
             .fetch_one(pools.main_pool())
             .await
@@ -74,7 +76,7 @@ async fn next_document(
     pools: &DbPools,
     ctx: &TxContext,
     ticket: Uuid,
-    model_key: String,
+    model_key: EmbeddingModelKey,
 ) -> Result<Option<Candidate>, AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
@@ -89,7 +91,7 @@ async fn next_document(
                        AND NOT EXISTS (SELECT FROM context.document_embeddings e
                                        WHERE e.document_id = i.id AND e.model = $1)",
                 )
-                .bind(&model_key)
+                .bind(model_key.as_str())
                 .bind(ticket)
                 .fetch_optional(&mut **tx)
                 .await
@@ -116,11 +118,15 @@ struct Claim {
 impl Claim {
     // Lock last, after all source checks. The transaction holds the job
     // through every chunk insert, never through the encoder request.
-    async fn lock(&self, tx: &mut PgConnection, model: &str) -> Result<bool, AppError> {
+    async fn lock(
+        &self,
+        tx: &mut PgConnection,
+        model: &EmbeddingModelKey,
+    ) -> Result<bool, AppError> {
         sqlx::query_scalar("SELECT context.lock_embedding_claim($1,$2,$3)")
             .bind(self.ticket)
             .bind(self.doc.as_uuid())
-            .bind(model)
+            .bind(model.as_str())
             .fetch_one(tx)
             .await
             .map_err(AppError::from_sqlx)
@@ -134,7 +140,7 @@ async fn publish(
     version: i32,
     parts: Vec<Chunk>,
     vectors: Vec<Embedding>,
-    model_key: String,
+    model_key: EmbeddingModelKey,
 ) -> Result<(), AppError> {
     pools
         .with_user_tx(ctx, move |tx| {
@@ -160,7 +166,7 @@ async fn publish(
                                 WHERE document_id = $1 AND model = $2)",
                 )
                 .bind(id.as_uuid())
-                .bind(&model_key)
+                .bind(model_key.as_str())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -174,7 +180,7 @@ async fn publish(
                      VALUES ($1, $2, $3, $4, $5, $6::real[])",
                     )
                     .bind(id.as_uuid())
-                    .bind(&model_key)
+                    .bind(model_key.as_str())
                     .bind(n as i32)
                     .bind(part.start)
                     .bind(part.end)
@@ -314,7 +320,7 @@ async fn index_target(
                 let row = sqlx::query(include_str!("next_target.sql"))
                     .bind(protected)
                     .bind(crate::FILE_EXTRACTOR_VERSION)
-                    .bind(model)
+                    .bind(model.as_str())
                     .bind(ticket)
                     .bind(myctx_core::types::IMPORTED_OCR_VERSION)
                     .fetch_optional(&mut **tx)
@@ -418,7 +424,7 @@ async fn index_target(
                          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::real[]) ON CONFLICT DO NOTHING",
                     )
                     .bind(doc.as_uuid())
-                    .bind(&model)
+                    .bind(model.as_str())
                     .bind(file.map(FileUuid::into_uuid))
                     .bind(&label)
                     .bind(page)
@@ -464,9 +470,16 @@ async fn run_profile(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let protected = provider.accepts_protected_inputs();
+    let model = match provider.model_key() {
+        Ok(model) => model,
+        Err(error) => {
+            tracing::error!(profile = %name, %error, "embedding worker not started");
+            return;
+        }
+    };
     let worker = Worker {
         name,
-        model: provider.model_key(),
+        model,
         provider,
     };
     let (provider, model) = describe(&worker.provider);
@@ -498,7 +511,7 @@ async fn run_profile(
                 "embedding worker pass failed, retrying in a minute"
             );
             if let Err(err) = sqlx::query("SELECT mcp.embedding_worker_failed($1)")
-                .bind(&worker.model)
+                .bind(worker.model.as_str())
                 .execute(pools.main_pool())
                 .await
             {
@@ -534,7 +547,7 @@ async fn process_next(
 ) -> Result<Option<Progress>> {
     let job = sqlx::query("SELECT ticket,writers FROM mcp.claim_embedding_work($1,$2,$3,$4,$5)")
         .bind(worker.name.as_str())
-        .bind(&worker.model)
+        .bind(worker.model.as_str())
         .bind(worker.provider.accepts_protected_inputs())
         .bind(protected)
         .bind([

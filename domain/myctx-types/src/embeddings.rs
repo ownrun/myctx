@@ -64,6 +64,43 @@ impl EmbeddingProfile {
     }
 }
 
+single_line_validator!(
+    EmbeddingModelKey,
+    EmbeddingModelKeyError,
+    "embedding model key"
+);
+
+/// The model and the layout of its input. Vectors with the same key can be compared.
+#[nutype(
+    sanitize(trim),
+    validate(with = EmbeddingModelKey::validate, error = EmbeddingModelKeyError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct EmbeddingModelKey(String);
+
+impl EmbeddingModelKey {
+    const MAX_CHARS: usize = 128;
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
 /// Lifecycle of a registered embedding model.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, Display, EnumString,

@@ -153,6 +153,8 @@ impl Default for PreviewHandoffSlot {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::PageNumber;
+
     use super::*;
 
     fn test_handle(id: u64, query: &str) -> SearchPreviewHandle {
@@ -178,7 +180,7 @@ mod tests {
         let file_hit = SearchMatch::File {
             file_id,
             filename: "policy.pdf".to_string(),
-            page: Some(3),
+            page: PageNumber::try_new(3).ok(),
             excerpt: Some("deductible".to_string()),
         };
         assert_eq!(

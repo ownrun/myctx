@@ -20,7 +20,7 @@ CREATE TABLE mcp.user_identities (
   issuer context.stored_oidc_issuer NOT NULL,
   subject context.oidc_subject NOT NULL,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
-  email text DEFAULT '' NOT NULL CHECK (char_length(email) <= 320),
+  email context.oidc_email,
   created_at timestamptz DEFAULT now() NOT NULL,
   last_login_at timestamptz,
   email_verified boolean DEFAULT false NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE mcp.user_invites (
   revoked_at timestamptz,
   created_at timestamptz DEFAULT now() NOT NULL,
   allowed_issuer context.stored_oidc_issuer,
-  expected_email text,
+  expected_email context.oidc_email,
   CONSTRAINT user_invites_check CHECK (redeemed_at IS null OR revoked_at IS null)
 );
 CREATE INDEX idx_mcp_user_invites_expires ON mcp.user_invites (expires_at)

@@ -233,6 +233,38 @@ impl ImportEmailStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("unsupported credentials key_version {0} (expected 1 or 2)")]
+pub struct CredentialKeyVersionError(i16);
+
+/// What the encryption of the credentials of a source is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i16)]
+pub enum CredentialKeyVersion {
+    /// Legacy AAD binding `(owner_role, source_id)` (read-compatible).
+    V1Legacy = 1,
+    /// Current AAD binding `(owner_role, source_id, host, port, tls_mode)`.
+    V2EndpointBound = 2,
+}
+
+impl CredentialKeyVersion {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+}
+
+impl TryFrom<i16> for CredentialKeyVersion {
+    type Error = CredentialKeyVersionError;
+
+    fn try_from(value: i16) -> Result<Self, CredentialKeyVersionError> {
+        match value {
+            1 => Ok(Self::V1Legacy),
+            2 => Ok(Self::V2EndpointBound),
+            other => Err(CredentialKeyVersionError(other)),
+        }
+    }
+}
+
 // ============================================================================
 // SourceName, SourcePrefix & ImapFolder
 // ============================================================================

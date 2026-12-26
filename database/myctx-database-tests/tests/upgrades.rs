@@ -395,9 +395,9 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
     .await
 }
 
-// Before, a folder without a position had zeros.
+// Before, a missing email was an empty text and a folder without a position had zeros.
 #[tokio::test]
-async fn missing_mail_positions_have_no_value_after_an_upgrade() -> Result<()> {
+async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let owner = connect(&db.owner_url).await?;
@@ -412,21 +412,26 @@ async fn missing_mail_positions_have_no_value_after_an_upgrade() -> Result<()> {
         owner
             .execute(
                 "INSERT INTO context.users(username) VALUES ('alice');
+                 INSERT INTO mcp.user_identities(issuer,subject,user_id,email)
+                 SELECT 'https://id.example.com', s, id, e FROM context.users,
+                   (VALUES ('a', ''), ('b', 'Alice@example.com')) v(s,e);
                  INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
                  SELECT id,'alice','Mail','imap','{}','\\x01',decode(repeat('00',12),'hex') FROM context.users;
                  INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid)
                  SELECT id, f, v, u FROM ingest.sources, (VALUES ('INBOX', 5, 12), ('Sent', 0, 0)) c(f,v,u)",
             )
             .await?;
-        let values = "SELECT string_agg(coalesce(uidvalidity::text, 'none') || '/'
-                        || coalesce(last_uid::text, 'none'), ',' ORDER BY folder)
-                      FROM ingest.imap_cursors";
+        let values = "SELECT (SELECT string_agg(coalesce(email, 'none'), ',' ORDER BY subject)
+                              FROM mcp.user_identities) || ' ' ||
+                             (SELECT string_agg(coalesce(uidvalidity::text, 'none') || '/'
+                                || coalesce(last_uid::text, 'none'), ',' ORDER BY folder)
+                              FROM ingest.imap_cursors)";
         cmd_migrate(&owner).await?;
         let after: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
-        assert_eq!(after, "5/12,none/none");
+        assert_eq!(after, "none,Alice@example.com 5/12,none/none");
         cmd_revert(&owner, &to_text).await?;
         let before: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
-        assert_eq!(before, "5/12,0/0");
+        assert_eq!(before, ",Alice@example.com 5/12,0/0");
         owner.close().await;
         Ok(())
     })

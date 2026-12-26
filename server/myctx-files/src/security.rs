@@ -1,13 +1,13 @@
 use myctx_core::error::AppError;
-use myctx_types::UploadFilename;
 pub use myctx_types::mime::{
     INLINE_PREVIEW_MIMES, SniffedMime, default_extension_for_mime, is_inline_preview_allowed,
-    normalize_and_validate_mime_type, sniff_mime,
+    sniff_mime,
 };
+use myctx_types::{MimeType, UploadFilename};
 
 /// Resolve the stored `mime_type` for programmatic raw/direct uploads:
 /// - If `explicit_mime` is provided (and non-blank), normalize and validate it against the
-///   PostgreSQL `vault.files.mime_type` regex (rejecting malformed values with `400 Bad Request`).
+///   rules of [`MimeType`] (rejecting malformed values with `400 Bad Request`).
 ///   When a generic transport MIME (`application/octet-stream` or `application/x-www-form-urlencoded`,
 ///   e.g. `curl --data-binary`) is sent for bytes whose magic header matches a known binary format
 ///   (PDF/JPEG/PNG/GIF/WebP/HEIC), upgrade to the sniffed MIME type.
@@ -22,7 +22,7 @@ pub fn resolve_upload_mime(
     if let Some(raw) = explicit_mime {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
-            let normalized = normalize_and_validate_mime_type(trimmed).ok_or_else(|| {
+            let normalized = MimeType::from_header(trimmed).map_err(|_invalid| {
                 AppError::BadRequest(
                     "Invalid mime_type format (expected lowercase type/subtype such as application/pdf or text/plain)."
                         .to_string(),
@@ -36,7 +36,7 @@ pub fn resolve_upload_mime(
             {
                 return Ok(detected.to_string());
             }
-            return Ok(normalized);
+            return Ok(normalized.into_inner());
         }
     }
 

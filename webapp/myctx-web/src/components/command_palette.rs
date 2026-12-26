@@ -1066,7 +1066,7 @@ pub fn CommandPalette(
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::SpaceName;
+    use myctx_types::{PageNumber, SpaceName};
     use myctx_wire::Timestamp;
     use myctx_wire::content::{AclRole, CircleSummary, SpaceSummary};
 
@@ -1161,7 +1161,7 @@ mod tests {
                 SearchMatch::File {
                     file_id,
                     filename: "manual.pdf".to_string(),
-                    page: Some(3),
+                    page: PageNumber::try_new(3).ok(),
                     excerpt: None,
                 },
             ]),
