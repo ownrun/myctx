@@ -1,6 +1,6 @@
 # Approve secret reads per client and field or file
 
-**Proposed**
+**Accepted**
 
 > `home-agent` wants to read `wifi_password` from Home Wi-Fi.
 >

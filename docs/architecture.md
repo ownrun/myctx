@@ -186,7 +186,7 @@ The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 p
 
 | Boundary | Enforced | Outside server control |
 | --- | --- | --- |
-| Access and revocation | Every request re-checks RLS, scopes, and session. | Delivered copies cannot be recalled. |
+| Access and revocation | Each request checks the account, the last **sign out everywhere**, the scopes and the current sharing. | A token revoked only at the identity provider works until it expires, unless `introspect` is on. See [when access ends](permissions.md#when-access-ends). Delivered copies cannot be recalled. |
 | AI model providers | Scopes separate notes (`context:*`), ordinary files (`vault:*`) and sources (`sources:*`). No scope opens a secret. Each field or file needs [an approval](permissions.md#files-and-secrets). | With secrets enabled, an assistant with `context:read` sees the names of secret fields and files and can ask for them. Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext; inline DB attachments (`files.inline_threshold_bytes > 0`) skip blob encryption. |
 | Secret values | Encrypted before they reach PostgreSQL and bound to their document and field. A database copy does not reveal them if the [key](operations/secrets.md#enable-secrets) is stored separately. | [Who can still read them](operations/secrets.md#what-is-encrypted). Field names stay readable. |

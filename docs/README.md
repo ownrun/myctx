@@ -29,7 +29,7 @@
 | Use an existing server | [Connect my agent](agent-setup.md) |
 | Save, find and share notes | [Use myctx across chats](using.md) |
 | See or limit what an assistant can access | [Agents](sharing.md#agent-access) |
-| Approve or revoke a secret read | [Secrets](sharing.md#vault-access-and-attachments) |
+| Approve or revoke a secret read | [Secret access](sharing.md#vault-access-and-attachments) |
 | Check who can do what, and what enforces it | [Permissions reference](permissions.md) |
 | Understand where my data goes | [Architecture and trust boundaries](architecture.md) |
 

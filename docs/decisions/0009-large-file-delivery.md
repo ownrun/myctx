@@ -1,6 +1,6 @@
 # Deliver large files as resumable downloads
 
-**Proposed**
+**Accepted.** Steps 1 and 3 are built. Steps 2 and 4 are not
 
 ## 1. Context
 

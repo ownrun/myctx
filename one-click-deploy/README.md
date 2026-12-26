@@ -13,11 +13,14 @@ Start with empty volumes. Choose a guide below. These stacks run a dedicated Pos
 [![Coolify](buttons/coolify.svg)](#4-dokploy-and-coolify)
 [![Portainer or Dockge](buttons/stacks.svg)](#3-portainer-and-dockge)
 
-<a name="image-compatibility"></a>
+**Before you start**
 
-**Check the image before provisioning.** Run `docker run --rm --pull always ghcr.io/ownrun/myctx:latest serve --help` locally. Look for `MYCTX_CONFIG_TOML`. If missing, use [manual installation](../docs/setup.md) until a compatible release is available. The installer checks this before starting the stack. For a platform import, check the image yourself.
+- **A hostname** for myctx, such as `ctx.example.com`, that [points at the server](../docs/setup.md#prepare-the-host-and-dns). With cloud-init, set DNS after the server has an address.
+- **Sign-in.** For bundled sign-in, point a second hostname at the same server, such as `auth.example.com`. For your own provider, [register a public client](../docs/setup.md#register-the-oidc-client) and create the `myctx` group and the scopes listed there.
+- **A Linux server** with [Docker Engine and Compose](https://docs.docker.com/engine/install/), Python 3 and curl. Cloud-init installs these for you. Platform imports do not need this step.
+- **Open ports.** Allow inbound TCP 80 and 443, unless you use your own HTTPS proxy.
 
-Follow [host and DNS preparation](../docs/setup.md#prepare-the-host-and-dns) up to the Git step. For existing sign-in, complete [OIDC registration](../docs/setup.md#register-the-oidc-client) with a public client and the group and scopes in the linked configuration. For bundled sign-in, point a second name at the same host. Replace the example names and email throughout.
+Replace the example names and email in every command.
 
 ## 1. Linux VM
 
@@ -28,7 +31,7 @@ mkdir -m 700 deployment && cd deployment
 curl -fsSLO https://raw.githubusercontent.com/ownrun/myctx/main/one-click-deploy/install.py
 ```
 
-Run **one** command. The bundled option configures Rauthy with a console client, group and agent scopes. It enables CIMD for agent registration. Use a client that supports CIMD.
+Run **one** command. The bundled option configures Rauthy with a console client, group and agent scopes. Assistants register themselves through [CIMD](../docs/setup.md#register-the-oidc-client). An assistant that supports only dynamic client registration cannot sign in to the bundled provider.
 
 ```sh
 python3 install.py ctx.example.com --login auth.example.com --email alice@example.com
@@ -40,7 +43,23 @@ With existing sign-in, use your exact issuer and public client ID. Append `--ext
 python3 install.py ctx.example.com --issuer https://id.example.com --client myctx-console
 ```
 
-The installer writes a private `myctx/` directory and starts Compose. Use `--prepare-only` to review files or set `MYCTX_IMAGE` in the generated `.env` to a reviewed release tag or digest before starting. By default both the bootstrap job and server use `ghcr.io/ownrun/myctx:latest`.
+The installer writes the stack to a new private directory `myctx/` and starts it. Run all later commands in that directory:
+
+```sh
+cd myctx
+docker compose ps -a
+```
+
+To review the files first, add `--prepare-only`. Then start the stack in `myctx/` with `docker compose up -d --wait`.
+
+**Pin the version after the first start.** The stack uses the `latest` image. If you pull a newer one and start it, the setup job upgrades the database at once, even without a backup. This saves the version you have now:
+
+```sh
+tag=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' ghcr.io/ownrun/myctx:latest) &&
+  echo "MYCTX_IMAGE=ghcr.io/ownrun/myctx:$tag" >> .env
+```
+
+To change the version later, follow the [upgrade guide](../docs/operations.md#upgrade).
 
 ## 2. Cloud-init
 
@@ -81,15 +100,15 @@ The [Railway definition and draft guide](providers/railway/README.md) are for ma
 
 ## 6. First access and recovery
 
-Run commands inside the deployment directory. Check `docker compose ps -a` and `docker compose logs bootstrap`. The [database setup job](../docs/setup.md#database-bootstrap) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
+Go to the directory that holds `compose.yaml` and `.env`. This is `myctx/` after the installer. After cloud-init it is `/opt/myctx`, which only root can open. In `docker compose ps -a`, `bootstrap` must show `Exited (0)`. If not, read `docker compose logs bootstrap`. The [database setup job](../docs/setup.md#database-bootstrap) runs once before the restricted app starts. The app reads its public configuration inline. Anyone with Docker or platform environment access can inspect credentials. Protect that access and keep `.env` private.
 
-For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
+For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created. To add other people, see [manage people](../docs/operations.md#manage-people-and-sessions).
 
-Secret fields are off at first. To store passwords or door codes, [enable secrets](../docs/operations/secrets.md#23-standalone-stack).
+Secret fields are off at first. To store passwords or door codes, use a version newer than v0.1.9, which stores them in readable form, and [enable secrets](../docs/operations/secrets.md#23-standalone-stack).
 
-[Verify the public endpoint](../docs/setup.md#42-verify-the-public-endpoint) and complete [first sign-in](../docs/setup.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
+[Verify the public endpoint](../docs/setup.md#42-verify-the-public-endpoint) and complete [first sign-in](../docs/setup.md#first-sign-in). The supplied Caddy overlay handles certificates and readiness filtering. It does not limit the request rate. See the [proxy requirements](../docs/setup.md#41-reverse-proxy-requirements).
 
-If startup was interrupted, fix the cause and run `docker compose up -d --wait` from the same directory. For a changed issuer or client, recreate the app with the updated configuration. Preserve the project name and volumes. Never delete volumes to retry. Follow [backup and restore](../docs/operations/backup-and-restore.md) and [upgrade](../docs/operations.md#upgrade). For owner commands, use a separate administration job with the owner connection from your secret store.
+If startup was interrupted, fix the cause and run `docker compose up -d --wait` from the same directory. For a changed issuer or client, recreate the app with the updated configuration. Preserve the project name and volumes. Never delete volumes to retry. Follow [backup and restore](../docs/operations/backup-and-restore.md) and [upgrade](../docs/operations.md#upgrade). To list or disable accounts or check the database, see [administration commands](../docs/operations.md#run-administration-commands).
 
 ## 7. Template maintenance
 

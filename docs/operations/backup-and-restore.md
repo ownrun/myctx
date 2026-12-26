@@ -8,7 +8,25 @@ Dump PostgreSQL first, then copy files. Uploads can continue because myctx store
 
 ## 1. Back up
 
-Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. For hosts, [`backup.sh`](../../examples/integrations/restic/backup.sh) provides a shared `flock`.
+Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a backup. On a host, [`backup.sh`](../../examples/integrations/restic/backup.sh) dumps the database and saves it with the local stores and `config.toml` in a restic repository. Its lock file can also guard those commands. Install restic and create the repository once with `restic init` as root, using the same two `RESTIC_` settings. Then run the script as root:
+
+```sh
+sudo env RESTIC_REPOSITORY=sftp:backup@backup.example.com:/myctx \
+  RESTIC_PASSWORD_FILE=/root/restic-password \
+  MYCTX_CONFIG=/etc/myctx/config.toml MYCTX_BIN=/usr/local/bin/myctx \
+  bash examples/integrations/restic/backup.sh
+```
+
+This command saves neither the keys nor files in S3. Do step 4 as well, and step 3 if a store uses S3.
+
+**Before an upgrade**, protect the new snapshot. Otherwise the next backup on the same day can replace it. As root, with the same two `RESTIC_` settings:
+
+```sh
+restic tag --tag myctx --add keep latest
+restic snapshots --tag keep
+```
+
+Note the ID that the second command shows. When you no longer need the snapshot, delete it with `restic forget ID --prune`.
 
 1. Create a private backup directory outside the checkout. Use the command for your deployment and wait for it to finish successfully before copying files.
 
@@ -47,7 +65,7 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
    ```
 
 3. Mirror S3 prefixes append-only (never deletions) with dated `keys/` snapshots, or use a versioned repository.
-4. Store separately: private `age` identities (offline recovery key included), the [key for secrets](secrets.md#back-up-the-key), `MYCTX_SOURCES_KEY_FILE`, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
+4. Store separately: private `age` identities (offline recovery key included), the [key for secrets](secrets.md#back-up-the-key), `MYCTX_SOURCES_KEY_FILE`, the restic password and the login for its repository, IdP/S3 credentials, and each encrypted store's highest issued generation ID.
 
    Also save the files there that hold passwords or tell myctx which keys to use:
 
@@ -61,6 +79,15 @@ Never run `gc-blobs`, `keys`, `migrate-blobs`, or `config.toml` edits during a b
 For [image-only installations](../setup.md#database-bootstrap), keep the bootstrap job stopped during a logical restore. It would apply migrations before the dump loads. A database dump alone does not recreate cluster roles. Use one of the manual restore procedures below to prepare the roles and empty database, then use owner commands for future migrations. The bootstrap job can run them too, if its saved passwords are the ones of the restored `context` and `myctx_mcp` roles.
 
 Drill restores on an isolated same-release host with the offline recovery identity. Put `context.dump` in the working directory and keep myctx stopped until the offline checks pass.
+
+From a `backup.sh` repository, run `restic snapshots --tag myctx` as root with the same two `RESTIC_` settings and choose a snapshot. To undo an upgrade, that is the one from before it, not the latest. Then run `restic restore ID --target /root/restore`. The dump is then `/root/restore/var/backups/myctx/context.dump`. Copy it to the working directory and make your user its owner.
+
+On the [standalone stack](../../one-click-deploy/README.md), these things differ from the Compose steps:
+
+- Use `docker compose run --rm --no-deps -T myctx db roles-sql`. Without `--no-deps`, Compose starts the setup job on the empty database, and it fails.
+- There is no `admin` service. Run `db check` with the [owner command](../operations.md#run-administration-commands).
+- On a new server, restore the YAML files and `.env`, then run `docker compose run --rm bootstrap` once to create the roles. Start at step 2 of [Go back to a backup](#go-back-to-a-backup). Before you start myctx, also copy the uploaded files into the `state` volume, as in step 3 of [2.1](#restore-docker-compose).
+- With bundled sign-in on a new server, also copy the saved Rauthy data into the `login_data` volume. Without it, people cannot sign in to their accounts. The restored `.env` holds its encryption key. Then run `docker compose up -d rauthy caddy` before `doctor`, which checks the sign-in provider.
 
 Always restore as `context`, never as `postgres`. A backup can contain code that runs during the restore. `postgres` only loads `pg_trgm` for that login, which one of the search functions needs.
 
@@ -154,15 +181,17 @@ Sign in, download a known attachment and check that a shared note is visible to 
 
 Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the backup from before it. **Everything saved since that backup is lost.** The steps keep the current database under another name until you drop it. Do not delete the Docker volumes, because `myctx_state` holds the uploaded files.
 
-1. Stop myctx and take a new backup.
+1. Stop myctx and take a new backup. With `backup.sh`, first check that the snapshot from before the upgrade [is protected](#back-up-the-instance).
 2. Rename the database and create an empty one.
 
    ```sh
    # Docker Compose. On a host, replace the first line with: sudo -u postgres psql -d postgres \
    docker compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
      -c 'ALTER DATABASE context RENAME TO context_undone' \
-     -c 'CREATE DATABASE context'
+     -c "CREATE DATABASE context TEMPLATE template0 ENCODING 'UTF8' LC_CTYPE 'en_US.UTF-8'"
    ```
+
+   On a host, use the locale from [Prepare PostgreSQL](../setup.md#prepare-postgresql).
 
 3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` that it used.
 4. Prepare the empty database. For semantic search, also run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.

@@ -29,6 +29,8 @@ Marking a file as secret limits who can open it. It does not encrypt the file.
 
 Secrets are off until you create a key and set `allow_secrets`. Each server has one key. **Never replace a key that is in use**, because the secrets saved with it would be lost. The commands below never overwrite a key. If one reports that the file exists, keep that key.
 
+**Check the version first.** v0.1.9 and older ignore the key and store the values in readable form. If `myctx db encrypt-secrets --help` reports an unknown command, do not enable secrets until you have a newer version.
+
 ### 2.1 Docker Compose
 
 Run this from `examples/integrations/docker/`.
@@ -66,11 +68,16 @@ Run this from `examples/integrations/docker/`.
 
 ### 2.3 Standalone stack
 
-Run this from the directory that holds `compose.yaml` and `.env`.
+Run this from the directory that holds `compose.yaml` and `.env`. Check that your version encrypts secrets. If this command fails, do not continue:
+
+```sh
+docker compose run --rm --no-deps bootstrap db encrypt-secrets --help
+```
 
 1. Create the key.
 
    ```sh
+   unset MYCTX_SECRETS_KEY # Docker Compose would use an exported key instead of the one in .env
    grep -q '^MYCTX_SECRETS_KEY=' .env ||
      printf '\nMYCTX_SECRETS_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
    ```
@@ -132,4 +139,4 @@ Find the message in the [log](../operations.md#if-the-server-does-not-start).
 
 Search your password manager, backups and old servers first. Without the key, the secrets cannot be recovered.
 
-To run without secrets, remove `MYCTX_SECRETS_KEY_FILE` and set `allow_secrets = false`. Everything else keeps working. You cannot turn secrets on again with a new key, because the database still holds values from the old one and myctx cannot remove them yet.
+To run without secrets, remove `MYCTX_SECRETS_KEY_FILE` (on the standalone stack, the `MYCTX_SECRETS_KEY` line in `compose.yaml`) and set `allow_secrets = false`. Everything else keeps working. You cannot turn secrets on again with a new key, because the database still holds values from the old one and myctx cannot remove them yet.

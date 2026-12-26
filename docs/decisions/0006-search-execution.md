@@ -1,6 +1,6 @@
 # Unified, permission-aware search
 
-**Proposed**
+**Accepted**
 
 ## 1. Context
 

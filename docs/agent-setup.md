@@ -1,6 +1,14 @@
 # Connect an AI assistant to myctx
 
-Replace `ctx.example.com` with the hostname of your myctx server. Open any invitation first.
+Ask the person who runs the server for:
+
+- **The server address**, such as `ctx.example.com`. Use yours wherever this guide says `ctx.example.com`.
+- **An invitation link**, if the server needs one. Open it first and sign in. This links your sign-in to your account.
+
+The server has two addresses:
+
+- `https://ctx.example.com` is the **web console**. Open it in your browser to read and share notes, store secrets and limit assistants.
+- `https://ctx.example.com/mcp` is for assistants. Paste it into the assistant's settings.
 
 <a name="1-server-url"></a>
 <a name="find-your-server-url"></a>
@@ -10,6 +18,8 @@ Replace `ctx.example.com` with the hostname of your myctx server. Open any invit
 ## 1. Connect and sign in
 
 Paste this into an agent that supports remote MCP over HTTP and OAuth. Sign in through the browser. Your model provider may receive anything the agent retrieves.
+
+A new agent can read every note you can, and `orient` already shows it recent titles. If it should see only some notes, first turn on [**Limit new agents**](sharing.md#agent-access) in the web console.
 
 ```text
 Connect to myctx at https://ctx.example.com/mcp and help me sign in.
@@ -73,12 +83,20 @@ pi mcp login myctx
 
 Confirm that `orient` shows your account. It can return titles and tags. Check `effective_scopes` if a tool is unavailable.
 
-- **Read only.** The [server template](../examples/config/config.toml) initially requests `context:read`. Try searching for the [sample document](using.md#first-document) after uploading it.
+- **Read only.** The assistant can find and read notes but cannot save them. The [server template](../examples/config/config.toml) starts this way. Try searching for the [sample document](using.md#first-document) after uploading it.
 
   > Search myctx for the note titled "home-policy.pdf". Show the title and space without opening the attachment.
 
 - **Read and write.** With `context:write`, try [saving a note and finding it in another chat](using.md#save-a-note).
 - **Sharing.** To [share a record](sharing.md#share-one-note), the owner also needs `sharing:write`. A recipient can read the note with `context:read`.
+
+<a name="cannot-save-notes"></a>
+
+**If the assistant cannot save notes**, first check its limits. An assistant [limited to selected documents](sharing.md#agent-access) cannot create notes, even with write access. If it has no such limit, its sign-in probably did not include write access.
+
+1. If your app lets you choose permissions (scopes), request `context:read` and `context:write`, then sign in again.
+2. If it does not, ask the person who runs the server to add `context:write` to `required_scopes` under `[auth.external_as]`. The sign-in provider must allow it too. This setting applies to every assistant: those without write access stop working until they sign in again with it. If the provider has no myctx scopes, see [alternatives to custom scopes](setup.md#register-the-oidc-client).
+3. Ask the assistant to run `orient` and check `effective_scopes`.
 
 <a name="6-permissions"></a>
 <a name="client-permissions"></a>
@@ -98,7 +116,7 @@ If the operator enables `server.allow_secrets`, an assistant with ordinary note 
 
 Keep the code on a separate record if fewer people need it than need the directions.
 
-On an isolated test server, [enable secrets](operations/secrets.md#enable-secrets). Create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
+On an isolated test server, [enable secrets](operations/secrets.md#enable-secrets). Ask an assistant that can save notes to create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
 
 Give Alex read access to the record. Alex can now reveal the secret in the console. Have Alex ask an assistant with only `context:read`.
 
@@ -107,7 +125,7 @@ Find "Studio key" in myctx. Request the door_code field with get_secret.
 Show me the approval link and wait for me to confirm before retrying.
 ```
 
-Alex chooses **Allow once** in [Secrets](sharing.md#vault-access-and-attachments). The retry returns **DEMO-4826**. A second retry with the same request ID fails.
+Alex chooses **Allow once** in [Secret access](sharing.md#vault-access-and-attachments). The retry returns **DEMO-4826**. A second retry with the same request ID fails.
 
 Archive the test notes when done.
 
@@ -123,7 +141,7 @@ Archive the test notes when done.
 | Server unreachable | Hostname and `/mcp` path; operator [health check](operations.md#check-the-service). |
 | Callback or registration rejected | For the console, check the [OIDC redirect](setup.md#register-the-oidc-client). For an assistant, check its own redirect URI and registration with the provider. |
 | Account missing | Invitation link (request a new one if expired) or group membership. |
-| `INSUFFICIENT_SCOPE` | Compare `required_scopes` in the error with `effective_scopes` from `orient`. Authorize only the permissions needed for the task, reconnect and recheck. |
+| `INSUFFICIENT_SCOPE` | Compare `required_scopes` in the error with `effective_scopes` from `orient`. Authorize only the permissions needed for the task, reconnect and recheck. To add write access, see [If the assistant cannot save notes](#cannot-save-notes). |
 
 <details>
 <summary>Codex signed in, but I can only read notes</summary>
@@ -143,6 +161,13 @@ Add `,sharing:write` only if you want this agent to manage access or move record
 
 ## 5. Disconnect
 
-1. Revoke the client's session or grant at your authorization server.
-2. To invalidate issued tokens for the whole account immediately, follow the [session guide](operations.md#manage-people-and-sessions).
-3. Remove the MCP server entry from the client; existing chat history stays with that provider.
+To stop one assistant now:
+
+1. In the web console, open **Agents** and choose the assistant.
+2. Choose **Edit access**, then **Only selected documents and circles**. Leave every document and circle unticked.
+3. Choose **Save access**. The page should say **No documents selected.** The assistant can no longer read your notes, files or secrets.
+4. Remove myctx from the assistant's own settings.
+
+The limit stays if the assistant connects again with the same registration. To cover new registrations too, turn on [**Limit new agents**](sharing.md#agent-access). Existing chat history stays with the assistant's provider.
+
+To end the sign-in as well, revoke the assistant's session or grant at your sign-in provider, or ask the person who runs the server to do it. Tokens already issued usually work until they expire, unless [all sessions for the account are ended](operations.md#manage-people-and-sessions).

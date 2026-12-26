@@ -41,8 +41,10 @@ provider = "rauthy"                  # optional when a single provider is config
 scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
 required_scopes = ["context:read"]   # initial 401 WWW-Authenticate scopes (keep vault:* opt-in)
 # For stock OIDC IdPs without custom scopes, set scopes_supported/required_scopes to standard
-# OIDC scopes (e.g. ["openid", "email", "groups"]) and grant canonical capabilities via:
-# default_scopes = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
+# OIDC scopes (e.g. ["openid", "email", "groups"]) and set default_scopes. EVERY assistant whose
+# token has no myctx scopes gets these permissions, so add only what all of them need.
+# See docs/permissions.md. Example that also lets them edit notes: ["context:read", "context:write"]
+# default_scopes = ["context:read"]
 # introspect = false                 # optional RFC 7662 token introspection
 # introspection_url = "https://auth.example.com/auth/v1/oidc/introspect"
 # introspection_client_id = "myctx-rs"

@@ -2,6 +2,8 @@
 
 [Connect your agent](agent-setup.md) to a server or [try the local demo](../examples/integrations/rauthy-external-as/README.md). These examples use fictional data.
 
+An assistant creates notes. You can also upload or import a file. The web console can edit a note but cannot start an empty one.
+
 <a name="save-a-note"></a>
 <a name="3-multi-agent-continuity-and-conflict-safety"></a>
 <a name="multi-agent-continuity"></a>
@@ -40,7 +42,13 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 3. Add a file
 
-On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console, open **Files > Upload file > New private document**. Keep the filename and select **Save privately**. Open **Access** from the document menu and check that only you have access.
+On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console:
+
+1. Open **Files** and click **Upload**.
+2. Choose the file.
+3. Keep **New private document** selected and keep the filename.
+4. Click **Upload privately**.
+5. Open the new document, click **Access and sharing** and check that only you are listed.
 
 Search for `policy` in the main search box or [ask an agent to find the title](agent-setup.md#read-only-search). Opening the file requires [vault access](sharing.md#vault-access-and-attachments). Searching inside PDFs requires [text extraction](operations/search.md#index-pdf-text-and-scans).
 

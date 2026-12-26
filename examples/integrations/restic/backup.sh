@@ -202,7 +202,13 @@ fi
 load_and_validate_manifest
 
 # 1. T0: Atomic single-DB MVCC snapshot (`context.*`, `vault.*`, `mcp.*`, and `ingest.*`)
-pg_dump -Fc -d "${PGDATABASE}" -f "${DUMP_TMP}"
+if (( EUID == 0 )) && [[ -z "${PGHOST:-}${PGHOSTADDR:-}${PGSERVICE:-}${PGUSER:-}" ]]; then
+  # With peer authentication root has no database login, so postgres makes the dump.
+  # A clean environment keeps the restic and S3 credentials from that account.
+  env -i PATH="${PATH}:/usr/sbin:/sbin" ${PGPORT:+PGPORT="${PGPORT}"} runuser -u postgres -- pg_dump -Fc -d "${PGDATABASE}" > "${DUMP_TMP}"
+else
+  pg_dump -Fc -d "${PGDATABASE}" -f "${DUMP_TMP}"
+fi
 mv -f "${DUMP_TMP}" "${DUMP_FILE}"
 
 if [[ ! -f "${DUMP_FILE}" || ! -s "${DUMP_FILE}" ]]; then
@@ -263,9 +269,10 @@ if (( LOCK_HELD == 1 )); then
   LOCK_HELD=0
 fi
 
-# 4. Retention pruning (operates only on remote restic repository)
+# 4. Retention pruning (operates only on remote restic repository). A snapshot tagged `keep` stays.
 restic forget \
   --tag myctx \
+  --keep-tag keep \
   --keep-daily 14 \
   --keep-weekly 8 \
   --keep-monthly 12 \
