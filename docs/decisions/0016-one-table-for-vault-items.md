@@ -64,8 +64,6 @@ The table `vault.items` replaces the tables `vault.files`, `vault.secrets` and
   loads one file with many requests, so only the first one of a person in a short period
   counts. The route in the console records it before it sends the file, not the shared
   code that also reads files for search.
-- **`allow_secrets` closes both kinds.** Today the console still opens secret files when
-  it is off.
 
 ### 2.2 How code for files stays away from fields
 
@@ -102,7 +100,6 @@ a table that they do not know.
   hidden, so it and the changelog must say this.
 - The last field of a document can be removed, and a removed field can be restored.
 - The history is per field, not per document.
-- With `allow_secrets` off, the console no longer opens secret files.
 - The owners of a document see who opened its secret files in the console.
 - MCP tools keep their inputs and results.
 
@@ -195,9 +192,7 @@ version number of the whole document disappears from all of them.
 
 ## 7. Questions
 
-1. Is it right that `allow_secrets` also closes secret files in the console? People who
-   protected files with the setting off would have to turn it on, which needs a key.
-2. Is it right that a new reader sees the field values from the moment they got access?
+1. Is it right that a new reader sees the field values from the moment they got access?
    The alternative is to hide a value as soon as it is replaced, for files too.
-3. One table with a view for files, or two tables with the same shape? This record proposes
+2. One table with a view for files, or two tables with the same shape? This record proposes
    one table.
