@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{
-    DocumentUuid, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, McpAuditReason, SourceUuid, SpaceName,
+    AuditReason, DocumentUuid, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, SourceUuid, SpaceName,
 };
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
@@ -567,7 +567,7 @@ impl FeedState {
                             link_to_id: custom.link_to_id,
                             link_relation: custom.link_relation,
                             link_note: custom.link_note,
-                            reason: McpAuditReason::try_new(
+                            reason: AuditReason::try_new(
                                 "Selective Paperless import via web console",
                             )
                             .ok(),
@@ -598,7 +598,7 @@ impl FeedState {
                     link_to_id: custom.link_to_id,
                     link_relation: custom.link_relation,
                     link_note: custom.link_note,
-                    reason: McpAuditReason::try_new("Email chain import via web console").ok(),
+                    reason: AuditReason::try_new("Email chain import via web console").ok(),
                 };
                 client.import_source_email_thread(hit.source_id, &req).await
             } else {
@@ -620,10 +620,8 @@ impl FeedState {
                             link_to_id: custom.link_to_id,
                             link_relation: custom.link_relation,
                             link_note: custom.link_note,
-                            reason: McpAuditReason::try_new(
-                                "Selective email import via web console",
-                            )
-                            .ok(),
+                            reason: AuditReason::try_new("Selective email import via web console")
+                                .ok(),
                         };
                         client.import_source_email(hit.source_id, &req).await
                     }
@@ -738,10 +736,8 @@ impl FeedState {
             link_relation: active_link
                 .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
             link_note: None,
-            reason: McpAuditReason::try_new(
-                "Single message import from email chain via web console",
-            )
-            .ok(),
+            reason: AuditReason::try_new("Single message import from email chain via web console")
+                .ok(),
         };
         self.set_mutating.set(true);
         self.set_action_error.set(None);
@@ -1262,7 +1258,7 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: McpAuditReason::try_new(
+                                    reason: AuditReason::try_new(
                                         "Batch Paperless import via web console",
                                     )
                                     .ok(),
@@ -1292,7 +1288,7 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: McpAuditReason::try_new(
+                                    reason: AuditReason::try_new(
                                         "Batch email chain import via web console",
                                     )
                                     .ok(),
@@ -1321,7 +1317,7 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: McpAuditReason::try_new(
+                                    reason: AuditReason::try_new(
                                         "Batch email import via web console",
                                     )
                                     .ok(),

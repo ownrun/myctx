@@ -4,7 +4,7 @@ use myctx_files::ApprovedDownload;
 use myctx_store::secrets::{
     ApprovedSecret, SecretCipher, SecretReply, SecretTarget, request_target,
 };
-use myctx_types::{AuthScope, McpAuditReason};
+use myctx_types::{AuditReason, AuthScope};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
@@ -30,8 +30,8 @@ pub async fn get_secret(
             "This server has no key for secret fields.",
         ));
     }
-    let reason = McpAuditReason::try_optional(input.reason.as_deref())?
-        .map(McpAuditReason::into_inner)
+    let reason = AuditReason::try_optional(input.reason.as_deref())?
+        .map(AuditReason::into_inner)
         .unwrap_or_else(|| "mcp get_secret".into());
     let mut ctx = rw_ctx(deps, auth, reason);
     let client = auth.secret_client.clone().ok_or_else(|| {

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use myctx_types::MAX_SECRET_KEYS;
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 
 pub(super) const MAX_KEY_CHARS: usize = 128;
@@ -105,8 +104,6 @@ pub(super) enum SecretFieldsError {
     DuplicateKey(String),
     #[error("Add at least one named field before saving.")]
     Empty,
-    #[error("A vault secret can contain at most {MAX_SECRET_KEYS} fields.")]
-    TooManyFields,
 }
 
 pub(super) fn validate_secret_rows(
@@ -129,9 +126,6 @@ pub(super) fn validate_secret_rows(
     })?;
     if map.is_empty() {
         return Err(SecretFieldsError::Empty);
-    }
-    if map.len() > MAX_SECRET_KEYS {
-        return Err(SecretFieldsError::TooManyFields);
     }
     Ok(serde_json::Value::Object(map))
 }

@@ -17,14 +17,12 @@ use myctx_store::secrets::{
     UpsertSecretParams,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, MAX_SECRET_KEYS,
+    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, MAX_BULK_ARCHIVE_IDS,
     SecretFieldKey, UploadFilename,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
-use myctx_wire::content::{
-    DocumentLinkDirection, MAX_BULK_ARCHIVE_IDS, SecretReadTarget, SecretReadView, SecretReader,
-};
+use myctx_wire::content::{DocumentLinkDirection, SecretReadTarget, SecretReadView, SecretReader};
 use serde::Deserialize;
 
 use super::dto::{
@@ -134,8 +132,6 @@ enum MutationError {
     NotObject,
     #[error("`data` must contain at least one field.")]
     EmptyObject,
-    #[error("`data` cannot contain more than {MAX_SECRET_KEYS} fields.")]
-    TooManyKeys,
     #[error("Duplicate secret field key after trimming.")]
     DuplicateKey,
     #[error("Secret values must not contain NUL bytes.")]
@@ -325,9 +321,6 @@ fn validate_put_secret_payload(
     };
     if map.is_empty() {
         return Err(MutationError::EmptyObject);
-    }
-    if map.len() > MAX_SECRET_KEYS {
-        return Err(MutationError::TooManyKeys);
     }
 
     let normalized = map.iter().try_fold(

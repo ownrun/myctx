@@ -117,31 +117,31 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
 
 #[test]
 fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Result<()> {
-    // >10 distinct tags rejected
-    let eleven_tags = (0..=MAX_FILTER_TAGS_COUNT)
+    // More tags than a document can have
+    let too_many_tags = (0..=Tag::MAX_PER_DOCUMENT)
         .map(|i| format!("t{i}"))
         .collect::<Vec<_>>()
         .join(",");
     assert!(
         parse_documents_params(&RawDocumentsQuery {
-            tags: Some(eleven_tags),
+            tags: Some(too_many_tags),
             ..Default::default()
         })
         .is_err()
     );
-    // Exactly 10 tags accepted
-    let ten_tags = (0..MAX_FILTER_TAGS_COUNT)
+    // As many tags as a document can have
+    let most_tags = (0..Tag::MAX_PER_DOCUMENT)
         .map(|i| format!("t{i}"))
         .collect::<Vec<_>>()
         .join(",");
     assert_eq!(
         parse_documents_params(&RawDocumentsQuery {
-            tags: Some(ten_tags),
+            tags: Some(most_tags),
             ..Default::default()
         })?
         .tags
         .len(),
-        MAX_FILTER_TAGS_COUNT
+        Tag::MAX_PER_DOCUMENT
     );
 
     // Invalid origin allowlist

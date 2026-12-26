@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentSortOrder, OriginFilter, SourcePrefix, SpaceName};
+use myctx_types::{DocumentSortOrder, OriginFilter, SourcePrefix, SpaceName, Tag};
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
 use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
-use crate::routes::{ConsoleRoute, MAX_FILTER_TAGS};
+use crate::routes::ConsoleRoute;
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
     IconSize, InlineFilterInput,
@@ -162,7 +162,7 @@ pub(super) fn build_toolbar_menus(
                     .checked(cur_origin == Some(OriginFilter::Email)),
             );
         }
-        if selected_tags.len() < MAX_FILTER_TAGS {
+        if selected_tags.len() < Tag::MAX_PER_DOCUMENT {
             let facet_source = {
                 let rel = related_tags.get();
                 if !rel.is_empty() {

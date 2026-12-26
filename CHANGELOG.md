@@ -43,6 +43,13 @@ The setting `server.allow_secrets` is gone. **Delete it from your configuration 
 
 A source no longer reports "already in progress in another process" for a while after its sync was cancelled at the wrong moment.
 
+### Limits
+
+- A secret can have any number of fields. Its total size is still limited.
+- A search can filter by up to 50 tags, as many as a document can have. Before, the limit was 10 in the web console and 20 in the MCP tool.
+- The MCP tool can archive up to 100 documents at once, like the web console. Before, the limit was 50.
+- Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
+
 ### Upgrade from v0.1.10
 
 Delete `allow_secrets` from your configuration, or the new version [does not start](#secrets). Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.

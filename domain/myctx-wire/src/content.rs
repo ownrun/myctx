@@ -275,9 +275,6 @@ pub struct ContentDocumentMutationResponse {
     pub changed: bool,
 }
 
-/// Most documents in one [`ContentBulkArchiveRequest`].
-pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentBulkArchiveRequest {

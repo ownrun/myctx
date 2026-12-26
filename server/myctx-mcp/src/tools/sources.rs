@@ -11,9 +11,7 @@ use myctx_sources::{
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
-use myctx_types::{
-    AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
-};
+use myctx_types::{AuditReason, AuthScope, DocumentTitle, ImapFolder, SourceName, SpaceName, Tag};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
@@ -514,7 +512,7 @@ pub async fn import_source_document(
         input.link_relation.as_deref(),
         input.link_note.as_deref(),
     )?;
-    let reason = McpAuditReason::try_new(input.reason)?;
+    let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
         title,

@@ -4,7 +4,7 @@ use myctx_core::types::{MAX_QUERY_CHARS, PreviewKind};
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::FileUuid;
+use myctx_types::{FileUuid, Tag};
 use serde::Deserialize;
 
 use super::dto::{
@@ -45,7 +45,6 @@ pub struct RawDocumentsQuery {
 pub const DEFAULT_PAGE_SIZE: i64 = 30;
 const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
 pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
-const MAX_FILTER_TAGS_COUNT: usize = 10;
 
 /// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).
 const TEXT_PREVIEW_MIMES: &[&str] = &[
@@ -79,7 +78,7 @@ pub enum QueryError {
         #[source]
         source: std::num::ParseIntError,
     },
-    #[error("Too many tag filters (maximum {MAX_FILTER_TAGS_COUNT}).")]
+    #[error("Too many tag filters (maximum {}).", Tag::MAX_PER_DOCUMENT)]
     TooManyTags,
     #[error("Invalid value for `origin`. Expected `email` or `note`.")]
     Origin,
@@ -111,9 +110,9 @@ pub fn parse_tags_filter(
         .chain(legacy_tag)
         .map(|part| part.trim().to_lowercase())
         .filter(|tag| !tag.is_empty() && seen.insert(tag.clone()))
-        .take(MAX_FILTER_TAGS_COUNT + 1)
+        .take(Tag::MAX_PER_DOCUMENT + 1)
         .collect();
-    if tags.len() > MAX_FILTER_TAGS_COUNT {
+    if tags.len() > Tag::MAX_PER_DOCUMENT {
         return Err(QueryError::TooManyTags);
     }
     Ok(tags)

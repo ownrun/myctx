@@ -8,8 +8,8 @@ use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
 /// Longest document text that a client can save.
 pub const MAX_DOCUMENT_BODY_CHARS: usize = 250_000;
 
-/// Most fields in the secret of one document.
-pub const MAX_SECRET_KEYS: usize = 64;
+/// Most documents that one request can archive.
+pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
 
 single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
@@ -305,7 +305,7 @@ impl ShortDescription {
 
 single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 
-/// Audit reason for console/admin/circle/content mutations (`1..=500` chars, trimmed, no control chars).
+/// Reason for a change, kept in the audit log (`1..=500` chars, trimmed, no control chars).
 #[nutype(
     sanitize(trim),
     validate(with = AuditReason::validate, error = AuditReasonError),
@@ -351,46 +351,6 @@ impl AuditReason {
     }
 }
 
-single_line_validator!(McpAuditReason, McpAuditReasonError, "reason");
-
-/// Audit reason for MCP tool mutations (`1..=200` chars, trimmed, no control chars).
-#[nutype(
-    sanitize(trim),
-    validate(with = McpAuditReason::validate, error = McpAuditReasonError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
-pub struct McpAuditReason(String);
-
-impl McpAuditReason {
-    pub(super) const MAX_CHARS: usize = 200;
-
-    /// Treat blank input as omitted. Apply normal validation to all other values.
-    pub fn try_optional(raw: Option<&str>) -> Result<Option<Self>, McpAuditReasonError> {
-        raw.filter(|s| !s.trim().is_empty())
-            .map(Self::try_new)
-            .transpose()
-    }
-
-    pub fn as_str(&self) -> &str {
-        self.as_ref()
-    }
-}
-
 impl_str_partial_eq! {
     DocumentTitle,
     Tag,
@@ -398,7 +358,6 @@ impl_str_partial_eq! {
     LinkRelation,
     ShortDescription,
     AuditReason,
-    McpAuditReason,
 }
 
 #[cfg(feature = "schemars")]
@@ -409,5 +368,4 @@ impl_json_schema_delegate! {
     LinkRelation => String,
     ShortDescription => String,
     AuditReason => String,
-    McpAuditReason => String,
 }

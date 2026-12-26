@@ -9,10 +9,8 @@ use serde::{Deserialize, Serialize};
 use super::files::FileLinkInfo;
 use super::sharing::{CircleLinkAccess, CircleSummary};
 
-pub const MAX_SEARCH_TAGS_COUNT: usize = 20;
 pub const MAX_CREATE_CIRCLES: usize = 10;
 pub const MAX_CREATE_CO_OWNERS: usize = 20;
-pub const MAX_BULK_ARCHIVE_IDS: usize = 50;
 
 pub const DEFAULT_GET_BODY_CHARS: u32 = 12_000;
 pub const MIN_GET_BODY_CHARS: u32 = 200;
@@ -125,7 +123,7 @@ pub enum ManageDocumentAction {
 pub struct ManageDocumentInput {
     pub action: ManageDocumentAction,
     pub id: Option<String>,
-    /// Bulk `archive` (1..=50 UUIDs).
+    /// Bulk `archive` (1..=100 UUIDs).
     pub ids: Option<Vec<String>>,
     /// File `archive`/`restore`.
     pub file_id: Option<String>,

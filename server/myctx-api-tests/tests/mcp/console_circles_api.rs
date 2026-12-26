@@ -1101,6 +1101,20 @@ async fn run_flow_15d_secret_manage_and_space_move(
         StatusCode::FORBIDDEN
     );
 
+    // Encryption adds to every field, so many small ones reach the limit of the database first.
+    let many_fields: serde_json::Map<_, _> =
+        (0..2000).map(|i| (format!("k{i}"), json!("v"))).collect();
+    let too_large = alice
+        .put_status(
+            &secret_path,
+            json!({ "data": many_fields, "expected_version": 0 }),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?
+        .text()
+        .await?;
+    assert!(too_large.contains("secret is too large"), "{too_large}");
+
     // Create secret with expected_version: 0
     let put_v1 = alice
         .put_status(

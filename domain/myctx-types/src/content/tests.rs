@@ -165,24 +165,6 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
         AuditReason::try_new("bad\nreason"),
         Err(AuditReasonError::ControlCharacters)
     );
-
-    let mr = McpAuditReason::try_new("  updated hotel  ")?;
-    assert_eq!(mr.as_str(), "updated hotel");
-    assert_eq!(
-        McpAuditReason::try_new("   "),
-        Err(McpAuditReasonError::Empty)
-    );
-    assert_eq!(
-        McpAuditReason::try_new("x".repeat(McpAuditReason::MAX_CHARS + 1)),
-        Err(McpAuditReasonError::TooLong {
-            max: McpAuditReason::MAX_CHARS,
-            actual: McpAuditReason::MAX_CHARS + 1
-        })
-    );
-    assert_eq!(
-        McpAuditReason::try_new("bad\rreason"),
-        Err(McpAuditReasonError::ControlCharacters)
-    );
     Ok(())
 }
 
@@ -225,13 +207,11 @@ fn document_title_and_optional_text_rules() -> Result<(), ValidationError> {
 
     [None, Some(" \t ")].into_iter().try_for_each(|input| {
         assert!(AuditReason::try_optional(input)?.is_none());
-        assert!(McpAuditReason::try_optional(input)?.is_none());
         assert!(DocumentTitle::try_optional(input)?.is_none());
         Ok::<_, ValidationError>(())
     })?;
-    let long = "x".repeat(McpAuditReason::MAX_CHARS + 1);
-    assert!(AuditReason::try_optional(Some(&long))?.is_some());
-    assert!(McpAuditReason::try_optional(Some(&long)).is_err());
+    let long = "x".repeat(AuditReason::MAX_CHARS + 1);
+    assert!(AuditReason::try_optional(Some(&long)).is_err());
     Ok(())
 }
 

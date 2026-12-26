@@ -4,10 +4,8 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::DocumentUuid;
-use myctx_wire::content::{
-    ContentBulkArchiveRequest, ContentDocumentSummary, MAX_BULK_ARCHIVE_IDS,
-};
+use myctx_types::{DocumentUuid, MAX_BULK_ARCHIVE_IDS};
+use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
 
 use super::model::is_archivable_row;
 use crate::api::{ApiClientError, ConsoleApi};

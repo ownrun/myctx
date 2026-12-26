@@ -4,8 +4,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_types::{
-    DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    McpAuditReason, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, Tag,
+    AuditReason, DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
+    LinkRelation, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, Tag,
     Username,
 };
 pub use myctx_types::{
@@ -345,7 +345,7 @@ pub struct EmailImportPayload {
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_note: Option<ShortDescription>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<McpAuditReason>,
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,7 +367,7 @@ pub struct EmailThreadImportPayload {
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_note: Option<ShortDescription>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<McpAuditReason>,
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,7 +430,7 @@ pub struct PaperlessImportPayload {
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub link_note: Option<ShortDescription>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub reason: Option<McpAuditReason>,
+    pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

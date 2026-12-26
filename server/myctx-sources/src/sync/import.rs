@@ -9,8 +9,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, BlobPutResult};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUid, McpAuditReason, SourceUuid,
-    SpaceName, Username,
+    AuditReason, AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUid, SourceUuid, SpaceName,
+    Username,
 };
 use sqlx::Row;
 
@@ -782,7 +782,7 @@ pub async fn query_source_import_stats(
 pub struct CommonImportParams {
     pub target_space: SpaceName,
     pub link_spec: Option<ImportLink>,
-    pub reason: McpAuditReason,
+    pub reason: AuditReason,
 }
 
 pub enum ImportPreflight {
@@ -852,7 +852,7 @@ impl CommonImportParams {
         auth: &AuthUser,
         space: Option<SpaceName>,
         link_spec: Option<ImportLink>,
-        reason: McpAuditReason,
+        reason: AuditReason,
     ) -> Result<Self, AppError> {
         let target_space = match space {
             Some(space) => space,

@@ -21,8 +21,8 @@ use myctx_store::documents::{
 use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, load_my_circles, load_whoami};
 use myctx_types::{
-    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, MAX_DOCUMENT_BODY_CHARS,
-    McpAuditReason, SourceUuid, SpaceName, Tag,
+    AuditReason, AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid,
+    MAX_BULK_ARCHIVE_IDS, MAX_DOCUMENT_BODY_CHARS, SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -30,13 +30,13 @@ use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro
 use crate::schema::documents::{
     ArchiveDocumentInput, ArchiveDocumentOutput, ArchiveTargetId, BulkArchiveOutput, CatalogEntry,
     ClearableField, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks,
-    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_BULK_ARCHIVE_IDS,
-    MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT,
-    MIN_GET_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, MoveDocumentSpaceInput,
-    MoveDocumentSpaceOutput, OrientInput, OrientOutput, OrientSourceSummary, RecentDocumentSummary,
-    RestoreDocumentInput, RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput,
-    SaveDocumentOutput, SearchDocumentsInput, SearchDocumentsOutput, SearchHit,
-    normalize_search_aliases, validate_body_offset,
+    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_CREATE_CIRCLES,
+    MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, ManageDocumentAction,
+    ManageDocumentInput, MoveDocumentSpaceInput, MoveDocumentSpaceOutput, OrientInput,
+    OrientOutput, OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput,
+    RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput,
+    SearchDocumentsInput, SearchDocumentsOutput, SearchHit, normalize_search_aliases,
+    validate_body_offset,
 };
 use crate::schema::files::FileLinkInfo;
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
@@ -247,7 +247,7 @@ pub async fn search_documents(
     let tags = match input.tags.as_deref() {
         None => None,
         Some(raw) => {
-            let norm = Tag::normalize_list(raw, MAX_SEARCH_TAGS_COUNT)?;
+            let norm = Tag::normalize_document_tags(raw)?;
             if norm.is_empty() { None } else { Some(norm) }
         }
     };
@@ -531,7 +531,7 @@ pub async fn save_document(
     mut input: SaveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
 
     if let Some(ref body) = input.body
         && body.chars().count() > MAX_DOCUMENT_BODY_CHARS
@@ -908,7 +908,7 @@ async fn move_document_space(
         ));
     }
     let target_space = SpaceName::try_new(&input.target_space)?.into_inner();
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
     let document_id = parse_uuid(&input.id, "id")?;
 
@@ -950,7 +950,7 @@ async fn archive_document(
     auth: &AuthUser,
     input: ArchiveDocumentInput,
 ) -> Result<CallToolResult, AppError> {
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
 
     let ctx = rw_ctx(deps, auth, reason);
 
@@ -1014,7 +1014,9 @@ async fn archive_document(
     let document_id = parse_opt_uuid(input.id.as_deref(), "id")?.ok_or_else(|| {
         AppError::tool(
             ErrorCode::InvalidInput,
-            "Provide (`id` + `expected_version`), `ids` (1..=50 document UUIDs), or `file_id`.",
+            format!(
+                "Provide (`id` + `expected_version`), `ids` (1..={MAX_BULK_ARCHIVE_IDS} document UUIDs), or `file_id`."
+            ),
         )
     })?;
     let expected_version = input.expected_version.ok_or_else(|| {
@@ -1059,7 +1061,7 @@ async fn restore_document(
     auth: &AuthUser,
     input: RestoreDocumentInput,
 ) -> Result<CallToolResult, AppError> {
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let opt_document_id = parse_opt_uuid::<DocumentUuid>(input.id.as_deref(), "id")?;
     let opt_file_id = parse_opt_uuid::<FileUuid>(input.file_id.as_deref(), "file_id")?;
 

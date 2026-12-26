@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SpaceName};
+use myctx_types::{DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SpaceName, Tag};
 use myctx_wire::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
 };
@@ -29,7 +29,7 @@ use self::toolbar::{
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
-use crate::routes::{ConsoleRoute, FlashMessage, MAX_FILTER_TAGS, SettingsRoute};
+use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
     AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, TimerSlot,
@@ -368,7 +368,8 @@ pub fn DocumentsView(
     let toggle_tag = move |tag_val: String| {
         let Some(next) = toggle_tag_list(tags.get_untracked(), tag_val) else {
             let _ = on_flash.try_run(FlashMessage::err(format!(
-                "You can filter by at most {MAX_FILTER_TAGS} tags."
+                "You can filter by at most {} tags.",
+                Tag::MAX_PER_DOCUMENT
             )));
             return;
         };

@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentSortOrder, DocumentUuid};
-use myctx_wire::content::{ContentDocumentSummary, MAX_BULK_ARCHIVE_IDS, SearchMatch};
+use myctx_types::{DocumentSortOrder, DocumentUuid, MAX_BULK_ARCHIVE_IDS};
+use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
 
 use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, build_doc_table_entries, is_archivable_row};

@@ -1,4 +1,4 @@
-use myctx_types::{DocumentSortOrder, DocumentUuid, SpaceName};
+use myctx_types::{DocumentSortOrder, DocumentUuid, SpaceName, Tag};
 use myctx_wire::Timestamp;
 use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
@@ -8,8 +8,6 @@ use super::model::{
     date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
     resolve_effective_sort, toggle_tag_list,
 };
-use crate::routes::MAX_FILTER_TAGS;
-
 fn doc_id(n: u128) -> anyhow::Result<DocumentUuid> {
     Ok(DocumentUuid::from_non_nil(Uuid::from_u128(n))?)
 }
@@ -160,12 +158,14 @@ fn toggle_tag_list_adds_removes_and_caps_at_max_filter_tags() {
     );
     assert_eq!(removed, Some(vec!["home".to_string()]));
 
-    let full: Vec<String> = (0..MAX_FILTER_TAGS).map(|i| format!("tag{i}")).collect();
+    let full: Vec<String> = (0..Tag::MAX_PER_DOCUMENT)
+        .map(|i| format!("tag{i}"))
+        .collect();
     assert_eq!(toggle_tag_list(full.clone(), "extra".to_string()), None);
     let after_remove = toggle_tag_list(full, "tag0".to_string());
     assert_eq!(
         after_remove.as_ref().map(Vec::len),
-        Some(MAX_FILTER_TAGS - 1)
+        Some(Tag::MAX_PER_DOCUMENT - 1)
     );
 }
 

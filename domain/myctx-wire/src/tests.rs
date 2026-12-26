@@ -1463,8 +1463,8 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
 #[test]
 fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     use myctx_types::{
-        AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder, McpAuditReason,
-        OidcProviderId, OriginFilter, SourceName, SourcePrefix, Tag,
+        AuditReason, AuthScope, DocumentSortOrder, FileKind, ImapFolder, OidcProviderId,
+        OriginFilter, SourceName, SourcePrefix, Tag,
     };
 
     use crate::agents::AgentTokenView;
@@ -1543,7 +1543,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         .is_err()
     );
 
-    // Source email/paperless folder, link_note, and McpAuditReason (<= 200 chars).
+    // Source email/paperless folder, link_note, and AuditReason.
     let search_blank: EmailSearchPayload =
         serde_json::from_value(serde_json::json!({ "folder": "   " }))?;
     assert_eq!(search_blank.folder, None);
@@ -1573,7 +1573,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     );
     assert_eq!(
         import_ok.reason,
-        Some(McpAuditReason::try_new("Imported from feed")?)
+        Some(AuditReason::try_new("Imported from feed")?)
     );
 
     let pl_blank: PaperlessImportPayload = serde_json::from_value(serde_json::json!({
@@ -1586,7 +1586,7 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     assert!(
         serde_json::from_value::<EmailThreadImportPayload>(serde_json::json!({
             "messages": [{ "folder": "INBOX", "uid": 1, "uidvalidity": 1 }],
-            "reason": "r".repeat(201)
+            "reason": "r".repeat(AuditReason::MAX_CHARS + 1)
         }))
         .is_err()
     );

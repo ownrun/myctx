@@ -10,7 +10,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, MAX_SECRET_KEYS};
+use myctx_types::DocumentUuid;
 use myctx_wire::agents::SecretApprovalView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, PutSecretRequest, SecretRevealRequest, SecretRevealResponse,
@@ -644,9 +644,7 @@ pub fn SecretPanel(
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    disabled=move || {
-                                        busy.get() || edit_rows.get().len() >= MAX_SECRET_KEYS
-                                    }
+                                    disabled=move || busy.get()
                                     on:click=move |_| {
                                         let id = next_row_id.get_value() + 1;
                                         next_row_id.set_value(id);
