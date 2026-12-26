@@ -2,6 +2,7 @@
 members = [
   "domain/myctx-types",
   "domain/myctx-wire",
+  "database/myctx-database",
   "database/myctx-database-tests",
   "server/myctx",
   "server/myctx-api-tests",
@@ -74,6 +75,7 @@ myctx-files = { path = "server/myctx-files" }
 myctx-http = { path = "server/myctx-http" }
 myctx-mcp = { path = "server/myctx-mcp" }
 myctx-oauth = { path = "server/myctx-oauth" }
+myctx-database = { path = "database/myctx-database" }
 myctx-database-tests = { path = "database/myctx-database-tests" }
 myctx-sources = { path = "server/myctx-sources" }
 myctx-store = { path = "server/myctx-store" }

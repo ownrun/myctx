@@ -66,4 +66,4 @@ own.
   runs. Only a test that calls the function finds a wrong name.
 - The roles must exist before the first migration.
 - Databases from before the baseline have to reach its last migration first.
-  [`schema.rs`](../../server/myctx-core/src/schema.rs) then switches them over.
+  [`myctx-database`](../../database/myctx-database/src/lib.rs) then switches them over.

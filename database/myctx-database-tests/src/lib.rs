@@ -267,8 +267,6 @@ pub async fn begin_role_tx<'a>(
     Ok(tx)
 }
 
-const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
-
 impl TestDatabase {
     // A restore needs a second database under the same cluster roles.
     pub async fn with_sibling(
@@ -295,9 +293,9 @@ impl TestDatabase {
     pub async fn prepare(&self) -> Result<String> {
         // setup.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
-        self.admin.execute(SETUP_SQL).await?;
+        self.admin.execute(myctx_database::SETUP_SQL).await?;
         let mut owner = PgConnection::connect(&self.owner_url).await?;
-        myctx_core::schema::migrate(&mut owner).await?;
+        myctx_database::migrate(&mut owner).await?;
         owner.close().await?;
         if roles.proxy.is_none() {
             let password = Uuid::now_v7().simple().to_string();

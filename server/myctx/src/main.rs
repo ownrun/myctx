@@ -151,7 +151,7 @@ impl DbCommand {
         match self {
             Self::Bootstrap(args) => myctx::cmd_bootstrap(args).await,
             Self::SetupSql => {
-                print!("{}", myctx::SETUP_SQL);
+                print!("{}", myctx_database::SETUP_SQL);
                 Ok(())
             }
             Self::Migrate(arg) => {

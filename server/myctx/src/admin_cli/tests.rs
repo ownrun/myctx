@@ -68,48 +68,6 @@ fn validate_username_cases(#[case] raw: &str, #[case] valid: bool) {
 }
 
 #[test]
-fn setup_sql_is_embedded_and_non_empty() {
-    assert!(!SETUP_SQL.trim().is_empty());
-    assert!(SETUP_SQL.contains("myctx_mcp"));
-    assert!(SETUP_SQL.contains("myctx_user"));
-}
-
-#[test]
-fn migrator_has_exact_one_to_one_up_and_down_pairs() {
-    let up: Vec<(i64, &str)> = up_migrations()
-        .map(|m| (m.version, m.description.as_ref()))
-        .collect();
-    let down: Vec<(i64, &str)> = MIGRATOR
-        .iter()
-        .filter(|m| m.migration_type.is_down_migration())
-        .map(|m| (m.version, m.description.as_ref()))
-        .collect();
-    assert!(!up.is_empty(), "expected at least one forward migration");
-    assert_eq!(
-        up.len(),
-        down.len(),
-        "every forward migration must have a paired down migration"
-    );
-    up.windows(2).for_each(|pair| {
-        assert!(
-            pair[0].0 < pair[1].0,
-            "migration versions must be strictly increasing and unique: {} vs {}",
-            pair[0].0,
-            pair[1].0
-        );
-    });
-    assert_eq!(
-        up, down,
-        "every .up.sql migration must have a matching .down.sql with identical version and description"
-    );
-    assert_eq!(
-        MIGRATOR.iter().count(),
-        up.len() + down.len(),
-        "no unpaired simple .sql migrations allowed"
-    );
-}
-
-#[test]
 fn plan_revert_calculates_target_and_validates_inputs() -> Result<()> {
     let applied = vec![101, 102, 103];
 

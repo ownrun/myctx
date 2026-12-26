@@ -7,10 +7,13 @@ use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor};
 
-pub static MIGRATOR: Migrator = sqlx::migrate!("../../database/sql/migrations");
+/// Roles, extensions and owner of the database.
+pub const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
+
+pub static MIGRATOR: Migrator = sqlx::migrate!("../sql/migrations");
 
 /// All of `database/sql/rules/` in the order of the numbers. The first file removes the loaded rules.
-static RULES: Migrator = sqlx::migrate!("../../database/sql/rules");
+static RULES: Migrator = sqlx::migrate!("../sql/rules");
 
 // shortcut: only one installation is older than the baseline. Remove this once it is upgraded.
 const BASELINE: i64 = 20261227000001;
@@ -134,4 +137,44 @@ async fn adopt_baseline(conn: &mut PgConnection) -> Result<()> {
     conn.execute("DELETE FROM public._sqlx_migrations").await?;
     MIGRATOR.skip(conn, Some(BASELINE)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrator_has_exact_one_to_one_up_and_down_pairs() {
+        let up: Vec<(i64, &str)> = up_migrations()
+            .map(|m| (m.version, m.description.as_ref()))
+            .collect();
+        let down: Vec<(i64, &str)> = MIGRATOR
+            .iter()
+            .filter(|m| m.migration_type.is_down_migration())
+            .map(|m| (m.version, m.description.as_ref()))
+            .collect();
+        assert!(!up.is_empty(), "expected at least one forward migration");
+        assert_eq!(
+            up.len(),
+            down.len(),
+            "every forward migration must have a paired down migration"
+        );
+        up.windows(2).for_each(|pair| {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "migration versions must be strictly increasing and unique: {} vs {}",
+                pair[0].0,
+                pair[1].0
+            );
+        });
+        assert_eq!(
+            up, down,
+            "every .up.sql migration must have a matching .down.sql with identical version and description"
+        );
+        assert_eq!(
+            MIGRATOR.iter().count(),
+            up.len() + down.len(),
+            "no unpaired simple .sql migrations allowed"
+        );
+    }
 }

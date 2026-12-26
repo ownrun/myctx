@@ -1,0 +1,15 @@
+[package]
+name = "myctx-database"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+description = "The SQL files of myctx, and how to load them and run migrations"
+
+[dependencies]
+anyhow = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["migrate", "macros"] }
+
+[lints]
+workspace = true

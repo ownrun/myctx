@@ -27,6 +27,7 @@ frontend:
   - .github/actions/build-web/**
   # The end-to-end test runs the whole server with PostgreSQL.
   - server/**
+  - database/myctx-database/**
   - database/myctx-database-tests/src/**
   - database/sql/migrations/**
   - database/sql/rules/**
@@ -41,12 +42,12 @@ release_build:
   - .github/workflows/release.yml
   - .github/actions/setup-grype/**
   - .github/docker/**
+  - database/myctx-database/**
   - database/sql/migrations/**
   - database/sql/rules/**
   - database/sql/setup.sql
   - examples/compose.postgres.yaml
   - server/myctx/src/admin_cli/**
-  - server/myctx-core/src/schema.rs
   - server/myctx/src/pdf.rs
   - server/myctx-config/src/**
   - examples/config/**
