@@ -54,7 +54,7 @@ sequenceDiagram
 2. **Bind.** [`with_user_tx`](../server/myctx-core/src/db.rs) sets the transaction-local user ID, scopes, assistant ID or background label, and `actor_app` (the name recorded in history).
 3. **Enforce.** The pool connects as `myctx_mcp`, which has no `USAGE` on the `context` or `vault` schemas. `with_user_tx` switches to `myctx_user` or `myctx_vault`; role and session state reset before reuse. No identity or no scopes means no access. An assistant without its ID is refused.
 
-Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: [`postgres/migrations/`](../postgres/migrations/).
+Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies and grants: [`database/sql/rules/`](../database/sql/rules/), starting with [who is asking](../database/sql/rules/01_access.sql).
 
 <a name="oauth-scopes"></a>
 
@@ -162,7 +162,7 @@ and the [search quality research](research/search-quality.md).
 
 ### 5.2 Where data lives
 
-[`postgres/migrations/`](../postgres/migrations/) owns the schemas:
+[`database/sql/tables/`](../database/sql/tables/) shows the tables of each schema:
 
 - **`context`**: users, documents, revisions, circles, grants, links, audit events, vectors.
 - **`vault`**: encrypted secret values, file metadata, extracted PDF text.

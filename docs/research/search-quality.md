@@ -182,7 +182,7 @@ Three adversarial reviews of the lab prototypes covered evaluation honesty, robu
 
 | Finding on the prototype | Resolution |
 |---|---|
-| `-word` was treated as a positive term; phrases and `OR` were ignored | Parsed before scoring; covered by `postgres/tests/11_search_ranking.sql` |
+| `-word` was treated as a positive term; phrases and `OR` were ignored | Parsed before scoring; covered by `database/sql/tests/11_search_ranking.sql` |
 | Only ranking was built: no browse mode, filters, snippets, `match_type`, recency tie-break | Kept inside the existing function contract |
 | The vocabulary is built from all items, and candidates were cut before any visibility check, so a user could detect words in items they cannot read | App roles have no grant on the table. The `SECURITY DEFINER` helper requires the `context:read` scope, keeps only words that occur in an item the caller can read, and cuts after that check. A test asserts that another user's words change neither expansions nor results |
 | 83 ms per search under the application role (policy evaluated per row on several scans) | One scan of visible rows; median 20 ms, 95th percentile 48 ms on the lab corpus with two languages, against 39 ms and 75 ms for the previous engine |
@@ -193,7 +193,7 @@ Three adversarial reviews of the lab prototypes covered evaluation honesty, robu
 
 ### 5.2 Review of the implementation
 
-A separate adversarial review of the migration itself found the following; each fix is in the migration and, where a test can hold it, in `postgres/tests/11_search_ranking.sql`.
+A separate adversarial review of the migration itself found the following; each fix is in the migration and, where a test can hold it, in `database/sql/tests/11_search_ranking.sql`.
 
 | Finding | Resolution |
 |---|---|
@@ -212,7 +212,7 @@ show the impact of omitting the prototype's extra matching paths.
 - **Cost grows with the number of rows the caller can read**, as it did before, because of the row-level-security scan.
 - **Timing can reveal that a similar word exists somewhere.** The helper finds candidate words in the global vocabulary and then checks each against the caller's readable items, so a query word resembling a word that occurs only in other users' items takes measurably longer, in proportion to how many such items contain it. Results are unaffected. A vocabulary keyed by space or circle is one possible mitigation.
 - **A writer can bloat the vocabulary.** Many spelling variants of one word slow other users' searches for that word, and the table is insert-only. A cap per write and pruning would bound it.
-- **The helper repeats the items select policies** (`context:read` scope and `context.my_item_access`) because a `SECURITY DEFINER` function runs outside row-level security. A policy that becomes stricter must update the helper too; `postgres/tests/11_search_ranking.sql` guards the property.
+- **The helper repeats the items select policies** (`context:read` scope and `context.my_item_access`) because a `SECURITY DEFINER` function runs outside row-level security. A policy that becomes stricter must update the helper too; `database/sql/tests/11_search_ranking.sql` guards the property.
 
 ## 6. Limits of the evidence
 

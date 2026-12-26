@@ -425,7 +425,7 @@ candidate list.
 
 The full-text index spans all accounts. For a common term, PostgreSQL
 can visit many index entries even when the agent can read very few
-documents. The [keyword benchmark](../../postgres/benchmarks/keyword_ranking.sql)
+documents. The [keyword benchmark](../../database/sql/benchmarks/keyword_ranking.sql)
 compares an owner with an agent restricted to selected shared documents.
 
 The database checks whether the agent has approval to search each
@@ -523,7 +523,7 @@ every page but keeps the page embeddings.
 
 PostgreSQL stores long page text outside the table and ignores the cost
 of loading it, so a scan of every page looks cheaper than the index. The
-lookup [declares a read cost](../../postgres/migrations/20261223000001_page_read_cost.up.sql)
+lookup [declares a read cost](../../database/sql/rules/11_search.sql)
 to correct the estimate.
 
 The physical index covers the whole page table, including protected text.
@@ -537,7 +537,7 @@ and narrower scopes on a reused query plan. Count page reads and highlights
 to detect unnecessary work. Revisit the strategy if rare searches start
 reading unrelated pages.
 
-The [search migration](../../postgres/migrations/20261220000030_search_execution.up.sql)
+The [search migration](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/migrations/20261220000030_search_execution.up.sql)
 installs the attachment index and builds passage maps in one transaction.
 Both operations can block writes until commit. The
 [preview benchmarks](../research/search-previews.md) measure the read

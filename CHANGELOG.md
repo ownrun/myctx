@@ -16,7 +16,16 @@ Follow the [upgrade guide](docs/operations.md#upgrade), with these extra steps w
    | `fresh_auth_ttl_secs = 600` | `fresh_auth_ttl = "10m"` |
 
    Change every other setting that ends in `_secs` or `_ms` the same way. Remove the ending and write the value with its unit, such as `"500ms"` or `"30s"`.
-2. If your server ever stored secrets, [encrypt them](#encrypt-existing-secrets) after `myctx db migrate`.
+2. Before you run `myctx db migrate` of the new version, run the one of the last version before the migrations were combined. No release contains it, so build it:
+
+   ```sh
+   git checkout 7ee2529d61399fd9d8463b369ec0640b461fa8ec
+   cargo build --release --locked -p myctx
+   DATABASE_URL="postgresql:///context?host=/run/postgresql" target/release/myctx db migrate
+   ```
+
+   Then return to the new version and continue with the upgrade guide. Without this step the new `myctx db migrate` stops and changes nothing.
+3. If your server ever stored secrets, [encrypt them](#encrypt-existing-secrets) after `myctx db migrate`.
 
 ### Encrypt existing secrets
 
@@ -49,6 +58,10 @@ Approvals and version history stay as they are. If the command stops early, for 
 
 ### Changes
 
+`myctx db migrate` now changes everything in one transaction. If an upgrade fails, the database stays as it was. The roles from `myctx db roles-sql` must exist first, as the setup guide already says.
+
+The access rules are now readable files in [`database/sql/rules/`](database/sql/rules/), one for each topic.
+
 Secret values, including their earlier versions, are now encrypted in the database. A copy of the database no longer reveals them. Servers that use secrets need a [new key](docs/operations/secrets.md) and one extra step during the upgrade.
 
 `auth.external_as.introspection_url` may now be on a private address. Before, the server accepted the setting but then rejected every token.
@@ -73,7 +86,7 @@ PostgreSQL now also decides who can reach a mail or Paperless source, as it alre
 
 A resumable upload no longer stays blocked for up to five minutes when the connection drops just as a part begins.
 
-The server now starts only if the database has exactly the migrations of its version. Otherwise it names the first one that is missing, failed or changed, or the newest one that it does not know. Run `myctx db migrate` before you start a new version.
+The server now starts only if the database has exactly the migrations and access rules of its version. Otherwise it names the first migration that is missing, failed or changed, or the newest one that it does not know. Run `myctx db migrate` before you start a new version.
 
 Secret fields are easier to find. A search for `password wifi` or `home wifi password` now finds the field `wifi_password` in the note **Home**. When secrets are enabled, `get_document` lists the names of a document's secret fields in `secret_fields`, so an assistant no longer has to guess the name for `get_secret`.
 

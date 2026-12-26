@@ -35,7 +35,7 @@ Should the rules leave the database as well?
 - **New logic goes in Rust.** A function with owner rights needs one of these
   reasons: a policy depends on it, it protects ownership or sharing, it writes
   the audit log, or it must see something the caller may not. A
-  [test](../../postgres/tests/39_owner_functions.sql) keeps the list of allowed
+  [test](../../database/sql/tests/39_owner_functions.sql) keeps the list of allowed
   functions. It also names the ones that have no such reason yet.
 - **Existing functions are removed or lose owner rights** where they add no
   protection. Others move only when their feature changes anyway.

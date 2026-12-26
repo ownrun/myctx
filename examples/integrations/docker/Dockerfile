@@ -50,8 +50,8 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents postgres/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
-RUN for crate in postgres server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents database/myctx-database-tests/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
+RUN for crate in database/myctx-database-tests server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY webapp/myctx-text ./webapp/myctx-text
@@ -76,9 +76,10 @@ FROM base AS builder
 ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
-COPY postgres/Cargo.toml ./postgres/
-COPY postgres/src/lib.rs ./postgres/src/
-COPY postgres/migrations ./postgres/migrations
+COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
+COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/
+COPY database/sql/migrations ./database/sql/migrations
+COPY database/sql/rules ./database/sql/rules
 COPY domain ./domain
 COPY server ./server
 COPY --exclude=**/dist --exclude=myctx-browser-tests/tests webapp ./webapp
@@ -88,7 +89,7 @@ COPY --from=web-dist / ./webapp/myctx-web/dist
 RUN --mount=type=cache,id=myctx-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=myctx-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=myctx-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
-    find domain server webapp postgres/migrations -type f -exec touch {} + && \
+    find domain server webapp database -type f -exec touch {} + && \
     CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p myctx --bin myctx && \
     install -D -m 0755 target/release/myctx /out/bin/myctx && \
     ln -s /usr/local/bin/myctx /out/bin/myctx-mcp && \

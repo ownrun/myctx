@@ -30,7 +30,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | --- | --- | --- |
 | Docs or workflows | [Lint](.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
 | Any Rust code | Lint / Rust formatting and project rules | rustup, which installs the nightly toolchains these checks use |
-| `postgres/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
+| `database/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
 | | Server / API and storage tests | [PostgreSQL](#postgresql) |
 | `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
@@ -55,10 +55,10 @@ The database tests create databases and change cluster roles, so use a [disposab
 
 ```sh
 export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
-cargo test --locked -p myctx-postgres-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored
+cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored
 ```
 
-- The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-postgres-tests --test postgres`.
+- The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-database-tests --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
 - For backup and restore, set `MYCTX_TEST_POSTGRES_CONTAINER` to the cluster's container ID and run `cargo test --locked -p myctx --test operations -- --ignored`.
 - To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).

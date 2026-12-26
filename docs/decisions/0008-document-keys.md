@@ -33,8 +33,8 @@ document and the space the document was in.
 - **Imports.** Email and Paperless keys stay on the document. They say
   where it came from, and only the owner of the source can set them.
 
-PostgreSQL enforces these rules. The [migration](../../postgres/migrations/20261224000004_document_keys.up.sql)
-defines the table, its policy and the functions that read and set keys.
+PostgreSQL enforces these rules. See the [table](../../database/sql/tables/04_documents.sql)
+and the [policy and functions](../../database/sql/rules/04_documents.sql) that read and set keys.
 
 ### 2.1 What happens in a circle?
 

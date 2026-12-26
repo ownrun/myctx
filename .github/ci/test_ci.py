@@ -42,13 +42,23 @@ class RepositoryChecks(unittest.TestCase):
                 release.upgrade_assets(binary)
 
     def test_applied_migrations_are_append_only(self):
-        old = {"postgres/migrations/2_original.up.sql": "first"}
-        history.check_history(old, {**old, "postgres/migrations/3_new.up.sql": "next"})
-        for tree in [{}, {"postgres/migrations/2_original.up.sql": "edited"},
-                     {"postgres/migrations/2_renamed.up.sql": "first"},
-                     {**old, "postgres/migrations/1_backdated.up.sql": "older"}]:
+        old = {"database/sql/migrations/2_original.up.sql": "first"}
+        history.check_history(old, {**old, "database/sql/migrations/3_new.up.sql": "next"})
+        for tree in [{}, {"database/sql/migrations/2_original.up.sql": "edited"},
+                     {"database/sql/migrations/2_renamed.up.sql": "first"},
+                     {**old, "database/sql/migrations/1_backdated.up.sql": "older"}]:
             with self.subTest(tree=tree), self.assertRaises(SystemExit):
                 history.check_history(old, tree)
+
+    def test_baseline_replaces_only_older_migrations(self):
+        baseline = f"database/sql/migrations/{history.BASELINE}_baseline.up.sql"
+        old = {"database/sql/migrations/2_original.up.sql": "first"}
+        history.check_history(old, {baseline: "tables"})
+        released = {**old, baseline: "tables"}
+        history.check_history(released, {baseline: "tables"})
+        for tree in [{baseline: "edited"}, {**old, "database/sql/migrations/3_new.up.sql": "next"}]:
+            with self.subTest(tree=tree), self.assertRaises(SystemExit):
+                history.check_history(released, tree)
 
     def test_migration_directory_move(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -63,15 +73,15 @@ class RepositoryChecks(unittest.TestCase):
             (root / "migrations/1_example.up.sql").write_text("SELECT 1;")
             base = snapshot()
             old = history.migrations(base, allow_legacy=True, cwd=root)
-            with self.assertRaisesRegex(SystemExit, "postgres/migrations"):
+            with self.assertRaisesRegex(SystemExit, "database/sql/migrations"):
                 history.migrations(base, cwd=root)
-            (root / "postgres").mkdir()
-            (root / "migrations").rename(root / "postgres/migrations")
+            (root / "database/sql").mkdir(parents=True)
+            (root / "migrations").rename(root / "database/sql/migrations")
             self.assertEqual(history.migrations(snapshot(), cwd=root), old)
-            (root / "postgres/migrations/1_example.up.sql").write_text("SELECT 2;")
+            (root / "database/sql/migrations/1_example.up.sql").write_text("SELECT 2;")
             with self.assertRaisesRegex(SystemExit, "migration history"):
                 history.check_history(old, history.migrations(snapshot(), cwd=root))
-            (root / "postgres/migrations/invalid.sql").touch()
+            (root / "database/sql/migrations/invalid.sql").touch()
             with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
                 history.migrations(snapshot(), cwd=root)
 

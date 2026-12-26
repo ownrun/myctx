@@ -12,7 +12,7 @@ trap 'rm -rf "$scratch"' EXIT
 # Each baseline gets a separate cluster. Only loopback is available to the
 # database and applications. No caller credentials enter the containers.
 verify_installation() (
-  local previous=$1 config=$2 pg db server=
+  local previous=$1 config=$2 before_baseline=${3:-} pg db server=
   # A native installation supplies its OS trust store. The image must supply its own.
   local roots=/etc/ssl/certs/ca-certificates.crt
   test -s "$roots"
@@ -58,6 +58,16 @@ SQL
         "$bookworm" /usr/local/bin/myctx)
     fi
     local admin=(docker run --rm "${common[@]}" -e "DATABASE_URL=postgresql://context:context@127.0.0.1/$db" "${app[@]}")
+    if [[ -n "$before_baseline" ]]; then
+      # These releases need another version in between. The new one must stop and change nothing.
+      if refusal=$("${admin[@]}" db migrate 2>&1); then
+        echo "Upgraded a database from before the baseline" >&2
+        exit 1
+      fi
+      grep -q 'See CHANGELOG.md' <<< "$refusal"
+      sql "$db" -v seed=false < .github/docker/fixtures/persistence.sql
+      continue
+    fi
     "${admin[@]}" db roles-sql | sql "$db"
     "${admin[@]}" db migrate
     "${admin[@]}" db check
@@ -82,6 +92,7 @@ if [[ ! -s "$scratch/releases" ]]; then
   verify_installation "$PWD/dist/$binary" "$PWD/examples/config/config.toml"
 fi
 while read -r tag digest <&3; do
+  before_baseline=
   echo "Checking $binary with data and configuration from $tag"
   gh release download "$tag" --pattern "$binary" --dir "$scratch" --clobber
   echo "${digest#sha256:}  $scratch/$binary" | sha256sum -c -
@@ -89,6 +100,7 @@ while read -r tag digest <&3; do
     -H 'Accept: application/vnd.github.raw+json' > "$scratch/config.toml"
   case "$tag" in
     v0.1.[0-9])
+      before_baseline=1
       # v0.1.10 replaced integer *_secs duration keys with unitless duration strings.
       python3 -c '
 import pathlib, re, sys
@@ -104,5 +116,5 @@ p.write_text(re.sub(
   esac
   chmod 755 "$scratch/$binary"
   chmod 644 "$scratch/config.toml"
-  verify_installation "$scratch/$binary" "$scratch/config.toml"
+  verify_installation "$scratch/$binary" "$scratch/config.toml" "$before_baseline"
 done 3< "$scratch/releases"

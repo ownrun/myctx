@@ -100,6 +100,7 @@ sudo journalctl -u myctx -n 30 --no-pager
 | --- | --- |
 | `unknown field` | `config.toml` has a setting that this version does not know. The [changelog](../CHANGELOG.md) lists renamed settings. |
 | `migration ... is missing, failed or differs in the database` | Run `myctx db migrate` as the [database owner](#run-administration-commands). |
+| `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
 | Anything about secrets | See [secret values](operations/secrets.md#if-the-server-does-not-start). |
 
@@ -148,19 +149,18 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
-6. Start `myctx`; repeat the [checks](#check-the-service). It starts only if the applied migrations are exactly the ones of its version.
+6. Start `myctx`; repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 
 <a name="undo-an-upgrade"></a>
 
 ### 3.1 Undo an upgrade
 
-Keep writes paused and use the new version, because the old one cannot undo newer migrations.
+Going back to v0.1.9 or earlier only works from [the backup](operations/backup-and-restore.md#go-back-to-a-backup). Otherwise keep writes paused and:
 
-1. Find the last migration that `myctx db status` showed as applied before the upgrade. For v0.1.9 it is `20261225000001`, and for v0.1.8 `20261224000002`.
-2. As the database owner, run `myctx db revert --to VERSION --dry-run`. Without `--to`, only the newest migration is reverted.
+1. Find the last migration that `myctx db status` showed as applied before the upgrade. If the upgrade added none, continue at step 4.
+2. As the database owner, run `myctx db revert --to VERSION --dry-run` with the new version, because the old one cannot undo newer migrations. Without `--to`, only the newest migration is reverted.
 3. Repeat it with `--yes` instead of `--dry-run`.
 4. Install the old version and restore the `config.toml` that it used. Older versions do not know newer settings.
+5. Run `myctx db migrate` with the old version. It loads its own access rules. Until then only the database owner has access.
 
-If a migration cannot be undone, [go back to the backup](operations/backup-and-restore.md#go-back-to-a-backup) from before the upgrade. This is always the case once secret values are encrypted, although `--dry-run` does not say so.
-
-Going back from v0.1.9 to v0.1.8 loses the **Limit new agents** setting and the start and end dates that the upgrade cleared. Each document keeps at most one key, and in a personal space only its owner's key. Restore the backup if you need the exact earlier state.
+If a migration cannot be undone, go back to the backup from before the upgrade.

@@ -2,7 +2,7 @@ use std::env;
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use myctx_postgres_tests::{TestDatabase, exclusive, irreversible};
+use myctx_database_tests::{TestDatabase, exclusive, irreversible};
 use sqlx::Executor;
 
 fn cli(db: &TestDatabase, args: &[&str], error: Option<&str>) -> Result<String> {
@@ -41,6 +41,16 @@ async fn cli_lifecycle() -> Result<()> {
             Ok(())
         };
         check_failure("missing table context.users")?;
+        check_failure("MISSING [")?;
+        let roles = run(&["db", "roles-sql"])?;
+        let mut tx = db.admin.begin().await?;
+        tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
+        tx.rollback().await?;
+        for _ in 0..2 {
+            db.admin
+                .execute(sqlx::AssertSqlSafe(roles.as_str()))
+                .await?;
+        }
         run(&["db", "migrate"])?;
         let status = run(&["db", "status"])?;
         assert_eq!(status, run(&["status"])?);
@@ -48,18 +58,6 @@ async fn cli_lifecycle() -> Result<()> {
             status.lines().filter(|l| l.starts_with("applied ")).count(),
             myctx::up_migrations().count()
         );
-
-        let roles = run(&["db", "roles-sql"])?;
-        let mut tx = db.admin.begin().await?;
-        tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
-        tx.rollback().await?;
-        check_failure("MISSING [")?;
-        for _ in 0..2 {
-            db.admin
-                .execute(sqlx::AssertSqlSafe(roles.as_str()))
-                .await?;
-        }
-        run(&["db", "migrate"])?;
         run(&["db", "check"])?;
         db.admin
             .execute("ALTER VIEW mcp.users_ro RENAME TO missing_users_ro")

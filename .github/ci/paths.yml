@@ -11,7 +11,7 @@ server:
   - clippy.toml
   - domain/**
   - server/**
-  - postgres/**
+  - database/**
   # Tests read the example configs, demo data and backup script.
   - examples/**
   - .github/docker/restore_pg.sh
@@ -27,8 +27,9 @@ frontend:
   - .github/actions/build-web/**
   # The end-to-end test runs the whole server with PostgreSQL.
   - server/**
-  - postgres/src/**
-  - postgres/migrations/**
+  - database/myctx-database-tests/src/**
+  - database/sql/migrations/**
+  - database/sql/rules/**
   - examples/compose.postgres.yaml
 
 release_build:
@@ -39,10 +40,12 @@ release_build:
   - .github/workflows/release.yml
   - .github/actions/setup-grype/**
   - .github/docker/**
-  - postgres/migrations/**
+  - database/sql/migrations/**
+  - database/sql/rules/**
   - server/myctx/sql/**
   - examples/compose.postgres.yaml
   - server/myctx/src/admin_cli/**
+  - server/myctx-core/src/schema.rs
   - server/myctx/src/pdf.rs
   - server/myctx-config/src/**
   - examples/config/**

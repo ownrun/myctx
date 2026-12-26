@@ -22,6 +22,7 @@ These records explain why we chose a design. For current behavior see
 - [Set up the database once, then leave the administrator out](0010-database-setup.md)
 - [Keep access rules in PostgreSQL, move the rest out](0011-database-boundary.md)
 - [Ask before access to secrets grows](0012-permission-changes.md)
+- [Keep the current SQL in files, migrate only tables and data](0013-sql-layout.md)
 
 <a name="earlier-rfcs"></a>
 

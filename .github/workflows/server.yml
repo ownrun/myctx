@@ -50,7 +50,7 @@ jobs:
         run: cargo clippy --target wasm32-unknown-unknown -p myctx-types -p myctx-wire --locked -- -D warnings
 
       - name: Test the server without a database
-        run: cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
+        run: cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-database-tests --locked -- --nocapture
 
   api:
     name: API and storage tests

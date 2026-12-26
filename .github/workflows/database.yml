@@ -53,4 +53,4 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test access rules, migrations and upgrades
-        run: cargo test --locked -p myctx-postgres-tests -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx-database-tests -- --include-ignored --nocapture

@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
+use myctx_database_tests::isolated;
 use myctx_files::{FileLinks, MintUploadRequest, UploadLinkTarget};
-use myctx_postgres_tests::isolated;
 use myctx_types::{
     AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, SpaceName,
     UserId,
