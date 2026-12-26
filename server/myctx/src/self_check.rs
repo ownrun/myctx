@@ -668,7 +668,7 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
         .context("boot self-check empty-GUC write probe failed switching to myctx_user")?;
 
         let insert_res = sqlx::query(
-            "INSERT INTO context.documents (space, title, body) VALUES ('__lc_probe_empty_guc', 'probe', 'probe')",
+            "INSERT INTO context.documents (space, title, body) VALUES ('probe_empty_guc', 'probe', 'probe')",
         )
         .execute(&mut *tx)
         .await;
@@ -706,7 +706,7 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
         .context("boot self-check empty-GUC write probe failed switching to myctx_user")?;
 
         let insert_res =
-            sqlx::query("INSERT INTO context.circles (name) VALUES ('__lc_probe_empty_guc')")
+            sqlx::query("INSERT INTO context.circles (name) VALUES ('probe_empty_guc')")
                 .execute(&mut *tx)
                 .await;
         roll_back(tx).await;

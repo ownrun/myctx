@@ -160,7 +160,6 @@ LANGUAGE plpgsql SET search_path = pg_catalog, context AS $$
 DECLARE
   v_actor   UUID := context.acting_person();
 BEGIN
-  NEW.filename     := btrim(NEW.filename);
   NEW.description  := btrim(COALESCE(NEW.description, ''));
   NEW.external_uri := NULLIF(btrim(COALESCE(NEW.external_uri, '')), '');
   NEW.mime_type    := lower(btrim(COALESCE(NEW.mime_type, '')));

@@ -36,7 +36,7 @@ BEGIN
   -- v1 insert with unnormalized tags + TIMESTAMPTZ starts_on/ends_on
   INSERT INTO context.documents (space, title, body, tags, starts_on, ends_on)
   VALUES (
-    'v_alice', '  Trip Plan  ', 'Line 1: Flights',
+    'v_alice', 'Trip Plan', 'Line 1: Flights',
     ARRAY['Travel', ' italy ', 'travel', ''],
     '2026-07-01 09:00:00+00', '2026-07-14 18:00:00+00'
   )
@@ -44,10 +44,10 @@ BEGIN
 
   IF v_ver <> 1 THEN RAISE EXCEPTION 'FAIL: expected v1, got %', v_ver; END IF;
 
-  -- Confirm normalization (trimmed title, lowercase deduped sorted tags)
+  -- Confirm normalization (lowercase deduped sorted tags)
   SELECT count(*) INTO v_cnt FROM context.documents
   WHERE id = v_id AND title = 'Trip Plan' AND tags = ARRAY['italy', 'travel'];
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: normalization did not clean title/tags'; END IF;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: normalization did not clean the tags'; END IF;
 
   -- No-op UPDATE (reordered tags, identical values) must NOT bump version or write audit row
   SELECT count(*) INTO v_audit_before FROM context.audit_log WHERE document_id = v_id;

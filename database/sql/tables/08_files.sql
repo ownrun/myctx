@@ -3,7 +3,7 @@
 -- The bytes of files, once for each SHA-256. Only this table knows where they are:
 -- at an address in one of the configured stores or, for older files, in the database.
 CREATE TABLE vault.blobs (
-  sha256 text PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  sha256 context.sha256_hex PRIMARY KEY,
   size_bytes bigint CHECK (size_bytes >= 0),
   uri text UNIQUE CHECK (uri ~ '^(store:|blob:sha256/)'),
   data bytea CHECK (octet_length(data) <= 26214400),
@@ -20,7 +20,7 @@ ALTER TABLE vault.blobs ENABLE ROW LEVEL SECURITY;
 CREATE TABLE vault.files (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   document_id uuid NOT NULL REFERENCES context.documents (id),
-  filename text NOT NULL,
+  filename context.upload_filename NOT NULL,
   description text DEFAULT '' NOT NULL,
   mime_type text DEFAULT '' NOT NULL CHECK (mime_type ~ '^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$'),
   external_uri text CHECK (btrim(external_uri) <> '' AND external_uri !~ '^(store|blob):'),
@@ -38,12 +38,6 @@ CREATE TABLE vault.files (
   CONSTRAINT attachment_revision CHECK (
     (attachment_id IS NULL AND revision = 1 OR attachment_id IS NOT NULL AND revision > 1 AND attachment_id <> id)
     AND (NOT superseded OR archived_at IS NOT NULL)
-  ),
-  CONSTRAINT files_filename_check CHECK (
-    filename <> ''
-    AND filename = btrim(filename)
-    AND char_length(filename) <= 1024
-    AND filename !~ '[[:cntrl:]]'
   )
 );
 CREATE INDEX idx_vault_files_document ON vault.files (document_id) WHERE archived_at IS NULL;
@@ -59,7 +53,7 @@ ALTER TABLE vault.files ENABLE ROW LEVEL SECURITY;
 -- each part, so an excerpt reads only the part that matches best.
 CREATE TABLE vault.file_pages (
   file_id uuid NOT NULL REFERENCES vault.files (id) ON DELETE CASCADE,
-  checksum text NOT NULL,
+  checksum context.sha256_hex NOT NULL,
   extractor integer NOT NULL CHECK (extractor > 0),
   page_no integer NOT NULL CHECK (page_no >= 1 AND page_no <= 100),
   body text NOT NULL CHECK (octet_length(body) <= 2097152),

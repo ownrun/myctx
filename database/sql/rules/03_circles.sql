@@ -132,8 +132,6 @@ DECLARE
   v_archived     TIMESTAMPTZ;
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    NEW.circle := lower(btrim(NEW.circle));
-
     -- Canonical lock order: lock context.circles first
     SELECT c.archived_at INTO v_archived
     FROM context.circles c
@@ -235,8 +233,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_actor UUID := context.acting_person();
 BEGIN
-  NEW.name        := lower(btrim(NEW.name));
-  NEW.description := btrim(COALESCE(NEW.description, ''));
+  NEW.description := COALESCE(NEW.description, '');
 
   IF TG_OP = 'INSERT' THEN
     -- Serialize users <-> circles namespace collision check under shared per-name advisory lock

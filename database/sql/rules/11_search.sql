@@ -283,7 +283,7 @@ BEGIN
           AND context._page_read_cost(p.file_id)
         ORDER BY p.file_id,p.extractor,p.page_no
     )
-    SELECT f.document_id,'file'::text,f.id,f.filename,hit.page_no,hit.extractor
+    SELECT f.document_id,'file'::text,f.id,f.filename::text,hit.page_no,hit.extractor
     FROM files f LEFT JOIN hits hit ON hit.file_id=f.id
     WHERE strpos(f.normalized,needle)>0 OR strpos(f.description,needle)>0 OR hit.page_no IS NOT NULL;
 END;
@@ -714,7 +714,7 @@ $$;
 -- function. The IDs are lookup keys, never evidence of authorization.
 CREATE FUNCTION context.search_ordinary_files(
   ids uuid[]
-) RETURNS TABLE (id uuid, document_id uuid, filename text)
+) RETURNS TABLE (id uuid, document_id uuid, filename context.upload_filename)
 LANGUAGE plpgsql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
 DECLARE previous text := current_setting('myctx.keyword_search',true);
 BEGIN

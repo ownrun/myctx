@@ -3,8 +3,8 @@
 CREATE TABLE context.document_links (
   from_id uuid NOT NULL REFERENCES context.documents (id),
   to_id uuid NOT NULL REFERENCES context.documents (id),
-  relation text NOT NULL CHECK (relation ~ '^[a-z][a-z0-9_]{0,31}$'),
-  note text DEFAULT '' NOT NULL CHECK (char_length(note) <= 500),
+  relation context.link_relation NOT NULL,
+  note context.short_description DEFAULT '' NOT NULL,
   created_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   created_at timestamptz DEFAULT now() NOT NULL,
   PRIMARY KEY (from_id, to_id, relation),

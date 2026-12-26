@@ -22,7 +22,7 @@ BEGIN
     OR EXISTS (SELECT FROM context.audit_log WHERE changed_by IS NOT NULL) THEN
     RAISE EXCEPTION 'the administrator was recorded as a person';
   END IF;
-  IF (SELECT array_agg(circle) FROM context.circle_members) IS DISTINCT FROM ARRAY['myctx_user'] THEN
+  IF (SELECT array_agg(circle::text) FROM context.circle_members) IS DISTINCT FROM ARRAY['myctx_user'] THEN
     RAISE EXCEPTION 'a name made someone a member of a circle';
   END IF;
   IF EXISTS (SELECT FROM context.document_members) THEN

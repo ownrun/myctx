@@ -3,13 +3,13 @@
 -- The server cannot read a date after 9999-12-30 22:00 UTC or an infinite one. "Never" is NULL.
 CREATE TABLE context.documents (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
-  space text NOT NULL CHECK (space ~ '^[a-z][a-z0-9_-]*$' AND char_length(space) <= 63),
-  title text NOT NULL,
+  space context.space_name NOT NULL,
+  title context.document_title NOT NULL,
   body text DEFAULT '' NOT NULL,
   tags text[] DEFAULT '{}' NOT NULL CHECK (context.valid_tags(tags)),
   starts_on timestamptz,
   ends_on timestamptz,
-  external_key text,
+  external_key context.external_key,
   version integer DEFAULT 1 NOT NULL CHECK (version >= 1),
   archived_at timestamptz,
   search_tsv tsvector DEFAULT '' NOT NULL,
@@ -32,15 +32,7 @@ CREATE TABLE context.documents (
   CONSTRAINT documents_ends_on_check CHECK (
     ends_on > '-infinity'::timestamptz AND ends_on < '9999-12-30 22:00:01+00'::timestamptz
   ),
-  CONSTRAINT documents_title_check CHECK (
-    title <> '' AND title = btrim(title) AND char_length(title) <= 300 AND title !~ '[[:cntrl:]]'
-  ),
-  CONSTRAINT documents_external_key_check CHECK (
-    external_key = btrim(external_key)
-    AND char_length(external_key) <= 200
-    AND external_key !~ '[[:cntrl:]]'
-    AND external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:'
-  )
+  CONSTRAINT documents_external_key_check CHECK (external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:')
 );
 CREATE INDEX idx_documents_active ON context.documents (space, updated_at DESC) WHERE archived_at IS null;
 CREATE INDEX idx_documents_ends_on ON context.documents (ends_on)
@@ -63,17 +55,11 @@ COMMENT ON COLUMN context.documents.search_aliases IS
 CREATE TABLE context.document_keys (
   document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
-  space text NOT NULL,
-  key text NOT NULL,
+  space context.space_name NOT NULL,
+  key context.external_key NOT NULL,
   current boolean DEFAULT true NOT NULL,
   PRIMARY KEY (document_id, user_id),
-  CONSTRAINT document_keys_key_check CHECK (
-    key <> ''
-    AND key = btrim(key)
-    AND char_length(key) <= 200
-    AND key !~ '[[:cntrl:]]'
-    AND key !~ '^(email|thread|paperless):[0-9a-f]{32}:'
-  )
+  CONSTRAINT document_keys_key_check CHECK (key !~ '^(email|thread|paperless):[0-9a-f]{32}:')
 );
 CREATE UNIQUE INDEX idx_document_keys_current ON context.document_keys (user_id, space, key) WHERE current;
 CREATE INDEX idx_document_keys_key ON context.document_keys (key);
