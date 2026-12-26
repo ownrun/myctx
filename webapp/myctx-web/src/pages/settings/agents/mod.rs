@@ -1541,7 +1541,7 @@ pub fn AgentsSettingsView(
                                                                         let space_sub = if row_archived {
                                                                             format!("{} / Archived", row.space)
                                                                         } else {
-                                                                            row.space.clone()
+                                                                            row.space.as_str().to_string()
                                                                         };
                                                                         view! {
                                                                             <tr>
@@ -1835,7 +1835,7 @@ pub fn AgentsSettingsView(
                                                                 };
                                                                 let sub = dup_name.then(|| {
                                                                     if a.client == "external-as" {
-                                                                        a.issuer.clone()
+                                                                        a.issuer.as_str().to_string()
                                                                     } else {
                                                                         a.client.clone()
                                                                     }

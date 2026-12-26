@@ -11,10 +11,30 @@ pub mod sources;
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
+use std::str::FromStr;
+
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
-use myctx_types::{AclRole, CircleAccess};
-use serde::{Deserialize, Serialize};
+use myctx_types::{AclRole, CircleAccess, CircleName, Username};
+use serde::{Deserialize, Deserializer, Serialize};
+
+pub(crate) fn deserialize_opt_blank_as_none<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr,
+    T::Err: fmt::Display,
+{
+    let Some(raw) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    raw.parse::<T>().map(Some).map_err(serde::de::Error::custom)
+}
 
 /// Generic `{ "ok": true }` acknowledgment envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +75,7 @@ pub struct ApiErrorBody {
 /// Portable document member ACL entry serialized across Console responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentMemberView {
-    pub member: String,
+    pub member: Username,
     pub role: AclRole,
     pub from_version: i32,
 }
@@ -63,7 +83,7 @@ pub struct DocumentMemberView {
 /// Portable linked circle entry on a document serialized across Console responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentCircleView {
-    pub circle: String,
+    pub circle: CircleName,
     pub access: CircleAccess,
     pub from_version: i32,
 }

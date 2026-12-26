@@ -1,8 +1,8 @@
 use jiff::Timestamp;
 pub use myctx_types::ProviderRegistrationMode;
 use myctx_types::{
-    DisplayName, OidcIssuer, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId,
-    Username,
+    DisplayName, OidcIssuer, OidcProviderId, OidcSubject, SessionUuid, SpaceName, StoredOidcIssuer,
+    UserId, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +60,7 @@ pub struct AuthAuditEntryView {
 pub struct AuthInfoResponse {
     pub user: Username,
     pub user_id: UserId,
-    pub target_space: String,
+    pub target_space: SpaceName,
     pub mcp_url: String,
     pub external_as_issuer: OidcIssuer,
     pub current_session_id: SessionUuid,
@@ -140,7 +140,7 @@ pub enum MeResponse {
         user_id: UserId,
         user: Username,
         display_name: DisplayName,
-        target_space: String,
+        target_space: SpaceName,
         csrf_token: String,
         oidc_display_name: String,
         uploads: UploadCapabilitiesView,

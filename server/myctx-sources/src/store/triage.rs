@@ -3,11 +3,11 @@ use std::collections::HashSet;
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::SourceUuid;
+use myctx_core::validated::{PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
 use super::crud::insert_source_audit_in_tx;
-use super::types::{MAX_PAPERLESS_DOC_ID, SourceKind, SourceOwner};
+use super::types::{SourceKind, SourceOwner};
 
 /// Exact ASCII byte length of a valid email `external_key`:
 /// `"email:"` (6) + 32 lowercase hex source UUID + `":"` (1) + 24 lowercase hex SHA-256 prefix = 63 bytes.
@@ -41,22 +41,19 @@ pub fn validate_email_external_key(
 }
 
 /// Validate a Paperless-ngx document ID (`1..=999_999_999_999`, matching SQL `[0-9]{1,12}`).
-pub fn validate_paperless_doc_id(doc_id: u64) -> Result<(), AppError> {
-    if doc_id == 0 || doc_id > MAX_PAPERLESS_DOC_ID {
-        return Err(AppError::BadRequest(
-            "Invalid `doc_id`: must be between 1 and 999999999999.".to_string(),
-        ));
-    }
-    Ok(())
+pub fn validate_paperless_doc_id(doc_id: u64) -> Result<PaperlessDocId, AppError> {
+    PaperlessDocId::try_new(doc_id).map_err(|_out_of_range| {
+        AppError::BadRequest("Invalid `doc_id`: must be between 1 and 999999999999.".to_string())
+    })
 }
 
 /// Format the canonical source-bound Paperless `external_key`: `paperless:<source32>:<doc_id>`.
-pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: u64) -> String {
+pub fn format_paperless_external_key(source_id: SourceUuid, doc_id: PaperlessDocId) -> String {
     format!("paperless:{}:{doc_id}", source_id.as_uuid().simple())
 }
 
 /// Format the canonical Paperless `vault.files.external_uri`: `paperless:doc/<doc_id>`.
-pub fn format_paperless_external_uri(doc_id: u64) -> String {
+pub fn format_paperless_external_uri(doc_id: PaperlessDocId) -> String {
     format!("paperless:doc/{doc_id}")
 }
 
@@ -65,7 +62,7 @@ pub fn format_paperless_external_uri(doc_id: u64) -> String {
 pub fn validate_paperless_external_key(
     source_id: SourceUuid,
     external_key: &str,
-) -> Result<u64, AppError> {
+) -> Result<PaperlessDocId, AppError> {
     let expected_prefix = format!("paperless:{}:", source_id.as_uuid().simple());
     let Some(suffix) = external_key.strip_prefix(&expected_prefix) else {
         return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
@@ -77,11 +74,10 @@ pub fn validate_paperless_external_key(
     {
         return Err(AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()));
     }
-    let doc_id: u64 = suffix
+    let raw: u64 = suffix
         .parse()
         .map_err(|_not_a_number| AppError::BadRequest(INVALID_PAPERLESS_KEY_MSG.to_string()))?;
-    validate_paperless_doc_id(doc_id)?;
-    Ok(doc_id)
+    validate_paperless_doc_id(raw)
 }
 
 /// Validate that `external_key` matches EITHER `email:<source32>:<hash24>` OR `paperless:<source32>:<doc_id>`.
@@ -108,7 +104,7 @@ const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
 /// Console routes constrain the connector. MCP accepts either source-bound key.
 pub enum TriageTarget {
     Email(String),
-    Paperless(u64),
+    Paperless(PaperlessDocId),
     ExternalKey(String),
 }
 
@@ -128,7 +124,6 @@ impl TriageTarget {
                 ));
             }
             (SourceKind::Paperless, Self::Paperless(doc_id)) => {
-                validate_paperless_doc_id(doc_id)?;
                 format_paperless_external_key(source_id, doc_id)
             }
             (SourceKind::Imap, Self::Email(key) | Self::ExternalKey(key)) => {

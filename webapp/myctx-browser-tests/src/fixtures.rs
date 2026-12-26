@@ -3,12 +3,14 @@
 //! Constructing mock API responses through `myctx-wire` structs guarantees that every test
 //! payload stays aligned with the real server JSON contract at compile time.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_types::{
-    AclRole, AgentId, ApprovalUuid, CircleAccess, ConnectionId, DocumentUuid, FileUuid,
-    OidcProviderId, ProviderRegistrationMode, SecretFieldId, SessionUuid, SourceUuid, UserId,
-    Username,
+    AclRole, AgentId, ApprovalUuid, CircleAccess, CircleName, ConnectionId, DocumentUuid, FileUuid,
+    OidcProviderId, ProviderRegistrationMode, SecretFieldId, SessionUuid, SourceUuid, SpaceName,
+    StoredOidcIssuer, UserId, Username,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::{
@@ -121,6 +123,8 @@ impl SignedInMeBuilder {
         let user = Username::try_new(self.user).context("build fixture Username")?;
         let display_name = myctx_types::DisplayName::try_new(self.display_name)
             .context("build fixture DisplayName")?;
+        let target_space =
+            SpaceName::try_new(self.target_space).context("build fixture SpaceName")?;
         Ok(MeResponse::SignedIn {
             authenticated: true,
             sources_enabled: self.sources_enabled,
@@ -128,7 +132,7 @@ impl SignedInMeBuilder {
             user_id,
             user,
             display_name,
-            target_space: self.target_space,
+            target_space,
             csrf_token: self.csrf_token,
             oidc_display_name: self.oidc_display_name,
             uploads: self.uploads,
@@ -180,7 +184,7 @@ pub fn auth_info_response(current_session_id: SessionUuid) -> Result<AuthInfoRes
     Ok(AuthInfoResponse {
         user: Username::try_new("alice").context("build fixture Username")?,
         user_id: UserId::from_non_nil(ALICE_USER_UUID).context("build fixture UserId")?,
-        target_space: "alice".to_string(),
+        target_space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
         mcp_url: "https://ctx.example.com/mcp".to_string(),
         external_as_issuer: myctx_types::OidcIssuer::try_new("https://auth.example.com")
             .context("build fixture OidcIssuer")?,
@@ -193,9 +197,12 @@ pub fn auth_info_response(current_session_id: SessionUuid) -> Result<AuthInfoRes
     })
 }
 
-pub fn empty_overview() -> ContentOverviewResponse {
-    ContentOverviewResponse {
-        allowed_spaces: vec!["alice".to_string(), "family".to_string()],
+pub fn empty_overview() -> Result<ContentOverviewResponse> {
+    Ok(ContentOverviewResponse {
+        allowed_spaces: vec![
+            SpaceName::try_new("alice").context("build fixture SpaceName")?,
+            SpaceName::try_new("family").context("build fixture SpaceName")?,
+        ],
         can_access_vault: false,
         total_documents: 0,
         email_count: 0,
@@ -204,13 +211,13 @@ pub fn empty_overview() -> ContentOverviewResponse {
         circles: Vec::new(),
         spaces: Vec::new(),
         tags: Vec::new(),
-    }
+    })
 }
 
-pub fn vault_overview() -> ContentOverviewResponse {
-    let mut overview = empty_overview();
+pub fn vault_overview() -> Result<ContentOverviewResponse> {
+    let mut overview = empty_overview()?;
     overview.can_access_vault = true;
-    overview
+    Ok(overview)
 }
 
 pub fn circle_summary(
@@ -220,23 +227,23 @@ pub fn circle_summary(
     description: impl Into<String>,
     member_count: i64,
     document_count: i64,
-) -> CircleSummary {
-    CircleSummary {
-        circle: circle.into(),
+) -> Result<CircleSummary> {
+    Ok(CircleSummary {
+        circle: CircleName::try_new(circle.into()).context("build fixture CircleName")?,
         role,
         auto_co_own,
         description: description.into(),
         member_count,
         document_count,
-    }
+    })
 }
 
-pub fn space_summary(space: impl Into<String>, document_count: i64) -> SpaceSummary {
-    SpaceSummary {
-        space: space.into(),
+pub fn space_summary(space: impl Into<String>, document_count: i64) -> Result<SpaceSummary> {
+    Ok(SpaceSummary {
+        space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
         document_count,
         latest_updated_at: Some(DEFAULT_TIMESTAMP),
-    }
+    })
 }
 
 pub fn tag_summary(tag: impl Into<String>, document_count: i64) -> TagSummary {
@@ -261,10 +268,10 @@ pub fn document_summary(
     id: DocumentUuid,
     space: impl Into<String>,
     title: impl Into<String>,
-) -> ContentDocumentSummary {
-    ContentDocumentSummary {
+) -> Result<ContentDocumentSummary> {
+    Ok(ContentDocumentSummary {
         id,
-        space: space.into(),
+        space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
         title: title.into(),
         snippet: String::new(),
         snippet_segments: None,
@@ -282,7 +289,7 @@ pub fn document_summary(
         score: None,
         matches: None,
         match_type: None,
-    }
+    })
 }
 
 pub fn document_detail(
@@ -290,12 +297,12 @@ pub fn document_detail(
     space: impl Into<String>,
     title: impl Into<String>,
     body: impl Into<String>,
-) -> ContentDocumentDetailResponse {
+) -> Result<ContentDocumentDetailResponse> {
     let body_str = body.into();
     let body_total_chars = i64::try_from(body_str.chars().count()).unwrap_or(0);
-    ContentDocumentDetailResponse {
+    Ok(ContentDocumentDetailResponse {
         id,
-        space: space.into(),
+        space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
         title: title.into(),
         body: body_str,
         body_total_chars,
@@ -319,7 +326,7 @@ pub fn document_detail(
         members: Vec::new(),
         circles: Vec::new(),
         files: Vec::new(),
-    }
+    })
 }
 
 pub fn content_file_view(
@@ -347,15 +354,15 @@ pub fn file_list_entry(
     document_id: DocumentUuid,
     title: impl Into<String>,
     space: impl Into<String>,
-) -> FileListEntry {
-    FileListEntry {
+) -> Result<FileListEntry> {
+    Ok(FileListEntry {
         page: None,
         excerpt: None,
         file,
         document_id,
         title: title.into(),
-        space: space.into(),
-    }
+        space: SpaceName::try_new(space.into()).context("build fixture SpaceName")?,
+    })
 }
 
 pub fn empty_files_response() -> FilesResponse {
@@ -439,10 +446,11 @@ pub fn secret_approval_view(
         id,
         document_id,
         title: Some(title.into()),
-        space: Some("alice".to_string()),
+        space: Some(SpaceName::try_new("alice").context("build fixture SpaceName")?),
         key: key.into(),
         file_id: None,
-        issuer: "https://idp.example.com".to_string(),
+        issuer: StoredOidcIssuer::try_new("https://idp.example.com")
+            .context("build fixture StoredOidcIssuer")?,
         client_id: "dyn$bot".to_string(),
         connection_id: conn_1,
         agent_id: agent_1.clone(),
@@ -462,28 +470,28 @@ pub fn secret_approval_view(
     })
 }
 
-pub fn empty_circles_response() -> CirclesListResponse {
-    CirclesListResponse {
+pub fn empty_circles_response() -> Result<CirclesListResponse> {
+    Ok(CirclesListResponse {
         circles: Vec::new(),
-        known_users: vec!["alice".to_string()],
-    }
+        known_users: vec![Username::try_new("alice").context("build fixture Username")?],
+    })
 }
 
-pub fn circle_member_view(member: impl Into<String>, role: AclRole) -> CircleMemberView {
-    CircleMemberView {
-        member: member.into(),
+pub fn circle_member_view(member: impl Into<String>, role: AclRole) -> Result<CircleMemberView> {
+    Ok(CircleMemberView {
+        member: Username::try_new(member.into()).context("build fixture Username")?,
         role,
         joined_at: Timestamp::constant(1_797_724_800, 0),
-    }
+    })
 }
 
 pub fn circle_view(
     name: impl Into<String>,
     description: impl Into<String>,
     members: Vec<CircleMemberView>,
-) -> CircleView {
-    CircleView {
-        name: name.into(),
+) -> Result<CircleView> {
+    Ok(CircleView {
+        name: CircleName::try_new(name.into()).context("build fixture CircleName")?,
         description: description.into(),
         auto_co_own: false,
         my_role: AclRole::Owner,
@@ -491,15 +499,15 @@ pub fn circle_view(
         members,
         created_at: Timestamp::constant(1_797_724_800, 0),
         archived_at: None,
-    }
+    })
 }
 
-pub fn owner_member(member: impl Into<String>) -> DocumentMemberView {
-    DocumentMemberView {
-        member: member.into(),
+pub fn owner_member(member: impl Into<String>) -> Result<DocumentMemberView> {
+    Ok(DocumentMemberView {
+        member: Username::try_new(member.into()).context("build fixture Username")?,
         role: AclRole::Owner,
         from_version: 1,
-    }
+    })
 }
 
 pub fn auth_provider_view(
@@ -521,24 +529,24 @@ pub fn secret_reveal_response(
     document_id: DocumentUuid,
     version: i32,
     data: Value,
-) -> SecretRevealResponse {
-    SecretRevealResponse {
+) -> Result<SecretRevealResponse> {
+    Ok(SecretRevealResponse {
         document_id,
-        space: "alice".to_string(),
+        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
         version,
         latest_version: version,
         is_historical: false,
         updated_by: "alice".to_string(),
         updated_at: DEFAULT_TIMESTAMP,
         data,
-    }
+    })
 }
 
 pub fn household_vault_doc(
     doc_id: DocumentUuid,
     file1: FileUuid,
     file2: FileUuid,
-) -> ContentDocumentDetailResponse {
+) -> Result<ContentDocumentDetailResponse> {
     let mut f1 = content_file_view(file1, "one.txt", "text/plain");
     f1.size_bytes = Some(23);
     f1.description = "First note".to_string();
@@ -556,7 +564,7 @@ pub fn household_vault_doc(
         "family",
         "Shared Household Vault",
         "Household notes",
-    );
+    )?;
     doc.version = 2;
     doc.created_at = Timestamp::constant(1_797_674_400, 0);
     doc.updated_at = Timestamp::constant(1_797_760_800, 0);
@@ -565,20 +573,20 @@ pub fn household_vault_doc(
     doc.can_reveal_secret = true;
     doc.can_manage_secret = true;
     doc.members = vec![
-        owner_member("alice"),
+        owner_member("alice")?,
         DocumentMemberView {
-            member: "bob".to_string(),
+            member: Username::try_new("bob").context("build fixture Username")?,
             role: AclRole::Read,
             from_version: 1,
         },
     ];
     doc.circles = vec![DocumentCircleView {
-        circle: "family".to_string(),
+        circle: CircleName::try_new("family").context("build fixture CircleName")?,
         access: CircleAccess::Write,
         from_version: 1,
     }];
     doc.files = vec![f1, f2];
-    doc
+    Ok(doc)
 }
 
 pub fn imap_source_view(id: SourceUuid, name: impl Into<String>, folders: Vec<&str>) -> SourceView {
@@ -596,7 +604,7 @@ pub fn imap_source_view(id: SourceUuid, name: impl Into<String>, folders: Vec<&s
         only_matching_rules: false,
         save_attachments: true,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: Duration::from_secs(300),
         sync_mode: SyncModeWire::Manual,
         base_url: None,
         include_tags: None,
@@ -630,7 +638,7 @@ pub fn paperless_source_view(
         only_matching_rules: false,
         save_attachments: save_pdf,
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: Duration::from_secs(300),
         sync_mode: SyncModeWire::Manual,
         base_url: Some("https://paperless.example.com".to_string()),
         include_tags: Some(Vec::new()),
@@ -699,7 +707,7 @@ mod tests {
         )?)?)?;
         let _: AuthInfoResponse = serde_json::from_str(&auth_json)?;
 
-        let ov_json = serde_json::to_string(&vault_overview())?;
+        let ov_json = serde_json::to_string(&vault_overview()?)?;
         let ov: ContentOverviewResponse = serde_json::from_str(&ov_json)?;
         assert!(ov.can_access_vault);
 
@@ -707,7 +715,7 @@ mod tests {
         let _: ContentDocumentsResponse = serde_json::from_str(&docs_json)?;
 
         let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(2))?;
-        let detail_json = serde_json::to_string(&document_detail(doc_id, "alice", "T", "Body"))?;
+        let detail_json = serde_json::to_string(&document_detail(doc_id, "alice", "T", "Body")?)?;
         let detail: ContentDocumentDetailResponse = serde_json::from_str(&detail_json)?;
         assert_eq!(detail.body_total_chars, 4);
 
@@ -727,13 +735,13 @@ mod tests {
         let _: SecretApprovalView = serde_json::from_str(&approval_json)?;
         assert!(empty_secret_approvals().is_empty());
 
-        let circles_json = serde_json::to_string(&empty_circles_response())?;
+        let circles_json = serde_json::to_string(&empty_circles_response()?)?;
         let _: CirclesListResponse = serde_json::from_str(&circles_json)?;
         let circle_json = serde_json::to_string(&circle_view(
             "family",
             "Shared",
-            vec![circle_member_view("alice", AclRole::Owner)],
-        ))?;
+            vec![circle_member_view("alice", AclRole::Owner)?],
+        )?)?;
         let _: CircleView = serde_json::from_str(&circle_json)?;
 
         let providers_json =
@@ -746,14 +754,14 @@ mod tests {
             doc_id,
             1,
             serde_json::json!({ "pin": "1234" }),
-        ))?;
+        )?)?;
         let _: SecretRevealResponse = serde_json::from_str(&reveal_json)?;
 
         let vault_doc = household_vault_doc(
             DocumentUuid::from_non_nil(Uuid::from_u128(10))?,
             FileUuid::from_non_nil(Uuid::from_u128(11))?,
             FileUuid::from_non_nil(Uuid::from_u128(12))?,
-        );
+        )?;
         assert_eq!(vault_doc.files.len(), 2);
         assert_eq!(vault_doc.members.len(), 2);
 

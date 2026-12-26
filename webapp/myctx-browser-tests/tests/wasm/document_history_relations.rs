@@ -37,20 +37,20 @@ fn version_summary(
     }
 }
 
-fn boiler_guide_doc(doc_id: DocumentUuid) -> ContentDocumentDetailResponse {
+fn boiler_guide_doc(doc_id: DocumentUuid) -> Result<ContentDocumentDetailResponse> {
     let mut doc = document_detail(
         doc_id,
         "alice",
         "Boiler Guide",
         "Line one\nLine two updated\n",
-    );
+    )?;
     doc.tags = vec!["home".to_string()];
     doc.starts_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 2, 1, 0, 0, 0));
     doc.version = 2;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
-    doc.members = vec![owner_member("alice")];
-    doc
+    doc.members = vec![owner_member("alice")?];
+    Ok(doc)
 }
 
 #[tokio::test]
@@ -59,7 +59,7 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f201")?;
 
-    let doc = boiler_guide_doc(doc_id);
+    let doc = boiler_guide_doc(doc_id)?;
     let v1 = ContentVersionDetailResponse {
         document_id: doc_id,
         version: 1,
@@ -68,7 +68,7 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
         actor_app: None,
         change_reason: Some("Initial".to_string()),
         changed_fields: vec!["title".to_string(), "body".to_string()],
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         title: "Boiler Guide".to_string(),
         body: "Line one\nLine two\n".to_string(),
         body_total_chars: 18,
@@ -92,7 +92,7 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
             "tags".to_string(),
             "archived_at".to_string(),
         ],
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         title: "Boiler Guide".to_string(),
         body: "Line one\nLine two updated\n".to_string(),
         body_total_chars: 26,
@@ -114,9 +114,9 @@ async fn history_panel_shows_status_metadata_diff_and_drops_stale_cmp_on_snapsho
     relations.access.members = doc.members.clone();
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -182,8 +182,8 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     let created_links = Arc::new(AtomicUsize::new(0));
     let deleted_links = Arc::new(AtomicUsize::new(0));
 
-    let doc = boiler_guide_doc(doc_id);
-    let mut candidate = document_summary(doc2_id, "alice", "Plumber Invoice");
+    let doc = boiler_guide_doc(doc_id)?;
+    let mut candidate = document_summary(doc2_id, "alice", "Plumber Invoice")?;
     candidate.snippet = "Paid receipt".to_string();
     candidate.tags = vec!["home".to_string()];
     candidate.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
@@ -191,9 +191,9 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
     candidates_resp.documents = vec![candidate];
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -230,16 +230,22 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                         return RouteAction::json_status(403, api_error("Missing CSRF token"));
                     }
                     created_links_route.fetch_add(1, Ordering::AcqRel);
+                    let Ok(relation) = myctx_types::LinkRelation::try_new("custom_dossier") else {
+                        return RouteAction::Abort;
+                    };
+                    let Ok(space) = myctx_types::SpaceName::try_new("alice") else {
+                        return RouteAction::Abort;
+                    };
                     let mut guard = links_route.lock().await;
                     *guard = vec![ContentDocumentLinkView {
                         direction: myctx_wire::content::DocumentLinkDirection::Outgoing,
-                        relation: "custom_dossier".to_string(),
+                        relation: relation.clone(),
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
                         created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
                         document: ContentDocumentLinkTarget {
                             id: doc2_id,
-                            space: "alice".to_string(),
+                            space,
                             title: "Plumber Invoice".to_string(),
                             external_key: None,
                             version: 1,
@@ -253,7 +259,7 @@ async fn relations_panel_preloads_candidates_creates_custom_link_and_unlinks_wit
                     return RouteAction::json(ContentDocumentLinkMutationResponse {
                         from_id: doc_id,
                         to_id: doc2_id,
-                        relation: "custom_dossier".to_string(),
+                        relation,
                         note: "Warranty".to_string(),
                         created_by: "alice".to_string(),
                         created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0),
@@ -322,7 +328,7 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     let v2 = ContentVersionDetailResponse {
         document_id: doc_id,
         version: 2,
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         title: "Policy".to_string(),
         body: "Updated body".to_string(),
         body_total_chars: 12,
@@ -342,7 +348,7 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
     let v1 = ContentVersionDetailResponse {
         document_id: doc_id,
         version: 1,
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         title: "Policy".to_string(),
         body: "Initial body".to_string(),
         body_total_chars: 12,
@@ -366,14 +372,14 @@ async fn history_rail_compare_with_v1_switches_to_diff_view() -> Result<()> {
         versions: vec![version_summary(&v2, 12), version_summary(&v1, 12)],
     };
 
-    let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
+    let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body")?;
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     // Register general document route before specific sub-routes (LIFO).
     page.route_json(format!("**/api/content/documents/{doc_id}*"), doc)
@@ -412,14 +418,14 @@ async fn relations_document_picker_surfaces_errors_via_flash_banner() -> Result<
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f701")?;
 
-    let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body");
+    let mut doc = document_detail(doc_id, "alice", "Policy", "Updated body")?;
     doc.tags = vec!["home".to_string()];
     doc.version = 2;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 22, 0, 0, 0);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route("**/api/content/documents*", move |req| {
         let doc = doc.clone();

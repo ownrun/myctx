@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, SourcePrefix, SpaceName};
+use myctx_types::{DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SpaceName};
 use myctx_wire::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
 };
@@ -44,9 +44,9 @@ pub fn DocumentsView(
     space: Signal<Option<SpaceName>>,
     query: Signal<Option<String>>,
     tags: Signal<Vec<String>>,
-    origin: Signal<Option<String>>,
+    origin: Signal<Option<OriginFilter>>,
     source_prefix: Signal<Option<SourcePrefix>>,
-    sort: Signal<Option<String>>,
+    sort: Signal<Option<DocumentSortOrder>>,
     expiring: Signal<bool>,
     archived: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
@@ -95,7 +95,6 @@ pub fn DocumentsView(
 
     let searching =
         Memo::new(move |_| query.get().as_deref().is_some_and(|q| !q.trim().is_empty()));
-    let effective_origin = Memo::new(move |_| origin.get().unwrap_or_else(|| "all".to_string()));
     let effective_sort =
         Memo::new(move |_| resolve_effective_sort(searching.get(), expiring.get(), sort.get()));
 
@@ -203,7 +202,7 @@ pub fn DocumentsView(
         let active_tags = tags.get_untracked();
         let exp = expiring.get_untracked();
         let arch = archived.get_untracked();
-        let origin_val = effective_origin.get_untracked();
+        let origin_val = origin.get_untracked();
         let src_val = source_prefix.get_untracked();
         let sort_val = effective_sort.get_untracked();
         let is_unfiltered_browse = !append
@@ -212,9 +211,9 @@ pub fn DocumentsView(
             && active_tags.is_empty()
             && !exp
             && !arch
-            && origin_val == "all"
+            && origin_val.is_none()
             && src_val.is_none()
-            && sort_val == "updated";
+            && sort_val == DocumentSortOrder::Updated;
 
         let controller = web_sys::AbortController::new().ok();
         let signal = controller.as_ref().map(|c| c.signal());
@@ -236,11 +235,11 @@ pub fn DocumentsView(
             space: sp.map(SpaceName::into_inner),
             tag: single_tag,
             tags: multi_tags,
-            origin: (origin_val != "all").then_some(origin_val),
+            origin: origin_val.map(|o| o.as_str().to_string()),
             source_prefix: src_val.map(SourcePrefix::into_inner),
             expiring_days: (exp && !has_q).then(|| "90".to_string()),
             include_archived: arch.then(|| "1".to_string()),
-            sort: Some(sort_val),
+            sort: Some(sort_val.as_str().to_string()),
             offset: offset.map(|o| o.to_string()),
             ..DocumentsQuery::default()
         };
@@ -329,7 +328,7 @@ pub fn DocumentsView(
         let sp = space.get();
         let q = query.get();
         let active_tags = tags.get();
-        let orig = effective_origin.get();
+        let orig = origin.get();
         let src_val = source_prefix.get();
         let exp = expiring.get();
         let arch = archived.get();
@@ -344,9 +343,9 @@ pub fn DocumentsView(
             && active_tags.is_empty()
             && !exp
             && !arch
-            && orig == "all"
+            && orig.is_none()
             && src_val.is_none()
-            && sort_val == "relevance";
+            && sort_val == DocumentSortOrder::Relevance;
 
         if default_handoff_eligible
             && let Some(trimmed) = q.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -389,9 +388,12 @@ pub fn DocumentsView(
     };
 
     let set_sort_choice = move |next_sort: String| {
+        let Some(parsed) = DocumentSortOrder::parse_case_insensitive(&next_sort) else {
+            return;
+        };
         let default_sort =
             default_sort_for_view(searching.get_untracked(), expiring.get_untracked());
-        let stored = (next_sort != default_sort).then_some(next_sort);
+        let stored = (parsed != default_sort).then_some(parsed);
         emit_route(
             route.build_route(
                 space.get_untracked(),
@@ -578,7 +580,7 @@ pub fn DocumentsView(
         let sp = space.get();
         let has_other_filter = query.get().is_some()
             || !tags.get().is_empty()
-            || effective_origin.get() != "all"
+            || origin.get().is_some()
             || source_prefix.get().is_some()
             || expiring.get()
             || archived.get();

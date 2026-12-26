@@ -35,7 +35,7 @@ struct DeepLinkApprovalRoutes {
 async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApprovalRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let short_expiry = Timestamp::from_millisecond(FIXED_NOW_MS + 4_000)
@@ -137,7 +137,7 @@ async fn setup_secret_decisions_routes(
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agents*", Vec::<AgentView>::new())
         .await?;
@@ -335,7 +335,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let mut pending = secret_approval_view(
@@ -345,7 +345,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
         "policy_number",
         ApprovalDecision::Pending,
     )?;
-    pending.space = Some("family".to_string());
+    pending.space = Some(myctx_types::SpaceName::try_new("family")?);
     pending.reported_name = Some("codex-mcp-client".to_string());
     pending.expires_at = Some(expiry);
     pending.nested = Some(false);
@@ -357,7 +357,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
         "agent_pin",
         ApprovalDecision::Always,
     )?;
-    granted.space = Some("family".to_string());
+    granted.space = Some(myctx_types::SpaceName::try_new("family")?);
     granted.reported_name = None;
     granted.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
     granted.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
@@ -474,7 +474,7 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let mut cimd_row = secret_approval_view(

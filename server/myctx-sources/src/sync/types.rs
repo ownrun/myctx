@@ -6,8 +6,8 @@ use jiff::civil::Date;
 use myctx_core::error::AppError;
 pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_core::validated::{
-    DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, ShortDescription, SourceUuid,
-    SpaceName, UserId,
+    DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, PaperlessDocId, ShortDescription,
+    SourceUuid, SpaceName, UserId, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +38,7 @@ pub struct SyncOutcome {
     pub source_id: SourceUuid,
     pub source_name: String,
     pub owner_user_id: UserId,
-    pub owner_role: String,
+    pub owner_role: Username,
     pub fetched_messages: u32,
     pub imported_documents: u32,
     pub attached_files: u32,
@@ -59,7 +59,7 @@ pub struct EmailThreadMember {
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     pub matched: bool,
 }
 
@@ -78,7 +78,7 @@ pub struct SearchEmailHit {
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     pub thread_id: Option<String>,
     pub thread_count: usize,
     pub thread_participants: Vec<String>,
@@ -218,9 +218,9 @@ pub struct EmailFeedHit {
     pub external_key: Option<String>,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub doc_id: Option<u64>,
+    pub doc_id: Option<PaperlessDocId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -282,7 +282,7 @@ pub struct GetEmailOutcome {
     pub external_key: String,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     pub body: String,
     pub body_total_chars: usize,
     pub body_truncated: bool,
@@ -354,7 +354,7 @@ pub struct ImportEmailRequest {
 pub struct ImportEmailOutcome {
     pub outcome: ImportEmailStatus,
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub external_key: String,
     pub attachments_saved: u32,
@@ -424,7 +424,7 @@ pub struct ImportEmailThreadRequest {
 pub struct ImportEmailThreadOutcome {
     pub outcome: ImportEmailStatus,
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub external_key: String,
     pub attachments_saved: u32,
@@ -437,7 +437,7 @@ pub struct ImportEmailThreadOutcome {
 pub struct PaperlessPreviewOutcome {
     pub source_id: SourceUuid,
     pub source_name: String,
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     pub title: String,
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
@@ -450,7 +450,7 @@ pub struct PaperlessPreviewOutcome {
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
-    pub existing_space: Option<String>,
+    pub existing_space: Option<SpaceName>,
     pub content: String,
     pub content_total_chars: usize,
     pub content_truncated: bool,
@@ -460,7 +460,7 @@ pub struct PaperlessPreviewOutcome {
 #[derive(Debug, Clone)]
 pub struct ImportPaperlessRequest {
     pub source_id: SourceUuid,
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     pub options: ImportOptions,
     pub save_pdf: Option<bool>,
 }
@@ -470,7 +470,7 @@ pub struct ImportPaperlessRequest {
 pub struct ImportPaperlessOutcome {
     pub outcome: ImportEmailStatus,
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub external_key: String,
     pub external_uri: String,
@@ -483,7 +483,7 @@ pub struct ImportPaperlessOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct PaperlessTriageOutcome {
     pub source_id: SourceUuid,
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     pub external_key: String,
     pub import_status: EmailImportStatus,
 }
@@ -493,7 +493,7 @@ pub struct PaperlessTriageOutcome {
 pub struct SourceImportedEmailSummary {
     pub id: DocumentUuid,
     pub title: String,
-    pub space: String,
+    pub space: SpaceName,
     pub updated_at: Timestamp,
     pub link_count: i64,
 }

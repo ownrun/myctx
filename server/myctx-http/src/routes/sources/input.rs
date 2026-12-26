@@ -1,16 +1,15 @@
-use std::time::Duration;
-
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
 use myctx_core::validated::{
-    DocumentTitle, DocumentUuid, ImapFolder, McpAuditReason, SourceName, SourceUuid, SpaceName, Tag,
+    DocumentTitle, DocumentUuid, ImapFolder, LinkRelation, McpAuditReason, PaperlessDocId,
+    SourceName, SourceUuid, SpaceName, Tag,
 };
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};
 use myctx_sources::imap::ImapSearchRequest;
 use myctx_sources::store::{
     CredentialUpdate, ImapSourceConfig, PaperlessSourceConfig, SourceChange, SourceConfig,
-    SourceKind, SyncMode, parse_sender_rules_lines, validate_paperless_doc_id,
+    SourceKind, SyncMode, parse_sender_rules_lines,
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
@@ -123,7 +122,8 @@ pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedR
 pub fn parse_email_preview_payload(
     payload: &EmailPreviewPayload,
 ) -> Result<(ImapMessageFetchRef, usize), AppError> {
-    let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
+    let message =
+        ImapMessageFetchRef::try_from_typed(&payload.folder, payload.uid, payload.uidvalidity)?;
     let max_body_chars = preview_limit(payload.max_body_chars);
     Ok((message, max_body_chars))
 }
@@ -133,19 +133,23 @@ fn nonblank(value: Option<&str>) -> Option<&str> {
 }
 
 fn parse_import_options(
-    space: Option<&str>,
-    title: Option<&str>,
+    space: Option<SpaceName>,
+    title: Option<DocumentTitle>,
     tags: &[String],
     link_to_id: Option<DocumentUuid>,
-    link_relation: Option<&str>,
+    link_relation: Option<&LinkRelation>,
     link_note: Option<&str>,
     reason: &str,
 ) -> Result<ImportOptions, AppError> {
     Ok(ImportOptions {
-        space: SpaceName::try_optional(space)?,
-        title: DocumentTitle::try_optional(title)?,
+        space,
+        title,
         tags: Tag::normalize_document_tags(tags)?,
-        link: ImportLink::parse(link_to_id, nonblank(link_relation), nonblank(link_note))?,
+        link: ImportLink::parse(
+            link_to_id,
+            link_relation.map(LinkRelation::as_str),
+            nonblank(link_note),
+        )?,
         reason: McpAuditReason::try_new(reason)?,
     })
 }
@@ -166,7 +170,8 @@ pub fn parse_email_import_payload(
     source_id: SourceUuid,
     payload: &EmailImportPayload,
 ) -> Result<ImportEmailRequest, AppError> {
-    let message = ImapMessageFetchRef::try_new(&payload.folder, payload.uid, payload.uidvalidity)?;
+    let message =
+        ImapMessageFetchRef::try_from_typed(&payload.folder, payload.uid, payload.uidvalidity)?;
     let attachment_indices = payload
         .attachment_indices
         .as_deref()
@@ -174,11 +179,11 @@ pub fn parse_email_import_payload(
         .transpose()?;
 
     let options = parse_import_options(
-        payload.space.as_deref(),
-        payload.title.as_deref(),
+        payload.space.clone(),
+        payload.title.clone(),
         &payload.tags,
         payload.link_to_id,
-        payload.link_relation.as_deref(),
+        payload.link_relation.as_ref(),
         payload.link_note.as_deref(),
         nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_IMPORT_REASON),
     )?;
@@ -201,18 +206,18 @@ pub fn parse_email_thread_import_payload(
         .iter()
         .map(|m| ImportThreadMessageInput {
             folder: m.folder.clone(),
-            uid: m.uid,
-            uidvalidity: m.uidvalidity,
+            uid: m.uid.get(),
+            uidvalidity: m.uidvalidity.get(),
         })
         .collect();
     let messages = ThreadMessages::parse(&message_inputs)?;
 
     let options = parse_import_options(
-        payload.space.as_deref(),
-        payload.title.as_deref(),
+        payload.space.clone(),
+        payload.title.clone(),
         &payload.tags,
         payload.link_to_id,
-        payload.link_relation.as_deref(),
+        payload.link_relation.as_ref(),
         payload.link_note.as_deref(),
         nonblank(payload.reason.as_deref()).unwrap_or(DEFAULT_EMAIL_THREAD_IMPORT_REASON),
     )?;
@@ -229,14 +234,12 @@ pub fn parse_paperless_import_payload(
     source_id: SourceUuid,
     payload: &PaperlessImportPayload,
 ) -> Result<ImportPaperlessRequest, AppError> {
-    validate_paperless_doc_id(payload.doc_id)?;
-
     let options = parse_import_options(
-        payload.space.as_deref(),
-        payload.title.as_deref(),
+        payload.space.clone(),
+        payload.title.clone(),
         &payload.tags,
         payload.link_to_id,
-        payload.link_relation.as_deref(),
+        payload.link_relation.as_ref(),
         payload.link_note.as_deref(),
         nonblank(payload.reason.as_deref()).unwrap_or("Selective Paperless import via web console"),
     )?;
@@ -268,8 +271,7 @@ pub fn parse_source_payload(
                 .max_initial_messages
                 .unwrap_or(config.sources.max_initial_messages);
             let poll_interval = payload
-                .poll_interval_secs
-                .map(Duration::from_secs)
+                .poll_interval
                 .unwrap_or(config.sources.default_poll_interval);
 
             let mut cfg = ImapSourceConfig {
@@ -347,8 +349,7 @@ fn preview_limit(requested: Option<usize>) -> usize {
 
 pub fn parse_paperless_preview_payload(
     payload: PaperlessPreviewPayload,
-) -> Result<(u64, usize), AppError> {
-    validate_paperless_doc_id(payload.doc_id)?;
+) -> Result<(PaperlessDocId, usize), AppError> {
     Ok((payload.doc_id, preview_limit(payload.max_body_chars)))
 }
 

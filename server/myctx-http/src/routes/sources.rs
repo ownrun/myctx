@@ -3,6 +3,7 @@
 mod input;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::DefaultBodyLimit;
@@ -11,8 +12,9 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post, put};
+use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{EffectiveScopes, UserId};
+use myctx_core::validated::{EffectiveScopes, ExternalKey, UserId};
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
@@ -144,7 +146,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
             only_matching_rules: cfg.only_matching_rules,
             save_attachments: cfg.save_attachments,
             max_initial_messages: cfg.max_initial_messages,
-            poll_interval_secs: cfg.poll_interval.as_secs(),
+            poll_interval: cfg.poll_interval,
             sync_mode: cfg.sync_mode,
             base_url: None,
             include_tags: None,
@@ -171,7 +173,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
             only_matching_rules: false,
             save_attachments: cfg.save_pdf,
             max_initial_messages: 0,
-            poll_interval_secs: 0,
+            poll_interval: Duration::ZERO,
             sync_mode: cfg.sync_mode,
             base_url: Some(cfg.base_url.clone()),
             include_tags: Some(cfg.include_tags.clone()),
@@ -205,7 +207,7 @@ fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
         only_matching_rules: draft.only_matching_rules,
         save_attachments: draft.save_attachments,
         max_initial_messages: draft.max_initial_messages,
-        poll_interval_secs: draft.poll_interval.map(|d| d.as_secs()),
+        poll_interval: draft.poll_interval,
         sync_mode: draft.sync_mode,
         enabled: draft.enabled,
     }
@@ -691,6 +693,8 @@ async fn handle_email_triage_mutation(
             ui_audit(&auth),
         )
         .await?;
+    let external_key =
+        ExternalKey::try_new(external_key).map_err(|err| AppError::Internal(err.into()))?;
     Ok(api_json(
         StatusCode::OK,
         &EmailTriageResponse {

@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 
-fn router_setup_email_doc(doc_id: DocumentUuid) -> ContentDocumentDetailResponse {
+fn router_setup_email_doc(doc_id: DocumentUuid) -> Result<ContentDocumentDetailResponse> {
     let body = [
         "Email from Lee <lee@example.com> - Router Setup",
         "",
@@ -41,7 +41,7 @@ fn router_setup_email_doc(doc_id: DocumentUuid) -> ContentDocumentDetailResponse
     ]
     .join("\n");
 
-    let mut doc = document_detail(doc_id, "alice", "Router Setup Email", body);
+    let mut doc = document_detail(doc_id, "alice", "Router Setup Email", body)?;
     doc.tags = vec!["network".to_string()];
     doc.external_key = Some("email:abc:42".to_string());
     doc.version = 2;
@@ -51,14 +51,14 @@ fn router_setup_email_doc(doc_id: DocumentUuid) -> ContentDocumentDetailResponse
     doc.secret_version = Some(1);
     doc.can_reveal_secret = true;
     doc.can_manage_secret = true;
-    doc
+    Ok(doc)
 }
 
 fn travel_dossier_doc(
     doc_id: DocumentUuid,
     file_id: FileUuid,
     members: Vec<DocumentMemberView>,
-) -> ContentDocumentDetailResponse {
+) -> Result<ContentDocumentDetailResponse> {
     let mut file = content_file_view(file_id, "camping-list.txt", "text/plain");
     file.size_bytes = Some(21);
     file.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
@@ -69,7 +69,7 @@ fn travel_dossier_doc(
         "alice",
         "Travel Dossier",
         "## Section A\n\nIntro A.\n\n### Sub A1\n\nDeep detail text.\n\n## Section B\n\nIntro B.\n",
-    );
+    )?;
     doc.tags = vec!["travel".to_string()];
     doc.external_key = Some("email:0194F0A01111:42".to_string());
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -80,7 +80,7 @@ fn travel_dossier_doc(
     doc.can_manage_secret = true;
     doc.members = members;
     doc.files = vec![file];
-    doc
+    Ok(doc)
 }
 
 #[tokio::test]
@@ -95,7 +95,7 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
     let (release_tx, release_rx) = watch::channel(false);
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json(
         format!("**/api/content/files/{file_id}/text*"),
@@ -122,7 +122,11 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
                 chunk_calls_route.fetch_add(1, Ordering::AcqRel);
                 chunk_started_route.notify_one();
                 drop(rx.wait_for(|released| *released).await);
-                let mut tail = document_detail(doc_id, "alice", "Truncated Doc", " + full tail");
+                let Ok(mut tail) =
+                    document_detail(doc_id, "alice", "Truncated Doc", " + full tail")
+                else {
+                    return RouteAction::Abort;
+                };
                 tail.body_total_chars = 24;
                 tail.body_offset = 12;
                 tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -135,7 +139,10 @@ async fn repeated_e_on_truncated_document_triggers_one_full_load_and_file_previe
             file.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
             file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
-            let mut head = document_detail(doc_id, "alice", "Truncated Doc", "Initial head");
+            let Ok(mut head) = document_detail(doc_id, "alice", "Truncated Doc", "Initial head")
+            else {
+                return RouteAction::Abort;
+            };
             head.body_total_chars = 24;
             head.body_truncated = true;
             head.next_body_offset = Some(12);
@@ -197,11 +204,11 @@ async fn document_reader_renders_csp_safe_image_text_email_envelope_and_toggles_
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        router_setup_email_doc(doc_id),
+        router_setup_email_doc(doc_id)?,
     )
     .await?;
 
@@ -250,19 +257,19 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
 
     // Register general document route before specific sub-routes (LIFO).
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        router_setup_email_doc(doc_id),
+        router_setup_email_doc(doc_id)?,
     )
     .await?;
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, json!({ "wifi_pin": "884422" })),
+        secret_reveal_response(doc_id, 1, json!({ "wifi_pin": "884422" }))?,
     )
     .await?;
 
@@ -361,22 +368,24 @@ async fn setup_policy_notes_editor(
     doc_id: DocumentUuid,
     simulate_conflicts: bool,
 ) -> Result<PolicyNotesEditorFixture> {
-    let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line");
+    let mut initial_doc = document_detail(doc_id, "alice", "Policy Notes", "Initial line")?;
     initial_doc.tags = vec!["home".to_string()];
     initial_doc.version = 2;
     initial_doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     initial_doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0);
-    initial_doc.members = vec![owner_member("alice")];
+    initial_doc.members = vec![owner_member("alice")?];
 
     let server_doc = Arc::new(Mutex::new(initial_doc));
     let patches: Arc<Mutex<Vec<UpdateContentDocumentRequest>>> = Arc::new(Mutex::new(Vec::new()));
     let patch_attempt = Arc::new(AtomicUsize::new(0));
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    let mut circles = empty_circles_response();
-    circles.known_users.push("bob".to_string());
+    let mut circles = empty_circles_response()?;
+    circles
+        .known_users
+        .push(myctx_types::Username::try_new("bob")?);
     page.route_json("**/api/circles", circles).await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -635,7 +644,7 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
     let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
-    let members = vec![owner_member("alice")];
+    let members = vec![owner_member("alice")?];
 
     page.add_init_script(
         r#"
@@ -654,15 +663,15 @@ async fn reader_expands_parent_h2_on_h3_toc_click_copies_link_and_handles_narrow
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        travel_dossier_doc(doc_id, file_id, members.clone()),
+        travel_dossier_doc(doc_id, file_id, members.clone())?,
     )
     .await?;
 
@@ -730,7 +739,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
     let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
-    let members = vec![owner_member("alice")];
+    let members = vec![owner_member("alice")?];
     let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
     let secret_map: Map<String, Value> = (1..=10u32)
@@ -748,15 +757,15 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
 
     // Register general documents route before specific sub-routes (LIFO).
-    let doc = travel_dossier_doc(doc_id, file_id, members.clone());
+    let doc = travel_dossier_doc(doc_id, file_id, members.clone())?;
     let doc_path = format!("/api/content/documents/{doc_id}");
     let doc_list_requests_route = Arc::clone(&doc_list_requests);
     page.route("**/api/content/documents*", move |req| {
@@ -792,7 +801,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, secret_data),
+        secret_reveal_response(doc_id, 1, secret_data)?,
     )
     .await?;
 
@@ -844,14 +853,16 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f401")?;
     let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f402")?;
-    let members = Arc::new(Mutex::new(vec![owner_member("alice")]));
+    let members = Arc::new(Mutex::new(vec![owner_member("alice")?]));
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
-    let mut circles = empty_circles_response();
-    circles.known_users.push("demo_dad".to_string());
+    let mut circles = empty_circles_response()?;
+    circles
+        .known_users
+        .push(myctx_types::Username::try_new("demo_dad")?);
     page.route_json("**/api/circles", circles).await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -862,7 +873,9 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
         let members_doc = Arc::clone(&members_doc);
         async move {
             let current_members = members_doc.lock().await.clone();
-            RouteAction::json(travel_dossier_doc(doc_id, file_id, current_members))
+            RouteAction::from_result(
+                travel_dossier_doc(doc_id, file_id, current_members).map(RouteAction::json),
+            )
         }
     })
     .await?;
@@ -893,8 +906,11 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
                     return RouteAction::json_status(403, api_error("Missing CSRF token"));
                 }
                 let mut current = members_route.lock().await;
+                let Ok(member) = myctx_types::Username::try_new("demo_dad") else {
+                    return RouteAction::Abort;
+                };
                 current.push(DocumentMemberView {
-                    member: "demo_dad".to_string(),
+                    member,
                     role: myctx_types::AclRole::Read,
                     from_version: 1,
                 });

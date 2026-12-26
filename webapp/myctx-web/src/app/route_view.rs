@@ -1,5 +1,7 @@
 use leptos::prelude::*;
-use myctx_types::{DocumentUuid, SourcePrefix, SourceUuid, SpaceName};
+use myctx_types::{
+    DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SourceUuid, SpaceName,
+};
 use myctx_wire::content::ContentOverviewResponse;
 
 use super::auth_views::FlashBanner;
@@ -53,7 +55,7 @@ pub(super) fn SignedInRouteView(
         _ => Vec::new(),
     })
     .into();
-    let doc_origin: Signal<Option<String>> = Memo::new(move |_| match state.route.get() {
+    let doc_origin: Signal<Option<OriginFilter>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Documents { origin, .. } => origin,
         _ => None,
     })
@@ -64,7 +66,7 @@ pub(super) fn SignedInRouteView(
             _ => None,
         })
         .into();
-    let doc_sort: Signal<Option<String>> = Memo::new(move |_| match state.route.get() {
+    let doc_sort: Signal<Option<DocumentSortOrder>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Documents { sort, .. } => sort,
         _ => None,
     })

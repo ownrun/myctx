@@ -7,7 +7,9 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, space_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{DocumentUuid, SourceUuid};
+use myctx_types::{
+    DocumentUuid, ExternalKey, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid, SpaceName,
+};
 use myctx_wire::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
     EmailFeedSourceStatusView, EmailImportPayload, EmailImportStatusWire, EmailPreviewPayload,
@@ -21,7 +23,7 @@ use tokio::sync::Mutex;
 fn default_source_defaults() -> SourceDefaultsView {
     SourceDefaultsView {
         max_initial_messages: 50,
-        poll_interval_secs: 300,
+        poll_interval: std::time::Duration::from_secs(300),
     }
 }
 
@@ -73,14 +75,14 @@ fn imap_feed_hit(
     from: &str,
     subject: &str,
     external_key: Option<&str>,
-) -> EmailFeedHitView {
-    EmailFeedHitView {
+) -> Result<EmailFeedHitView> {
+    Ok(EmailFeedHitView {
         source_id,
         source_name: source_name.to_string(),
         kind: SourceKindWire::Imap,
         folder: folder.to_string(),
-        uidvalidity: 7,
-        uid,
+        uidvalidity: Some(ImapUidValidity::try_new(7)?),
+        uid: Some(ImapUid::try_new(uid)?),
         from: from.to_string(),
         to: "alice@example.com".to_string(),
         subject: subject.to_string(),
@@ -89,7 +91,7 @@ fn imap_feed_hit(
         size_bytes: 2048,
         unseen: true,
         has_attachments: false,
-        external_key: external_key.map(str::to_string),
+        external_key: external_key.map(ExternalKey::try_new).transpose()?,
         import_status: EmailImportStatusWire::New,
         existing_document_id: None,
         existing_space: None,
@@ -104,7 +106,7 @@ fn imap_feed_hit(
         thread_count: 1,
         thread_participants: Vec::new(),
         thread_messages: Vec::new(),
-    }
+    })
 }
 
 fn paperless_feed_hit(
@@ -115,14 +117,16 @@ fn paperless_feed_hit(
     correspondent: &str,
     external_key: &str,
     tags: Vec<&str>,
-) -> EmailFeedHitView {
-    EmailFeedHitView {
+) -> Result<EmailFeedHitView> {
+    Ok(EmailFeedHitView {
         source_id,
         source_name: source_name.to_string(),
         kind: SourceKindWire::Paperless,
         folder: String::new(),
-        uidvalidity: 0,
-        uid: u32::try_from(doc_id).unwrap_or(0),
+        uidvalidity: None,
+        uid: u32::try_from(doc_id)
+            .ok()
+            .and_then(|v| ImapUid::try_new(v).ok()),
         from: correspondent.to_string(),
         to: String::new(),
         subject: subject.to_string(),
@@ -133,11 +137,11 @@ fn paperless_feed_hit(
         size_bytes: 0,
         unseen: false,
         has_attachments: true,
-        external_key: Some(external_key.to_string()),
+        external_key: Some(ExternalKey::try_new(external_key)?),
         import_status: EmailImportStatusWire::New,
         existing_document_id: None,
         existing_space: None,
-        doc_id: Some(doc_id),
+        doc_id: Some(PaperlessDocId::try_new(doc_id)?),
         correspondent: Some(correspondent.to_string()),
         document_type: Some("Lab Report".to_string()),
         paperless_tags: Some(tags.into_iter().map(str::to_string).collect()),
@@ -148,7 +152,7 @@ fn paperless_feed_hit(
         thread_count: 1,
         thread_participants: Vec::new(),
         thread_messages: Vec::new(),
-    }
+    })
 }
 
 async fn assert_mobile_viewport_no_overflow(
@@ -209,8 +213,11 @@ async fn setup_paperless_clinic_routes(
         .build()?;
     page.route_json("**/api/me", me).await?;
 
-    let mut overview = empty_overview();
-    overview.allowed_spaces = vec!["alice".to_string(), "household".to_string()];
+    let mut overview = empty_overview()?;
+    overview.allowed_spaces = vec![
+        SpaceName::try_new("alice")?,
+        SpaceName::try_new("household")?,
+    ];
     overview.circles = vec![circle_summary(
         "household",
         myctx_types::AclRole::Owner,
@@ -218,7 +225,7 @@ async fn setup_paperless_clinic_routes(
         "",
         2,
         0,
-    )];
+    )?];
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
@@ -230,9 +237,9 @@ async fn setup_paperless_clinic_routes(
         "Riverview Clinic",
         "paperless:doc/99",
         vec!["health", "insurance"],
-    );
+    )?;
     pl_hit.folder = "paperless".to_string();
-    pl_hit.uid = 0;
+    pl_hit.uid = None;
     pl_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0));
     pl_hit.original_file_name = Some("clinic-lab-summary.pdf".to_string());
 
@@ -266,7 +273,7 @@ async fn setup_paperless_clinic_routes(
         PaperlessPreviewOutcomeView {
             source_id: src_pl,
             source_name: "Home Paperless".to_string(),
-            doc_id: 99,
+            doc_id: PaperlessDocId::try_new(99)?,
             title: "Clinic Lab Summary".to_string(),
             correspondent: Some("Riverview Clinic".to_string()),
             document_type: Some("Lab Report".to_string()),
@@ -274,7 +281,7 @@ async fn setup_paperless_clinic_routes(
             created: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0)),
             archive_serial_number: None,
             original_file_name: Some("clinic-lab-summary.pdf".to_string()),
-            external_key: "paperless:doc/99".to_string(),
+            external_key: ExternalKey::try_new("paperless:doc/99")?,
             external_uri: "https://paperless.example.com/documents/99/".to_string(),
             default_save_pdf: true,
             import_status: EmailImportStatusWire::New,
@@ -304,18 +311,20 @@ async fn setup_paperless_clinic_routes(
                     );
                 };
                 imported_payloads_route.lock().await.push(payload);
-                RouteAction::json(ImportEmailOutcomeView {
-                    outcome: ImportEmailStatusWire::Created,
-                    document_id: imported_doc_id,
-                    space: "alice".to_string(),
-                    title: "Clinic Lab Summary".to_string(),
-                    external_key: "paperless:doc/99".to_string(),
-                    attachments_saved: 0,
-                    link_added: false,
-                    messages_imported: None,
-                    pdf_saved: Some(false),
-                    external_uri: None,
-                })
+                RouteAction::from_result((|| -> Result<RouteAction> {
+                    Ok(RouteAction::json(ImportEmailOutcomeView {
+                        outcome: ImportEmailStatusWire::Created,
+                        document_id: imported_doc_id,
+                        space: SpaceName::try_new("alice")?,
+                        title: "Clinic Lab Summary".to_string(),
+                        external_key: ExternalKey::try_new("paperless:doc/99")?,
+                        attachments_saved: 0,
+                        link_added: false,
+                        messages_imported: None,
+                        pdf_saved: Some(false),
+                        external_uri: None,
+                    }))
+                })())
             }
         },
     )
@@ -341,9 +350,9 @@ async fn setup_imap_and_paperless_feed_routes(
         .build()?;
     page.route_json("**/api/me", me).await?;
 
-    let mut overview = empty_overview();
+    let mut overview = empty_overview()?;
     overview.total_documents = 1;
-    overview.spaces = vec![space_summary("alice", 1)];
+    overview.spaces = vec![space_summary("alice", 1)?];
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
@@ -355,7 +364,7 @@ async fn setup_imap_and_paperless_feed_routes(
         "Lee <lee@example.com>",
         "Quarterly dental receipt",
         Some("email:42"),
-    );
+    )?;
     email_hit.has_attachments = true;
     let pl_hit = paperless_feed_hit(
         pl_id,
@@ -365,7 +374,7 @@ async fn setup_imap_and_paperless_feed_routes(
         "City Clinic",
         "paperless:99",
         vec!["medical"],
-    );
+    )?;
 
     page.route_json(
         "**/api/sources/feed*",
@@ -395,8 +404,8 @@ async fn setup_imap_and_paperless_feed_routes(
             source_id: imap_id,
             source_name: "Personal Mail".to_string(),
             folder: "INBOX".to_string(),
-            uid: 42,
-            uidvalidity: 7,
+            uid: ImapUid::try_new(42)?,
+            uidvalidity: ImapUidValidity::try_new(7)?,
             from: "Lee <lee@example.com>".to_string(),
             to: Some("alice@example.com".to_string()),
             cc: None,
@@ -404,7 +413,7 @@ async fn setup_imap_and_paperless_feed_routes(
             subject: "Quarterly dental receipt".to_string(),
             date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
             message_id: Some("<m1@example.com>".to_string()),
-            external_key: "email:42".to_string(),
+            external_key: ExternalKey::try_new("email:42")?,
             import_status: EmailImportStatusWire::New,
             existing_document_id: None,
             existing_space: None,
@@ -435,18 +444,20 @@ async fn setup_imap_and_paperless_feed_routes(
                     return RouteAction::json_status(400, api_error("Invalid EmailImportPayload"));
                 };
                 *import_req_body_route.lock().await = Some(payload);
-                RouteAction::json(ImportEmailOutcomeView {
-                    outcome: ImportEmailStatusWire::Created,
-                    document_id: imported_doc_id,
-                    space: "alice".to_string(),
-                    title: "Quarterly dental receipt".to_string(),
-                    external_key: "email:42".to_string(),
-                    attachments_saved: 1,
-                    link_added: false,
-                    messages_imported: None,
-                    pdf_saved: None,
-                    external_uri: None,
-                })
+                RouteAction::from_result((|| -> Result<RouteAction> {
+                    Ok(RouteAction::json(ImportEmailOutcomeView {
+                        outcome: ImportEmailStatusWire::Created,
+                        document_id: imported_doc_id,
+                        space: SpaceName::try_new("alice")?,
+                        title: "Quarterly dental receipt".to_string(),
+                        external_key: ExternalKey::try_new("email:42")?,
+                        attachments_saved: 1,
+                        link_added: false,
+                        messages_imported: None,
+                        pdf_saved: None,
+                        external_uri: None,
+                    }))
+                })())
             }
         },
     )
@@ -457,7 +468,7 @@ async fn setup_imap_and_paperless_feed_routes(
         PaperlessPreviewOutcomeView {
             source_id: pl_id,
             source_name: "Home Paperless".to_string(),
-            doc_id: 99,
+            doc_id: PaperlessDocId::try_new(99)?,
             title: "Clinic Lab Summary".to_string(),
             correspondent: Some("City Clinic".to_string()),
             document_type: Some("Lab Report".to_string()),
@@ -465,7 +476,7 @@ async fn setup_imap_and_paperless_feed_routes(
             created: None,
             archive_serial_number: None,
             original_file_name: None,
-            external_key: "paperless:99".to_string(),
+            external_key: ExternalKey::try_new("paperless:99")?,
             external_uri: "paperless:doc/99".to_string(),
             default_save_pdf: false,
             import_status: EmailImportStatusWire::New,
@@ -556,7 +567,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
         .with_sources(vec![paperless_source_view(pl_id, "Home Paperless", false)])
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let pl_hit = paperless_feed_hit(
@@ -567,7 +578,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
         "City Clinic",
         "paperless:99",
         vec!["medical"],
-    );
+    )?;
     page.route_json(
         "**/api/sources/feed*",
         EmailFeedResponse {
@@ -592,7 +603,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
         PaperlessPreviewOutcomeView {
             source_id: pl_id,
             source_name: "Home Paperless".to_string(),
-            doc_id: 99,
+            doc_id: PaperlessDocId::try_new(99)?,
             title: "Clinic Lab Summary".to_string(),
             correspondent: Some("City Clinic".to_string()),
             document_type: Some("Lab Report".to_string()),
@@ -600,7 +611,7 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
             created: None,
             archive_serial_number: None,
             original_file_name: None,
-            external_key: "paperless:99".to_string(),
+            external_key: ExternalKey::try_new("paperless:99")?,
             external_uri: "paperless:doc/99".to_string(),
             default_save_pdf: false,
             import_status: EmailImportStatusWire::New,
@@ -629,12 +640,17 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
                     );
                 };
                 dismissed_pl_route.store(true, Ordering::Release);
-                RouteAction::json(PaperlessTriageResponse {
-                    source_id: pl_id,
-                    doc_id: payload.doc_id,
-                    external_key: format!("paperless:{}", payload.doc_id),
-                    import_status: EmailImportStatusWire::Dismissed,
-                })
+                RouteAction::from_result((|| -> Result<RouteAction> {
+                    Ok(RouteAction::json(PaperlessTriageResponse {
+                        source_id: pl_id,
+                        doc_id: payload.doc_id,
+                        external_key: ExternalKey::try_new(format!(
+                            "paperless:{}",
+                            payload.doc_id
+                        ))?,
+                        import_status: EmailImportStatusWire::Dismissed,
+                    }))
+                })())
             }
         },
     )
@@ -656,12 +672,17 @@ async fn sources_feed_previews_paperless_doc_and_skips_with_undo() -> Result<()>
                     );
                 };
                 undismissed_pl_route.store(true, Ordering::Release);
-                RouteAction::json(PaperlessTriageResponse {
-                    source_id: pl_id,
-                    doc_id: payload.doc_id,
-                    external_key: format!("paperless:{}", payload.doc_id),
-                    import_status: EmailImportStatusWire::New,
-                })
+                RouteAction::from_result((|| -> Result<RouteAction> {
+                    Ok(RouteAction::json(PaperlessTriageResponse {
+                        source_id: pl_id,
+                        doc_id: payload.doc_id,
+                        external_key: ExternalKey::try_new(format!(
+                            "paperless:{}",
+                            payload.doc_id
+                        ))?,
+                        import_status: EmailImportStatusWire::New,
+                    }))
+                })())
             }
         },
     )
@@ -714,7 +735,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
         )])
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let inbox_hit = imap_feed_hit(
@@ -725,7 +746,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
         "Lee <lee@example.com>",
         "Inbox Message 42",
         Some("email:inbox-42"),
-    );
+    )?;
     let mut archive_hit = imap_feed_hit(
         imap_id,
         "Personal Mail",
@@ -734,7 +755,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
         "Harvey <harvey@example.com>",
         "Archive Message 42 No Key",
         None,
-    );
+    )?;
     archive_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 9, 0, 0));
     archive_hit.message_id = None;
     archive_hit.unseen = false;
@@ -770,6 +791,13 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                 let folder = body.folder;
                 preview_folders_route.lock().await.push(folder.clone());
                 let is_archive = folder == "Archive";
+                let Ok(external_key) = ExternalKey::try_new(if is_archive {
+                    "email:archive-42"
+                } else {
+                    "email:inbox-42"
+                }) else {
+                    return RouteAction::Abort;
+                };
                 RouteAction::json(GetEmailOutcomeView {
                     source_id: imap_id,
                     source_name: "Personal Mail".to_string(),
@@ -791,11 +819,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                     },
                     date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
                     message_id: None,
-                    external_key: if is_archive {
-                        "email:archive-42".to_string()
-                    } else {
-                        "email:inbox-42".to_string()
-                    },
+                    external_key,
                     import_status: EmailImportStatusWire::New,
                     existing_document_id: None,
                     existing_space: None,
@@ -825,8 +849,11 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                 let Ok(body) = req.post_data_as::<EmailTriagePayload>() else {
                     return RouteAction::json_status(400, api_error("Invalid EmailTriagePayload"));
                 };
-                let key = body.external_key.as_str().to_string();
-                dismissed_keys_route.lock().await.push(key.clone());
+                let key = body.external_key.clone();
+                dismissed_keys_route
+                    .lock()
+                    .await
+                    .push(key.as_str().to_string());
                 RouteAction::json(EmailTriageResponse {
                     source_id: imap_id,
                     external_key: key,
@@ -885,7 +912,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
         )])
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let feed_calls_route = Arc::clone(&feed_calls);
@@ -893,40 +920,42 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
         let feed_calls_route = Arc::clone(&feed_calls_route);
         async move {
             feed_calls_route.fetch_add(1, Ordering::AcqRel);
-            let inbox_hit = imap_feed_hit(
-                imap_id,
-                "Personal Mail",
-                "INBOX",
-                42,
-                "Lee <lee@example.com>",
-                "Inbox Message 42",
-                Some("email:inbox-42"),
-            );
-            let mut skipped_hit = imap_feed_hit(
-                imap_id,
-                "Personal Mail",
-                "Archive",
-                43,
-                "Harvey <harvey@example.com>",
-                "Skipped Archive Message",
-                Some("email:archive-43"),
-            );
-            skipped_hit.import_status = EmailImportStatusWire::Dismissed;
-            skipped_hit.unseen = false;
-            RouteAction::json(EmailFeedResponse {
-                cached: false,
-                sources: vec![imap_source_status(imap_id, "Personal Mail", "INBOX", 2, 1)],
-                counts: EmailFeedCountsView {
-                    new: 1,
-                    imported: 0,
-                    dismissed: 1,
-                    archived: 0,
-                    total: 2,
-                },
-                messages: vec![inbox_hit, skipped_hit],
-                next_before: None,
-                has_more: false,
-            })
+            RouteAction::from_result((|| -> Result<RouteAction> {
+                let inbox_hit = imap_feed_hit(
+                    imap_id,
+                    "Personal Mail",
+                    "INBOX",
+                    42,
+                    "Lee <lee@example.com>",
+                    "Inbox Message 42",
+                    Some("email:inbox-42"),
+                )?;
+                let mut skipped_hit = imap_feed_hit(
+                    imap_id,
+                    "Personal Mail",
+                    "Archive",
+                    43,
+                    "Harvey <harvey@example.com>",
+                    "Skipped Archive Message",
+                    Some("email:archive-43"),
+                )?;
+                skipped_hit.import_status = EmailImportStatusWire::Dismissed;
+                skipped_hit.unseen = false;
+                Ok(RouteAction::json(EmailFeedResponse {
+                    cached: false,
+                    sources: vec![imap_source_status(imap_id, "Personal Mail", "INBOX", 2, 1)],
+                    counts: EmailFeedCountsView {
+                        new: 1,
+                        imported: 0,
+                        dismissed: 1,
+                        archived: 0,
+                        total: 2,
+                    },
+                    messages: vec![inbox_hit, skipped_hit],
+                    next_before: None,
+                    has_more: false,
+                }))
+            })())
         }
     })
     .await?;
@@ -937,8 +966,8 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
             source_id: imap_id,
             source_name: "Personal Mail".to_string(),
             folder: "INBOX".to_string(),
-            uid: 42,
-            uidvalidity: 7,
+            uid: ImapUid::try_new(42)?,
+            uidvalidity: ImapUidValidity::try_new(7)?,
             from: "Lee <lee@example.com>".to_string(),
             to: Some("alice@example.com".to_string()),
             cc: None,
@@ -946,7 +975,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
             subject: "Inbox Message 42".to_string(),
             date: Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0)),
             message_id: None,
-            external_key: "email:inbox-42".to_string(),
+            external_key: ExternalKey::try_new("email:inbox-42")?,
             import_status: EmailImportStatusWire::New,
             existing_document_id: None,
             existing_space: None,
@@ -1014,7 +1043,7 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
         .with_sources(vec![imap_source])
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let mut bill_hit = imap_feed_hit(
@@ -1025,7 +1054,7 @@ async fn narrow_mobile_viewports_avoid_horizontal_overflow_on_feed_and_source_ru
         "Billing <billing@utility.example>",
         "Monthly utility bill statement with long subject line for mobile layout verification",
         Some("email:42"),
-    );
+    )?;
     bill_hit.has_attachments = true;
     page.route_json(
         "**/api/sources/feed",
@@ -1081,8 +1110,8 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
         "Lee <lee@example.com>",
         "Invoice Alpha",
         Some("email:10"),
-    );
-    hit_alpha.uidvalidity = 1;
+    )?;
+    hit_alpha.uidvalidity = Some(ImapUidValidity::try_new(1)?);
     hit_alpha.date = Some(myctx_browser_tests::fixtures::utc_ts(
         2026, 12, 20, 10, 0, 0,
     ));
@@ -1099,8 +1128,8 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
         "Harvey <harvey@example.com>",
         "Invoice Beta",
         Some("email:11"),
-    );
-    hit_beta.uidvalidity = 1;
+    )?;
+    hit_beta.uidvalidity = Some(ImapUidValidity::try_new(1)?);
     hit_beta.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0));
     hit_beta.message_id = Some("<b@example.com>".to_string());
     hit_beta.size_bytes = 1024;
@@ -1108,7 +1137,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
     hit_beta.has_attachments = false;
 
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json(
         "**/api/sources/feed",
@@ -1135,12 +1164,12 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
                 return RouteAction::json_status(400, api_error("Invalid EmailPreviewPayload"));
             };
             let uid = payload.uid;
-            let subject = if uid == 10 {
+            let subject = if uid.get() == 10 {
                 "Invoice Alpha"
             } else {
                 "Invoice Beta"
             };
-            let attachments = if uid == 10 {
+            let attachments = if uid.get() == 10 {
                 vec![
                     EmailAttachmentMetaView {
                         filename: "bill.pdf".to_string(),
@@ -1160,6 +1189,9 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
             } else {
                 Vec::new()
             };
+            let Ok(external_key) = ExternalKey::try_new(format!("email:{uid}")) else {
+                return RouteAction::Abort;
+            };
             RouteAction::json(GetEmailOutcomeView {
                 source_id: src_id,
                 source_name: "Personal Mail".to_string(),
@@ -1175,7 +1207,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
                     2026, 12, 20, 10, 0, 0,
                 )),
                 message_id: Some("<a@example.com>".to_string()),
-                external_key: format!("email:{uid}"),
+                external_key,
                 import_status: EmailImportStatusWire::New,
                 existing_document_id: None,
                 existing_space: None,
@@ -1198,7 +1230,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
             };
             RouteAction::json(EmailTriageResponse {
                 source_id: src_id,
-                external_key: payload.external_key.as_str().to_string(),
+                external_key: payload.external_key,
                 import_status: EmailImportStatusWire::Dismissed,
             })
         },
@@ -1244,7 +1276,7 @@ async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox()
         .with_sources(vec![imap_source])
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let mut dental_hit = imap_feed_hit(
@@ -1255,7 +1287,7 @@ async fn mid_breakpoint_1000px_feed_hides_split_toggle_and_uses_select_mailbox()
         "Lee <lee@example.com>",
         "Dental receipt",
         Some("email:42"),
-    );
+    )?;
     dental_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 9, 0, 0));
     page.route_json(
         "**/api/sources/feed*",
@@ -1322,7 +1354,7 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
         .with_sources(vec![imap_source])
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let mut dental_hit = imap_feed_hit(
@@ -1333,7 +1365,7 @@ async fn narrow_feed_filter_menu_orders_folder_before_attachments_and_renders_ac
         "Lee <lee@example.com>",
         "Dental receipt",
         Some("email:42"),
-    );
+    )?;
     dental_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 9, 0, 0));
     page.route_json(
         "**/api/sources/feed*",

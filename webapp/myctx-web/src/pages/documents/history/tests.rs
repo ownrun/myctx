@@ -5,22 +5,22 @@ use super::model::{
     HistoryMode, InitialVersionSelection, resolve_compare_base, resolve_initial_version_selection,
 };
 
-fn ver_row(version: i32) -> ContentVersionSummary {
-    ContentVersionSummary {
+fn ver_row(version: i32) -> anyhow::Result<ContentVersionSummary> {
+    Ok(ContentVersionSummary {
         version,
         changed_at: Timestamp::UNIX_EPOCH,
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: None,
         changed_fields: Vec::new(),
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         title: "Policy".to_string(),
         tags: Vec::new(),
         starts_on: None,
         ends_on: None,
         archived_at: None,
         body_chars: 120,
-    }
+    })
 }
 
 #[test]
@@ -38,8 +38,8 @@ fn history_mode_parses_query_case_insensitively() {
 }
 
 #[test]
-fn single_version_forces_snapshot_with_no_compare_base() {
-    let mut rows = vec![ver_row(1)];
+fn single_version_forces_snapshot_with_no_compare_base() -> anyhow::Result<()> {
+    let mut rows = vec![ver_row(1)?];
     let sel = resolve_initial_version_selection(&mut rows, None, Some(1));
     assert_eq!(
         sel,
@@ -50,15 +50,17 @@ fn single_version_forces_snapshot_with_no_compare_base() {
         }
     );
 
-    let mut rows2 = vec![ver_row(1)];
+    let mut rows2 = vec![ver_row(1)?];
     let sel2 = resolve_initial_version_selection(&mut rows2, None, None);
     assert_eq!(sel2.compare_from, None);
     assert!(sel2.force_snapshot);
+    Ok(())
 }
 
 #[test]
-fn multi_version_sorts_descending_and_resolves_explicit_or_previous_compare_base() {
-    let mut rows = vec![ver_row(1), ver_row(4), ver_row(2)];
+fn multi_version_sorts_descending_and_resolves_explicit_or_previous_compare_base()
+-> anyhow::Result<()> {
+    let mut rows = vec![ver_row(1)?, ver_row(4)?, ver_row(2)?];
     let sel = resolve_initial_version_selection(&mut rows, Some(99), Some(1));
     assert_eq!(
         rows.iter().map(|r| r.version).collect::<Vec<_>>(),
@@ -77,4 +79,5 @@ fn multi_version_sorts_descending_and_resolves_explicit_or_previous_compare_base
     assert_eq!(resolve_compare_base(&rows, 4, Some(99)), Some(2));
     assert_eq!(resolve_compare_base(&rows, 2, None), Some(1));
     assert_eq!(resolve_compare_base(&rows, 1, None), None);
+    Ok(())
 }

@@ -42,7 +42,7 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
     let doc_id = DocumentUuid::parse("77777777-7777-4777-8777-777777777777")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;
@@ -53,7 +53,7 @@ async fn shortcuts_modal_sidebar_collapse_document_reader_shortcuts_and_mobile_n
             "alice",
             "Shortcut Test Doc",
             "Body text for shortcuts",
-        ),
+        )?,
     )
     .await?;
     page.route_json(
@@ -170,7 +170,7 @@ async fn theme_preserves_myctx_console_theme_tracks_os_prefers_color_scheme_in_s
     let session_id = SessionUuid::parse("01950000-0000-7000-8000-000000000100")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/auth", demo_auth_info(session_id)?)
         .await?;
@@ -284,20 +284,22 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
     page.route("**/api/content/overview*", |req| async move {
-        let mut overview = empty_overview();
-        overview.spaces = vec![space_summary("alice", 1), space_summary("family", 2)];
-        overview.circles = vec![circle_summary(
-            "family",
-            myctx_types::AclRole::Owner,
-            false,
-            "",
-            2,
-            2,
-        )];
-        if req.query_param("space").as_deref() == Some("family") {
-            overview.tags = vec![tag_summary("insurance", 2), tag_summary("home", 1)];
-        }
-        RouteAction::json(overview)
+        RouteAction::from_result((|| -> Result<RouteAction> {
+            let mut overview = empty_overview()?;
+            overview.spaces = vec![space_summary("alice", 1)?, space_summary("family", 2)?];
+            overview.circles = vec![circle_summary(
+                "family",
+                myctx_types::AclRole::Owner,
+                false,
+                "",
+                2,
+                2,
+            )?];
+            if req.query_param("space").as_deref() == Some("family") {
+                overview.tags = vec![tag_summary("insurance", 2), tag_summary("home", 1)];
+            }
+            Ok(RouteAction::json(overview))
+        })())
     })
     .await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
@@ -310,7 +312,7 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
         "wifi_password",
         ApprovalDecision::Pending,
     )?;
-    approval.space = Some("family".to_string());
+    approval.space = Some(myctx_types::SpaceName::try_new("family")?);
     approval.client_id = "dyn$claude".to_string();
     approval.default_name = Some("Claude".to_string());
     approval.reported_name = None;

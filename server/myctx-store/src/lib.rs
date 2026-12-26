@@ -9,8 +9,8 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind, is_managed_blob_uri};
-use myctx_core::validated::{DocumentUuid, FileUuid};
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::validated::{CircleName, DocumentUuid, FileUuid, SpaceName, Username};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -50,13 +50,13 @@ pub fn access_role(level: i16) -> AclRole {
 pub struct WhoamiRow {
     pub user_id: Option<Uuid>,
     pub username: String,
-    pub allowed_spaces: Vec<String>,
+    pub allowed_spaces: Vec<SpaceName>,
 }
 
 /// Active circle membership summary from `context.my_circles()`.
 #[derive(Debug, Clone, Serialize)]
 pub struct MyCircleRow {
-    pub circle: String,
+    pub circle: CircleName,
     pub role: AclRole,
     pub auto_co_own: bool,
     pub description: String,
@@ -68,7 +68,7 @@ pub struct MyCircleRow {
 /// Shared Console and MCP response. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentMemberRow {
-    pub member: String,
+    pub member: Username,
     pub role: AclRole,
     pub from_version: i32,
 }
@@ -77,7 +77,7 @@ pub struct DocumentMemberRow {
 /// Shared Console and MCP response. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentCircleRow {
-    pub circle: String,
+    pub circle: CircleName,
     pub access: CircleAccess,
     pub from_version: i32,
 }
@@ -105,7 +105,7 @@ pub struct RawFileRow {
 #[derive(Debug, Clone)]
 pub struct ActiveFileMeta {
     pub raw: RawFileRow,
-    pub space: String,
+    pub space: SpaceName,
     /// Parent document title when caller also holds `context:read`; `None` for vault-only tokens.
     pub document_title: Option<String>,
     pub document_archived: bool,
@@ -362,7 +362,7 @@ pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow
     Ok(WhoamiRow {
         user_id: row.try_get("user_id").map_err(AppError::from_sqlx)?,
         username,
-        allowed_spaces: row.try_get("allowed_spaces").map_err(AppError::from_sqlx)?,
+        allowed_spaces: row.validated_vec("allowed_spaces")?,
     })
 }
 
@@ -381,7 +381,7 @@ pub async fn load_my_circles(
         .map(|r| {
             let raw_role: String = r.get("role");
             Ok(MyCircleRow {
-                circle: r.get("circle"),
+                circle: r.validated("circle")?,
                 role: parse_acl_role(&raw_role)?,
                 auto_co_own: r.get("auto_co_own"),
                 description: r.get("description"),
@@ -413,7 +413,7 @@ pub async fn load_document_acl_rows(
     .map(|r| {
         let raw_role: String = r.get("role");
         Ok(DocumentMemberRow {
-            member: r.get("member"),
+            member: r.validated("member")?,
             role: parse_acl_role(&raw_role)?,
             from_version: r.get("from_version"),
         })
@@ -450,7 +450,7 @@ pub async fn load_document_acl_rows(
     .map(|r| {
         let raw_access: String = r.get("access");
         Ok(DocumentCircleRow {
-            circle: r.get("circle"),
+            circle: r.validated("circle")?,
             access: parse_circle_access(&raw_access)?,
             from_version: r.get("from_version"),
         })
@@ -484,7 +484,7 @@ pub use myctx_core::types::FILE_EXTRACTOR_VERSION;
 pub struct FileMatch {
     pub file: RawFileRow,
     pub title: Option<String>,
-    pub space: String,
+    pub space: SpaceName,
     pub page: Option<i32>,
     pub excerpt: Option<String>,
 }
@@ -642,7 +642,7 @@ pub async fn browse_files(
             Ok(FileMatch {
                 file: map_raw_file_row(r)?,
                 title: r.get("title"),
-                space: r.get("space"),
+                space: r.validated("space")?,
                 page: r.get("page_no"),
                 excerpt: r.get("excerpt"),
             })
@@ -808,7 +808,7 @@ pub async fn load_active_file_meta(
 
     Ok(Some(ActiveFileMeta {
         raw,
-        space: r.get("space"),
+        space: r.validated("space")?,
         document_title,
         document_archived: r.get("document_archived"),
     }))

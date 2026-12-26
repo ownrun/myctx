@@ -4,10 +4,10 @@ use std::time::Instant;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use myctx_core::RowEntityUuid as _;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, DocumentUuid, SourceUuid, UserId};
+use myctx_core::validated::{AuthScope, DocumentUuid, SourceUuid, SpaceName, UserId};
+use myctx_core::{RowEntityUuid as _, RowValidated as _};
 use sqlx::Row;
 
 use super::SourceSyncEngine;
@@ -159,7 +159,7 @@ pub async fn resolve_email_statuses(
                                 .unwrap_or_default();
                             e.insert(ExistingDocumentInfo {
                                 id: row.entity_uuid("id")?,
-                                space: row.get::<String, _>("space"),
+                                space: row.validated("space")?,
                                 archived: row.get::<bool, _>("archived"),
                                 covered_keys,
                             });
@@ -836,7 +836,7 @@ pub fn classify_email_status(
     ext_key: Option<&str>,
     existing_map: &HashMap<String, ExistingDocumentInfo>,
     dismissed_set: &HashSet<String>,
-) -> (EmailImportStatus, Option<DocumentUuid>, Option<String>) {
+) -> (EmailImportStatus, Option<DocumentUuid>, Option<SpaceName>) {
     let Some(key) = ext_key else {
         return (EmailImportStatus::New, None, None);
     };
@@ -1143,7 +1143,7 @@ pub fn group_email_threads(hits: Vec<RawFeedHit>, query: Option<&str>) -> Vec<Ra
 struct AnnotatedThread {
     import_status: EmailImportStatus,
     existing_document_id: Option<DocumentUuid>,
-    existing_space: Option<String>,
+    existing_space: Option<SpaceName>,
     members: Vec<EmailThreadMember>,
 }
 

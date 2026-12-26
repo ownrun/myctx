@@ -320,8 +320,8 @@ pub(super) fn ReaderInspector(
                                 && can_access_vault.get();
                             let file_count = doc.files.len();
                             let files_preview = doc.files.clone();
-                            let space_str = doc.space.clone();
-                            let space_for_nav = SpaceName::try_new(doc.space.clone()).ok();
+                            let space_str = doc.space.as_str().to_string();
+                            let space_for_nav = Some(doc.space.clone());
                             let ver_str = format!("v{}", doc.version);
                             let updated_rel = format_relative_past_ts(doc.updated_at);
                             let updated_iso = format_ts_iso(doc.updated_at);

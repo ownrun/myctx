@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use myctx_core::RowTimestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, CircleAccess};
-use myctx_core::validated::{DocumentUuid, UserId};
+use myctx_core::validated::{CircleName, DocumentUuid, SpaceName, UserId, Username};
+use myctx_core::{RowTimestamp, RowValidated, collect_validated};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -18,7 +18,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct CircleMemberRow {
-    pub member: String,
+    pub member: Username,
     pub role: AclRole,
     pub joined_at: Timestamp,
 }
@@ -42,7 +42,7 @@ impl CircleDetailOptions {
 
 #[derive(Debug, Clone)]
 pub struct CircleDetail {
-    pub name: String,
+    pub name: CircleName,
     pub description: String,
     pub auto_co_own: bool,
     pub my_role: Option<AclRole>,
@@ -127,8 +127,8 @@ pub struct MoveDocumentSpaceParams {
 pub struct MoveDocumentSpaceResult {
     pub document_id: DocumentUuid,
     pub title: String,
-    pub from_space: String,
-    pub to_space: String,
+    pub from_space: SpaceName,
+    pub to_space: SpaceName,
     pub version: i32,
     pub changed: bool,
     pub audit_redaction: Option<&'static str>,
@@ -160,7 +160,7 @@ impl MemberScope<'_> {
     clippy::disallowed_methods,
     reason = "usernames come from mcp.users_ro"
 )]
-pub async fn list_known_users(pools: &DbPools) -> Result<Vec<String>, AppError> {
+pub async fn list_known_users(pools: &DbPools) -> Result<Vec<Username>, AppError> {
     let mut users: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT username FROM mcp.users_ro WHERE enabled = TRUE ORDER BY username ASC",
     )
@@ -169,7 +169,7 @@ pub async fn list_known_users(pools: &DbPools) -> Result<Vec<String>, AppError> 
     .map_err(AppError::from_sqlx)?;
     users.sort();
     users.dedup();
-    Ok(users)
+    collect_validated(users)
 }
 
 /// Load circle members grouped by circle name inside an active RLS transaction.
@@ -211,7 +211,7 @@ pub async fn load_members_by_circle(
                 .entry(circle_name)
                 .or_default()
                 .push(CircleMemberRow {
-                    member: mr.get("member"),
+                    member: mr.validated("member")?,
                     role,
                     joined_at: mr.timestamp("joined_at"),
                 });
@@ -281,7 +281,7 @@ pub async fn load_circle_detail(
     };
 
     Ok(CircleDetail {
-        name: row.get("name"),
+        name: row.validated("name")?,
         description: row.get("description"),
         auto_co_own: row.get("auto_co_own"),
         my_role: my_roles.remove(circle),
@@ -539,7 +539,7 @@ pub async fn list_circles(
                 .map(|cr| (cr.get("circle"), cr.get("cnt")))
                 .collect();
 
-                Ok(circle_rows
+                circle_rows
                     .into_iter()
                     .filter_map(|r| {
                         let name: String = r.get("name");
@@ -547,19 +547,23 @@ pub async fn list_circles(
                         // between the circle query and roster query (never emit an empty role).
                         let my_role = my_roles.remove(&name)?;
                         let members = members_by_circle.remove(&name).unwrap_or_default();
-                        Some(CircleDetail {
-                            my_role: Some(my_role),
-                            member_count: members.len() as i64,
-                            document_count: Some(counts.get(&name).copied().unwrap_or(0)),
-                            name,
-                            description: r.get("description"),
-                            auto_co_own: r.get("auto_co_own"),
-                            members,
-                            created_at: r.timestamp("created_at"),
-                            archived_at: r.opt_timestamp("archived_at"),
-                        })
+                        let document_count = counts.get(&name).copied().unwrap_or(0);
+                        Some(
+                            r.validated::<CircleName>("name")
+                                .map(|circle_name| CircleDetail {
+                                    my_role: Some(my_role),
+                                    member_count: members.len() as i64,
+                                    document_count: Some(document_count),
+                                    name: circle_name,
+                                    description: r.get("description"),
+                                    auto_co_own: r.get("auto_co_own"),
+                                    members,
+                                    created_at: r.timestamp("created_at"),
+                                    archived_at: r.opt_timestamp("archived_at"),
+                                }),
+                        )
                     })
-                    .collect())
+                    .collect::<Result<Vec<_>, AppError>>()
             })
         })
         .await
@@ -1467,7 +1471,7 @@ pub async fn move_document_space(
                 }
 
                 let can_access_vault: bool = preflight.get("can_access_vault");
-                let mut from_space: String = preflight.get("space");
+                let mut from_space: SpaceName = preflight.validated("space")?;
                 let mut title: String = preflight.get("title");
                 let mut current_version: i32 = preflight.get("version");
                 let mut current_updated_at: Timestamp = preflight.timestamp("updated_at");
@@ -1485,7 +1489,7 @@ pub async fn move_document_space(
                     .into_app_error(None));
                 }
 
-                let mut is_move = params.target_space != from_space;
+                let mut is_move = from_space != params.target_space;
                 if is_move {
                     // Canonical lock order: lock target circle FOR SHARE before locking document FOR UPDATE.
                     let _ = sqlx::query("SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE")
@@ -1511,7 +1515,7 @@ pub async fn move_document_space(
                         ));
                     }
 
-                    from_space = row.get("space");
+                    from_space = row.validated("space")?;
                     title = row.get("title");
                     current_version = row.get("version");
                     current_updated_at = row.timestamp("updated_at");
@@ -1529,7 +1533,7 @@ pub async fn move_document_space(
                         .into_app_error(None));
                     }
 
-                    is_move = params.target_space != from_space;
+                    is_move = from_space != params.target_space;
                 }
 
                 let has_secret = if is_move {
@@ -1609,12 +1613,12 @@ pub async fn move_document_space(
                         .await
                         .map_err(AppError::from_sqlx)?;
 
-                        let to_space: String = moved.get("space");
+                        let to_space: SpaceName = moved.validated("space")?;
                         let redaction = if params.include_move_summary {
                             let to_is_circle: bool = sqlx::query_scalar(
                                 "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1)",
                             )
-                            .bind(&to_space)
+                            .bind(to_space.as_str())
                             .fetch_one(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;

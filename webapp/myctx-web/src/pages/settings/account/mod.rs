@@ -409,7 +409,7 @@ pub fn AccountSettingsView(
                     .unwrap_or_else(|| username_store.try_get_value().unwrap_or_default());
                 let target_sp = info_opt
                     .as_ref()
-                    .map(|i| i.target_space.clone())
+                    .map(|i| i.target_space.as_str().to_string())
                     .unwrap_or_else(|| target_space_store.try_get_value().unwrap_or_default());
                 let primary_name = if disp_name.is_empty() {
                     username_str.clone()

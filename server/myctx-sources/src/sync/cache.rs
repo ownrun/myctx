@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_core::validated::{DocumentUuid, SourceUuid, UserId};
+use myctx_core::validated::{DocumentUuid, SourceUuid, SpaceName, UserId};
 
 use super::types::EmailFeedSourceStatus;
 use crate::imap::ImapSearchHit;
@@ -33,7 +33,7 @@ pub struct FeedCacheKey {
 #[derive(Debug, Clone)]
 pub struct ExistingDocumentInfo {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub archived: bool,
     pub covered_keys: HashSet<String>,
 }
@@ -90,7 +90,7 @@ impl RawFeedHit {
             RawFeedHitPayload::ImapThread { members, .. } => {
                 members.last().map(|m| u64::from(m.hit.uid)).unwrap_or(0)
             }
-            RawFeedHitPayload::Paperless(doc) => doc.doc_id,
+            RawFeedHitPayload::Paperless(doc) => doc.doc_id.get(),
         }
     }
 

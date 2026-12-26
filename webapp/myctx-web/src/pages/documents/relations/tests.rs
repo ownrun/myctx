@@ -9,7 +9,7 @@ fn related(id: u128, kind: RelatedDocumentKind) -> anyhow::Result<RelatedDocumen
     Ok(RelatedDocumentView {
         id: DocumentUuid::from_non_nil(Uuid::from_u128(id))?,
         title: format!("Doc {id}"),
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         tags: Vec::new(),
         external_key: None,
         version: 1,

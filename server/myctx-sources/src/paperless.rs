@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
-use myctx_types::validated::{DocumentTitle, SourceUuid, Tag, UploadFilename};
+use myctx_types::validated::{DocumentTitle, PaperlessDocId, SourceUuid, Tag, UploadFilename};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -18,7 +18,6 @@ use crate::crypto::PaperlessCredentials;
 use crate::resolve::resolve_public_host;
 use crate::store::{
     PaperlessSourceConfig, format_paperless_external_key, format_paperless_external_uri,
-    validate_paperless_doc_id,
 };
 
 const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,7 +40,7 @@ pub struct PaperlessTestResult {
 /// Summary of one Paperless-ngx document returned by `list_documents`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessDocumentSummary {
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     pub title: String,
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
@@ -62,7 +61,7 @@ pub struct PaperlessListResult {
 /// Full Paperless-ngx document returned by `PaperlessTransport::get_document`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaperlessDocumentDetail {
-    pub doc_id: u64,
+    pub doc_id: PaperlessDocId,
     pub title: String,
     pub correspondent: Option<String>,
     pub document_type: Option<String>,
@@ -115,7 +114,7 @@ pub trait PaperlessTransport: Send + Sync {
         &'a self,
         cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>>;
 
@@ -123,7 +122,7 @@ pub trait PaperlessTransport: Send + Sync {
         &'a self,
         cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>>;
 }
@@ -261,18 +260,21 @@ impl PaperlessTransport for LivePaperlessTransport {
                 }
             };
             let mut documents = Vec::with_capacity(page.results.len());
-            page.results.into_iter().for_each(|raw| {
-                let summary = map_raw_summary(raw, &corr_map, &types_map, &tags_map);
-                if !wanted_tags.is_empty()
-                    && !summary
-                        .tags
-                        .iter()
-                        .any(|t| wanted_tags.contains(&t.trim().to_lowercase()))
-                {
-                    return;
-                }
-                documents.push(summary);
-            });
+            page.results
+                .into_iter()
+                .try_for_each(|raw| -> Result<(), AppError> {
+                    let summary = map_raw_summary(raw, &corr_map, &types_map, &tags_map)?;
+                    if !wanted_tags.is_empty()
+                        && !summary
+                            .tags
+                            .iter()
+                            .any(|t| wanted_tags.contains(&t.trim().to_lowercase()))
+                    {
+                        return Ok(());
+                    }
+                    documents.push(summary);
+                    Ok(())
+                })?;
 
             let has_more = page.next.is_some() || page.count > documents.len() as u64;
             Ok(PaperlessListResult {
@@ -287,11 +289,10 @@ impl PaperlessTransport for LivePaperlessTransport {
         &'a self,
         cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>> {
         Box::pin(async move {
-            validate_paperless_doc_id(doc_id)?;
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
 
@@ -316,7 +317,7 @@ impl PaperlessTransport for LivePaperlessTransport {
             let corr_map = names_or_empty("correspondents", corr_res);
             let types_map = names_or_empty("document_types", types_res);
 
-            Ok(map_raw_detail(raw, &corr_map, &types_map, &tags_map))
+            map_raw_detail(raw, &corr_map, &types_map, &tags_map)
         })
     }
 
@@ -324,11 +325,10 @@ impl PaperlessTransport for LivePaperlessTransport {
         &'a self,
         cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>> {
         Box::pin(async move {
-            validate_paperless_doc_id(doc_id)?;
             let (base, client, auth) =
                 build_paperless_session(cfg, creds, allowed_private_hosts).await?;
 
@@ -737,11 +737,16 @@ fn map_raw_summary(
     corr_map: &HashMap<u64, String>,
     types_map: &HashMap<u64, String>,
     tags_map: &HashMap<u64, String>,
-) -> PaperlessDocumentSummary {
+) -> Result<PaperlessDocumentSummary, AppError> {
+    let doc_id = PaperlessDocId::try_new(raw.id).map_err(|_out_of_range| {
+        AppError::BadGateway(
+            "Paperless-ngx returned an invalid document ID outside 1..=999999999999.".to_string(),
+        )
+    })?;
     let title = {
         let t = raw.title.trim();
         if t.is_empty() {
-            format!("Paperless document #{}", raw.id)
+            format!("Paperless document #{doc_id}")
         } else {
             t.to_string()
         }
@@ -755,8 +760,8 @@ fn map_raw_summary(
                 .as_deref()
                 .and_then(parse_paperless_datetime)
         });
-    PaperlessDocumentSummary {
-        doc_id: raw.id,
+    Ok(PaperlessDocumentSummary {
+        doc_id,
         title,
         correspondent: raw.correspondent.and_then(|id| corr_map.get(&id).cloned()),
         document_type: raw.document_type.and_then(|id| types_map.get(&id).cloned()),
@@ -764,7 +769,7 @@ fn map_raw_summary(
         created,
         archive_serial_number: raw.archive_serial_number,
         original_file_name: clean_opt_string(raw.original_file_name),
-    }
+    })
 }
 
 fn map_raw_detail(
@@ -772,10 +777,10 @@ fn map_raw_detail(
     corr_map: &HashMap<u64, String>,
     types_map: &HashMap<u64, String>,
     tags_map: &HashMap<u64, String>,
-) -> PaperlessDocumentDetail {
+) -> Result<PaperlessDocumentDetail, AppError> {
     let content = raw.content.clone().unwrap_or_default();
-    let summary = map_raw_summary(raw, corr_map, types_map, tags_map);
-    PaperlessDocumentDetail {
+    let summary = map_raw_summary(raw, corr_map, types_map, tags_map)?;
+    Ok(PaperlessDocumentDetail {
         doc_id: summary.doc_id,
         title: summary.title,
         correspondent: summary.correspondent,
@@ -785,7 +790,7 @@ fn map_raw_detail(
         archive_serial_number: summary.archive_serial_number,
         original_file_name: summary.original_file_name,
         content,
-    }
+    })
 }
 
 fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
@@ -800,7 +805,7 @@ fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
 }
 
 /// Sanitize a Paperless document filename to a safe basename (no path traversal or control chars).
-pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: u64) -> String {
+pub fn sanitize_pdf_filename(raw: Option<&str>, doc_id: PaperlessDocId) -> String {
     raw.and_then(UploadFilename::sanitize_truncated)
         .map(|name| enforce_mime_extension(&name, "application/pdf"))
         .unwrap_or_else(|| format!("paperless-doc-{doc_id}.pdf"))
@@ -984,15 +989,17 @@ mod tests {
     }
 
     #[test]
-    fn imported_pdf_filenames_preserve_the_extension_and_doc_id_fallback() {
+    fn imported_pdf_filenames_preserve_the_extension_and_doc_id_fallback() -> anyhow::Result<()> {
+        let doc_7 = PaperlessDocId::try_new(7)?;
         assert_eq!(
-            sanitize_pdf_filename(Some("../..."), 7),
+            sanitize_pdf_filename(Some("../..."), doc_7),
             "paperless-doc-7.pdf"
         );
         let stem = "界".repeat(UploadFilename::MAX_CHARS);
-        let filename = sanitize_pdf_filename(Some(&format!("dir/{stem}.pdf")), 7);
+        let filename = sanitize_pdf_filename(Some(&format!("dir/{stem}.pdf")), doc_7);
         assert_eq!(filename.chars().count(), UploadFilename::MAX_CHARS);
         assert!(filename.ends_with(".pdf"));
+        Ok(())
     }
 
     #[test]
@@ -1000,7 +1007,7 @@ mod tests {
         let cfg: PaperlessSourceConfig =
             serde_json::from_str(r#"{"base_url":"https://paperless.example.com"}"#)?;
         let mut doc = PaperlessDocumentDetail {
-            doc_id: 1,
+            doc_id: PaperlessDocId::try_new(1)?,
             title: "Trip".into(),
             correspondent: None,
             document_type: None,
@@ -1155,7 +1162,7 @@ mod tests {
         let untagged = transport
             .list_documents(&cfg, &creds, Some("untagged"), 10, &allow)
             .await?;
-        assert_eq!(untagged.documents[0].doc_id, 7);
+        assert_eq!(untagged.documents[0].doc_id.get(), 7);
         assert_eq!(requests.load(Ordering::Relaxed), 0);
         let tagged = transport
             .list_documents(&cfg, &creds, None, 10, &allow)
@@ -1220,7 +1227,9 @@ mod tests {
         };
         let allow = ["127.0.0.1".to_string()];
         let transport = LivePaperlessTransport;
-        let doc = transport.get_document(&cfg, &creds, 1, &allow).await?;
+        let doc = transport
+            .get_document(&cfg, &creds, PaperlessDocId::try_new(1)?, &allow)
+            .await?;
         assert_eq!(doc.tags, ["Travel", "Trip"]);
         let info = transport.test_connection(&cfg, &creds, &allow).await?;
         assert_eq!(info.tags, ["Travel", "Trip"]);
@@ -1230,9 +1239,11 @@ mod tests {
             .await?;
         assert_eq!(found.documents.len(), 1);
         assert_eq!(found.documents[0].tags, ["Trip"]);
-        assert_eq!(found.documents[0].doc_id, 4);
+        assert_eq!(found.documents[0].doc_id.get(), 4);
         assert!(matches!(
-            transport.get_document(&cfg, &creds, 2, &allow).await,
+            transport
+                .get_document(&cfg, &creds, PaperlessDocId::try_new(2)?, &allow)
+                .await,
             Err(AppError::BadGateway(_))
         ));
 
@@ -1264,12 +1275,14 @@ mod tests {
             Err(AppError::BadGateway(msg)) if msg.contains("503")
         ));
         assert!(matches!(
-            transport.get_document(&cfg, &creds, 1, &allow).await,
+            transport
+                .get_document(&cfg, &creds, PaperlessDocId::try_new(1)?, &allow)
+                .await,
             Err(AppError::BadGateway(msg)) if msg.contains("503")
         ));
         assert!(
             transport
-                .get_document(&cfg, &creds, 2, &allow)
+                .get_document(&cfg, &creds, PaperlessDocId::try_new(2)?, &allow)
                 .await?
                 .tags
                 .is_empty()
@@ -1334,7 +1347,7 @@ mod tests {
             .await?;
         assert_eq!(list_res.documents.len(), 1);
         let doc = &list_res.documents[0];
-        assert_eq!(doc.doc_id, 418);
+        assert_eq!(doc.doc_id.get(), 418);
         assert_eq!(doc.title, "2025 Federal Tax Return");
         assert_eq!(doc.correspondent.as_deref(), Some("IRS"));
         assert_eq!(doc.document_type.as_deref(), Some("Tax Return"));
@@ -1342,7 +1355,10 @@ mod tests {
         assert_eq!(doc.archive_serial_number, Some(1042));
 
         // 3. get_document includes OCR content
-        let detail = transport.get_document(&cfg, &creds, 418, &allow).await?;
+        let doc_418 = PaperlessDocId::try_new(418)?;
+        let detail = transport
+            .get_document(&cfg, &creds, doc_418, &allow)
+            .await?;
         assert_eq!(detail.content, "Form 1040 OCR text body");
 
         let prepared = prepare_paperless_document_for_import(
@@ -1393,18 +1409,20 @@ mod tests {
 
         // 4. download_document_pdf accepts valid %PDF- and rejects non-PDF
         let pdf = transport
-            .download_document_pdf(&cfg, &creds, 418, &allow)
+            .download_document_pdf(&cfg, &creds, doc_418, &allow)
             .await?;
         assert!(pdf.bytes.starts_with(b"%PDF-"));
         assert_eq!(pdf.filename, "paperless-doc-418.pdf");
 
         let bad_pdf = transport
-            .download_document_pdf(&cfg, &creds, 419, &allow)
+            .download_document_pdf(&cfg, &creds, PaperlessDocId::try_new(419)?, &allow)
             .await;
         assert!(matches!(bad_pdf, Err(AppError::UnprocessableEntity(_))));
 
         // 5. Redirects are never followed
-        let redirect_err = transport.get_document(&cfg, &creds, 420, &allow).await;
+        let redirect_err = transport
+            .get_document(&cfg, &creds, PaperlessDocId::try_new(420)?, &allow)
+            .await;
         assert!(matches!(
             redirect_err,
             Err(AppError::BadGateway(ref msg)) if msg.contains("redirect")

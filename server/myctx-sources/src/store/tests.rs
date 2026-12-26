@@ -249,9 +249,10 @@ fn validate_email_external_key_enforces_exact_source_bound_hash_format() {
 fn validate_paperless_external_key_and_config_roundtrip() -> anyhow::Result<()> {
     let src_a = SourceUuid::now_v7();
     let src_b = SourceUuid::now_v7();
-    let valid = format_paperless_external_key(src_a, 418);
+    let doc_418 = myctx_core::validated::PaperlessDocId::try_new(418)?;
+    let valid = format_paperless_external_key(src_a, doc_418);
     assert_eq!(valid, format!("paperless:{}:418", src_a.as_uuid().simple()));
-    assert_eq!(validate_paperless_external_key(src_a, &valid)?, 418);
+    assert_eq!(validate_paperless_external_key(src_a, &valid)?, doc_418);
     assert!(validate_triage_external_key(src_a, &valid).is_ok());
 
     // Cross-source UUID rejected

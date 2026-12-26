@@ -92,17 +92,21 @@ pub(super) fn PrimaryRail(
 
     let rail_spaces = Memo::new(move |_| match state.overview.get() {
         Some(Ok(ov)) => {
-            let circle_names: BTreeSet<String> = ov.circles.into_iter().map(|c| c.circle).collect();
+            let circle_names: BTreeSet<String> = ov
+                .circles
+                .into_iter()
+                .map(|c| c.circle.into_inner())
+                .collect();
             ov.spaces
                 .into_iter()
-                .filter_map(|s| {
-                    let parsed = SpaceName::try_new(s.space.clone()).ok()?;
-                    let is_circle = circle_names.contains(&s.space);
-                    Some(RailSpaceItem {
-                        space: parsed,
-                        label: s.space,
+                .map(|s| {
+                    let is_circle = circle_names.contains(s.space.as_str());
+                    let label = s.space.as_str().to_string();
+                    RailSpaceItem {
+                        space: s.space,
+                        label,
                         is_circle,
-                    })
+                    }
                 })
                 .collect::<Vec<_>>()
         }

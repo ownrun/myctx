@@ -174,7 +174,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                 <>
                                     <span class="feed-reader-status-copy">
                                         {if status == EmailImportStatusWire::Archived { "Archived" } else { "Imported" }}
-                                        {sp_opt.map(|sp| view! { <span>" in "<code>{sp}</code></span> })}
+                                        {sp_opt.map(|sp| view! { <span>" in "<code>{sp.into_inner()}</code></span> })}
                                     </span>
                                     {existing_doc.map(|doc_id| view! {
                                         <button

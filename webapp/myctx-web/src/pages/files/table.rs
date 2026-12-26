@@ -153,7 +153,7 @@ pub(super) fn FilesTable(
                                     </div>
 
                                     <div class="doc-col-space" role="cell">
-                                        <code class="doc-space-code">{entry.space}</code>
+                                        <code class="doc-space-code">{entry.space.into_inner()}</code>
                                     </div>
 
                                     <div class="files-col-type" role="cell">

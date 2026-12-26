@@ -184,8 +184,11 @@ pub fn approval_matches_query(row: &SecretApprovalView, query: &str) -> bool {
         agent_label(row),
         row.key.clone(),
         row.title.clone().unwrap_or_default(),
-        row.space.clone().unwrap_or_default(),
-        row.issuer.clone(),
+        row.space
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+            .unwrap_or_default(),
+        row.issuer.as_str().to_string(),
         row.client_id.clone(),
         row.reported_name.clone().unwrap_or_default(),
         row.default_name.clone().unwrap_or_default(),

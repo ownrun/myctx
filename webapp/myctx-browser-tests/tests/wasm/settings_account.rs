@@ -27,7 +27,7 @@ struct AccountTabRoutes {
 
 async fn setup_sign_out_routes(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;
@@ -121,7 +121,7 @@ fn two_sessions(
 async fn setup_account_tab_routes(page: &Page) -> Result<AccountTabRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let current_session_id = SessionUuid::parse(CURRENT_SESSION_ID)?;
@@ -461,7 +461,7 @@ async fn settings_account_identities_audit_filter_renders_invite_and_provisioned
     ];
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/auth/providers", auth_providers_response(Vec::new()))
         .await?;

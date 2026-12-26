@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentSortOrder, DocumentUuid};
 use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
 
 use super::bulk::BulkSelectState;
@@ -17,7 +17,7 @@ pub(super) fn DocumentTable(
     items: ReadSignal<Vec<ContentDocumentSummary>>,
     result_gen: ReadSignal<u64>,
     searching: Memo<bool>,
-    effective_sort: Memo<String>,
+    effective_sort: Memo<DocumentSortOrder>,
     tags: Signal<Vec<String>>,
     bulk: BulkSelectState,
     expanded_hits: ReadSignal<BTreeSet<DocumentUuid>>,
@@ -33,7 +33,7 @@ pub(super) fn DocumentTable(
         let cur_sort = effective_sort.get();
         let cur_gen = if is_search { result_gen.get() } else { 0 };
         let now_ms = js_sys::Date::now();
-        build_doc_table_entries(items.get(), &cur_sort, is_search, cur_gen, now_ms)
+        build_doc_table_entries(items.get(), cur_sort, is_search, cur_gen, now_ms)
     });
 
     view! {
@@ -98,18 +98,18 @@ pub(super) fn DocumentTable(
                 <div
                     class="doc-col-title"
                     role="columnheader"
-                    aria-sort=move || (effective_sort.get() == "title").then_some("ascending")
+                    aria-sort=move || (effective_sort.get() == DocumentSortOrder::Title).then_some("ascending")
                 >
                     <button
                         type="button"
                         class="col-sort-btn"
-                        class:col-sort-active=move || effective_sort.get() == "title"
+                        class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Title
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run("title".to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Title.as_str().to_string());
                         }
                     >
                         <span>"Title"</span>
-                        <Show when=move || effective_sort.get() == "title">
+                        <Show when=move || effective_sort.get() == DocumentSortOrder::Title>
                             <span class="col-sort-mark" aria-hidden="true">"A-Z"</span>
                         </Show>
                     </button>
@@ -123,18 +123,18 @@ pub(super) fn DocumentTable(
                 <div
                     class="doc-col-ver"
                     role="columnheader"
-                    aria-sort=move || (effective_sort.get() == "version").then_some("descending")
+                    aria-sort=move || (effective_sort.get() == DocumentSortOrder::Version).then_some("descending")
                 >
                     <button
                         type="button"
                         class="col-sort-btn"
-                        class:col-sort-active=move || effective_sort.get() == "version"
+                        class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Version
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run("version".to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Version.as_str().to_string());
                         }
                     >
                         <span>"Ver"</span>
-                        <Show when=move || effective_sort.get() == "version">
+                        <Show when=move || effective_sort.get() == DocumentSortOrder::Version>
                             <span class="col-sort-mark" aria-hidden="true">"\u{2193}"</span>
                         </Show>
                     </button>
@@ -142,18 +142,18 @@ pub(super) fn DocumentTable(
                 <div
                     class="doc-col-expiry"
                     role="columnheader"
-                    aria-sort=move || (effective_sort.get() == "expiring").then_some("ascending")
+                    aria-sort=move || (effective_sort.get() == DocumentSortOrder::Expiring).then_some("ascending")
                 >
                     <button
                         type="button"
                         class="col-sort-btn"
-                        class:col-sort-active=move || effective_sort.get() == "expiring"
+                        class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Expiring
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run("expiring".to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Expiring.as_str().to_string());
                         }
                     >
                         <span>"Expiry"</span>
-                        <Show when=move || effective_sort.get() == "expiring">
+                        <Show when=move || effective_sort.get() == DocumentSortOrder::Expiring>
                             <span class="col-sort-mark" aria-hidden="true">"\u{2191}"</span>
                         </Show>
                     </button>
@@ -161,18 +161,18 @@ pub(super) fn DocumentTable(
                 <div
                     class="doc-col-updated"
                     role="columnheader"
-                    aria-sort=move || (effective_sort.get() == "updated").then_some("descending")
+                    aria-sort=move || (effective_sort.get() == DocumentSortOrder::Updated).then_some("descending")
                 >
                     <button
                         type="button"
                         class="col-sort-btn col-sort-right"
-                        class:col-sort-active=move || effective_sort.get() == "updated"
+                        class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Updated
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run("updated".to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Updated.as_str().to_string());
                         }
                     >
                         <span>"Updated"</span>
-                        <Show when=move || effective_sort.get() == "updated">
+                        <Show when=move || effective_sort.get() == DocumentSortOrder::Updated>
                             <span class="col-sort-mark" aria-hidden="true">"\u{2193}"</span>
                         </Show>
                     </button>
@@ -430,7 +430,7 @@ fn DocumentRow(
             </div>
 
             <div class="doc-col-space" role="cell">
-                <code class="doc-space-code">{doc.space}</code>
+                <code class="doc-space-code">{doc.space.into_inner()}</code>
             </div>
 
             <div class="doc-col-tags" role="cell">
@@ -483,7 +483,7 @@ fn DocumentRow(
             </div>
 
             <div class="doc-mobile-meta tabular" aria-hidden="true">
-                <code class="doc-space-code">{doc_space_for_mobile}</code>
+                <code class="doc-space-code">{doc_space_for_mobile.into_inner()}</code>
                 <span class="meta-sep">"\u{00B7}"</span>
                 <span>{ver_for_mobile}</span>
                 {expiry_mobile.map(|(lbl, cls)| view! {

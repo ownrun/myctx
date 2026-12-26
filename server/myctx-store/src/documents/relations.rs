@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::{DocumentLinkDirection, RelatedDocumentKind};
-use myctx_core::validated::DocumentUuid;
-use myctx_core::{RowEntityUuid, RowTimestamp, to_raw_uuids};
+use myctx_core::validated::{DocumentUuid, LinkRelation, SpaceName};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ pub struct DocumentRelations {
 #[derive(Debug, Serialize)]
 pub struct DocumentLink {
     pub direction: DocumentLinkDirection,
-    pub relation: String,
+    pub relation: LinkRelation,
     pub note: String,
     pub created_by: String,
     pub created_at: Timestamp,
@@ -34,7 +34,7 @@ pub struct DocumentLink {
 #[derive(Debug, Serialize)]
 pub struct LinkTarget {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub external_key: Option<String>,
     pub version: i32,
@@ -51,7 +51,7 @@ pub struct DocumentAccessSummary {
 #[derive(Debug, Serialize)]
 pub struct RelatedDocument {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
@@ -141,7 +141,7 @@ pub async fn load(
                 let id: DocumentUuid = r.entity_uuid("id")?;
                 Ok(RelatedDocument {
                     id,
-                    space: r.get("space"),
+                    space: r.validated("space")?,
                     title: r.get("title"),
                     tags: r.get("tags"),
                     external_key: r.get("external_key"),

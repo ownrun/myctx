@@ -41,7 +41,7 @@ async fn setup_owned_and_readonly_documents(
 ) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
 
-    let mut overview = empty_overview();
+    let mut overview = empty_overview()?;
     overview.total_documents = 2;
     overview.expiring_soon_count = 1;
     page.route_json("**/api/content/overview*", overview)
@@ -54,7 +54,9 @@ async fn setup_owned_and_readonly_documents(
             .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
             .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
 
-        let mut owned = document_summary(owned_id, "alice", "Owned Policy");
+        let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
+            return RouteAction::Abort;
+        };
         owned.snippet = "Coverage overview text".to_string();
         owned.tags = vec!["home".to_string(), "insurance".to_string()];
         owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
@@ -63,7 +65,10 @@ async fn setup_owned_and_readonly_documents(
         owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
         owned.my_access = myctx_types::AclRole::Owner;
 
-        let mut read_only = document_summary(read_only_id, "family", "Shared Read-Only Note");
+        let Ok(mut read_only) = document_summary(read_only_id, "family", "Shared Read-Only Note")
+        else {
+            return RouteAction::Abort;
+        };
         read_only.snippet = "Read only notes".to_string();
         read_only.tags = vec!["home".to_string()];
         read_only.version = 1;
@@ -87,8 +92,8 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
     let requests = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    let mut overview = empty_overview();
-    overview.allowed_spaces = vec!["alice".to_string()];
+    let mut overview = empty_overview()?;
+    overview.allowed_spaces = vec![myctx_types::SpaceName::try_new("alice")?];
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
@@ -101,7 +106,9 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
             let has_q = q.as_deref().is_some_and(|s| !s.is_empty());
             requests_route.lock().await.push((q, sort.clone()));
 
-            let mut doc = document_summary(doc_id, "alice", "Repo Review Notes");
+            let Ok(mut doc) = document_summary(doc_id, "alice", "Repo Review Notes") else {
+                return RouteAction::Abort;
+            };
             doc.snippet = "Review summary".to_string();
             doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             if has_q {
@@ -180,7 +187,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
     let doc_id = DocumentUuid::parse("66666666-6666-4666-8666-666666666666")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let queries: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -199,7 +206,9 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
                 return RouteAction::json_status(503, api_error("Search unavailable"));
             }
 
-            let mut doc = document_summary(doc_id, "alice", "Recovered Search Hit");
+            let Ok(mut doc) = document_summary(doc_id, "alice", "Recovered Search Hit") else {
+                return RouteAction::Abort;
+            };
             doc.snippet = "Matched text".to_string();
             doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             doc.score = Some(1.0);
@@ -278,7 +287,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
         signed_in_me_builder().with_sources_enabled(true).build()?,
     )
     .await?;
-    let mut overview = vault_overview();
+    let mut overview = vault_overview()?;
     overview.total_documents = 1;
     overview.email_count = 1;
     page.route_json("**/api/content/overview*", overview)
@@ -295,7 +304,9 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
                 return RouteAction::json_status(503, api_error("Search backend down"));
             }
 
-            let mut doc = document_summary(doc_id, "alice", "Initial Cached Row");
+            let Ok(mut doc) = document_summary(doc_id, "alice", "Initial Cached Row") else {
+                return RouteAction::Abort;
+            };
             doc.snippet = "Row body".to_string();
             doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
@@ -361,7 +372,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
         signed_in_me_builder().with_sources_enabled(true).build()?,
     )
     .await?;
-    let mut overview = vault_overview();
+    let mut overview = vault_overview()?;
     overview.total_documents = 1;
     overview.email_count = 1;
     page.route_json("**/api/content/overview*", overview)
@@ -379,7 +390,9 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
 
             let mut resp = empty_documents_response();
             if has_q {
-                let mut doc = document_summary(doc_id, "alice", "Global Email Hit");
+                let Ok(mut doc) = document_summary(doc_id, "alice", "Global Email Hit") else {
+                    return RouteAction::Abort;
+                };
                 doc.snippet = "From connector".to_string();
                 doc.external_key = Some("email:1".to_string());
                 doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
@@ -589,7 +602,7 @@ async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<(
 
     // Empty documents with sources_enabled=false shows AI-only subtitle and primary MCP setup button.
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;

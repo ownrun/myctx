@@ -16,11 +16,16 @@ pub fn space_menu_options(
             .checked(selected.is_empty()),
     ];
     if let Some(ov) = overview {
-        let circles: BTreeSet<String> = ov.circles.into_iter().map(|c| c.circle).collect();
+        let circles: BTreeSet<String> = ov
+            .circles
+            .into_iter()
+            .map(|c| c.circle.into_inner())
+            .collect();
         opts.extend(ov.spaces.into_iter().map(|sp| {
-            let is_circle = circles.contains(&sp.space);
+            let is_circle = circles.contains(sp.space.as_str());
             let checked = selected == sp.space;
-            DropdownOption::new(sp.space.clone(), sp.space)
+            let label = sp.space.as_str().to_string();
+            DropdownOption::new(label.clone(), label)
                 .detail(if is_circle { "Circle" } else { "Personal" })
                 .icon(if is_circle {
                     IconName::Users

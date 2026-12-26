@@ -9,11 +9,12 @@ use jiff::Timestamp;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
+pub use myctx_core::types::ApprovalDecision as SecretApprovalDecision;
 use myctx_core::validated::{
     AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
-    SecretFieldKey, SecretRequestUuid,
+    SecretFieldKey, SecretRequestUuid, SpaceName, StoredOidcIssuer,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp, collect_entity_uuids, to_raw_uuids};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
@@ -30,7 +31,7 @@ pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
 /// Audited secret reveal result (custom `Debug` redacts `data`).
 pub struct RevealedSecret {
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     /// Parent document title when caller also holds `context:read`; `None` for vault-only tokens.
     pub title: Option<String>,
     pub ends_on: Option<Timestamp>,
@@ -138,7 +139,7 @@ pub async fn reveal_secret(
 
                 struct LoadedSecretRow {
                     document_id: DocumentUuid,
-                    space: String,
+                    space: SpaceName,
                     title: Option<String>,
                     ends_on: Option<Timestamp>,
                     latest_version: i32,
@@ -188,7 +189,7 @@ pub async fn reveal_secret(
 
                 let loaded = LoadedSecretRow {
                     document_id: row.entity_uuid("id")?,
-                    space: row.get("space"),
+                    space: row.validated("space")?,
                     title,
                     ends_on,
                     latest_version: row.get("version"),
@@ -243,7 +244,7 @@ pub async fn reveal_secret(
 
                     RevealedSecret {
                         document_id,
-                        space: ver_row.get("space"),
+                        space: ver_row.validated("space")?,
                         title,
                         ends_on,
                         version: ver_row.get("version"),
@@ -303,7 +304,7 @@ pub async fn reveal_secret(
                 )
                 .bind(out.document_id.as_uuid())
                 .bind(out.version)
-                .bind(&out.space)
+                .bind(out.space.as_str())
                 .bind(&audit_keys)
                 .execute(&mut **tx)
                 .await
@@ -1021,23 +1022,15 @@ pub const APPROVALS: &str = "SELECT jsonb_build_object(
                AND (a.decision = 'pending' OR f.id IS NOT NULL OR s.version IS NOT NULL OR i.id IS NULL)
              ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SecretApprovalDecision {
-    Pending,
-    Once,
-    Always,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretApprovalEntry {
     pub id: ApprovalUuid,
     pub document_id: DocumentUuid,
     pub title: Option<String>,
-    pub space: Option<String>,
+    pub space: Option<SpaceName>,
     pub key: String,
     pub file_id: Option<FileUuid>,
-    pub issuer: String,
+    pub issuer: StoredOidcIssuer,
     pub client_id: String,
     pub connection_id: ConnectionId,
     pub agent_id: AgentId,

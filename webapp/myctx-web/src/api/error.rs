@@ -441,8 +441,9 @@ mod tests {
     fn validates_uploaded_file_status_storage_checksum_and_document_id() -> anyhow::Result<()> {
         let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(77))?;
         let file_id = myctx_types::FileUuid::from_non_nil(uuid::Uuid::from_u128(88))?;
+        let checksum = "a".repeat(64);
         let valid_body = format!(
-            r#"{{"file_id":"{file_id}","document_id":"{doc_id}","space":"personal","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"abc123","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
+            r#"{{"file_id":"{file_id}","document_id":"{doc_id}","space":"personal","filename":"doc.pdf","description":"","mime_type":"application/pdf","size_bytes":100,"checksum":"{checksum}","storage":"blob","created_by":"alice","created_at":"2026-12-20T00:00:00Z"}}"#
         );
 
         assert!(
@@ -473,9 +474,14 @@ mod tests {
                 .is_err()
         );
 
-        let missing_checksum = valid_body.replace(r#""checksum":"abc123","#, "");
+        let missing_checksum = valid_body.replace(&format!(r#""checksum":"{checksum}","#), "");
         assert!(
             parse_and_validate_uploaded_file(201, &missing_checksum, &[201], Some(doc_id), None)
+                .is_err()
+        );
+        let bad_checksum = valid_body.replace(&checksum, "abc123");
+        assert!(
+            parse_and_validate_uploaded_file(201, &bad_checksum, &[201], Some(doc_id), None)
                 .is_err()
         );
 

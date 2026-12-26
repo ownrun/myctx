@@ -378,7 +378,7 @@ pub(super) fn FilesUploadPicker(
                 DocPickerOption {
                     id: doc.id,
                     title: doc.title,
-                    meta: doc.space,
+                    meta: doc.space.into_inner(),
                     badge,
                     disabled: !can_attach,
                 }
@@ -654,7 +654,7 @@ pub(super) fn FilesUploadPicker(
                                                             state.set_attach_target_doc.set(Some((
                                                                 did,
                                                                 doc.title,
-                                                                doc.space,
+                                                                doc.space.into_inner(),
                                                             )));
                                                         }
                                                     })

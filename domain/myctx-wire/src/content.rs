@@ -6,8 +6,8 @@ pub use myctx_types::{
     ListingMode, MultipartUploadStatus, PreviewKind, RelatedDocumentKind, SearchMatch,
 };
 use myctx_types::{
-    AgentName, ApprovalUuid, DocumentUuid, FileUuid, LinkRelation, SecretFieldKey, Sha256Hex,
-    ShortDescription, StoreName, UploadFilename, UploadUuid, Username,
+    AgentName, ApprovalUuid, CircleName, DocumentUuid, FileUuid, LinkRelation, SecretFieldKey,
+    Sha256Hex, ShortDescription, SpaceName, StoreName, UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +106,7 @@ pub struct ApprovalFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentOverviewResponse {
-    pub allowed_spaces: Vec<String>,
+    pub allowed_spaces: Vec<SpaceName>,
     pub can_access_vault: bool,
     pub total_documents: i64,
     pub email_count: i64,
@@ -119,7 +119,7 @@ pub struct ContentOverviewResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CircleSummary {
-    pub circle: String,
+    pub circle: CircleName,
     pub role: AclRole,
     pub auto_co_own: bool,
     pub description: String,
@@ -129,7 +129,7 @@ pub struct CircleSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceSummary {
-    pub space: String,
+    pub space: SpaceName,
     pub document_count: i64,
     pub latest_updated_at: Option<Timestamp>,
 }
@@ -173,7 +173,7 @@ where
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContentDocumentSummary {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub snippet: String,
     pub snippet_segments: Option<Vec<SnippetSegment>>,
@@ -214,7 +214,7 @@ impl ContentDocumentSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentDetailResponse {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub body: String,
     pub body_total_chars: i64,
@@ -300,7 +300,7 @@ pub struct CreateDocumentLinkRequest {
 pub struct ContentDocumentLinkMutationResponse {
     pub from_id: DocumentUuid,
     pub to_id: DocumentUuid,
-    pub relation: String,
+    pub relation: LinkRelation,
     pub note: String,
     pub created_by: String,
     pub created_at: Timestamp,
@@ -334,7 +334,7 @@ pub struct SecretRevealRequest {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretRevealResponse {
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub version: i32,
     pub latest_version: i32,
     pub is_historical: bool,
@@ -450,7 +450,7 @@ pub struct FileListEntry {
     pub file: ContentFileView,
     pub document_id: DocumentUuid,
     pub title: String,
-    pub space: String,
+    pub space: SpaceName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,7 +516,7 @@ pub struct ContentVersionSummary {
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
@@ -534,7 +534,7 @@ pub struct ContentVersionDetailResponse {
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub body: String,
     pub body_total_chars: i64,
@@ -558,7 +558,7 @@ pub struct ContentDocumentRelationsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentLinkView {
     pub direction: DocumentLinkDirection,
-    pub relation: String,
+    pub relation: LinkRelation,
     pub note: String,
     pub created_by: String,
     pub created_at: Timestamp,
@@ -568,7 +568,7 @@ pub struct ContentDocumentLinkView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentDocumentLinkTarget {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub external_key: Option<String>,
     pub version: i32,
@@ -585,7 +585,7 @@ pub struct DocumentAccessSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedDocumentView {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
@@ -679,13 +679,13 @@ pub struct MultipartStatusResponse {
 pub struct UploadedFileView {
     pub file_id: FileUuid,
     pub document_id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub filename: String,
     #[serde(default)]
     pub description: String,
     pub mime_type: String,
     pub size_bytes: u64,
-    pub checksum: String,
+    pub checksum: Sha256Hex,
     pub storage: FileStorageKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
@@ -701,8 +701,6 @@ pub enum UploadResponseError {
     MissingFilename,
     #[error("Uploaded file response is missing mime_type.")]
     MissingMimeType,
-    #[error("Uploaded file response is missing checksum.")]
-    MissingChecksum,
     #[error("Uploaded file response document_id does not match the target document.")]
     WrongDocument,
 }
@@ -717,9 +715,6 @@ impl UploadedFileView {
         }
         if self.mime_type.trim().is_empty() {
             return Err(UploadResponseError::MissingMimeType);
-        }
-        if self.checksum.trim().is_empty() {
-            return Err(UploadResponseError::MissingChecksum);
         }
         if let Some(expected) = expected_document_id
             && self.document_id != expected

@@ -32,7 +32,7 @@ struct AgentLimitsRoutes {
 async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
@@ -47,7 +47,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         id: agent_1,
         name: "Research Bot".to_string(),
         client: "dyn$bot".to_string(),
-        issuer: "https://idp.example.com".to_string(),
+        issuer: myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?,
         seen: utc_ts(2026, 12, 20, 12, 0, 0),
         revision: 3,
         selected: false,
@@ -86,19 +86,21 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     let put_checks_route = Arc::clone(&put_checks);
     let force_mismatch_route = Arc::clone(&force_browse_mismatch);
     let family_circle_route = family_circle.clone();
+    let alice_space = myctx_types::SpaceName::try_new("alice")?;
     page.route(format!("**/api/agents/{AGENT_1}*"), move |req| {
         let agent_detail = Arc::clone(&agent_detail);
         let saved_payload_route = Arc::clone(&saved_payload_route);
         let put_checks_route = Arc::clone(&put_checks_route);
         let force_mismatch_route = Arc::clone(&force_mismatch_route);
         let family_circle_route = family_circle_route.clone();
+        let alice_space = alice_space.clone();
         async move {
             if req.method == "GET" {
                 let edit_mode = req.query_param("edit").as_deref() == Some("true");
                 let mut docs = vec![AgentDocumentView {
                     id: doc_in_circle,
                     title: "Tax Return".to_string(),
-                    space: "alice".to_string(),
+                    space: alice_space.clone(),
                     role: myctx_types::AclRole::Owner,
                     archived: false,
                     has_secret: false,
@@ -109,7 +111,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                     docs.push(AgentDocumentView {
                         id: doc_excluded,
                         title: "Private Diary".to_string(),
-                        space: "alice".to_string(),
+                        space: alice_space,
                         role: myctx_types::AclRole::Owner,
                         archived: false,
                         has_secret: false,
@@ -176,7 +178,7 @@ struct TwoAgentsRoutes {
 async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
@@ -258,37 +260,40 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
             if count == 2 && delayed_rx.wait_for(|released| *released).await.is_err() {
                 return RouteAction::Abort;
             }
-            RouteAction::json(vec![
-                AgentView {
-                    id: agent_1,
-                    name: "Connected Bot".to_string(),
-                    client: "dyn$bot".to_string(),
-                    issuer: "https://idp.example.com".to_string(),
-                    seen: utc_ts(2026, 12, 20, 12, 0, 0),
-                    revision: if count >= 2 { 2 } else { 1 },
-                    selected: false,
-                    files: true,
-                    documents: Vec::new(),
-                    circles: Vec::new(),
-                    tokens: vec![AgentTokenView {
-                        until: expiry,
-                        scopes: vec!["context:read".to_string()],
-                    }],
-                },
-                AgentView {
-                    id: agent_2,
-                    name: "Offline Bot".to_string(),
-                    client: "dyn$offline".to_string(),
-                    issuer: "https://idp.example.com".to_string(),
-                    seen: utc_ts(2026, 12, 19, 12, 0, 0),
-                    revision: 1,
-                    selected: false,
-                    files: true,
-                    documents: Vec::new(),
-                    circles: Vec::new(),
-                    tokens: Vec::new(),
-                },
-            ])
+            RouteAction::from_result((|| -> Result<RouteAction> {
+                let issuer = myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?;
+                Ok(RouteAction::json(vec![
+                    AgentView {
+                        id: agent_1,
+                        name: "Connected Bot".to_string(),
+                        client: "dyn$bot".to_string(),
+                        issuer: issuer.clone(),
+                        seen: utc_ts(2026, 12, 20, 12, 0, 0),
+                        revision: if count >= 2 { 2 } else { 1 },
+                        selected: false,
+                        files: true,
+                        documents: Vec::new(),
+                        circles: Vec::new(),
+                        tokens: vec![AgentTokenView {
+                            until: expiry,
+                            scopes: vec!["context:read".to_string()],
+                        }],
+                    },
+                    AgentView {
+                        id: agent_2,
+                        name: "Offline Bot".to_string(),
+                        client: "dyn$offline".to_string(),
+                        issuer,
+                        seen: utc_ts(2026, 12, 19, 12, 0, 0),
+                        revision: 1,
+                        selected: false,
+                        files: true,
+                        documents: Vec::new(),
+                        circles: Vec::new(),
+                        tokens: Vec::new(),
+                    },
+                ]))
+            })())
         }
     })
     .await?;
@@ -550,7 +555,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
         .with_sources_enabled(true)
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
     let mut pending = secret_approval_view(
@@ -560,7 +565,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
         "policy_number",
         ApprovalDecision::Pending,
     )?;
-    pending.space = Some("family".to_string());
+    pending.space = Some(myctx_types::SpaceName::try_new("family")?);
     pending.reported_name = Some("codex-mcp-client".to_string());
     pending.expires_at = Some(expiry);
     pending.nested = Some(false);
@@ -572,7 +577,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
         "agent_pin",
         ApprovalDecision::Always,
     )?;
-    granted.space = Some("family".to_string());
+    granted.space = Some(myctx_types::SpaceName::try_new("family")?);
     granted.reported_name = None;
     granted.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
     granted.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
@@ -586,7 +591,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
             id: agent_1,
             name: "Research Bot".to_string(),
             client: "dyn$bot".to_string(),
-            issuer: "https://idp.example.com".to_string(),
+            issuer: myctx_types::StoredOidcIssuer::try_new("https://idp.example.com")?,
             seen: utc_ts(2026, 12, 20, 12, 0, 0),
             revision: 1,
             selected: false,
@@ -643,7 +648,7 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
     let page = env.new_page().await?;
     page.route_json("**/api/me", signed_in_me_builder().build()?)
         .await?;
-    page.route_json("**/api/content/overview*", empty_overview())
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agents", Vec::<AgentView>::new())
         .await?;

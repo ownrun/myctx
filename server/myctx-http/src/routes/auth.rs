@@ -8,8 +8,9 @@ use axum::response::Response;
 use axum::routing::{any, get, post};
 use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::config::Config;
+use myctx_core::error::AppError;
 use myctx_core::types::AuthAuditRow;
-use myctx_core::validated::SessionUuid;
+use myctx_core::validated::{SessionUuid, SpaceName};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
 };
@@ -279,13 +280,15 @@ async fn get_api_auth(
     let audit_log: Vec<AuthAuditEntryView> =
         audit_rows.into_iter().map(auth_audit_entry_view).collect();
     let fresh_auth_until = session.fresh_auth_until(state.config.auth.sessions.fresh_auth_ttl);
+    let target_space = SpaceName::try_new(session.db_role.as_str())
+        .map_err(|err| AppError::Internal(err.into()))?;
 
     Ok(api_json(
         StatusCode::OK,
         &AuthInfoResponse {
             user: session.db_role.clone(),
             user_id: session.user_id,
-            target_space: session.db_role.as_str().to_string(),
+            target_space,
             mcp_url: state.config.server.mcp_resource_uri(),
             external_as_issuer: state.config.auth.external_as.issuer.clone(),
             current_session_id: session.session_id,
@@ -341,7 +344,16 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
 
     // Session verification already loads the current enabled profile from PostgreSQL.
     let username = session.username().clone();
-    let target_space = username.as_str().to_owned();
+    let target_space = match SpaceName::try_new(username.as_str()) {
+        Ok(space) => space,
+        Err(err) => {
+            tracing::error!(error = %err, db_role = %username, "invalid personal target space");
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed resolving user personal space.",
+            );
+        }
+    };
     let (defaults, sources) = if let Some(services) = &state.sources {
         let views = match load_source_views(&state, &services.sync, &session).await {
             Ok(views) => views,
@@ -351,7 +363,7 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         (
             Some(SourceDefaultsView {
                 max_initial_messages: state.config.sources.max_initial_messages,
-                poll_interval_secs: state.config.sources.default_poll_interval.as_secs(),
+                poll_interval: state.config.sources.default_poll_interval,
             }),
             views,
         )

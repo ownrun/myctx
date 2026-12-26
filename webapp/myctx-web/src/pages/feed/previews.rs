@@ -52,7 +52,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
             .map(|d| DocPickerOption {
                 id: d.id,
                 title: d.title,
-                meta: d.space,
+                meta: d.space.into_inner(),
                 badge: None,
                 disabled: false,
             })
@@ -536,7 +536,7 @@ pub(super) fn EmailThreadPreviewBody(state: FeedState, hit: EmailFeedHitView) ->
                                                         } else if let Some(doc_id) = m_doc {
                                                             view! {
                                                                 <span class="feed-thread-msg-status">
-                                                                    {m_sp_inner.map(|sp| view! { <>"Imported in "<code>{sp}</code>" "</> })}
+                                                                    {m_sp_inner.map(|sp| view! { <>"Imported in "<code>{sp.into_inner()}</code>" "</> })}
                                                                     <button
                                                                         type="button"
                                                                         class="inline-link"

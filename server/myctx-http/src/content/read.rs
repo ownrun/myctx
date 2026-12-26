@@ -15,8 +15,8 @@ use myctx_store::{FILE_HISTORY_PAGE_SIZE, FileSearch, browse_files, compute_body
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, DocumentsQuery,
-    FileListEntry, FileVersionsResponse, FilesQuery, FilesResponse, ListingMode, OverviewQuery,
-    TagSummary, VersionDetailQuery,
+    FileListEntry, FileVersionsResponse, FilesQuery, FilesResponse, OverviewQuery, TagSummary,
+    VersionDetailQuery,
 };
 use super::file_view;
 use super::parsing::{
@@ -128,11 +128,6 @@ async fn get_api_content_documents(
         })
         .collect();
     let has_more = page.has_more && next_offset <= MAX_DOCUMENTS_OFFSET;
-    let mode = match page.mode {
-        catalog::ListingMode::Browse => ListingMode::Browse,
-        catalog::ListingMode::Expiring => ListingMode::Expiring,
-        catalog::ListingMode::Search => ListingMode::Search,
-    };
     let related_tags = page
         .related_tags
         .into_iter()
@@ -144,7 +139,7 @@ async fn get_api_content_documents(
     Ok(api_json(
         StatusCode::OK,
         &ContentDocumentsResponse {
-            mode,
+            mode: page.mode,
             sort: page.sort,
             documents,
             related_tags,

@@ -319,8 +319,8 @@ async fn document_to_update(
     let title: String = found.get("title");
     let version: i32 = found.get("version");
     let (members, circles) = load_document_acl_rows(tx, id, MemberOrder::UsernameAsc).await?;
-    let members: Vec<String> = members.into_iter().map(|m| m.member).collect();
-    let circles: Vec<String> = circles.into_iter().map(|c| c.circle).collect();
+    let members: Vec<String> = members.into_iter().map(|m| m.member.into_inner()).collect();
+    let circles: Vec<String> = circles.into_iter().map(|c| c.circle.into_inner()).collect();
     Err(AppError::tool_with_details(
         McpErrorCode::ExternalKeyConflict,
         format!(

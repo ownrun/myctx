@@ -1,4 +1,4 @@
-use myctx_types::{ApprovalUuid, ConnectionId, SecretFieldId};
+use myctx_types::{ApprovalUuid, ConnectionId, SecretFieldId, SpaceName, StoredOidcIssuer};
 use myctx_wire::agents::AgentDocumentView;
 use myctx_wire::circles::AclRole;
 use uuid::Uuid;
@@ -10,7 +10,7 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
         id: AgentId::try_new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")?,
         name: "Assistant".to_string(),
         client: "dyn$123".to_string(),
-        issuer: "https://idp.example.com".to_string(),
+        issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
         seen: "2026-12-20T00:00:00Z".parse()?,
         revision: 2,
         selected,
@@ -25,7 +25,7 @@ fn sample_doc(role: AclRole, has_secret: bool) -> anyhow::Result<AgentDocumentVi
     Ok(AgentDocumentView {
         id: DocumentUuid::from_non_nil(Uuid::from_u128(1))?,
         title: "Taxes".to_string(),
-        space: "personal".to_string(),
+        space: SpaceName::try_new("personal")?,
         role,
         archived: false,
         has_secret,
@@ -180,10 +180,10 @@ fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agen
         id: ApprovalUuid::from_non_nil(Uuid::from_u128(10))?,
         document_id: doc_id,
         title: Some("Doc".to_string()),
-        space: Some("alice".to_string()),
+        space: Some(SpaceName::try_new("alice")?),
         key: "secret.pin".to_string(),
         file_id: None,
-        issuer: "https://idp.example.com".to_string(),
+        issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
         client_id: "dyn$old".to_string(),
         connection_id: ConnectionId::try_new(
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",

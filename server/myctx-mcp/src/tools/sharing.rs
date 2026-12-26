@@ -29,7 +29,7 @@ fn circle_detail_to_output(
     detached_document_count: Option<i64>,
 ) -> ManageCircleOutput {
     ManageCircleOutput {
-        circle: c.name,
+        circle: c.name.into_inner(),
         action,
         description: Some(c.description),
         auto_co_own: Some(c.auto_co_own),
@@ -39,7 +39,7 @@ fn circle_detail_to_output(
             .members
             .into_iter()
             .map(|m| CircleMemberSummary {
-                member: m.member,
+                member: m.member.into_inner(),
                 role: m.role,
             })
             .collect(),
@@ -90,7 +90,11 @@ pub async fn manage_circle(
         )?;
         McpAuditReason::try_optional(input.reason.as_deref())?;
         let include_archived = input.include_archived.unwrap_or(true);
-        let known_users = circles_domain::list_known_users(&deps.pools).await?;
+        let known_users: Vec<String> = circles_domain::list_known_users(&deps.pools)
+            .await?
+            .into_iter()
+            .map(myctx_core::validated::Username::into_inner)
+            .collect();
         let ro = ro_ctx(deps, auth);
 
         let circles: Vec<CircleSummary> = circles_domain::list_circles(
@@ -103,7 +107,7 @@ pub async fn manage_circle(
         .await?
         .into_iter()
         .map(|c| CircleSummary {
-            name: c.name,
+            name: c.name.into_inner(),
             description: c.description,
             my_role: c.my_role.unwrap_or(AclRole::Read),
             auto_co_own: c.auto_co_own,
@@ -113,7 +117,7 @@ pub async fn manage_circle(
                 .members
                 .into_iter()
                 .map(|m| CircleMemberSummary {
-                    member: m.member,
+                    member: m.member.into_inner(),
                     role: m.role,
                 })
                 .collect(),
@@ -547,7 +551,7 @@ pub async fn manage_document_links(
                 action: action.as_str(),
                 from_id: saved.from_id,
                 to_id: saved.to_id,
-                relation: saved.relation,
+                relation: saved.relation.into_inner(),
                 note: Some(saved.note),
                 changed: saved.changed,
             }

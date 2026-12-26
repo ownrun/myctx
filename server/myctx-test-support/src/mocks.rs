@@ -10,6 +10,7 @@ use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
+use myctx_core::validated::PaperlessDocId;
 use myctx_sources::{
     FetchedMessage, FetchedSingleMessage, FolderFetchResult, ImapCredentials, ImapCursor,
     ImapMessageFetchRef, ImapSearchHit, ImapSearchRequest, ImapSearchResult, ImapSourceConfig,
@@ -305,13 +306,17 @@ fn check_paperless_token(creds: &PaperlessCredentials) -> Result<(), AppError> {
     Ok(())
 }
 
-fn check_paperless_doc_id(doc_id: u64) -> Result<(), AppError> {
-    if doc_id != 418 {
+fn check_paperless_doc_id(doc_id: PaperlessDocId) -> Result<(), AppError> {
+    if doc_id.get() != 418 {
         return Err(AppError::NotFound(format!(
             "Paperless document {doc_id} not found."
         )));
     }
     Ok(())
+}
+
+fn mock_paperless_doc_id() -> Result<PaperlessDocId, AppError> {
+    PaperlessDocId::try_new(418).map_err(|err| AppError::Internal(err.into()))
 }
 
 impl PaperlessTransport for MockPaperlessTransport {
@@ -350,7 +355,7 @@ impl PaperlessTransport for MockPaperlessTransport {
             let mut documents = Vec::new();
             if matches && limit > 0 {
                 documents.push(PaperlessDocumentSummary {
-                    doc_id: 418,
+                    doc_id: mock_paperless_doc_id()?,
                     title: title.to_string(),
                     correspondent: Some("Oakwood Realty".to_string()),
                     document_type: Some("Contract".to_string()),
@@ -373,14 +378,14 @@ impl PaperlessTransport for MockPaperlessTransport {
         &'a self,
         _cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDocumentDetail, AppError>> {
         Box::pin(async move {
             check_paperless_token(creds)?;
             check_paperless_doc_id(doc_id)?;
             Ok(PaperlessDocumentDetail {
-                doc_id: 418,
+                doc_id: mock_paperless_doc_id()?,
                 title: "2026 Lease Agreement".to_string(),
                 content: "Signed 2026 lease agreement for 123 Main St. Monthly rent $2,500."
                     .to_string(),
@@ -398,7 +403,7 @@ impl PaperlessTransport for MockPaperlessTransport {
         &'a self,
         _cfg: &'a PaperlessSourceConfig,
         creds: &'a PaperlessCredentials,
-        doc_id: u64,
+        doc_id: PaperlessDocId,
         _allowed_private_hosts: &'a [String],
     ) -> BoxFuture<'a, Result<PaperlessDownloadedPdf, AppError>> {
         Box::pin(async move {

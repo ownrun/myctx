@@ -1,4 +1,4 @@
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentSortOrder, DocumentUuid, SpaceName};
 use myctx_wire::Timestamp;
 use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
@@ -19,7 +19,7 @@ fn sample_summary(
 ) -> anyhow::Result<ContentDocumentSummary> {
     Ok(ContentDocumentSummary {
         id: doc_id(1)?,
-        space: "alice".to_string(),
+        space: SpaceName::try_new("alice")?,
         title: "Policy".to_string(),
         snippet: String::new(),
         snippet_segments: None,
@@ -117,23 +117,35 @@ fn date_group_and_expiry_group_labels_bucket_boundaries() {
 
 #[test]
 fn sort_resolution_drops_relevance_outside_search_and_respects_expiring() {
-    assert_eq!(default_sort_for_view(true, true), "relevance");
-    assert_eq!(default_sort_for_view(false, true), "expiring");
-    assert_eq!(default_sort_for_view(false, false), "updated");
+    assert_eq!(
+        default_sort_for_view(true, true),
+        DocumentSortOrder::Relevance
+    );
+    assert_eq!(
+        default_sort_for_view(false, true),
+        DocumentSortOrder::Expiring
+    );
+    assert_eq!(
+        default_sort_for_view(false, false),
+        DocumentSortOrder::Updated
+    );
 
     assert_eq!(
-        resolve_effective_sort(false, false, Some("relevance".to_string())),
-        "updated"
+        resolve_effective_sort(false, false, Some(DocumentSortOrder::Relevance)),
+        DocumentSortOrder::Updated
     );
     assert_eq!(
-        resolve_effective_sort(false, true, Some("relevance".to_string())),
-        "expiring"
+        resolve_effective_sort(false, true, Some(DocumentSortOrder::Relevance)),
+        DocumentSortOrder::Expiring
     );
     assert_eq!(
-        resolve_effective_sort(true, false, Some("title".to_string())),
-        "title"
+        resolve_effective_sort(true, false, Some(DocumentSortOrder::Title)),
+        DocumentSortOrder::Title
     );
-    assert_eq!(resolve_effective_sort(true, false, None), "relevance");
+    assert_eq!(
+        resolve_effective_sort(true, false, None),
+        DocumentSortOrder::Relevance
+    );
 }
 
 #[test]
@@ -174,7 +186,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
 
     let by_expiry = build_doc_table_entries_with(
         vec![doc_a.clone(), doc_b.clone()],
-        "expiring",
+        DocumentSortOrder::Expiring,
         false,
         3,
         |_| "Earlier",
@@ -204,7 +216,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
 
     let flat_title = build_doc_table_entries_with(
         vec![doc_a.clone(), doc_b.clone()],
-        "title",
+        DocumentSortOrder::Title,
         true,
         7,
         |_| "Today",
@@ -219,9 +231,13 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
         }
     ));
 
-    let by_date = build_doc_table_entries_with(vec![doc_b, doc_a], "updated", false, 9, |ts| {
-        if ts == today_ts { "Today" } else { "Earlier" }
-    });
+    let by_date = build_doc_table_entries_with(
+        vec![doc_b, doc_a],
+        DocumentSortOrder::Updated,
+        false,
+        9,
+        |ts| if ts == today_ts { "Today" } else { "Earlier" },
+    );
     assert_eq!(by_date[0].key(), DocTableKey::Group("Today"));
     assert_eq!(by_date[2].key(), DocTableKey::Group("Earlier"));
     Ok(())
@@ -232,10 +248,20 @@ fn doc_table_key_tracks_search_gen_only_in_search_mode() -> anyhow::Result<()> {
     let mut doc = sample_summary(AclRole::Owner, None)?;
     doc.id = doc_id(42)?;
 
-    let search_gen_1 =
-        build_doc_table_entries_with(vec![doc.clone()], "relevance", true, 1, |_| "Today");
-    let search_gen_2 =
-        build_doc_table_entries_with(vec![doc.clone()], "relevance", true, 2, |_| "Today");
+    let search_gen_1 = build_doc_table_entries_with(
+        vec![doc.clone()],
+        DocumentSortOrder::Relevance,
+        true,
+        1,
+        |_| "Today",
+    );
+    let search_gen_2 = build_doc_table_entries_with(
+        vec![doc.clone()],
+        DocumentSortOrder::Relevance,
+        true,
+        2,
+        |_| "Today",
+    );
     assert_ne!(search_gen_1[0].key(), search_gen_2[0].key());
     assert_eq!(
         search_gen_2[0].key(),
@@ -248,9 +274,15 @@ fn doc_table_key_tracks_search_gen_only_in_search_mode() -> anyhow::Result<()> {
         }
     );
 
-    let browse_gen_1 =
-        build_doc_table_entries_with(vec![doc.clone()], "updated", false, 1, |_| "Today");
-    let browse_gen_2 = build_doc_table_entries_with(vec![doc], "updated", false, 2, |_| "Today");
+    let browse_gen_1 = build_doc_table_entries_with(
+        vec![doc.clone()],
+        DocumentSortOrder::Updated,
+        false,
+        1,
+        |_| "Today",
+    );
+    let browse_gen_2 =
+        build_doc_table_entries_with(vec![doc], DocumentSortOrder::Updated, false, 2, |_| "Today");
     assert_eq!(browse_gen_1[1].key(), browse_gen_2[1].key());
     assert_eq!(
         browse_gen_2[1].key(),

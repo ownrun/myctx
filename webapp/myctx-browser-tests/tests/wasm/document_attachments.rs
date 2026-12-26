@@ -48,13 +48,13 @@ fn make_file(idx: usize) -> Result<ContentFileView> {
 fn receipts_doc(
     doc_id: DocumentUuid,
     files: Vec<ContentFileView>,
-) -> ContentDocumentDetailResponse {
-    let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle");
+) -> Result<ContentDocumentDetailResponse> {
+    let mut doc = document_detail(doc_id, "alice", "Receipts", "Bundle")?;
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-    doc.members = vec![owner_member("alice")];
+    doc.members = vec![owner_member("alice")?];
     doc.files = files;
-    doc
+    Ok(doc)
 }
 
 #[tokio::test]
@@ -77,7 +77,7 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
         })
         .build()?;
     page.route_json("**/api/me", me).await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
 
     let uploaded_file_route = Arc::clone(&uploaded_file);
@@ -105,26 +105,28 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                     file_meta.created_at =
                         myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                     *uploaded_file_route.lock().await = Some(file_meta);
-                    return RouteAction::json_status(
-                        201,
-                        UploadedFileView {
-                            file_id,
-                            document_id: doc_id,
-                            space: "alice".to_string(),
-                            filename: "delayed-note.txt".to_string(),
-                            description: String::new(),
-                            mime_type: "text/plain".to_string(),
-                            size_bytes: 12,
-                            checksum: "0".repeat(64),
-                            storage: FileStorageKind::Blob,
-                            external_uri: None,
-                            replaced_file_id: None,
-                            created_by: "alice".to_string(),
-                            created_at: myctx_browser_tests::fixtures::utc_ts(
-                                2026, 12, 20, 10, 0, 0,
-                            ),
-                        },
-                    );
+                    return RouteAction::from_result((|| -> Result<RouteAction> {
+                        Ok(RouteAction::json_status(
+                            201,
+                            UploadedFileView {
+                                file_id,
+                                document_id: doc_id,
+                                space: myctx_types::SpaceName::try_new("alice")?,
+                                filename: "delayed-note.txt".to_string(),
+                                description: String::new(),
+                                mime_type: "text/plain".to_string(),
+                                size_bytes: 12,
+                                checksum: myctx_types::Sha256Hex::try_new("0".repeat(64))?,
+                                storage: FileStorageKind::Blob,
+                                external_uri: None,
+                                replaced_file_id: None,
+                                created_by: "alice".to_string(),
+                                created_at: myctx_browser_tests::fixtures::utc_ts(
+                                    2026, 12, 20, 10, 0, 0,
+                                ),
+                            },
+                        ))
+                    })());
                 }
                 return RouteAction::method_not_allowed(&req.method);
             }
@@ -135,7 +137,11 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
                     .clone()
                     .into_iter()
                     .collect();
-                let mut doc = document_detail(doc_id, "alice", "Delayed Upload Doc", "Body text");
+                let Ok(mut doc) =
+                    document_detail(doc_id, "alice", "Delayed Upload Doc", "Body text")
+                else {
+                    return RouteAction::Abort;
+                };
                 doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                 doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
                 doc.files = current_files;
@@ -221,9 +227,9 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -231,11 +237,11 @@ async fn attachments_panel_supports_6_plus_file_type_pills_and_inspector_5_file_
     // Register general document route before relations sub-route (LIFO).
     page.route_json(
         format!("**/api/content/documents/{doc_id}*"),
-        receipts_doc(doc_id, initial_files),
+        receipts_doc(doc_id, initial_files)?,
     )
     .await?;
     let mut relations = empty_relations_response(doc_id);
-    relations.access.members = vec![owner_member("alice")];
+    relations.access.members = vec![owner_member("alice")?];
     page.route_json(
         format!("**/api/content/documents/{doc_id}/relations*"),
         relations,
@@ -290,9 +296,9 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -307,12 +313,17 @@ async fn attachments_panel_supports_unprotect_and_file_revision_history_restore(
             let path = parsed.path();
             if path == format!("/api/content/documents/{doc_id}/relations") {
                 let mut relations = empty_relations_response(doc_id);
-                relations.access.members = vec![owner_member("alice")];
+                let Ok(owner) = owner_member("alice") else {
+                    return RouteAction::Abort;
+                };
+                relations.access.members = vec![owner];
                 return RouteAction::json(relations);
             }
             if path == format!("/api/content/documents/{doc_id}") {
                 let current_files = files_doc_route.lock().await.clone();
-                return RouteAction::json(receipts_doc(doc_id, current_files));
+                return RouteAction::from_result(
+                    receipts_doc(doc_id, current_files).map(RouteAction::json),
+                );
             }
             RouteAction::Continue
         }
@@ -457,9 +468,9 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
         })
         .build()?;
     page.route_json("**/api/me", me_multipart).await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
-    page.route_json("**/api/circles", empty_circles_response())
+    page.route_json("**/api/circles", empty_circles_response()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
         .await?;
@@ -478,12 +489,17 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
             let path = parsed.path();
             if path == format!("/api/content/documents/{doc_id}/relations") {
                 let mut relations = empty_relations_response(doc_id);
-                relations.access.members = vec![owner_member("alice")];
+                let Ok(owner) = owner_member("alice") else {
+                    return RouteAction::Abort;
+                };
+                relations.access.members = vec![owner];
                 return RouteAction::json(relations);
             }
             if path == format!("/api/content/documents/{doc_id}") {
                 let current_files = files_doc_route.lock().await.clone();
-                return RouteAction::json(receipts_doc(doc_id, current_files));
+                return RouteAction::from_result(
+                    receipts_doc(doc_id, current_files).map(RouteAction::json),
+                );
             }
             if path == format!("/api/content/documents/{doc_id}/files/multipart/init") {
                 if req.method != "POST" {
@@ -555,21 +571,23 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
                 added.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
                 added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
                 files_doc_route.lock().await.push(added);
-                return RouteAction::json(UploadedFileView {
-                    file_id: uploaded_file_id,
-                    document_id: doc_id,
-                    space: "alice".to_string(),
-                    filename: "chunked.txt".to_string(),
-                    description: String::new(),
-                    mime_type: "text/plain".to_string(),
-                    size_bytes: 10,
-                    checksum: "a".repeat(64),
-                    storage: FileStorageKind::Blob,
-                    external_uri: None,
-                    replaced_file_id: None,
-                    created_by: "alice".to_string(),
-                    created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0),
-                });
+                return RouteAction::from_result((|| -> Result<RouteAction> {
+                    Ok(RouteAction::json(UploadedFileView {
+                        file_id: uploaded_file_id,
+                        document_id: doc_id,
+                        space: myctx_types::SpaceName::try_new("alice")?,
+                        filename: "chunked.txt".to_string(),
+                        description: String::new(),
+                        mime_type: "text/plain".to_string(),
+                        size_bytes: 10,
+                        checksum: myctx_types::Sha256Hex::try_new("a".repeat(64))?,
+                        storage: FileStorageKind::Blob,
+                        external_uri: None,
+                        replaced_file_id: None,
+                        created_by: "alice".to_string(),
+                        created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0),
+                    }))
+                })());
             }
             RouteAction::Continue
         }
@@ -606,11 +624,11 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
     let file1 = FileUuid::parse("01950000-0000-7000-8000-000000000932")?;
     let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000933")?;
 
-    let doc = household_vault_doc(doc_id, file1, file2);
+    let doc = household_vault_doc(doc_id, file1, file2)?;
 
     page.route_json("**/api/me", signed_in_secrets_me()?)
         .await?;
-    page.route_json("**/api/content/overview*", vault_overview())
+    page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json(
         format!("**/api/content/files/{file1}/text*"),
