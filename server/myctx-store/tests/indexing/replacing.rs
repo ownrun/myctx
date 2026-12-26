@@ -83,12 +83,17 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         .await?;
     let mut late = env.begin_vault_tx().await?;
     let (committed, saved) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(commit_once_blocked(db, removing), replace(&mut late, second))
+        tokio::join!(
+            commit_once_blocked(db, removing),
+            replace(&mut late, second)
+        )
     })
     .await
     .context("saving did not wait for the removal")?;
     committed?;
-    let refused = saved.err().context("saved a new version of a removed file")?;
+    let refused = saved
+        .err()
+        .context("saved a new version of a removed file")?;
     assert!(refused.to_string().contains("not the current version"));
     late.rollback().await?;
 
@@ -107,9 +112,17 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
             })
         })
         .await;
-    let refused = refused.err().context("added a secret without the console")?;
+    let refused = refused
+        .err()
+        .context("added a secret without the console")?;
     assert!(
-        matches!(&refused, AppError::Tool { code: ErrorCode::VaultAccessDenied, .. }),
+        matches!(
+            &refused,
+            AppError::Tool {
+                code: ErrorCode::VaultAccessDenied,
+                ..
+            }
+        ),
         "{refused:?}"
     );
     Ok(())

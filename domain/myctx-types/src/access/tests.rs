@@ -179,7 +179,11 @@ fn agent_name_digest_ids_and_secret_keys_enforce_rules() -> Result<(), Validatio
 
 #[test]
 fn only_encrypted_values_can_be_stored() {
-    assert!("v1:0123456789abcdef:aZ9_-".parse::<EncryptedValue>().is_ok());
+    assert!(
+        "v1:0123456789abcdef:aZ9_-"
+            .parse::<EncryptedValue>()
+            .is_ok()
+    );
     [
         "a password that is long enough",
         "v1:0123456789abcdef:",
