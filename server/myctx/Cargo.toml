@@ -48,6 +48,7 @@ myctx-blobs = { workspace = true, features = ["test-util"] }
 myctx-database-tests = { workspace = true }
 myctx-test-support = { workspace = true }
 rstest = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

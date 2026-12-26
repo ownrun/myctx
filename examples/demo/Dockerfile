@@ -40,11 +40,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian13:nonroot AS browser
 COPY --from=builder-browser /myctx /usr/local/bin/myctx
 ENTRYPOINT ["/usr/local/bin/myctx"]
-CMD ["serve"]
+CMD ["serve", "--with-worker"]
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS agent
 COPY --from=builder-agent /myctx /usr/local/bin/myctx
 COPY --from=builder-agent --chown=65532:65532 /var/lib/myctx /var/lib/myctx
 COPY --chown=65532:65532 examples/integrations/rauthy-external-as/myctx.toml /etc/myctx/config.toml
 ENTRYPOINT ["/usr/local/bin/myctx"]
-CMD ["serve"]
+CMD ["serve", "--with-worker"]

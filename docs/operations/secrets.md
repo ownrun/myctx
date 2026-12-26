@@ -46,7 +46,7 @@ Run this from `examples/integrations/docker/`.
 5. Restart and check.
 
    ```sh
-   docker compose up -d --wait myctx
+   docker compose up -d --wait myctx worker
    docker compose exec myctx myctx doctor
    ```
 
@@ -60,7 +60,7 @@ Run this from `examples/integrations/docker/`.
    ```
 
 2. [Back up the key](#back-up-the-key).
-3. Add `MYCTX_SECRETS_KEY_FILE=/etc/myctx/secrets_key` to `/etc/myctx/env`, a file owned by `root` with mode `0600`. In `/etc/systemd/system/myctx.service`, remove the `#` before `EnvironmentFile`. Then run `sudo systemctl daemon-reload`.
+3. Add `MYCTX_SECRETS_KEY_FILE=/etc/myctx/secrets_key` to `/etc/myctx/env`, a file owned by `root` with mode `0600`. In `/etc/systemd/system/myctx.service`, remove the `#` before `EnvironmentFile`. Then [make the unit of the worker again](../setup.md#systemd-worker).
 4. In `/etc/myctx/config.toml`, set `allow_secrets = true` under `[server]`.
 5. Restart with `sudo systemctl restart myctx`, then run [`doctor`](../operations.md#check-the-service).
 

@@ -33,7 +33,7 @@ impl Drop for InFlightGuard<'_> {
 }
 
 /// Cross-process PostgreSQL session advisory lock guard preventing races between
-/// `myctx serve` and `myctx sync-sources` for the same source.
+/// `myctx serve`, `myctx worker` and `myctx sync-sources` for the same source.
 pub struct PgAdvisoryLockGuard {
     conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
     key: i64,

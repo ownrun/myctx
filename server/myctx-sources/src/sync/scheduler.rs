@@ -89,7 +89,7 @@ impl SourceSyncEngine {
         Ok((sources, failed))
     }
 
-    /// Background polling loop spawned by `myctx serve` when `sources.enabled = true`.
+    /// Background polling loop spawned by `myctx worker` when `sources.enabled = true`.
     pub async fn run_background_loop(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let tick = self.config.sources.poll_tick;
         tracing::info!(

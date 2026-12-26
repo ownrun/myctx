@@ -36,8 +36,9 @@ services:
     networks:
       - internal
 
-  myctx:
+  myctx: &myctx
     image: *image
+    command: ["serve"]
     restart: unless-stopped
     depends_on:
       postgres:
@@ -71,6 +72,14 @@ services:
       - ALL
     networks:
       - internal
+
+  # Background jobs, with the settings of myctx. If an override adds settings to myctx, add them here too.
+  worker:
+    <<: *myctx
+    command: ["worker"]
+    ports: []
+    healthcheck:
+      disable: true
 
 volumes:
   pgdata:

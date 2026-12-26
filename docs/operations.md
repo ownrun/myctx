@@ -20,7 +20,7 @@ docker compose exec myctx myctx doctor
 Host ([systemd unit](../examples/integrations/systemd/myctx.service)):
 
 ```sh
-sudo systemctl status myctx
+sudo systemctl status myctx myctx-worker
 sudo -u myctx_mcp /usr/local/bin/myctx healthcheck
 sudo systemd-run --quiet --pipe --wait \
   -p User=myctx_mcp -p EnvironmentFile=-/etc/myctx/env \
@@ -28,6 +28,8 @@ sudo systemd-run --quiet --pipe --wait \
   -E MYCTX_DB_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx doctor
 ```
+
+The [background jobs](#background-jobs) open no port, so `healthcheck` says nothing about them.
 
 This `doctor` command always reads `/etc/myctx/env`. The service reads it only if `EnvironmentFile` is uncommented in its unit.
 
@@ -55,9 +57,22 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
   /usr/local/bin/myctx users list
 ```
 
+<a name="background-jobs"></a>
+
+### 1.3 Background jobs
+
+`myctx worker` extracts text from files, indexes for semantic search, syncs sources and deletes expired data. It needs the same configuration, secrets and file stores as the server. `myctx serve` does none of this.
+
+- **Compose and systemd:** the worker is its own service, `worker` or `myctx-worker.service`.
+- **One process for everything:** run `myctx serve --with-worker`. The image does this unless you give it another command, so the one-click installations need no second service.
+
+Without a worker, people can still sign in, save, open files and use keyword search. New documents do not reach semantic search, new files are not searchable by content, and sources sync only on request.
+
+You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
+
 <a name="manage-people-and-sessions"></a>
 
-### 1.3 Manage people and sessions
+### 1.4 Manage people and sessions
 
 Your IdP owns passwords, MFA, and groups ([Decision 0002](decisions/0002-external-authorization.md)). For `registration = "invite_only"`:
 
@@ -90,10 +105,10 @@ Read the last error in the log.
 
 ```sh
 # Docker Compose:
-docker compose logs --tail 30 myctx
+docker compose logs --tail 30 myctx worker
 
 # Host:
-sudo journalctl -u myctx -n 30 --no-pager
+sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 ```
 
 | Message | What to do |
@@ -127,7 +142,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 2. Stop `myctx`, not PostgreSQL. On a host, install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
 
    ```sh
-   docker compose stop myctx
+   docker compose stop myctx worker # v0.1.10 and earlier have no worker
    git stash # puts your edits aside
    git fetch --depth 1 origin tag vX.Y.Z
    git checkout vX.Y.Z
@@ -149,7 +164,7 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
 
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.
 5. Follow the steps in the [changelog](../CHANGELOG.md) that come after the migration, if there are any.
-6. Start `myctx`; repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
+6. Start `myctx` and its [worker](#background-jobs); repeat the [checks](#check-the-service). It starts only if the migrations and access rules in the database are exactly the ones of its version.
 
 <a name="undo-an-upgrade"></a>
 
