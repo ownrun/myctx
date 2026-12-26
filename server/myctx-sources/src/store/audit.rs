@@ -1,4 +1,3 @@
-use myctx_core::audit::normalized_audit_details;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_types::{AUDIT_ACTOR_UI, SourceUuid, UserId};
@@ -90,6 +89,15 @@ pub struct AuditEvent<'a> {
     pub session_jti: Option<&'a str>,
     pub enc_key_id: Option<&'a str>,
     pub details: serde_json::Value,
+}
+
+/// The table only takes a JSON object.
+fn normalized_audit_details(details: &serde_json::Value) -> serde_json::Value {
+    if details.is_object() {
+        details.clone()
+    } else {
+        serde_json::json!({})
+    }
 }
 
 fn log_audit_event(event: &AuditEvent<'_>, details: &serde_json::Value) {

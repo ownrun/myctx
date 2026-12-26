@@ -55,6 +55,10 @@ A source no longer reports "already in progress in another process" for a while 
 - The database now refuses a document text of more than 250,000 characters. The console and the MCP tools already did. `myctx db migrate` stops without changing anything if a stored text is longer.
 - Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
 
+### Sign-in
+
+- Removing a sign-in identity that is already gone answers "not found". Before, the server reported an internal error.
+
 ### Upgrade from v0.1.10
 
 Delete `allow_secrets` from your configuration, or the new version [does not start](#secrets). Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.

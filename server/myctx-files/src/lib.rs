@@ -16,7 +16,7 @@ use std::time::Duration;
 
 pub use capability::{
     ApprovedDownload, DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadLinkTarget,
-    UploadState, generate_nonce_128, generate_token_256,
+    UploadState, generate_nonce_128,
 };
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,

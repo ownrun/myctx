@@ -1,4 +1,4 @@
-pub use myctx_types::blob::BlobError;
+use myctx_types::blob::BlobError;
 use myctx_types::{
     AgeRecipientError, AgentNameError, AllowedEmailError, ApprovalUuidError, AuditReasonError,
     AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentBodyError,
@@ -269,14 +269,8 @@ impl AppError {
                         |_unknown| Self::tool(ErrorCode::QuotaExceeded, "Usage quota exceeded."),
                         Self::quota_exceeded,
                     ),
-                    // no_data_found (e.g. context.admin_update_user / revoke_user_sessions / admin_create_invite)
-                    "P0002" => {
-                        if detail == "user_not_found" {
-                            Self::tool(ErrorCode::NotFound, "User not found.")
-                        } else {
-                            Self::tool(ErrorCode::NotFound, "Resource not found.")
-                        }
-                    }
+                    // no_data and no_data_found
+                    "02000" | "P0002" => Self::tool(ErrorCode::NotFound, "Resource not found."),
                     // insufficient_privilege (RLS WITH CHECK failure, trigger guard, or missing grant)
                     "42501" => {
                         if detail == "user_disabled" {
