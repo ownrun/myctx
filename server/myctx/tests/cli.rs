@@ -7,6 +7,19 @@ use anyhow::Result;
 use myctx_blobs::test_helpers::TestTempDir;
 
 #[test]
+fn version_prints_the_release() -> Result<()> {
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .arg("--version")
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        concat!("myctx ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+    Ok(())
+}
+
+#[test]
 fn malformed_dotenv_allows_help_but_blocks_execution() -> Result<()> {
     let dir = TestTempDir::new("cli-help")?;
     fs::write(dir.join(".env"), "INVALID=\"unterminated\n")?;

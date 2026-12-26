@@ -55,6 +55,8 @@ Secret values, including their earlier versions, are now encrypted in the databa
 
 `myctx healthcheck` no longer goes through a proxy set with `HTTP_PROXY`.
 
+`myctx --version` prints the version.
+
 Text files that are not UTF-8 are now indexed as far as they can be read. A file that cannot be read at all, such as a damaged PDF, is tried again once a day instead of every minute.
 
 The space menus on Documents and Files offer the spaces of documents that others shared directly with you, also when you are in no circle. The filter on Files keeps its focus when you clear it.
