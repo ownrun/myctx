@@ -143,7 +143,10 @@ impl LocalPlaintextBlobStore {
         root_dir
             .open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)
             .with_context(|| {
-                format!("failed to open {MAINTENANCE_LOCK_FILE} in {}", root.display())
+                format!(
+                    "failed to open {MAINTENANCE_LOCK_FILE} in {}",
+                    root.display()
+                )
             })?;
         Ok(Self {
             root,

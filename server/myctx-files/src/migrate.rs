@@ -5,7 +5,7 @@ use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::{Config, StoreConfig};
-use myctx_core::owner::assert_owner;
+use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_core::types::{BlobPutResult, BlobRef};
 use myctx_types::StoreName;
 use serde::Serialize;
@@ -467,14 +467,18 @@ pub async fn run_migrate_blobs(
 /// Give files without a known size the size that a copy has just found. This also counts them
 /// against the quota.
 pub(crate) async fn record_file_sizes(pool: &PgPool) -> Result<()> {
+    let context = "failed recording file sizes in vault.files";
+    let mut tx = begin_owner_tx(pool, "Recorded the size of the stored contents")
+        .await
+        .context(context)?;
     sqlx::query(
         "UPDATE vault.files f SET size_bytes = b.size_bytes FROM vault.blobs b
          WHERE b.sha256 = f.blob_sha256 AND f.size_bytes IS NULL AND b.size_bytes IS NOT NULL",
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .context("failed recording file sizes in vault.files")?;
-    Ok(())
+    .context(context)?;
+    tx.commit().await.context(context)
 }
 
 async fn migrate_one_row(
