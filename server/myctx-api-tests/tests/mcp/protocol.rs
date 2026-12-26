@@ -20,7 +20,7 @@ use serde_json::{Value, json};
     Some(CacheScope::Public)
 )]
 #[tokio::test]
-async fn rmcp_client_saves_and_reads_a_document(
+async fn real_client_saves_and_reads_a_document(
     #[case] version: ProtocolVersion,
     #[case] lifecycle: ClientLifecycleMode,
     #[case] cache_scope: Option<CacheScope>,
@@ -79,7 +79,7 @@ async fn rmcp_client_saves_and_reads_a_document(
 )]
 #[case::body_over_limit(None, 1, StatusCode::PAYLOAD_TOO_LARGE)]
 #[tokio::test]
-async fn mcp_rejects_untrusted_or_oversized_requests(
+async fn refuses_wrong_host_origin_or_body_size(
     #[case] replaced_header: Option<(HeaderName, &'static str)>,
     #[case] extra_bytes: usize,
     #[case] rejected: StatusCode,

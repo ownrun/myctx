@@ -2,6 +2,7 @@ mod circles_and_links;
 mod console_circles_api;
 mod core_flows;
 mod email_and_archive;
+mod protocol;
 mod secret_visibility;
 mod sources_and_preview;
 
