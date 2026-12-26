@@ -340,11 +340,15 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         Ok(()) => println!("Schema:   OK (the migrations and access rules of this version)"),
         Err(error) => println!("Schema:   {error:#}"),
     }
-    let access = check_access(pool).await;
-    match &access {
-        Ok(()) => println!("Access:   OK (roles, rights and row-level security)"),
-        Err(error) => println!("Access:   {error:#}"),
-    }
+    // Another version has other tables and rights.
+    let healthy = version.is_ok() && {
+        let access = check_access(pool).await;
+        match &access {
+            Ok(()) => println!("Access:   OK (roles and rights, row-level security is on)"),
+            Err(error) => println!("Access:   {error:#}"),
+        }
+        access.is_ok()
+    };
 
     let tables = sqlx::query(
         "SELECT table_schema, table_name, table_type FROM information_schema.tables
@@ -371,7 +375,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
             );
         });
     }
-    if version.is_err() || access.is_err() {
+    if !healthy {
         anyhow::bail!("Database check failed");
     }
     Ok(())

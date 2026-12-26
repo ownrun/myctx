@@ -46,6 +46,7 @@ release_build:
   - database/sql/migrations/**
   - database/sql/rules/**
   - database/sql/setup.sql
+  - database/sql/check.sql
   - examples/compose.postgres.yaml
   - server/myctx/src/admin_cli/**
   - server/myctx/src/pdf.rs

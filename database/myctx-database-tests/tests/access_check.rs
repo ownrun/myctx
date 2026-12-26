@@ -29,6 +29,8 @@ async fn access_check_finds_every_wrong_right() -> Result<()> {
             ("GRANT INSERT ON mcp.blob_uploads TO myctx_user", "myctx_user must not have direct access to mcp.blob_uploads"),
             ("REVOKE INSERT ON context.documents FROM myctx_user", "myctx_user has SELECT, UPDATE on context.documents instead of SELECT, INSERT, UPDATE"),
             ("GRANT UPDATE ON context.audit_log TO myctx_user", "myctx_user has SELECT, UPDATE on context.audit_log instead of SELECT"),
+            ("GRANT UPDATE (details) ON mcp.auth_audit_log TO myctx_mcp", "myctx_mcp has SELECT, INSERT, UPDATE on mcp.auth_audit_log instead of SELECT, INSERT"),
+            ("CREATE ROLE myctx_vault BYPASSRLS; GRANT myctx_vault TO myctx_mcp", "myctx_mcp must not be a member of myctx_vault"),
             ("REVOKE ALL ON mcp.web_sessions FROM myctx_mcp", "myctx_mcp has no rights on mcp.web_sessions"),
             ("ALTER VIEW mcp.users_ro RENAME TO other", "mcp.users_ro is missing"),
             ("GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_user", "myctx_user must not run mcp.check_file_published(uuid)"),

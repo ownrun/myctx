@@ -107,12 +107,13 @@ SELECT 'myctx_mcp cannot switch to myctx_user'
 FROM request_role login JOIN request_role target ON target.rolname = 'myctx_user'
 WHERE login.rolname = 'myctx_mcp' AND NOT pg_has_role(login.oid, target.oid, 'SET')
 
--- `myctx_vault` is left over from versions up to v0.1.10. It has no rights any more.
+-- `myctx_vault` is left over from versions up to v0.1.10. It can do no more than `myctx_user`.
 UNION ALL
 SELECT r.rolname || ' must not be a member of ' || other.rolname
 FROM request_role r JOIN pg_roles other ON pg_has_role(r.oid, other.oid, 'MEMBER')
 WHERE
-  NOT r.rolsuper AND other.oid <> r.oid AND other.rolname <> 'myctx_vault'
+  NOT r.rolsuper AND other.oid <> r.oid
+  AND (other.rolname <> 'myctx_vault' OR other.rolsuper OR other.rolbypassrls)
   AND (r.rolname, other.rolname) <> ('myctx_mcp', 'myctx_user')
 
 UNION ALL
@@ -167,7 +168,11 @@ CROSS JOIN
   LATERAL (
     SELECT string_agg(p, ', ' ORDER BY position) AS rights
     FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) WITH ORDINALITY AS privilege (p, position)
-    WHERE has_table_privilege(r.oid, t.oid, p)
+    WHERE
+      CASE
+        WHEN p IN ('DELETE', 'TRUNCATE') THEN has_table_privilege(r.oid, t.oid, p)
+        ELSE has_any_column_privilege(r.oid, t.oid, p)
+      END
   ) actual
 WHERE actual.rights IS DISTINCT FROM e.rights
 

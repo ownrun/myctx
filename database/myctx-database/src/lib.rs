@@ -111,7 +111,7 @@ pub async fn check_access(db: impl PgExecutor<'_>) -> Result<()> {
     let problems = access_problems(db).await?;
     anyhow::ensure!(
         problems.is_empty(),
-        "the roles or rights in the database are wrong: {}. Run `myctx db setup-sql` as the administrator and then `myctx db migrate`. Undo by hand what is still wrong",
+        "the roles or rights in the database are wrong: {}. Load the output of `myctx db setup-sql` with psql as the administrator, then run `myctx db migrate`. Undo by hand what is still wrong",
         problems.join("; ")
     );
     Ok(())

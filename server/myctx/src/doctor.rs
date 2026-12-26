@@ -279,7 +279,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
             )
         };
         Ok::<String, anyhow::Error>(format!(
-            "connected as myctx_mcp; roles, rights and row-level security ok; {users_summary}"
+            "connected as myctx_mcp; roles and rights ok, row-level security is on; {users_summary}"
         ))
     }
     .await;

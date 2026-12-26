@@ -40,7 +40,7 @@ async fn cli_lifecycle() -> Result<()> {
             anyhow::ensure!(message.contains("Database check failed"), "{message}");
             Ok(())
         };
-        check_failure("the role myctx_mcp is missing")?;
+        check_failure("Run `myctx db migrate`")?;
         let roles = run(&["db", "setup-sql"])?;
         let mut tx = db.admin.begin().await?;
         tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
