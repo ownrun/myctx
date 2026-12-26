@@ -5,8 +5,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::types::{TokenHash, generate_random_token};
-use myctx_types::{SourceUuid, UserId};
+use myctx_core::types::generate_random_token;
+use myctx_types::{SourceUuid, TokenHash, UserId};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
@@ -71,7 +71,7 @@ impl SourceDraft {
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
         )
-        .bind(hash_draft_token(&token))
+        .bind(hash_draft_token(&token).to_bytes())
         .bind(owner.as_uuid())
         .bind(Json(self))
         .fetch_one(pools.main_pool())
@@ -92,7 +92,7 @@ impl SourceDraft {
             return Ok(None);
         }
         let draft: Option<Json<Self>> = sqlx::query_scalar("SELECT mcp.take_setup_draft($1,$2)")
-            .bind(hash_draft_token(token))
+            .bind(hash_draft_token(token).to_bytes())
             .bind(owner.as_uuid())
             .fetch_one(pools.main_pool())
             .await?;

@@ -119,6 +119,34 @@ impl MultipartUploadStatus {
     }
 }
 
+/// What a link lets its holder do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub enum FileLinkKind {
+    Download,
+    Secret,
+    Upload,
+}
+
+/// How an upload link was used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum UploadOutcome {
+    Published,
+    Multipart,
+    Exhausted,
+}
+
+/// What a quota limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+#[strum(serialize_all = "snake_case")]
+pub enum QuotaResource {
+    Documents,
+    ContentBytes,
+    FileBytes,
+    EmbeddingBytes,
+}
+
 /// Storage backend kind reported by maintenance and garbage-collection reports.
 #[derive(
     Debug,

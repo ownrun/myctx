@@ -13,9 +13,7 @@ use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_core::config::{Config, S3Credentials, StoreSecrets};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
-use myctx_core::types::{
-    BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, TokenHash, lcb2_ciphertext_len,
-};
+use myctx_core::types::{BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller,
     commit_staged_upload_with_file_id,
@@ -26,7 +24,7 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,
 };
-use myctx_types::{EffectiveScopes, StoreName};
+use myctx_types::{EffectiveScopes, StoreName, TokenHash};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -2272,7 +2270,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
          FROM mcp.blob_uploads
          WHERE capability_token_hash = $1",
     )
-    .bind(cap_8_hash)
+    .bind(cap_8_hash.to_bytes())
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(failed_row.get::<String, _>("status"), "aborted");
@@ -2592,7 +2590,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     .bind(stale_file_id)
     .bind(env.alice_id.as_uuid())
     .bind(document_a)
-    .bind(cap_r3_hash)
+    .bind(cap_r3_hash.to_bytes())
     .bind(server_opts.store_id)
     .bind(stale_blob_id)
     .bind(server_opts.commitment.as_str())

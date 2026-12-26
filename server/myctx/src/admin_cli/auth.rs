@@ -6,8 +6,10 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::owner::{assert_owner, begin_owner_tx};
-use myctx_core::types::{TokenHash, generate_random_token};
-use myctx_types::{CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId};
+use myctx_core::types::generate_random_token;
+use myctx_types::{
+    CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
+};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -267,7 +269,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
          RETURNING id, expires_at",
     )
-    .bind(TokenHash::of(&token))
+    .bind(TokenHash::of(&token).to_bytes())
     .bind(target.id.as_uuid())
     .bind(&circles)
     .bind(allowed_issuer.as_deref())

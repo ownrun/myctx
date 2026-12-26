@@ -8,11 +8,10 @@ use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_core::config::DbRole;
 use myctx_core::db::DbPools;
-use myctx_core::types::TokenHash;
 use myctx_files::{ApprovedDownload, FilesState, MintUploadRequest, UploadLinkTarget, UploadState};
 use myctx_http::file_links::router;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
-use myctx_types::{AgentId, AuthScope, EffectiveScopes};
+use myctx_types::{AgentId, AuthScope, EffectiveScopes, TokenHash};
 use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -89,7 +88,7 @@ async fn busy_secret_download_keeps_one_redemption_available(
     let stored: Option<Uuid> = sqlx::query_scalar(
         "SELECT (payload->'approval'->>0)::uuid FROM mcp.file_links WHERE digest=$1",
     )
-    .bind(TokenHash::of(&token))
+    .bind(TokenHash::of(&token).to_bytes())
     .fetch_optional(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(stored, Some(grant.into_uuid()));
@@ -403,7 +402,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let abandoned = issuer.reserve_upload(token).await?;
     assert!(peer.reserve_upload(token).await.is_err());
     sqlx::query("UPDATE mcp.file_links SET lease_until='-infinity' WHERE digest=$1")
-        .bind(TokenHash::of(token))
+        .bind(TokenHash::of(token).to_bytes())
         .execute(&env.ephemeral_admin_pool)
         .await?;
     let successor = peer.reserve_upload(token).await?;
@@ -535,7 +534,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .context("token")?;
     let accepted = peer.reserve_upload(late_token).await?;
     sqlx::query("UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
-        WHERE digest=$1").bind(TokenHash::of(late_token)).execute(&env.ephemeral_admin_pool).await?;
+        WHERE digest=$1").bind(TokenHash::of(late_token).to_bytes()).execute(&env.ephemeral_admin_pool).await?;
     sqlx::query("SELECT mcp.prune_links()")
         .execute(env.pools.main_pool())
         .await?;

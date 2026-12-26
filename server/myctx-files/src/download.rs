@@ -7,7 +7,7 @@ use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::{FileUuid, Sha256Hex};
+use myctx_types::{FileUuid, Sha256Hex, TokenHash};
 use sqlx::Row;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
@@ -241,7 +241,7 @@ impl FilesState {
             .await?
             .ok_or_else(unavailable)?;
         let approval = cap.approval.ok_or_else(unavailable)?;
-        let digest = myctx_core::types::TokenHash::of(tok);
+        let digest = TokenHash::of(tok);
         let slot = self.transfers.acquire().await?;
         let mut ctx = TxContext::read_write(
             cap.user_id,

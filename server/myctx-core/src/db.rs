@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_types::{DisplayName, DocumentUuid, EffectiveScopes, UserId};
+use myctx_types::{DisplayName, DocumentUuid, EffectiveScopes, QuotaResource, UserId};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, ErrorCode};
-use crate::types::{BlobPutResult, BoxFuture, QuotaResource};
+use crate::types::{BlobPutResult, BoxFuture};
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]

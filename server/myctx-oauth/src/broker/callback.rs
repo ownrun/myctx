@@ -2,8 +2,8 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::error::AppError;
-use myctx_core::types::{AuthAuditAction, TokenHash};
-use myctx_types::{OidcEmail, SessionUuid, UserId};
+use myctx_core::types::AuthAuditAction;
+use myctx_types::{AuthTransactionPurpose, OidcEmail, SessionUuid, TokenHash, UserId};
 use reqwest::header;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -19,8 +19,7 @@ use super::session::{
     AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32, generate_random_token,
 };
 use crate::db::{
-    AuthTransactionPurpose, AuthTransactionRecord, IdentityLookupStatus, NewWebSession,
-    ProvisionOidcUserParams,
+    AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };
 
 const MAX_USER_AGENT_CHARS: usize = 256;

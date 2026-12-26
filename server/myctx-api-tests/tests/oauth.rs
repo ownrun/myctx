@@ -15,7 +15,6 @@ use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
 use myctx_core::config::Config;
-use myctx_core::types::TokenHash;
 use myctx_files::{FilesState, run_gc_blobs};
 use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
@@ -23,7 +22,7 @@ use myctx_test_support::fixtures::{
     extract_query_params, extract_set_cookie_pair, header_str,
 };
 use myctx_test_support::mocks::ed25519_test_key;
-use myctx_types::UserId;
+use myctx_types::{TokenHash, UserId};
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
@@ -1014,7 +1013,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             "INSERT INTO mcp.user_invites (token_hash, user_id, starter_circles, expires_at)
              VALUES ($1, $2, ARRAY['family'], now() + interval '1 hour')",
         )
-        .bind(token_hash)
+        .bind(token_hash.to_bytes())
         .bind(guest_user_id.as_uuid())
         .execute(&mut *conn)
         .await?;
@@ -1103,8 +1102,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         "INSERT INTO mcp.auth_transactions (tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier, expires_at)
          VALUES ($1, 'login', 'rauthy', $2, 'n', 'v', now() - interval '1 hour')",
     )
-    .bind(TokenHash::of("expired-tx-cookie"))
-    .bind(TokenHash::of("expired-tx-state"))
+    .bind(TokenHash::of("expired-tx-cookie").to_bytes())
+    .bind(TokenHash::of("expired-tx-state").to_bytes())
     .execute(&env.ephemeral_admin_pool)
     .await?;
     sqlx::query(
@@ -1119,7 +1118,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
          VALUES ($1, $2, $3, $4, 'sub-guest-p2', $5, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 day', now() - interval '1 day', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("expired-web-sess"))
+    .bind(TokenHash::of("expired-web-sess").to_bytes())
     .bind(guest_user_id.as_uuid())
     .bind(&srv.idp.issuer2)
     .bind([7_u8; 32])

@@ -19,9 +19,6 @@ use myctx_types::{
 };
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use strum::{EnumString, IntoStaticStr};
-use subtle::ConstantTimeEq as _;
 
 use crate::config::DbRole;
 
@@ -83,16 +80,6 @@ impl AuthAuditAction {
     }
 }
 
-/// What a quota limits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
-#[strum(serialize_all = "snake_case")]
-pub enum QuotaResource {
-    Documents,
-    ContentBytes,
-    FileBytes,
-    EmbeddingBytes,
-}
-
 /// Persisted row from always-on `mcp.auth_audit_log`.
 #[derive(Debug, Clone)]
 pub struct AuthAuditRow {
@@ -116,43 +103,7 @@ pub fn generate_random_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// SHA-256 of a random token. The database keeps this and never the token.
-#[derive(Debug, Clone, Copy, sqlx::Type)]
-#[sqlx(transparent)]
-pub struct TokenHash([u8; 32]);
-
-impl TokenHash {
-    pub fn of(token: &str) -> Self {
-        Self(Sha256::digest(token.as_bytes()).into())
-    }
-}
-
-/// Takes the same time for every wrong hash.
-impl PartialEq for TokenHash {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
-    }
-}
-
-impl Eq for TokenHash {}
-
 /// Shared file page format for local extraction and imported OCR.
 pub const FILE_EXTRACTOR_VERSION: i32 = 1;
 /// Unpaginated fallback, retired by the first real PDF page in PostgreSQL.
 pub const IMPORTED_OCR_VERSION: i32 = 2;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn token_hashes_are_equal_only_for_the_same_token() {
-        let stored = TokenHash([
-            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
-            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
-            0xf2, 0x00, 0x15, 0xad,
-        ]);
-        assert_eq!(TokenHash::of("abc"), stored);
-        assert_ne!(TokenHash::of("abd"), stored);
-    }
-}
