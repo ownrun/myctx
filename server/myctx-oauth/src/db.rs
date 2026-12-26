@@ -13,6 +13,7 @@ use myctx_types::{
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
+use strum::{EnumString, IntoStaticStr};
 use uuid::Uuid;
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
@@ -113,8 +114,9 @@ pub struct WebSessionRecord {
 }
 
 /// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, EnumString)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum AuthTransactionPurpose {
     Login,
     Invite,
@@ -123,23 +125,12 @@ pub enum AuthTransactionPurpose {
 }
 
 impl AuthTransactionPurpose {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Login => "login",
-            Self::Invite => "invite",
-            Self::Link => "link",
-            Self::Reauth => "reauth",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "login" => Some(Self::Login),
-            "invite" => Some(Self::Invite),
-            "link" => Some(Self::Link),
-            "reauth" => Some(Self::Reauth),
-            _ => None,
-        }
+        raw.parse().ok()
     }
 }
 

@@ -14,10 +14,12 @@ use myctx_types::{
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
+use strum::{IntoStaticStr, VariantArray};
 
 /// Machine-readable error codes returned in server error JSON payloads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, IntoStaticStr, VariantArray)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "snake_case")]
 pub enum ErrorCode {
     NotFound,
     SpaceAccessDenied,
@@ -46,6 +48,15 @@ pub enum ErrorCode {
     QueryTimeout,
     LockTimeout,
     InternalError,
+}
+
+impl ErrorCode {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    /// Lowercase `snake_case` wire slug emitted in Console HTTP error envelopes.
+    pub fn slug(self) -> &'static str {
+        self.into()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -632,3 +643,132 @@ impl_from_validation_error!(
     AgeRecipientError,
     InvalidScopeCombination,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::ErrorCode;
+
+    #[test]
+    fn error_code_slugs_and_mcp_json_match_expected_wire_values() -> anyhow::Result<()> {
+        let expected = [
+            (ErrorCode::NotFound, "not_found", "NOT_FOUND"),
+            (
+                ErrorCode::SpaceAccessDenied,
+                "space_access_denied",
+                "SPACE_ACCESS_DENIED",
+            ),
+            (
+                ErrorCode::VaultAccessDenied,
+                "vault_access_denied",
+                "VAULT_ACCESS_DENIED",
+            ),
+            (
+                ErrorCode::WriteAccessDenied,
+                "write_access_denied",
+                "WRITE_ACCESS_DENIED",
+            ),
+            (
+                ErrorCode::OwnerAccessRequired,
+                "owner_access_required",
+                "OWNER_ACCESS_REQUIRED",
+            ),
+            (
+                ErrorCode::CannotModifyCoOwner,
+                "cannot_modify_co_owner",
+                "CANNOT_MODIFY_CO_OWNER",
+            ),
+            (
+                ErrorCode::LastOwnerProtected,
+                "last_owner_protected",
+                "LAST_OWNER_PROTECTED",
+            ),
+            (ErrorCode::UserDisabled, "user_disabled", "USER_DISABLED"),
+            (
+                ErrorCode::InsufficientScope,
+                "insufficient_scope",
+                "INSUFFICIENT_SCOPE",
+            ),
+            (
+                ErrorCode::FreshAuthRequired,
+                "fresh_auth_required",
+                "FRESH_AUTH_REQUIRED",
+            ),
+            (
+                ErrorCode::EligibilityRecheckRequired,
+                "eligibility_recheck_required",
+                "ELIGIBILITY_RECHECK_REQUIRED",
+            ),
+            (
+                ErrorCode::InviteInvalidOrExpired,
+                "invite_invalid_or_expired",
+                "INVITE_INVALID_OR_EXPIRED",
+            ),
+            (
+                ErrorCode::InviteIssuerMismatch,
+                "invite_issuer_mismatch",
+                "INVITE_ISSUER_MISMATCH",
+            ),
+            (
+                ErrorCode::InviteEmailMismatch,
+                "invite_email_mismatch",
+                "INVITE_EMAIL_MISMATCH",
+            ),
+            (
+                ErrorCode::InviteLimitExceeded,
+                "invite_limit_exceeded",
+                "INVITE_LIMIT_EXCEEDED",
+            ),
+            (ErrorCode::QuotaExceeded, "quota_exceeded", "QUOTA_EXCEEDED"),
+            (
+                ErrorCode::IdentityAlreadyLinked,
+                "identity_already_linked",
+                "IDENTITY_ALREADY_LINKED",
+            ),
+            (
+                ErrorCode::VerifiedEmailExists,
+                "verified_email_exists",
+                "VERIFIED_EMAIL_EXISTS",
+            ),
+            (
+                ErrorCode::LastIdentityProtected,
+                "last_identity_protected",
+                "LAST_IDENTITY_PROTECTED",
+            ),
+            (
+                ErrorCode::VersionConflict,
+                "version_conflict",
+                "VERSION_CONFLICT",
+            ),
+            (
+                ErrorCode::DocumentArchived,
+                "document_archived",
+                "DOCUMENT_ARCHIVED",
+            ),
+            (
+                ErrorCode::ExternalKeyConflict,
+                "external_key_conflict",
+                "EXTERNAL_KEY_CONFLICT",
+            ),
+            (
+                ErrorCode::SecretShareConfirmationRequired,
+                "secret_share_confirmation_required",
+                "SECRET_SHARE_CONFIRMATION_REQUIRED",
+            ),
+            (ErrorCode::InvalidInput, "invalid_input", "INVALID_INPUT"),
+            (ErrorCode::QueryTimeout, "query_timeout", "QUERY_TIMEOUT"),
+            (ErrorCode::LockTimeout, "lock_timeout", "LOCK_TIMEOUT"),
+            (ErrorCode::InternalError, "internal_error", "INTERNAL_ERROR"),
+        ];
+
+        assert_eq!(ErrorCode::VARIANTS.len(), expected.len());
+        expected
+            .into_iter()
+            .zip(ErrorCode::VARIANTS.iter().copied())
+            .try_for_each(|((code, slug, upper), variant)| {
+                assert_eq!(code, variant);
+                assert_eq!(code.slug(), slug);
+                assert_eq!(serde_json::to_string(&code)?, format!("\"{upper}\""));
+                anyhow::Ok(())
+            })
+    }
+}
