@@ -1,16 +1,12 @@
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{ErrorKind, Read as _};
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
-use myctx_blobs::{
-    MAX_GEN_ENVELOPE_BYTES, SafeDir, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts, read_and_validate_marker,
-    validate_local_store_dirfd_overlaps,
-};
-use myctx_core::config::{Config, LOCAL_STORE_MARKER_FILE, StoreConfig};
+use myctx_blobs::{local_store_backup_paths, validate_local_store_dirfd_overlaps};
+use myctx_core::config::{Config, StoreConfig};
 use myctx_types::StoreName;
 use serde::{Deserialize, Serialize};
 
@@ -334,125 +330,29 @@ pub fn build_backup_manifest_with_env(
     let mut local_stores: Vec<BackupLocalStoreEntry> = Vec::new();
     let mut local_roots_for_overlap: Vec<(StoreName, PathBuf)> = Vec::new();
 
-    files.stores.iter().try_for_each(|(name, store_cfg)| {
-        match store_cfg {
-            StoreConfig::LocalPlaintext(local) => {
-                check_local_plaintext_no_encrypted_artifacts(&local.blob_dir).with_context(|| {
-                    format!(
-                        "backup-manifest: local CAS store {name:?} at {} failed downgrade guard",
-                        local.blob_dir.display()
-                    )
-                })?;
-                let root_dir = SafeDir::open_root(&local.blob_dir, false).with_context(|| {
-                    format!(
-                        "backup-manifest: local CAS store {name:?} root {} missing or invalid",
-                        local.blob_dir.display()
-                    )
-                })?;
-                let _sha_dir = root_dir.open_child_dir("sha256", false).with_context(|| {
-                    format!(
-                        "backup-manifest: local CAS store {name:?} missing sha256/ directory at {}",
-                        local.blob_dir.join("sha256").display()
-                    )
-                })?;
-
-                local_roots_for_overlap.push((name.clone(), local.blob_dir.clone()));
-                backup_paths.push(local.blob_dir.join("sha256"));
-                local_stores.push(BackupLocalStoreEntry {
-                    name: name.to_string(),
-                    kind: "local_cas".to_string(),
-                    root: local.blob_dir.clone(),
-                    store_id: None,
-                });
-            }
-            StoreConfig::LocalEncrypted(enc) => {
-                check_local_encrypted_no_cas_artifacts(&enc.blob_dir).with_context(|| {
-                    format!(
-                        "backup-manifest: local encrypted store {name:?} at {} contains plaintext sha256 artifact",
-                        enc.blob_dir.display()
-                    )
-                })?;
-                let expected_store_id = enc.encryption.require_store_id()?;
-                let root_dir = SafeDir::open_root(&enc.blob_dir, false).with_context(|| {
-                    format!(
-                        "backup-manifest: local encrypted store {name:?} root {} missing or invalid",
-                        enc.blob_dir.display()
-                    )
-                })?;
-                let _marker = read_and_validate_marker(&root_dir, expected_store_id, name, false)
-                    .with_context(|| {
-                    format!(
-                        "backup-manifest: local encrypted store {name:?} marker {} validation failed",
-                        enc.blob_dir.join(LOCAL_STORE_MARKER_FILE).display()
-                    )
-                })?;
-                let keys_dir = root_dir.open_child_dir("keys", false).with_context(|| {
-                    format!(
-                        "backup-manifest: local encrypted store {name:?} missing keys/ directory at {}",
-                        enc.blob_dir.join("keys").display()
-                    )
-                })?;
-                let _blobs_dir = root_dir.open_child_dir("blobs", false).with_context(|| {
-                    format!(
-                        "backup-manifest: local encrypted store {name:?} missing blobs/ directory at {}",
-                        enc.blob_dir.join("blobs").display()
-                    )
-                })?;
-
-                enc.encryption.generations.iter().try_for_each(|g| {
-                    let filename = format!("gen-{}.age", g.id);
-                    let key_path = enc.blob_dir.join("keys").join(&filename);
-                    let opened =
-                        keys_dir
-                            .open_regular_file_readonly(&filename)
-                            .with_context(|| {
-                                format!(
-                                    "backup-manifest: local encrypted store {name:?} failed inspecting pinned key {}",
-                                    key_path.display()
-                                )
-                            })?;
-                    let Some((mut file, _st)) = opened else {
-                        anyhow::bail!(
-                            "backup-manifest: local encrypted store {name:?} missing required pinned generation key {}",
-                            key_path.display()
-                        );
-                    };
-                    let mut buf = Vec::new();
-                    let mut bounded = (&mut file).take((MAX_GEN_ENVELOPE_BYTES as u64) + 1);
-                    bounded.read_to_end(&mut buf).with_context(|| {
-                        format!(
-                            "backup-manifest: local encrypted store {name:?} failed reading pinned generation key {}",
-                            key_path.display()
-                        )
-                    })?;
-                    if buf.is_empty() {
-                        anyhow::bail!(
-                            "backup-manifest: local encrypted store {name:?} pinned generation key {} is empty (0 bytes; expected 1..={MAX_GEN_ENVELOPE_BYTES} bytes)",
-                            key_path.display()
-                        );
-                    }
-                    if buf.len() > MAX_GEN_ENVELOPE_BYTES {
-                        anyhow::bail!(
-                            "backup-manifest: local encrypted store {name:?} pinned generation key {} exceeds maximum envelope size of {MAX_GEN_ENVELOPE_BYTES} bytes",
-                            key_path.display()
-                        );
-                    }
-                    anyhow::Ok(())
-                })?;
-
-                local_roots_for_overlap.push((name.clone(), enc.blob_dir.clone()));
-                backup_paths.push(enc.blob_dir.join(LOCAL_STORE_MARKER_FILE));
-                backup_paths.push(enc.blob_dir.join("keys"));
-                backup_paths.push(enc.blob_dir.join("blobs"));
-                local_stores.push(BackupLocalStoreEntry {
-                    name: name.to_string(),
-                    kind: "local_encrypted".to_string(),
-                    root: enc.blob_dir.clone(),
-                    store_id: Some(expected_store_id.to_string()),
-                });
-            }
-            StoreConfig::S3Encrypted(_) => {}
-        }
+    files.stores.iter().try_for_each(|(name, store)| {
+        let (kind, root, store_id) = match store {
+            StoreConfig::LocalPlaintext(local) => ("local_cas", &local.blob_dir, None),
+            StoreConfig::LocalEncrypted(local) => (
+                "local_encrypted",
+                &local.blob_dir,
+                Some(local.encryption.require_store_id()?.to_string()),
+            ),
+            StoreConfig::S3Encrypted(_) => return anyhow::Ok(()),
+        };
+        backup_paths.extend(local_store_backup_paths(name, store).with_context(|| {
+            format!(
+                "backup-manifest: local store {name:?} at {} cannot be backed up",
+                root.display()
+            )
+        })?);
+        local_roots_for_overlap.push((name.clone(), root.clone()));
+        local_stores.push(BackupLocalStoreEntry {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            root: root.clone(),
+            store_id,
+        });
         anyhow::Ok(())
     })?;
 

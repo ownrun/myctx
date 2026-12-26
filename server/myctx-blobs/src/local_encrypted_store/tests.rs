@@ -2,10 +2,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
-use myctx_config::{FilesConfig, LOCAL_STORE_MARKER_FILE, LocalEncryptedConfig, RecipientPolicy};
+use myctx_config::{FilesConfig, LocalEncryptedConfig, RecipientPolicy};
 use myctx_types::blob::{BlobError, BlobRef, LCB2_CHUNK_BYTES, lcb2_ciphertext_len};
 use myctx_types::{AgeRecipient, BlobId, StoreId, StoreName};
 use secrecy::ExposeSecret as _;
@@ -305,6 +306,41 @@ async fn fail_closed_on_missing_marker_sha256_mismatched_store_id_and_gc_rename(
         .is_err()
     );
 
+    assert!(!missing_dir.path().exists());
+
+    // A folder that is a link, open to others, not initialized or of a plaintext store
+    let base = TestTempDir::new("local-enc-wrong-folder")?;
+    let folder = |name: &str| -> Result<PathBuf> {
+        let path = base.join(name);
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        Ok(path)
+    };
+    let link = base.join("link");
+    symlink(&fx.config.blob_dir, &link)?;
+    let open_to_others = folder("open")?;
+    fs::set_permissions(&open_to_others, fs::Permissions::from_mode(0o755))?;
+    let plaintext = folder("plaintext")?;
+    symlink("/nonexistent/target", plaintext.join("sha256"))?;
+    [
+        (link, "O_NOFOLLOW"),
+        (open_to_others, "expected 0700"),
+        (folder("empty")?, ".myctx-store"),
+        (plaintext, "sha256"),
+    ]
+    .into_iter()
+    .try_for_each(|(blob_dir, reason)| {
+        let config = LocalEncryptedConfig {
+            blob_dir,
+            encryption: fx.config.encryption.clone(),
+        };
+        let error = LocalEncryptedDirs::open(&StoreName::try_new("local_enc")?, &config)
+            .err()
+            .with_context(|| format!("expected an error with {reason}"))?;
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        anyhow::Ok(())
+    })?;
+
     // Mismatched store_id fails closed
     let mut bad_id_cfg = fx.config.clone();
     bad_id_cfg.encryption.store_id = Some(StoreId::now_v7());
@@ -592,10 +628,7 @@ async fn tamper_truncation_fifo_symlink_oversize_mount_replacement_and_readonly_
     fs::rename(&fx.root, moved.path())?;
     fs::create_dir_all(&fx.root)?;
     fs::set_permissions(&fx.root, fs::Permissions::from_mode(0o700))?;
-    fs::copy(
-        moved.join(LOCAL_STORE_MARKER_FILE),
-        fx.root.join(LOCAL_STORE_MARKER_FILE),
-    )?;
+    fs::copy(moved.join(".myctx-store"), fx.root.join(".myctx-store"))?;
     assert!(
         fx.store.verify_health().is_err(),
         "verify_health must fail when mount/inode changes even with identical marker"
@@ -809,7 +842,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
         "overlapping sibling directory permissions must not be mutated"
     );
     assert!(!sibling_root.join("keys").exists());
-    assert!(!sibling_root.join(LOCAL_STORE_MARKER_FILE).exists());
+    assert!(!sibling_root.join(".myctx-store").exists());
 
     // 3. Disjoint newly created and existing targets succeed with sibling roots passed.
     let disjoint_new = base.join("disjoint_new");
@@ -868,7 +901,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
         format!("{err_recover:#}").contains("post-open overlap check failed"),
         "unexpected recover error: {err_recover:#}"
     );
-    assert!(!env_only.join(LOCAL_STORE_MARKER_FILE).exists());
+    assert!(!env_only.join(".myctx-store").exists());
     assert!(!env_only.join("blobs").exists());
     assert!(!env_only.join(".tmp").exists());
     assert!(!env_only.join(MAINTENANCE_LOCK_FILE).exists());
@@ -883,7 +916,7 @@ async fn init_and_recover_enforce_post_open_stage2_overlap_checks() -> Result<()
     .await?;
     assert!(rec_ok.marker_created);
     assert_eq!(rec_ok.envelope.store_id, store_id);
-    assert!(env_only.join(LOCAL_STORE_MARKER_FILE).exists());
+    assert!(env_only.join(".myctx-store").exists());
 
     Ok(())
 }

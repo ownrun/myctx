@@ -24,6 +24,7 @@ use super::marker::{LocalStoreMarker, read_and_validate_marker};
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc};
 use crate::crypto::{AuthenticatedLcb2Footer, StoreKeyRuntime, plan_lcb2_range};
 use crate::encrypted_store::{extract_encrypted_blob_id, resolve_write_gen_kek};
+use crate::layout::check_local_encrypted_no_cas_artifacts;
 use crate::lcb2_codec::{
     VerifiedBlobReport, build_lcb2_decrypt_stream, decrypt_small_lcb2_to_range_stream,
     encrypt_lcb2_stream_to_writer, open_and_validate_lcb2_footer,
@@ -31,9 +32,8 @@ use crate::lcb2_codec::{
 };
 use crate::safe_fs::{
     DEFAULT_LOCK_TIMEOUT, DirIdentity, MAINTENANCE_LOCK_FILE, PublishMethod, SafeDir,
-    StoreLockGuard, StoreLockMode, acquire_store_lock, check_local_encrypted_no_cas_artifacts,
-    checked_stat_effective_timestamp, invalid_timestamp_sentinel, sync_fd,
-    try_acquire_shared_store_lock_sync,
+    StoreLockGuard, StoreLockMode, acquire_store_lock, checked_stat_effective_timestamp,
+    invalid_timestamp_sentinel, sync_fd, try_acquire_shared_store_lock_sync,
 };
 
 /// Application-encrypted (`age 0.13` PQ + `LCB2`) local filesystem blob store (RFC 0008 Section 5).
@@ -86,6 +86,58 @@ pub fn open_verified_local_root(
     Ok((root_dir, marker))
 }
 
+/// The checked folders of an initialized encrypted local store. Opening them changes nothing.
+pub struct LocalEncryptedDirs {
+    pub root: SafeDir,
+    pub marker: LocalStoreMarker,
+    pub keys: SafeDir,
+    pub blobs: SafeDir,
+    pub tmp: SafeDir,
+}
+
+impl LocalEncryptedDirs {
+    pub fn open(store_name: &StoreName, store_config: &LocalEncryptedConfig) -> Result<Self> {
+        let (root, marker) = open_verified_local_root(
+            &store_config.blob_dir,
+            store_name,
+            store_config.encryption.require_store_id()?,
+            false,
+            &format!(
+                "encrypted local store {store_name:?} root {} is missing, symlinked, or not mode 0700 \
+                 (serve never auto-initializes encrypted stores; run `myctx keys --store {store_name} init`)",
+                store_config.blob_dir.display(),
+            ),
+        )?;
+        let keys = root.open_child_dir("keys", true).with_context(|| {
+            format!("encrypted local store {store_name:?} missing 0700 keys/ directory")
+        })?;
+        let blobs = root.open_child_dir("blobs", true).with_context(|| {
+            format!("encrypted local store {store_name:?} missing 0700 blobs/ directory")
+        })?;
+        // A backup does not contain the last two.
+        let tmp = root.open_child_dir(".tmp", true).with_context(|| {
+            format!(
+                "encrypted local store {store_name:?} missing 0700 .tmp/ directory (after a restore, \
+                 recreate it empty while stopped, owned by the service account)"
+            )
+        })?;
+        root.open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
+            .with_context(|| {
+                format!(
+                    "encrypted local store {store_name:?} missing or invalid {MAINTENANCE_LOCK_FILE} (after a \
+                     restore, recreate it empty with mode 0600 while stopped, owned by the service account)"
+                )
+            })?;
+        Ok(Self {
+            root,
+            marker,
+            keys,
+            blobs,
+            tmp,
+        })
+    }
+}
+
 impl LocalEncryptedBlobStore {
     /// Open an already-initialized encrypted local store (NEVER auto-initializes or sweeps `.tmp/`).
     ///
@@ -99,37 +151,13 @@ impl LocalEncryptedBlobStore {
         files_config: &FilesConfig,
         identities_raw: &SecretString,
     ) -> Result<Self> {
-        let expected_store_id = store_config.encryption.require_store_id()?;
-        let (root_dir, marker) = open_verified_local_root(
-            &store_config.blob_dir,
-            &store_name,
-            expected_store_id,
-            false,
-            &format!(
-                "encrypted local store {:?} root {} is missing, symlinked, or not mode 0700 \
-                 (serve never auto-initializes encrypted stores; run `myctx keys --store {} init`)",
-                store_name,
-                store_config.blob_dir.display(),
-                store_name
-            ),
-        )?;
-        let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 keys/ directory")
-        })?;
-        let blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 blobs/ directory")
-        })?;
-        let tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-            format!("encrypted local store {store_name:?} missing 0700 .tmp/ directory")
-        })?;
-        // Verify permanent `.maintenance.lock` exists as regular 0600/0400 file without mutating.
-        let _lock_check = root_dir
-            .open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
-            .with_context(|| {
-                format!(
-                    "encrypted local store {store_name:?} missing or invalid {MAINTENANCE_LOCK_FILE} (recreate 0600 {MAINTENANCE_LOCK_FILE} while stopped)"
-                )
-            })?;
+        let LocalEncryptedDirs {
+            root: root_dir,
+            marker,
+            keys: keys_dir,
+            blobs: blobs_dir,
+            tmp: tmp_dir,
+        } = LocalEncryptedDirs::open(&store_name, &store_config)?;
 
         let env_backend = LocalKeyEnvelopeBackend::new(keys_dir.clone());
         let (runtime, loaded_identity_count) = open_runtime_from_envelope_backend(

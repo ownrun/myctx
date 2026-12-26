@@ -16,10 +16,8 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
-use crate::safe_fs::{
-    SafeDir, check_local_plaintext_no_encrypted_artifacts, checked_metadata_effective_timestamp,
-    invalid_timestamp_sentinel,
-};
+use crate::layout::check_local_plaintext_no_encrypted_artifacts;
+use crate::safe_fs::{SafeDir, checked_metadata_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -192,6 +190,16 @@ impl LocalPlaintextBlobStore {
             root_dir,
             read_only,
         })
+    }
+
+    /// Check the folders of an existing store without changing them.
+    #[cfg(unix)]
+    pub fn check_dirs(root: &Path) -> Result<()> {
+        check_local_plaintext_no_encrypted_artifacts(root)?;
+        let root = SafeDir::open_root(root, true)?;
+        root.open_child_dir("sha256", true)?;
+        root.open_child_dir(".tmp", true)?;
+        Ok(())
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -673,6 +681,12 @@ fn ensure_dir_0700(path: &Path) -> Result<()> {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700))
                 .with_context(|| format!("failed to set mode 0700 on {}", path.display()))?;
         }
+    }
+    let probe = path.join(format!(".probe-{}", Uuid::now_v7()));
+    fs::write(&probe, b"")
+        .with_context(|| format!("directory {} is not writable", path.display()))?;
+    if let Err(error) = fs::remove_file(&probe) {
+        tracing::warn!(path = %probe.display(), %error, "failed to remove write probe");
     }
     Ok(())
 }

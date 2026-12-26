@@ -9,9 +9,7 @@ use myctx_blobs::{
     ParsedIdentities, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
 };
-use myctx_core::config::{
-    Config, EncryptedStoreCliTarget, LOCAL_STORE_MARKER_FILE, RecipientPolicy,
-};
+use myctx_core::config::{Config, EncryptedStoreCliTarget, RecipientPolicy};
 use myctx_core::types::BlobRef;
 use myctx_types::{AgeRecipient, BlobId, GenerationCommitment, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -561,7 +559,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     assert_eq!(fx.init.gen_id, 1);
     assert_eq!(fx.init.min_next_gen, 2);
     assert!(fx.init.roundtrip_verified);
-    assert!(fx.enc_dir.join(LOCAL_STORE_MARKER_FILE).is_file());
+    assert!(fx.enc_dir.join(".myctx-store").is_file());
     assert!(fx.enc_dir.join("keys/gen-1.age").is_file());
 
     // 2. Re-running `keys init` MUST fail closed EVEN WITH `force == true`!
@@ -588,7 +586,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     );
 
     // 4. Simulate interrupted init (crash between committing keys/gen-1.age and .myctx-store)
-    fs::remove_file(fx.enc_dir.join(LOCAL_STORE_MARKER_FILE))?;
+    fs::remove_file(fx.enc_dir.join(".myctx-store"))?;
     assert!(
         run_keys_init_encrypted(&boot, Some(&parsed_id1), false)
             .await
@@ -601,7 +599,7 @@ async fn local_encrypted_keys_init_interrupted_recovery_and_inspect() -> Result<
     assert!(recovered.marker_created);
     assert_eq!(recovered.store_id, fx.init.store_id);
     assert_eq!(recovered.commitment, fx.init.commitment);
-    assert!(fx.enc_dir.join(LOCAL_STORE_MARKER_FILE).is_file());
+    assert!(fx.enc_dir.join(".myctx-store").is_file());
 
     // Re-running `--recover-existing` on already-complete root succeeds with marker_created=false
     let recovered_again = run_keys_init_recover_existing(&inspect_boot, &fx.id1_file).await?;
@@ -912,7 +910,7 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     let expected_paths = vec![
         cfg_path.clone(),
         cas_dir.join("sha256"),
-        fx.enc_dir.join(LOCAL_STORE_MARKER_FILE),
+        fx.enc_dir.join(".myctx-store"),
         fx.enc_dir.join("keys"),
         fx.enc_dir.join("blobs"),
     ];
@@ -964,7 +962,7 @@ async fn backup_manifest_json_null_and_fail_closed_cases() -> Result<()> {
     fs::set_permissions(&gen1_path, fs::Permissions::from_mode(0o600))?;
 
     // 3. Fail-closed: missing `.myctx-store` marker
-    let marker_path = fx.enc_dir.join(LOCAL_STORE_MARKER_FILE);
+    let marker_path = fx.enc_dir.join(".myctx-store");
     let marker_backup = fs::read(&marker_path)?;
     fs::remove_file(&marker_path)?;
     assert!(
@@ -1375,7 +1373,7 @@ async fn keys_init_and_recover_existing_reject_stage2_symlink_dirfd_overlaps() -
         no_fs_read,
     )?;
     let init_ok = run_keys_init_encrypted(&disjoint_boot, None, false).await?;
-    assert!(disjoint_new.join(LOCAL_STORE_MARKER_FILE).exists());
+    assert!(disjoint_new.join(".myctx-store").exists());
     let recover_ok = run_keys_init_recover_existing(&disjoint_boot, &id1_path).await?;
     assert_eq!(recover_ok.store_id, init_ok.store_id);
     assert!(!recover_ok.marker_created);

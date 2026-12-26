@@ -4,10 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{
-    KeyEnvelopeBackend, LocalKeyEnvelopeBackend, MAINTENANCE_LOCK_FILE, ParsedIdentities, S3Client,
-    S3KeyEnvelopeBackend, SafeDir, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts, decrypt_gen_kek_envelope,
-    read_and_validate_marker, validate_local_store_dirfd_overlaps,
+    KeyEnvelopeBackend, LocalEncryptedDirs, LocalKeyEnvelopeBackend, LocalPlaintextBlobStore,
+    ParsedIdentities, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
+    validate_local_store_dirfd_overlaps,
 };
 use myctx_core::config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
@@ -389,26 +388,7 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
 
 fn check_local_plaintext_store(local: &LocalPlaintextConfig) -> Result<String> {
     let root = &local.blob_dir;
-    check_local_plaintext_no_encrypted_artifacts(root)?;
-    let root_dir = SafeDir::open_root(root, true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.display()
-        )
-    })?;
-    let _sha_dir = root_dir.open_child_dir("sha256", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join("sha256").display()
-        )
-    })?;
-    let _tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join(".tmp").display()
-        )
-    })?;
-
+    LocalPlaintextBlobStore::check_dirs(root)?;
     Ok(format!(
         "{} (0700, sha256/ + .tmp/ ok, read-only)",
         root.display()
@@ -503,46 +483,9 @@ async fn check_local_encrypted_store(
     store_cfg: &LocalEncryptedConfig,
 ) -> Result<String> {
     let root = &store_cfg.blob_dir;
-    check_local_encrypted_no_cas_artifacts(root)?;
-
-    let store_id = store_cfg.encryption.require_store_id()?;
-    let root_dir = SafeDir::open_root(root, true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.display()
-        )
-    })?;
-    let marker = read_and_validate_marker(&root_dir, store_id, store_name, false)?;
-    let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join("keys").display()
-        )
-    })?;
-    let _blobs_dir = root_dir.open_child_dir("blobs", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700",
-            root.join("blobs").display()
-        )
-    })?;
-    let _tmp_dir = root_dir.open_child_dir(".tmp", true).with_context(|| {
-        format!(
-            "directory {} missing, symlinked, or not mode 0700 (if restoring from backup while stopped, recreate empty 0700 .tmp owned by the service account)",
-            root.join(".tmp").display()
-        )
-    })?;
-    let _lock_check = root_dir
-        .open_existing_lock_file(MAINTENANCE_LOCK_FILE, false)
-        .with_context(|| {
-            format!(
-                "missing or invalid {} in {} (expected regular file mode 0600/0400; if restoring from backup while stopped, recreate empty 0600 {} owned by the service account)",
-                MAINTENANCE_LOCK_FILE,
-                root.display(),
-                MAINTENANCE_LOCK_FILE
-            )
-        })?;
-
+    let dirs = LocalEncryptedDirs::open(store_name, store_cfg)?;
     let mut warnings = Vec::new();
+    let marker = &dirs.marker;
     if &marker.initial_store_name != store_name {
         warnings.push(format!(
             "marker initial_store_name {:?} differs from configured store name {:?} \
@@ -551,7 +494,7 @@ async fn check_local_encrypted_store(
         ));
     }
 
-    let backend = LocalKeyEnvelopeBackend::new(keys_dir);
+    let backend = LocalKeyEnvelopeBackend::new(dirs.keys);
     let summary = verify_encrypted_store_keys(
         config,
         store_name,
@@ -1092,7 +1035,7 @@ enabled = {enabled}
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
-        use myctx_core::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
+        use myctx_core::config::StoreSecrets;
         use myctx_types::{AgeRecipient, StoreId};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;
@@ -1235,13 +1178,13 @@ recipients = ["{pub_rec}"]
         fs::set_permissions(cas_dir.join(".tmp"), fs::Permissions::from_mode(0o700))?;
 
         // 5. Plaintext downgrade artifact (`.myctx-store` inside `LocalPlaintext`) fails closed
-        fs::write(cas_dir.join(LOCAL_STORE_MARKER_FILE), b"{}")?;
+        fs::write(cas_dir.join(".myctx-store"), b"{}")?;
         let c_downgrade = check_blob_stores(&cfg_clean).await;
         assert!(
             !c_downgrade.passed,
             "encrypted marker inside LocalPlaintext must fail closed"
         );
-        fs::remove_file(cas_dir.join(LOCAL_STORE_MARKER_FILE))?;
+        fs::remove_file(cas_dir.join(".myctx-store"))?;
 
         // 6. Permissive identity file mode (0644) fails closed
         fs::set_permissions(&id_file, fs::Permissions::from_mode(0o644))?;

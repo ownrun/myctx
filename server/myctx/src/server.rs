@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_core::config::{Config, LOCAL_STORE_MARKER_FILE};
+use myctx_core::config::Config;
 use myctx_core::db::DbPools;
 use myctx_files::FilesState;
 use myctx_http::ConsoleState;
@@ -397,10 +397,8 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
     .and_then(|res| Ok(res?));
     let db_ok = ready_or_warn("database", db_check);
 
-    let blob_ok = if let Some(registry) = state.registry.clone() {
-        if state.config.files.stores.is_empty() {
-            false
-        } else {
+    let blob_ok = match state.registry.clone() {
+        Some(registry) if !state.config.files.stores.is_empty() => {
             let blob_check = tokio::time::timeout(
                 Duration::from_secs(2),
                 tokio::task::spawn_blocking(move || registry.verify_local_stores_health()),
@@ -410,36 +408,7 @@ async fn readyz(State(state): State<HealthState>, headers: HeaderMap) -> Respons
             .and_then(|joined| Ok(joined??));
             ready_or_warn("blob_store", blob_check)
         }
-    } else {
-        // Fallback when assembled without a `StoreRegistry` (e.g. unit tests): read-only check
-        // across all configured local roots; remote-only S3 stores avoid per-poll Class A requests.
-        let local_stores: Vec<(std::path::PathBuf, bool)> = state
-            .config
-            .files
-            .local_stores()
-            .map(|(_, path, is_enc)| (path.to_path_buf(), is_enc))
-            .collect();
-        if local_stores.is_empty() {
-            !state.config.files.stores.is_empty()
-        } else {
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                tokio::task::spawn_blocking(move || {
-                    local_stores.into_iter().all(|(root, is_enc)| {
-                        let is_dir = std::fs::symlink_metadata(&root)
-                            .is_ok_and(|meta| meta.file_type().is_dir());
-                        let has_marker = || {
-                            std::fs::symlink_metadata(root.join(LOCAL_STORE_MARKER_FILE))
-                                .is_ok_and(|meta| meta.file_type().is_file())
-                        };
-                        is_dir && (!is_enc || has_marker())
-                    })
-                }),
-            )
-            .await
-            .map(|r| r.unwrap_or(false))
-            .unwrap_or(false)
-        }
+        _ => false,
     };
 
     let (status, overall) = if db_ok && blob_ok {
@@ -1316,7 +1285,7 @@ recipients = ["{pub_rec}"]
         assert_eq!(v1["blob_store"], "ok", "expected healthy blob_store: {v1}");
 
         // 2. Tamper/remove `.myctx-store` -> blob_store == "error"
-        let marker_path = enc_dir.join(LOCAL_STORE_MARKER_FILE);
+        let marker_path = enc_dir.join(".myctx-store");
         let marker_backup = std::fs::read(&marker_path)?;
         std::fs::remove_file(&marker_path)?;
         let r2 = app
