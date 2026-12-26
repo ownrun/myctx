@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use myctx_blobs::{local_store_backup_paths, validate_local_store_dirfd_overlaps};
-use myctx_core::config::{Config, StoreConfig};
+use myctx_config::{Config, StoreConfig};
 use myctx_types::StoreName;
 use serde::{Deserialize, Serialize};
 

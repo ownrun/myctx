@@ -3,9 +3,10 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 use myctx_core::error::AppError;
-use myctx_core::types::{DocumentLinkDirection, RelatedDocumentKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
-use myctx_types::{DocumentUuid, LinkRelation, SpaceName};
+use myctx_types::{
+    DocumentLinkDirection, DocumentUuid, LinkRelation, RelatedDocumentKind, SpaceName,
+};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;

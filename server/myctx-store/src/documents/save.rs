@@ -4,10 +4,10 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::CircleAccess;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    CircleName, DocumentBody, DocumentTitle, DocumentUuid, ExternalKey, SpaceName, UserId, Username,
+    CircleAccess, CircleName, DocumentBody, DocumentTitle, DocumentUuid, ExternalKey, SpaceName,
+    UserId, Username,
 };
 use serde_json::json;
 use sqlx::postgres::PgRow;

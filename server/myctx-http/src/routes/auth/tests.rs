@@ -3,11 +3,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use axum::http::header;
 use jiff::Timestamp;
-use myctx_core::config::DbRole;
+use myctx_config::DbRole;
 use myctx_core::types::AuthAuditRow;
 use myctx_oauth::WebSessionUser;
-use myctx_types::AuditAction;
-use myctx_types::UserId;
+use myctx_types::{AuditAction, UserId};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -122,7 +121,7 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
 #[tokio::test]
 async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
-    use myctx_core::config::{
+    use myctx_config::{
         EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
     };
     use myctx_types::{StoreId, StoreName};

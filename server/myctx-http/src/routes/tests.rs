@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::error::AppError;
 use myctx_core::error::ErrorCode;
 use myctx_sources::sync::SourceSyncEngine;
@@ -364,9 +364,8 @@ provider = "rauthy"
 [files]
 blob_dir = "/tmp/myctx-console-multi-test"
 "#;
-    let secrets = myctx_core::config::RuntimeSecrets::empty_for_db_url(
-        "postgres://myctx_mcp:pw@127.0.0.1/context",
-    );
+    let secrets =
+        myctx_config::RuntimeSecrets::empty_for_db_url("postgres://myctx_mcp:pw@127.0.0.1/context");
     let app = router(Arc::new(test_state(Config::from_toml_and_secrets(
         toml, secrets,
     )?)?));

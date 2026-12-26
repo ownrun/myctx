@@ -6,9 +6,10 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
-use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
-use myctx_types::{DocumentTitle, ExternalKey, PaperlessDocId, SourceUuid, Tag, UploadFilename};
+use myctx_types::{
+    BoxFuture, DocumentTitle, ExternalKey, PaperlessDocId, SourceUuid, Tag, UploadFilename,
+};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;

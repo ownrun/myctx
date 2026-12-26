@@ -3,16 +3,14 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
-use myctx_core::config::{FilesConfig, S3StoreConfig};
+use myctx_config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
-use myctx_core::types::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
-};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    BlobId, DocumentUuid, EffectiveScopes, FileUuid, MultipartUploadStatus, Sha256Hex, StoreId,
-    StoreName, TokenHash, UploadUuid, UserId, Username,
+    BlobId, DocumentUuid, EffectiveScopes, FileUuid, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
+    LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
+    MultipartUploadStatus, Sha256Hex, StoreId, StoreName, TokenHash, UploadUuid, UserId, Username,
+    lcb2_ciphertext_len,
 };
 use serde::Serialize;
 use sqlx::Row as _;

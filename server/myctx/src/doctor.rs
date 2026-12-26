@@ -8,7 +8,7 @@ use myctx_blobs::{
     ParsedIdentities, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     validate_local_store_dirfd_overlaps,
 };
-use myctx_core::config::{
+use myctx_config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     verify_s3_credentials_file_modes,
@@ -637,7 +637,7 @@ mod tests {
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
-    use myctx_core::config::RuntimeSecrets;
+    use myctx_config::RuntimeSecrets;
     use myctx_oauth::probe_oidc_discovery_and_jwks;
     use secrecy::SecretString;
     use tokio::net::TcpListener;
@@ -1035,7 +1035,7 @@ enabled = {enabled}
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
-        use myctx_core::config::StoreSecrets;
+        use myctx_config::StoreSecrets;
         use myctx_types::{AgeRecipient, StoreId};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;

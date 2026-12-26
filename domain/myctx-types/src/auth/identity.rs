@@ -2,6 +2,9 @@ use nutype::nutype;
 
 use crate::macros::truncate_single_line;
 
+/// The actor that the logs name when a person uses the console.
+pub const AUDIT_ACTOR_UI: &str = "sources-ui";
+
 // ============================================================================
 // Username (DbRole)
 // ============================================================================

@@ -1,12 +1,12 @@
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AclRole, AuthUser};
+use myctx_core::types::AuthUser;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     InviteCircleMemberParams, LinkDocumentCircleParams,
 };
 use myctx_store::documents as documents_domain;
-use myctx_types::{AuditReason, AuthScope, CircleName, LinkRelation, ShortDescription};
+use myctx_types::{AclRole, AuditReason, AuthScope, CircleName, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 
 use super::{

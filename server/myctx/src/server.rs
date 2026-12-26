@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_files::FilesState;
 use myctx_http::ConsoleState;
@@ -437,7 +437,7 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
     use myctx_blobs::LocalPlaintextBlobStore;
-    use myctx_core::config::{Config, RuntimeSecrets};
+    use myctx_config::{Config, RuntimeSecrets};
     use myctx_core::db::DbPools;
     use myctx_http::oauth::www_authenticate_header;
     use myctx_oauth::OAuthState;
@@ -1163,7 +1163,7 @@ blob_dir = "{}"
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
-        use myctx_core::config::{RecipientPolicy, StoreSecrets};
+        use myctx_config::{RecipientPolicy, StoreSecrets};
         use myctx_types::{AgeRecipient, StoreId, StoreName};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("readyz-multi")?;

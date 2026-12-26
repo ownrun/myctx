@@ -21,8 +21,7 @@ use myctx_blobs::test_helpers::{TestTempDir, test_s3_credentials};
 use myctx_blobs::{
     BlobStore, EncryptedStore, LocalEncryptedBlobStore, ParsedIdentities, StoreRegistry,
 };
-use myctx_core::config::{Config, StoreSecrets};
-use myctx_core::types::BlobRef;
+use myctx_config::{Config, StoreSecrets};
 use myctx_files::{
     GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
@@ -31,7 +30,7 @@ use myctx_test_support::fixtures::{
     TEST_OIDC_ISSUER, TestServer, VaultBlob, default_test_runtime_secrets, encryption_toml_block,
     insert_vault_file_owner, sha256_hex,
 };
-use myctx_types::{StoreId, StoreName};
+use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;

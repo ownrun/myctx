@@ -3,14 +3,14 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::config::FilesConfig;
+use myctx_config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
-use myctx_core::types::{AuthUser, BlobPutResult, FileStorageKind};
+use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuditReason, DocumentTitle, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName,
-    UploadFilename,
+    AuditReason, BlobPutResult, DocumentTitle, DocumentUuid, FileStorageKind, FileUuid, Sha256Hex,
+    ShortDescription, SpaceName, UploadFilename,
 };
 use serde::Serialize;
 use sqlx::Row;
@@ -579,7 +579,7 @@ mod tests {
     use anyhow::Context as _;
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::test_runtime_secrets;
-    use myctx_core::config::{Config, DbRole};
+    use myctx_config::{Config, DbRole};
     use myctx_types::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 

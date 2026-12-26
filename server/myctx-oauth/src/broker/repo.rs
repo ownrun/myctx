@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+#[cfg(any(test, feature = "test-util"))]
+use myctx_config::DbRole;
 use myctx_core::RowTimestamp;
 use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
-#[cfg(any(test, feature = "test-util"))]
-use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 #[cfg(any(test, feature = "test-util"))]
@@ -475,7 +475,7 @@ impl AuthRepo {
         &self,
         uid: UserId,
         scopes: EffectiveScopes,
-        client: myctx_core::types::AgentClientIdentity,
+        client: myctx_types::AgentClientIdentity,
         expiry: Timestamp,
     ) -> Result<EffectiveScopes> {
         let pg = match self {

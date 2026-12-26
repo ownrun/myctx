@@ -14,14 +14,14 @@ use myctx_core::types::AuthUser;
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
-    AUDIT_ACTOR_UI, ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind,
-    SourceOwner, SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
+    ImapTlsMode, SourceAuditActor, SourceAuditMeta, SourceConfig, SourceKind, SourceOwner,
+    SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
     list_user_sources, toggle_source_enabled_with_audit,
 };
 use myctx_sources::sync::{
     ConnectionTest, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext, SyncOutcome,
 };
-use myctx_types::{EffectiveScopes, UserId};
+use myctx_types::{AUDIT_ACTOR_UI, EffectiveScopes, UserId};
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
     DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse, SourceDraftView,

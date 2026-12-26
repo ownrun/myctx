@@ -10,7 +10,7 @@ use axum::{
     Json, Router,
     routing::{get, post},
 };
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::format_ts;
 use myctx_oauth::broker::{
     AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,

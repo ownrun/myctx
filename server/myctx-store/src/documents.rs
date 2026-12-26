@@ -8,13 +8,15 @@ use std::ops::Range;
 use std::time::Instant;
 
 use jiff::Timestamp;
-use myctx_core::config::{Config, EmbeddingMode};
+use myctx_config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-pub use myctx_core::types::DocumentSortOrder;
-use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
-use myctx_types::{DocumentUuid, FileUuid, LinkRelation, SourcePrefix, SpaceName};
+pub use myctx_types::DocumentSortOrder;
+use myctx_types::{
+    AclRole, DocumentUuid, FileUuid, LinkRelation, OriginFilter, SearchMatch, SecretFileRef,
+    SourcePrefix, SpaceName,
+};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -458,8 +460,8 @@ pub async fn load_search_previews(
     let mut previews: HashMap<DocumentUuid, _> = sqlx::query(include_str!("search_previews.sql"))
         .bind(sqlx::types::Json(requests))
         .bind(query)
-        .bind(crate::FILE_EXTRACTOR_VERSION)
-        .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+        .bind(myctx_types::FILE_EXTRACTOR_VERSION)
+        .bind(myctx_types::IMPORTED_OCR_VERSION)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
@@ -548,7 +550,7 @@ async fn lexical_with_timing(
                 .as_ref()
                 .map(SourcePrefix::email_external_key_prefix),
         )
-        .bind(crate::FILE_EXTRACTOR_VERSION)
+        .bind(myctx_types::FILE_EXTRACTOR_VERSION)
         .bind(plain)
         .bind(q.sort.as_str())
         .fetch_all(&mut **tx)

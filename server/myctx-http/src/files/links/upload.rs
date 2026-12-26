@@ -12,11 +12,10 @@ use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::types::BlobPutResult;
 use myctx_files::ReservedUpload;
 use myctx_files::upload::UploadedFileResult;
 use myctx_files::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
-use myctx_types::{MimeType, ShortDescription, UploadFilename};
+use myctx_types::{BlobPutResult, MimeType, ShortDescription, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 

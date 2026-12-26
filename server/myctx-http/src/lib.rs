@@ -14,13 +14,12 @@ use std::sync::Arc;
 
 pub use files::links as file_links;
 use myctx_blobs::BlobStore;
-use myctx_core::audit::AUDIT_ACTOR_UI;
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use myctx_sources::SourcesHandle;
-use myctx_types::{EffectiveScopes, UserId};
+use myctx_types::{AUDIT_ACTOR_UI, EffectiveScopes, UserId};
 pub use routes::router;
 
 /// Shared state for the root web Console (`/`), content preview, auth, and optional IMAP sources.

@@ -58,7 +58,7 @@ pub async fn run(env: &TestServer) -> Result<()> {
     // Both pools must reset write policy before ordinary reads.
     fn read<'a>(
         tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> myctx_core::types::BoxFuture<'a, Result<bool, AppError>> {
+    ) -> myctx_types::BoxFuture<'a, Result<bool, AppError>> {
         Box::pin(async move {
             sqlx::query_scalar::<_, bool>(
                 "SELECT current_setting('myctx.quotas') = ''

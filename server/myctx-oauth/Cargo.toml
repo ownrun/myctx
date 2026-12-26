@@ -17,6 +17,7 @@ hex = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
+myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-types = { workspace = true }
 rand = { workspace = true }

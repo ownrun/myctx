@@ -34,7 +34,7 @@ pub use multipart::{
     UploadCompletion, compute_multipart_framing, run_keys_drain_uploads,
 };
 use myctx_blobs::StoreRegistry;
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_types::UploadUuid;

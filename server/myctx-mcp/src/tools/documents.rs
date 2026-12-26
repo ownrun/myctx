@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use jiff::Timestamp;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
+use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::circles::{
@@ -22,7 +22,7 @@ use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, load_my_circles, load_whoami};
 use myctx_types::{
     AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, DocumentUuid, ExternalKey,
-    FileUuid, MAX_BULK_ARCHIVE_IDS, SourceUuid, SpaceName, Tag, Username,
+    FileUuid, MAX_BULK_ARCHIVE_IDS, MAX_QUERY_CHARS, SourceUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 

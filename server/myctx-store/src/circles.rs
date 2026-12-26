@@ -3,9 +3,8 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AclRole, CircleAccess};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_validated};
-use myctx_types::{CircleName, DocumentUuid, SpaceName, UserId, Username};
+use myctx_types::{AclRole, CircleAccess, CircleName, DocumentUuid, SpaceName, UserId, Username};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 

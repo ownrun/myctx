@@ -1,5 +1,5 @@
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
+use myctx_core::types::AuthUser;
 use myctx_sources::store::{
     AuditEvent, CredentialUpdate, SourceAuditAction, SourceAuditActor, SourceAuditMeta,
     SourceChange, SourceConfig, SourceKind, SyncMode, TriageTarget, get_user_source,
@@ -11,7 +11,9 @@ use myctx_sources::{
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
-use myctx_types::{AuditReason, AuthScope, DocumentTitle, ImapFolder, SourceName, SpaceName, Tag};
+use myctx_types::{
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, SourceName, SpaceName, Tag,
+};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
@@ -148,7 +150,7 @@ pub async fn search_sources(
     }
     let status_filter = input
         .status
-        .and_then(myctx_core::types::SourceStatusFilter::into_status);
+        .and_then(myctx_types::SourceStatusFilter::into_status);
     let limit = input.limit.unwrap_or(15);
     if !(1..=30).contains(&limit) {
         return Err(AppError::tool(

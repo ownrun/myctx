@@ -7,12 +7,11 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use myctx_core::error::AppError;
-use myctx_core::types::is_valid_sha256_hex;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
 use myctx_store::{file_history, load_active_file_meta};
-use myctx_types::FileUuid;
+use myctx_types::{FileUuid, is_valid_sha256_hex};
 use myctx_wire::auth::ConsoleFlashError;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};

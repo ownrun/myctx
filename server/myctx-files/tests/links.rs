@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use myctx_core::config::{DbRole, FilesConfig};
+use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_database_tests::isolated;

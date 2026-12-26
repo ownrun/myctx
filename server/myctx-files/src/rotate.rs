@@ -1,10 +1,9 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreLockGuard};
-use myctx_core::config::RecipientPolicy;
+use myctx_config::RecipientPolicy;
 use myctx_core::owner::assert_owner;
-use myctx_core::types::BlobRef;
-use myctx_types::{StoreId, StoreName};
+use myctx_types::{BlobRef, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 

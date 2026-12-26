@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use myctx_blobs::s3::S3Error;
-use myctx_core::config::{
+use myctx_config::{
     DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
@@ -292,7 +292,7 @@ fn definite_complete_rejection_classifies_only_non_404_429_4xx() {
 
 #[test]
 fn upload_status_from_str_accepts_all_sql_states_and_rejects_unknown() -> Result<()> {
-    use myctx_core::types::MultipartUploadStatus;
+    use myctx_types::MultipartUploadStatus;
 
     MultipartUploadStatus::VARIANTS
         .iter()

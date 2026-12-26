@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use http::request::Parts;
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
@@ -902,7 +902,7 @@ provider = "rauthy"
 scopes_supported = ["context:read", "context:write"]
 required_scopes = ["context:read"]
 "#;
-        let secrets = myctx_core::config::RuntimeSecrets::empty_for_db_url(
+        let secrets = myctx_config::RuntimeSecrets::empty_for_db_url(
             "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
         let config = Arc::new(Config::from_toml_and_secrets(toml, secrets)?);
@@ -956,7 +956,7 @@ enabled = true
 "#,
             blob_dir = blob_dir.path().display()
         );
-        let mut secrets_with_sources = myctx_core::config::RuntimeSecrets::empty_for_db_url(
+        let mut secrets_with_sources = myctx_config::RuntimeSecrets::empty_for_db_url(
             "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
         secrets_with_sources.sources_key = Some(SecretString::from("a5".repeat(32)));

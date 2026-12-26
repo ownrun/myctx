@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::DbPools;
 use tokio::sync::{Mutex, RwLock};
 

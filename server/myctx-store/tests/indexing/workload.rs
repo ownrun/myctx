@@ -2,14 +2,13 @@
 use anyhow::{Context, Result};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_database_tests::{allow_temporary_objects, enroll_embeddings};
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
     query_lexical_in_tx,
 };
 use myctx_store::{FileSearch, browse_files};
-use myctx_types::{EffectiveScopes, PageNumber};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber};
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;
@@ -528,7 +527,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
 
     // A semantic hit on a different page of the same file must survive
     // fusion as one match, with the first matching keyword page preferred.
-    mixed[0].matches = Some(vec![myctx_core::types::SearchMatch::File {
+    mixed[0].matches = Some(vec![myctx_types::SearchMatch::File {
         file_id: matches[0].file_id().context("missing file_id")?,
         filename: matches[0].filename().unwrap_or_default().to_string(),
         page: PageNumber::try_new(2).ok(),
@@ -738,13 +737,13 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     assert_eq!(names.len(), 2);
     assert_eq!(
         names[0],
-        myctx_core::types::SearchMatch::SecretField {
+        myctx_types::SearchMatch::SecretField {
             key: "cobalt".to_string()
         }
     );
     assert!(matches!(
         &names[1],
-        myctx_core::types::SearchMatch::SecretFile { filename, .. } if filename == "cobalt.pdf"
+        myctx_types::SearchMatch::SecretFile { filename, .. } if filename == "cobalt.pdf"
     ));
     assert!(names[1].excerpt().is_none());
 

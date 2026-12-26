@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use myctx_core::config::EmbeddingBackend;
+use myctx_config::EmbeddingBackend;
 use myctx_core::owner::assert_owner;
 use myctx_store::embeddings::check_provider;
 use sqlx::PgPool;

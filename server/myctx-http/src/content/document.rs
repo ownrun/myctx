@@ -7,12 +7,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::AclRole;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, compute_body_pagination};
-use myctx_types::{AuditReason, DocumentBody, DocumentTitle, DocumentUuid, FileUuid, Tag};
+use myctx_types::{AclRole, AuditReason, DocumentBody, DocumentTitle, DocumentUuid, FileUuid, Tag};
 use serde::Deserialize;
 
 use super::dto::{

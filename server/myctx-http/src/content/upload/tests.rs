@@ -9,12 +9,10 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::BlobRef;
 use myctx_files::security::resolve_and_enforce_upload_policy;
-use myctx_types::EffectiveScopes;
+use myctx_types::{AUDIT_ACTOR_UI, BlobRef, EffectiveScopes};
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -549,7 +547,7 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
 
     use myctx_blobs::test_helpers::TestLocalEncFixture;
     use myctx_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
-    use myctx_core::config::{Config, RecipientPolicy};
+    use myctx_config::{Config, RecipientPolicy};
 
     let fix =
         TestLocalEncFixture::open_new("console-enc", "local_enc", RecipientPolicy::PqRequired)
@@ -805,7 +803,7 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
 
     use axum::body::to_bytes;
     use myctx_blobs::BlobRangeStream;
-    use myctx_core::types::{BlobError, BlobMeta, BlobPutResult};
+    use myctx_types::{BlobError, BlobMeta, BlobPutResult};
     use tokio::io::{AsyncRead, AsyncWriteExt as _};
 
     struct FailAfterPrefixBlobStore {
@@ -977,7 +975,7 @@ async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_comple
     use axum::routing::post;
     use myctx_blobs::test_helpers::TestLocalEncFixture;
     use myctx_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
-    use myctx_core::config::{Config, RecipientPolicy};
+    use myctx_config::{Config, RecipientPolicy};
     use tower::ServiceExt as _;
 
     let fix = TestLocalEncFixture::open_new(

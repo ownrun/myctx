@@ -16,11 +16,11 @@ use anyhow::Result;
 pub use import::query_source_import_stats;
 pub use management::ConnectionTest;
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, BoxFuture};
-use myctx_types::{DocumentUuid, EffectiveScopes, SourceUuid, UserId};
+use myctx_core::types::AuthUser;
+use myctx_types::{BoxFuture, DocumentUuid, EffectiveScopes, SourceUuid, UserId};
 use tokio::sync::Notify;
 pub use types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,

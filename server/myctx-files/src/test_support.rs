@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, test_helpers::TestTempDir};
-use myctx_core::config::{Config, RuntimeSecrets};
+use myctx_config::{Config, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use sqlx::postgres::PgPoolOptions;
 

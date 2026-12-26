@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
-use myctx_core::config::EmbeddingBackend;
-use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
+use myctx_config::EmbeddingBackend;
 use myctx_database_tests::enroll_embeddings;
 use myctx_store::embeddings::{model_identity, run_indexer};
+use myctx_types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use serde_json::{Value, json};
 use sqlx::Executor as _;
 use tokio::net::TcpListener;

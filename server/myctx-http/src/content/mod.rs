@@ -9,8 +9,8 @@ mod upload;
 use std::sync::Arc;
 
 use axum::routing::get;
-use myctx_core::types::FileStorageKind;
 use myctx_store::RawFileRow;
+use myctx_types::FileStorageKind;
 
 use self::dto::ContentFileView;
 pub use self::dto::{document_circle_view, document_member_view};
