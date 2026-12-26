@@ -37,6 +37,42 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION ingest.sources_to_sync() TO myctx_mcp;
 
+-- Several servers can share this database. The one that gets a ticket syncs the source. If it
+-- stops, another one can take over after a few minutes.
+CREATE FUNCTION ingest.claim_sync(src uuid) RETURNS uuid
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  INSERT INTO ingest.sync_claims AS c (source_id, ticket, expires_at)
+  SELECT s.id, gen_random_uuid(), clock_timestamp() + interval '5 minutes'
+  FROM ingest.sources s WHERE s.id = src
+  ON CONFLICT (source_id) DO UPDATE SET ticket = excluded.ticket, expires_at = excluded.expires_at
+    WHERE c.expires_at <= clock_timestamp()
+  RETURNING c.ticket;
+$$;
+GRANT EXECUTE ON FUNCTION ingest.claim_sync(uuid) TO myctx_mcp;
+
+-- Every transaction that saves a result calls this first. The time has to be longer than one
+-- IMAP session. The lock on the source makes edits wait for the save.
+CREATE FUNCTION ingest.renew_sync(held uuid, revision timestamp with time zone) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM FROM ingest.sources s JOIN ingest.sync_claims c ON c.source_id = s.id
+  WHERE c.ticket = held AND s.enabled AND s.updated_at = revision
+    AND s.owner_user_id = context._acting_enabled_user_id() AND context.has_scope('sources:write')
+  FOR UPDATE OF s;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE ingest.sync_claims SET expires_at = clock_timestamp() + interval '5 minutes'
+  WHERE ticket = held AND expires_at > clock_timestamp();
+  RETURN FOUND;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION ingest.renew_sync(uuid, timestamp with time zone) TO myctx_user;
+
+CREATE FUNCTION ingest.release_sync(held uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  DELETE FROM ingest.sync_claims WHERE ticket = held;
+$$;
+GRANT EXECUTE ON FUNCTION ingest.release_sync(uuid) TO myctx_mcp;
+
 -- ingest.sources
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources TO myctx_user;
 CREATE POLICY own_read ON ingest.sources FOR SELECT

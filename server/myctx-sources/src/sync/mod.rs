@@ -1,7 +1,6 @@
 mod cache;
 mod feed;
 mod import;
-mod locks;
 mod management;
 mod paperless;
 mod scheduler;
@@ -9,7 +8,6 @@ mod scheduler;
 mod tests;
 mod types;
 
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -53,7 +51,6 @@ pub struct SourceSyncEngine {
     cipher: Arc<SourceCipher>,
     transport: Arc<dyn ImapTransport>,
     paperless: Arc<dyn PaperlessTransport>,
-    in_flight: Mutex<HashSet<SourceUuid>>,
     feed_cache: Mutex<FeedHeaderCache>,
     wake: Notify,
 }
@@ -163,7 +160,6 @@ impl SourceSyncEngine {
             cipher,
             transport,
             paperless,
-            in_flight: Mutex::new(HashSet::new()),
             feed_cache: Mutex::new(FeedHeaderCache::new(
                 FEED_CACHE_TTL,
                 FEED_CACHE_MAX_GLOBAL,

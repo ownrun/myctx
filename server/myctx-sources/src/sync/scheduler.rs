@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the sync lock is a session lock and reads no tables"
-)]
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,15 +15,19 @@ use super::import::{
     StagedAttachment, can_add_files_in_tx, insert_staged_attachments_in_tx,
     stage_attachments_for_import,
 };
-use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
 use super::{SourceSyncEngine, SyncActor};
 use crate::email::{EmailSource, PreparedEmailDocument, parse_rfc5322, prepare_email_document};
 use crate::store::{
-    ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncTarget,
-    advance_imap_cursor, get_imap_cursor, get_user_source, list_sources_to_sync, record_sync_error,
-    record_sync_success,
+    ImapCursor, SourceAuditAction, SourceAuditActor, SourceConfig, SourceRecord, SyncClaim,
+    SyncTarget, SyncTicket, advance_imap_cursor, get_imap_cursor, get_user_source,
+    list_sources_to_sync, record_sync_error, record_sync_success,
 };
+
+// Longer than one IMAP session, so a folder pass that runs to its own deadline still gets
+// its partial result committed.
+const PER_SOURCE_DEADLINE: Duration =
+    Duration::from_secs(crate::imap::IMAP_SESSION_TIMEOUT.as_secs() + 120);
 
 /// Explicit least-privilege scopes used by background auto-sync (`email-sync`):
 /// reads/writes context documents, attaches vault files, and tracks source state
@@ -144,13 +143,9 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        // Run due source syncs with bounded concurrency and a per-source wall-clock deadline
-        // so one slow/tarpit IMAP server cannot starve other users.
+        // Run due source syncs with bounded concurrency
+        // and `PER_SOURCE_DEADLINE`, so one slow/tarpit IMAP server cannot starve other users.
         use futures_util::StreamExt as _;
-        // Longer than one IMAP session, so a folder pass that runs to its own deadline still gets
-        // its partial result committed.
-        const PER_SOURCE_DEADLINE: Duration =
-            Duration::from_secs(crate::imap::IMAP_SESSION_TIMEOUT.as_secs() + 120);
         const MAX_CONCURRENT_SCHEDULED_SYNCS: usize = 4;
 
         let results: Vec<Option<SyncOutcome>> = futures_util::stream::iter(due)
@@ -158,47 +153,23 @@ impl SourceSyncEngine {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     return None;
                 }
-                let res = tokio::time::timeout(
-                    PER_SOURCE_DEADLINE,
-                    self.sync_source_record_with_shutdown(
-                        &source,
-                        shutdown,
-                        SyncAuditContext {
-                            actor: SourceAuditActor::Scheduler,
-                            auth_key_id: None,
-                            session_jti: None,
-                        },
-                    ),
-                )
-                .await;
-                match res {
-                    Ok(Ok(outcome)) => outcome,
-                    Ok(Err(err)) => {
+                let audit = SyncAuditContext {
+                    actor: SourceAuditActor::Scheduler,
+                    auth_key_id: None,
+                    session_jti: None,
+                };
+                match self
+                    .sync_source_record_with_shutdown(&source, shutdown, audit)
+                    .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
                         tracing::warn!(
                             source_id = %source.id,
                             owner_user_id = %source.owner_user_id,
                             error = %format!("{err:#}"),
                             "scheduled email source sync failed"
                         );
-                        None
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            source_id = %source.id,
-                            owner_user_id = %source.owner_user_id,
-                            deadline_secs = PER_SOURCE_DEADLINE.as_secs(),
-                            "scheduled email source sync timed out"
-                        );
-                        // The dropped future never reached its own error arm.
-                        let recorded = async {
-                            let ctx = self.sync_ctx(source.owner_user_id)?;
-                            let message = "sync exceeded the per-source deadline";
-                            record_sync_error(&self.pools, &ctx, &source, message).await?;
-                            anyhow::Ok(())
-                        };
-                        if let Err(error) = recorded.await {
-                            tracing::warn!(%error, "could not record sync timeout");
-                        }
                         None
                     }
                 }
@@ -285,7 +256,7 @@ impl SourceSyncEngine {
         audit: SyncAuditContext<'_>,
     ) -> Result<Option<SyncOutcome>> {
         let scheduled = audit.actor == SourceAuditActor::Scheduler;
-        let Some(_in_flight_guard) = InFlightGuard::try_acquire(&self.in_flight, source.id) else {
+        let Some(claim) = SyncClaim::take(&self.pools, source.id).await? else {
             if scheduled {
                 return Ok(None);
             }
@@ -294,25 +265,15 @@ impl SourceSyncEngine {
                 source.name
             ));
         };
-        let Some(pg_lock) =
-            PgAdvisoryLockGuard::try_acquire(self.pools.main_pool(), source.id).await?
-        else {
-            if scheduled {
-                return Ok(None);
-            }
-            return Err(anyhow::anyhow!(
-                "sync is already in progress for source {:?} in another process",
-                source.name
-            ));
-        };
-        let result = self.sync_locked(source, shutdown, audit).await;
-        pg_lock.release().await;
+        let result = self.sync_claimed(source, &claim, shutdown, audit).await;
+        claim.release().await;
         result
     }
 
-    async fn sync_locked(
+    async fn sync_claimed(
         &self,
         listed: &SourceRecord,
+        claim: &SyncClaim,
         shutdown: Option<&watch::Receiver<bool>>,
         audit: SyncAuditContext<'_>,
     ) -> Result<Option<SyncOutcome>> {
@@ -335,6 +296,7 @@ impl SourceSyncEngine {
             return Err(anyhow::anyhow!("Source is configured for on-demand access"));
         }
         let source = &current;
+        let ticket = claim.ticket(source);
         let owner_user = self
             .pools
             .lookup_user_by_id(source.owner_user_id)
@@ -352,8 +314,16 @@ impl SourceSyncEngine {
 
         let res = match owner_user {
             Some(ref u) => {
-                self.sync_source_inner(&ctx, source, &u.username, shutdown)
-                    .await
+                let sync = self.sync_source_inner(&ctx, source, ticket, &u.username, shutdown);
+                if audit.actor == SourceAuditActor::Scheduler {
+                    tokio::time::timeout(PER_SOURCE_DEADLINE, sync)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(anyhow::anyhow!("sync exceeded the per-source deadline"))
+                        })
+                } else {
+                    sync.await
+                }
             }
             None => Err(anyhow::anyhow!(
                 "source {:?} owner {} is disabled or not registered",
@@ -365,8 +335,14 @@ impl SourceSyncEngine {
         match res {
             Ok((outcome, completed)) => {
                 if completed {
-                    record_sync_success(&self.pools, &ctx, source, outcome.imported_documents)
-                        .await?;
+                    record_sync_success(
+                        &self.pools,
+                        &ctx,
+                        source,
+                        ticket,
+                        outcome.imported_documents,
+                    )
+                    .await?;
                 }
                 self.record_audit(
                     &ctx,
@@ -393,7 +369,9 @@ impl SourceSyncEngine {
             }
             Err(err) => {
                 let full_err = format!("{err:#}");
-                if let Err(error) = record_sync_error(&self.pools, &ctx, source, &full_err).await {
+                if let Err(error) =
+                    record_sync_error(&self.pools, &ctx, source, ticket, &full_err).await
+                {
                     tracing::warn!(%error, "could not record sync failure");
                 }
                 let bounded_err: String = full_err.chars().take(200).collect();
@@ -415,6 +393,7 @@ impl SourceSyncEngine {
         &self,
         ctx: &TxContext,
         source: &SourceRecord,
+        ticket: SyncTicket,
         owner_username: &Username,
         shutdown: Option<&watch::Receiver<bool>>,
     ) -> Result<(SyncOutcome, bool)> {
@@ -462,6 +441,7 @@ impl SourceSyncEngine {
                 break;
             }
 
+            ticket.renew(&self.pools, ctx).await?;
             let mut cursor = get_imap_cursor(&self.pools, ctx, source.id, folder)
                 .await
                 .map_err(|e| anyhow::anyhow!("failed reading cursor for folder {folder:?}: {e}"))?;
@@ -524,8 +504,8 @@ impl SourceSyncEngine {
                     )? {
                         let upsert = self
                             .upsert_email_document(
-                                ctx,
                                 source,
+                                ticket,
                                 owner_username,
                                 folder,
                                 cursor.as_ref(),
@@ -564,7 +544,7 @@ impl SourceSyncEngine {
                     advance_imap_cursor(
                         &self.pools,
                         ctx,
-                        source,
+                        ticket,
                         folder,
                         cursor.as_ref(),
                         fetched.uidvalidity,
@@ -586,7 +566,7 @@ impl SourceSyncEngine {
                 advance_imap_cursor(
                     &self.pools,
                     ctx,
-                    source,
+                    ticket,
                     folder,
                     cursor.as_ref(),
                     fetched.uidvalidity,
@@ -622,8 +602,8 @@ impl SourceSyncEngine {
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
     async fn upsert_email_document(
         &self,
-        ctx: &TxContext,
         source: &SourceRecord,
+        ticket: SyncTicket,
         owner_username: &Username,
         folder: &ImapFolder,
         cursor: Option<&ImapCursor>,
@@ -728,6 +708,7 @@ impl SourceSyncEngine {
                 has_inline_bytea,
                 move |tx| {
                     Box::pin(async move {
+                        ticket.renew_in_tx(tx).await?;
                         let current: bool =
                             sqlx::query_scalar("SELECT context.lock_sync_source($1,$2,$3,$4,$5)")
                                 .bind(source_id.as_uuid())
@@ -751,7 +732,7 @@ impl SourceSyncEngine {
         if outcome.inserted {
             self.wake_after_import(outcome.attached_files > 0);
             self.clear_dismissed_triage_keys(
-                ctx,
+                &self.sync_ctx(source.owner_user_id)?,
                 source.id,
                 std::slice::from_ref(&triage_clear_key),
                 "failed auto-clearing dismissed triage row after background email sync",

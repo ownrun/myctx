@@ -1,9 +1,11 @@
+mod claim;
 mod crud;
 #[cfg(test)]
 mod tests;
 mod triage;
 mod types;
 
+pub use claim::{SyncClaim, SyncTicket};
 pub use crud::{
     MAX_ERROR_BACKOFF, SyncTarget, advance_imap_cursor, compute_error_backoff,
     create_source_with_limit, delete_source_with_audit, get_imap_cursor, get_user_source,

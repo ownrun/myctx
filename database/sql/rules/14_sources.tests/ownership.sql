@@ -16,7 +16,7 @@ BEGIN
 
   -- The server's login reaches no source, log or position directly.
   SET LOCAL ROLE myctx_mcp;
-  FOREACH tbl IN ARRAY ARRAY['sources','imap_cursors','email_triage','audit_log'] LOOP
+  FOREACH tbl IN ARRAY ARRAY['sources','sync_claims','imap_cursors','email_triage','audit_log'] LOOP
     ASSERT NOT has_table_privilege('ingest.' || tbl,'SELECT, INSERT, UPDATE, DELETE'), tbl;
   END LOOP;
 
