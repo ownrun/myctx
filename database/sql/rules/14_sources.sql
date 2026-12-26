@@ -20,7 +20,7 @@ BEGIN
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, bigint, bigint)
-TO myctx_user, myctx_vault;
+TO myctx_user;
 
 -- The scheduler has to find work before it knows the person. It gets no names, settings or
 -- passwords. The revision shows it whether a source changed before it was loaded.

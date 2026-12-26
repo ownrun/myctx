@@ -26,7 +26,7 @@ DECLARE
   detail text;
   scopes text[] := ARRAY['context:read','context:write','sharing:write','vault:read','vault:write','sources:read'];
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF has_function_privilege('vault.log_approved_field(uuid,integer,text,text[])','EXECUTE') THEN
     RAISE EXCEPTION 'Vault role can call the private approval audit writer';
   END IF;
@@ -56,7 +56,7 @@ BEGIN
   PERFORM set_config('myctx.agent_id',aid,true);
   PERFORM context.name_agent('pi');
   IF aid IS NULL OR aid = other THEN RAISE EXCEPTION 'agent identity'; END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
   IF vault.set_agent_access(aid,0,true,false,'{}','{}') THEN RAISE EXCEPTION 'agent set own limits'; END IF;
   PERFORM set_config('myctx.agent_id','',true);

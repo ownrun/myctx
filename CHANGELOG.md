@@ -4,6 +4,7 @@
 
 - `myctx db roles-sql` now prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
 - Only the database owner, the server and superusers can connect to the myctx database. If you use another login, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
+- The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before. After the upgrade nothing uses the role `myctx_vault`. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`.
 
 ## v0.1.10
 

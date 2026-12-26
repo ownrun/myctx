@@ -72,7 +72,6 @@ fn roles_sql_is_embedded_and_non_empty() {
     assert!(!ROLES_SQL.trim().is_empty());
     assert!(ROLES_SQL.contains("myctx_mcp"));
     assert!(ROLES_SQL.contains("myctx_user"));
-    assert!(ROLES_SQL.contains("myctx_vault"));
 }
 
 #[test]

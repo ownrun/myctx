@@ -7,7 +7,7 @@ use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{DocumentUuid, FileUuid};
 use sqlx::Row;
 
-use crate::{lock_active_document_for_share, require_vault_usage};
+use crate::{lock_active_document_for_share, require_vault_read};
 
 #[derive(Debug)]
 pub struct ArchivedFile {
@@ -52,7 +52,7 @@ pub async fn archive_file(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_vault_usage(
+                require_vault_read(
                     tx,
                     "Your account does not have vault access to archive files.",
                 )
@@ -133,24 +133,11 @@ pub async fn restore_file(
     let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_vault_usage(
+                require_vault_read(
                     tx,
                     "Your account does not have vault access to restore files.",
                 )
                 .await?;
-
-                let can_update: bool = sqlx::query_scalar(
-                    "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE')",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !can_update {
-                    return Err(AppError::tool(
-                        ErrorCode::VaultAccessDenied,
-                        "Your account lacks required `vault.files` update privileges.",
-                    ));
-                }
 
                 // Plain SELECT first so read-only callers get WriteAccessDenied instead of NotFound.
                 let existing = sqlx::query(
@@ -242,12 +229,8 @@ pub async fn check_upload_document(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                // Q1: Verify vault schema USAGE, vault.files write privileges, and vault:write scope.
                 let priv_row = sqlx::query(
                     "SELECT
-                       pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault_usage,
-                       pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE') AS can_update,
                        context.has_scope('vault:write') AS has_vault_write,
                        context.has_scope('context:read') AS has_context_read",
                 )
@@ -255,16 +238,9 @@ pub async fn check_upload_document(
                 .await
                 .map_err(AppError::from_sqlx)?;
 
-                let has_vault_usage: bool = priv_row.get("has_vault_usage");
-                let can_insert: bool = priv_row.get("can_insert");
-                let can_update: bool = priv_row.get("can_update");
                 let has_vault_write: bool = priv_row.get("has_vault_write");
                 let has_context_read: bool = priv_row.get("has_context_read");
-                if !has_vault_usage
-                    || !has_vault_write
-                    || !can_insert
-                    || (replace_file_id.is_some() && !can_update)
-                {
+                if !has_vault_write {
                     return Err(AppError::tool(
                         ErrorCode::VaultAccessDenied,
                         "Token lacks required `vault.files` write privileges or scope.",

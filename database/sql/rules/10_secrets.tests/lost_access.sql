@@ -21,7 +21,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', owner_id::text, true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('la_circle');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('la_circle', reader_id, 'read');
   INSERT INTO context.documents (space, title) VALUES ('la_owner', 'direct') RETURNING id INTO direct;

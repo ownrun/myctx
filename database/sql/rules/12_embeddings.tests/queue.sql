@@ -33,7 +33,7 @@ DECLARE
     old_ticket uuid := gen_random_uuid();
     aid text;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.actor='embedding-worker';
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
@@ -48,15 +48,15 @@ BEGIN
     INSERT INTO context.embedding_circles(circle,include_files) VALUES ('queue_other',true);
     PERFORM pg_temp.take_jobs(ARRAY[other_doc]);
     INSERT INTO context.embedding_queue_state(profile,model,protected,extractors) VALUES ('default','v1',false,ARRAY[1]);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('queue_link',other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs('{}');
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('queue_team',other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO context.document_members(document_id,user_id,role) VALUES (shared,other_id,'write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
@@ -74,11 +74,11 @@ BEGIN
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
     UPDATE context.users SET enabled=true WHERE id=other_id;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO context.document_circles(document_id,circle,access) VALUES (shared,'queue_link','write');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[shared]);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     UPDATE context.circles SET archived_at=now() WHERE name='queue_link';
     UPDATE context.circles SET archived_at=NULL WHERE name='queue_link';
     RESET ROLE;
@@ -87,15 +87,15 @@ BEGIN
         RAISE EXCEPTION 'Membership invalidated global backfill';
     END IF;
 
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO vault.secrets(document_id,data) VALUES (personal,'{"one":"v1:0000000000000000:a"}');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     UPDATE vault.secrets SET data='{"one":"v1:0000000000000000:b"}' WHERE document_id=personal;
     RESET ROLE;
     PERFORM pg_temp.take_jobs('{}');
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     UPDATE vault.secrets SET data='{"one":"v1:0000000000000000:b","two":"v1:0000000000000000:c"}' WHERE document_id=personal;
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
@@ -103,14 +103,14 @@ BEGIN
     INSERT INTO context.embedding_models(name,model,dimensions,trusted_local,state)
         VALUES ('default','v1',1024,true,'active'),('green','v2',1024,false,'indexing');
     IF EXISTS (SELECT FROM context.embedding_queue_state) THEN RAISE EXCEPTION 'Stale model state'; END IF;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO vault.files(document_id,filename,mime_type,data)
         VALUES (personal,'multi.pdf','application/pdf','fixture') RETURNING id INTO attachment;
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal],2);
     before_count := pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)
                   + pg_stat_get_xact_tuples_updated('context.embedding_work'::regclass);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
         SELECT id,checksum,1,n,'page '||n FROM vault.files,generate_series(1,100) n WHERE id=attachment;
     RESET ROLE;
@@ -125,7 +125,7 @@ BEGIN
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
 
     -- Precomputed names cannot expand the requesting agent's selection.
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
         '{"client_id":"queue","issuer":"https://example.test","subject":"reader"}',

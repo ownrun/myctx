@@ -1033,8 +1033,7 @@ pub async fn get_document_detail_in_tx(
                    context.person_name(created_by) AS created_by,
                    context.person_name(updated_by) AS updated_by, created_at, updated_at,
                    context.my_document_access(id) AS my_access_level,
-                   (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
-                    AND context.has_scope('vault:read')) AS can_access_vault,
+                   context.has_scope('vault:read') AS can_access_vault,
                    context.document_has_secret(id) AS has_secret, context.secret_file_names(id) AS secret_files,
                    context.secret_field_names(id) AS secret_fields
                  FROM ",

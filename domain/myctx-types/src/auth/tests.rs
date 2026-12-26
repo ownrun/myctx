@@ -461,16 +461,12 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(ctx_rw.has(AuthScope::ContextRead));
     assert!(ctx_rw.has(AuthScope::ContextWrite));
     assert!(!ctx_rw.has(AuthScope::VaultRead));
-    assert!(!ctx_rw.needs_vault_role());
-    assert!(!ctx_rw.intersects_vault());
     assert_eq!(ctx_rw.to_guc_value(), "context:read,context:write");
     assert_eq!(ctx_rw.to_strings(), vec!["context:read", "context:write"]);
 
     let vault_ro = EffectiveScopes::from_external_scope_str("vault:read")?;
     assert!(vault_ro.has(AuthScope::VaultRead));
     assert!(!vault_ro.has(AuthScope::ContextRead));
-    assert!(vault_ro.needs_vault_role());
-    assert!(vault_ro.intersects_vault());
     assert_eq!(vault_ro.to_guc_value(), "vault:read");
 
     assert!(ctx_rw.can_request_secrets());
@@ -483,7 +479,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
     assert!(full.has(AuthScope::SharingWrite));
     assert!(full.has(AuthScope::VaultWrite));
     assert!(full.has(AuthScope::SourcesWrite));
-    assert!(full.needs_vault_role());
     assert_eq!(full.to_guc_value(), "console:full");
     assert!(AuthScope::parse_external("console:full").is_none());
     assert_eq!(
@@ -519,7 +514,6 @@ fn auth_scope_and_effective_scopes_enforce_lattice_and_forbid_console_full()
         AuthScope::SourcesRead,
         AuthScope::SourcesWrite,
     ])?;
-    assert!(all_ext.needs_vault_role());
     assert!(!all_ext.is_console_full());
     assert_eq!(all_ext.to_strings().len(), 7);
     Ok(())

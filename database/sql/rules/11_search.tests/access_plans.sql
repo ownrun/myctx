@@ -56,7 +56,7 @@ DECLARE
     revision bigint := 2;
     n integer;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.circles(name) VALUES ('batch_small'),('batch_large');
@@ -75,7 +75,7 @@ BEGIN
         SELECT id,reader,'read' FROM context.documents WHERE id<>shared;
     RESET ROLE;
     ANALYZE context.document_members,context.document_circles;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     PERFORM set_config('myctx.user_id',reader::text,true);
     SET LOCAL myctx.scopes='context:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(
@@ -101,7 +101,7 @@ BEGIN
 
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF NOT vault.set_agent_access(aid,1,true,false,'{}',ARRAY['batch_large'])
         THEN RAISE EXCEPTION 'Large circle selection failed'; END IF;
     RESET ROLE;
@@ -112,7 +112,7 @@ BEGIN
     FOREACH n IN ARRAY ARRAY[128,129] LOOP
         SET LOCAL myctx.agent_id='';
         SET LOCAL myctx.scopes='console:full';
-        SET LOCAL ROLE myctx_vault;
+        SET LOCAL ROLE myctx_user;
         IF NOT vault.set_agent_access(aid,revision,true,false,
             ARRAY(SELECT id FROM context.documents ORDER BY id LIMIT n),'{}')
             THEN RAISE EXCEPTION 'Selection failed at %',n; END IF;

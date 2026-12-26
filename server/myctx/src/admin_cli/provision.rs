@@ -107,7 +107,7 @@ async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<
     let mut tx = admin.begin().await?;
     let empty: bool = sqlx::query_scalar(
         "SELECT pg_get_userbyid(d.datdba) = 'postgres'
-                AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user', 'myctx_vault'))
+                AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))
                 AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
                                 AND nspname NOT IN ('information_schema', 'public'))
                 AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)

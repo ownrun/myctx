@@ -1,7 +1,7 @@
 -- Run in a transaction in the disposable demo only. Simulate Dad's home agent.
 RESET ROLE;
 SELECT context.resolve_user_id('demo_dad') AS dad \gset
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 SET LOCAL myctx.user_id = :'dad';
 SET LOCAL myctx.scopes = 'console:full';
 SET LOCAL myctx.actor = 'demo-console';

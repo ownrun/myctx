@@ -43,7 +43,7 @@ BEGIN
     ASSERT mcp.renew_upload(ticket) IS NULL;
     PERFORM mcp.release_upload(ticket,true);
     PERFORM set_config('myctx.user_id',b::text,true);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     ASSERT NOT context.spend_file_link(target,next_ticket,NULL);
     PERFORM set_config('myctx.user_id',a::text,true);
     ASSERT NOT context.spend_file_link(target,ticket,NULL);
@@ -101,7 +101,7 @@ BEGIN
         VALUES (a,a::text,'Mail','imap','{}','x','012345678901') RETURNING id,updated_at INTO src,revision;
     SET LOCAL myctx.actor='email-sync';
     SET LOCAL myctx.scopes='sources:read,sources:write';
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     ASSERT context.lock_sync_source(src,revision,'INBOX',NULL,NULL);
     RESET ROLE;
     INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid) VALUES(src,'INBOX',5,12);

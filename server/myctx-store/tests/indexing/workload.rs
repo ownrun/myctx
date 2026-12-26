@@ -172,7 +172,7 @@ async fn queue_work(env: &StoreFixture) -> Result<()> {
     assert_eq!(before, after, "idle polls should skip document permissions");
 
     tx.execute(
-        "SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='console:full';
+        "SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='console:full';
         SET LOCAL myctx.actor='embedding-worker'",
     )
     .await?;
@@ -213,7 +213,7 @@ async fn queue_work(env: &StoreFixture) -> Result<()> {
     // A delayed acknowledgement must leave the successor's claim intact.
     let finish = "SELECT mcp.finish_embedding_work($1,NULL)";
     sqlx::query(finish).bind(first).execute(&mut *tx).await?;
-    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL ROLE myctx_user").await?;
     let parent = "SELECT context.embedding_work_document($1)";
     let superseded: Option<Uuid> = sqlx::query_scalar(parent)
         .bind(first)
@@ -260,7 +260,7 @@ async fn check_target_lookup(
          FROM vault.files;
          ANALYZE context.target_embeddings;
          SET LOCAL plan_cache_mode=force_generic_plan;
-         SET LOCAL ROLE myctx_vault").await?;
+         SET LOCAL ROLE myctx_user").await?;
     sqlx::query("SELECT set_config('myctx.embedding_ticket',$1,true)")
         .bind(ticket.to_string())
         .execute(&mut **tx)
@@ -294,7 +294,7 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
     tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL plan_cache_mode = force_generic_plan")
         .await?;
-    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes = 'context:read,context:write'")
+    tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes = 'context:read,context:write'")
         .await?;
     tx.execute(
         "INSERT INTO context.documents(space,title,body) VALUES
@@ -360,7 +360,7 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
         'context._search_access()'::regprocedure),0)";
     let initial: i64 = sqlx::query_scalar(batches).fetch_one(&mut *tx).await?;
     let before = checks(&mut tx).await?;
-    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL ROLE myctx_user").await?;
     tx.execute("SET LOCAL myctx.scopes = 'context:read,vault:read'")
         .await?;
     let query = SearchDocumentsQuery {
@@ -393,7 +393,7 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     // One point policy per returned document. No typo or file point checks.
     assert_eq!(ranked.4 - before.4, i64::from(query.sql_limit));
     assert!(hits.iter().all(|hit| hit.matches.is_none()));
-    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL ROLE myctx_user").await?;
 
     // Only the selected page should render, even with a cached plan.
     load_search_previews(&mut tx, &mut hits[3..5], query.query.as_deref()).await?;
@@ -472,7 +472,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         coalesce(pg_stat_get_xact_function_calls('context.vault_parent_document_meta(uuid,boolean)'::regprocedure),0)";
     let before: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&mut *tx).await?;
     let grants = checks(&mut tx).await?.4;
-    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='context:read,vault:read'")
+    tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let query = SearchDocumentsQuery {
         query: Some("zircon".into()),
@@ -529,7 +529,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         page: Some(2),
         excerpt: None,
     }]);
-    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL ROLE myctx_user").await?;
     load_search_previews(&mut tx, &mut mixed, query.query.as_deref()).await?;
     assert_eq!(mixed[0].matches, hits[0].matches);
 
@@ -548,7 +548,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     .bind(hits[1].id.as_uuid())
     .execute(&mut *tx)
     .await?;
-    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='context:read,vault:read'")
+    tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     load_search_previews(&mut tx, &mut hits[1..], query.query.as_deref()).await?;
     assert!(hits[1].matches.is_none());
@@ -600,7 +600,7 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
             .fetch_one(&mut *tx)
             .await?,
     );
-    tx.execute("SET LOCAL ROLE myctx_vault; SET LOCAL myctx.scopes='console:full'")
+    tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='console:full'")
         .await?;
     // Query, kind and space, then the only match with its page.
     let resume = "R\u{e9}sum\u{e9}-2026.pdf";
@@ -670,7 +670,7 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     .bind(env.alice_id.as_uuid().to_string())
     .execute(&mut *tx)
     .await?;
-    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL ROLE myctx_user").await?;
     let page = browse_files(&mut tx, FileSearch::new(None, None, None, None, 1)?).await?;
     assert_eq!(page.files.len(), 1);
     tx.commit().await?;
@@ -811,7 +811,7 @@ async fn rank(
     let distances = "SELECT coalesce(pg_stat_get_xact_function_calls(
         'public.cosine_distance(public.vector,public.vector)'::regprocedure),0)";
     let initial_distances: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
-    tx.execute("SET LOCAL ROLE myctx_vault").await?;
+    tx.execute("SET LOCAL ROLE myctx_user").await?;
     tx.execute("SET LOCAL myctx.scopes = 'context:read,vault:read'")
         .await?;
 
@@ -893,7 +893,7 @@ async fn rank(
         let initial: i64 = sqlx::query_scalar(casts).fetch_one(&mut *tx).await?;
         tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
             .await?;
-        tx.execute("SET LOCAL ROLE myctx_vault").await?;
+        tx.execute("SET LOCAL ROLE myctx_user").await?;
         let cached = cached_rank(&mut tx, &[1.0, 0.0, 0.0], 10).await?;
         assert_eq!(cached, hits);
         tx.execute("RESET ROLE").await?;
@@ -951,7 +951,7 @@ async fn grant_passes(conn: &mut sqlx::PgConnection, limit: i32) -> Result<i64> 
         'context._search_access()'::regprocedure),0)";
     let before = checks(conn).await?;
     let initial: i64 = sqlx::query_scalar(passes).fetch_one(&mut *conn).await?;
-    conn.execute("SET LOCAL ROLE myctx_vault").await?;
+    conn.execute("SET LOCAL ROLE myctx_user").await?;
     let hits = cached_rank(conn, &[0.0, 1.0, 0.0], limit).await?;
     conn.execute("RESET ROLE").await?;
     let rows = hits.as_array().context("missing ranked documents")?;

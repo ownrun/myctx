@@ -21,9 +21,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
-use crate::{
-    has_scope, lock_active_document_for_share, require_vault_usage, vault_secret_privileges,
-};
+use crate::{has_scope, lock_active_document_for_share, vault_secret_privileges};
 
 pub const MAX_SECRET_KEYS: usize = 64;
 pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
@@ -123,8 +121,6 @@ pub async fn reveal_secret(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_vault_usage(tx, "Your account does not have vault access.").await?;
-
                 let privs = vault_secret_privileges(tx).await?;
                 if !privs.can_select_secrets
                     || (requested_version.is_some() && !privs.can_select_versions)
@@ -328,8 +324,6 @@ pub async fn list_secret_versions(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_vault_usage(tx, "Your account does not have vault access.").await?;
-
                 let privs = vault_secret_privileges(tx).await?;
                 if !privs.can_select_versions || !privs.can_select_secrets {
                     return Err(AppError::tool(
@@ -469,8 +463,6 @@ pub async fn upsert_secret(
     let (out, added_key) = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                require_vault_usage(tx, "Your account does not have vault access.").await?;
-
                 let privs = vault_secret_privileges(tx).await?;
                 if !privs.can_write_secrets {
                     return Err(AppError::tool(

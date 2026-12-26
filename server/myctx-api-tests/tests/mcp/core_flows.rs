@@ -1534,7 +1534,7 @@ async fn seed_flow5_inline_files(
     inline_html_bytes: &[u8],
     inline_svg_bytes: &[u8],
 ) -> Result<(Uuid, Uuid, Uuid, Uuid)> {
-    let mut tx = begin_role_tx(pool, "myctx_vault", alice_id).await?;
+    let mut tx = begin_role_tx(pool, "myctx_user", alice_id).await?;
     let mut ids = Vec::with_capacity(4);
     for (filename, desc, mime, data) in [
         (

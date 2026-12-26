@@ -947,8 +947,7 @@ async fn fetch_document_access_meta(
     let row = sqlx::query(
         "SELECT archived_at,
                 context.my_document_access(id) AS my_access,
-                (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
-                 AND context.has_scope('vault:read')) AS can_access_vault
+                context.has_scope('vault:read') AS can_access_vault
          FROM context.documents WHERE id = $1::uuid",
     )
     .bind(document_id.as_uuid())
@@ -1442,8 +1441,7 @@ pub async fn move_document_space(
                     "SELECT space, title, version, archived_at, updated_at,
                             context.person_name(updated_by) AS updated_by,
                             context.my_document_access(id) AS my_access,
-                            (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
-                             AND context.has_scope('vault:read')) AS can_access_vault
+                            context.has_scope('vault:read') AS can_access_vault
                      FROM context.documents WHERE id = $1::uuid",
                 )
                 .bind(params.document_id.as_uuid())

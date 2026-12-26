@@ -8,9 +8,9 @@ SELECT n,lpad(to_hex(n),32,'0')::uuid AS id,n%3=0 AS theirs,n%4=1 AS circle,n%8 
        CASE WHEN n%3=0 THEN 0 WHEN n%200=1 THEN 280 WHEN n%50=1 THEN 56
             WHEN n%10=1 THEN 10 WHEN n%4=1 THEN 1 ELSE 0 END AS files
 FROM generate_series(1,current_setting('bench.docs')::int) n;
-GRANT SELECT ON docs TO myctx_vault;
+GRANT SELECT ON docs TO myctx_user;
 
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 INSERT INTO context.circles(name,auto_co_own) VALUES ('expedition',false);
 INSERT INTO context.circle_members(circle,user_id,role)
 VALUES ('expedition',current_setting('bench.reader')::uuid,'read');

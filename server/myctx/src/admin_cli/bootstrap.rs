@@ -411,19 +411,19 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
     let roles: Vec<String> = sqlx::query_scalar(
         "SELECT rolname::text
          FROM pg_catalog.pg_roles
-         WHERE rolname IN ('context', 'myctx_user', 'myctx_vault', 'myctx_mcp')
+         WHERE rolname IN ('context', 'myctx_user', 'myctx_mcp')
          ORDER BY rolname",
     )
     .fetch_all(pool)
     .await?;
-    let expected_roles = ["context", "myctx_mcp", "myctx_user", "myctx_vault"];
+    let expected_roles = ["context", "myctx_mcp", "myctx_user"];
     let missing: Vec<&str> = expected_roles
         .iter()
         .copied()
         .filter(|r| !roles.iter().any(|present| present == r))
         .collect();
     if missing.is_empty() {
-        println!("Roles:    OK (all 4 static roles present)");
+        println!("Roles:    OK (all present)");
     } else {
         println!(
             "Roles:    MISSING [{}] (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)",
@@ -464,26 +464,23 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         }
 
         if has_user_directory && missing.is_empty() {
-            for role_name in ["myctx_user", "myctx_vault"] {
-                let privs = sqlx::query(
+            let privs = sqlx::query(
                     "SELECT
-                       pg_catalog.has_table_privilege($1, 'context.user_directory', 'SELECT') AS can_select,
-                       pg_catalog.has_table_privilege($1, 'context.user_directory', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege($1, 'context.user_directory', 'UPDATE') AS can_update,
-                       pg_catalog.has_table_privilege($1, 'context.user_directory', 'DELETE') AS can_delete",
+                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'SELECT') AS can_select,
+                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'INSERT') AS can_insert,
+                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'UPDATE') AS can_update,
+                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'DELETE') AS can_delete",
                 )
-                .bind(role_name)
                 .fetch_one(pool)
                 .await?;
-                let can_select: bool = privs.get("can_select");
-                let can_write = privs.get::<bool, _>("can_insert")
-                    || privs.get::<bool, _>("can_update")
-                    || privs.get::<bool, _>("can_delete");
-                if !can_select || can_write {
-                    identity_issues.push(format!(
-                        "{role_name} must have SELECT ONLY on context.user_directory (select={can_select}, write={can_write})"
+            let can_select: bool = privs.get("can_select");
+            let can_write = privs.get::<bool, _>("can_insert")
+                || privs.get::<bool, _>("can_update")
+                || privs.get::<bool, _>("can_delete");
+            if !can_select || can_write {
+                identity_issues.push(format!(
+                        "myctx_user must have SELECT ONLY on context.user_directory (select={can_select}, write={can_write})"
                     ));
-                }
             }
         }
 

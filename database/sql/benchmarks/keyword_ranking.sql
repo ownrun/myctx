@@ -5,12 +5,12 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL myctx.caller = 'background';
-SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault', current_database()) \gexec
+SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user', current_database()) \gexec
 SET LOCAL jit=off;
 INSERT INTO context.users(username) VALUES ('keyword_bench') RETURNING id AS owner \gset
 INSERT INTO context.users(username) VALUES ('keyword_reader') RETURNING id AS reader \gset
 SET LOCAL myctx.user_id=:'owner';
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 SET LOCAL myctx.scopes='console:full';
 INSERT INTO context.documents(space,title,body)
 SELECT 'keyword_bench','Project '||n,
@@ -36,7 +36,7 @@ RESET ROLE;
 -- Simulate a settled index after bulk loading, without committing the fixture.
 SELECT gin_clean_pending_list('context.idx_documents_search_tsv');
 ANALYZE context.documents,context.document_members,context.title_terms;
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 SET LOCAL myctx.scopes='context:read,vault:read';
 
 CREATE FUNCTION pg_temp.measure(caller text, visible integer) RETURNS void

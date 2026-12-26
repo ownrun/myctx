@@ -19,7 +19,7 @@ BEGIN
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.documents(space,title) VALUES ('words_owner','Holder');
   INSERT INTO vault.files(document_id,filename,mime_type,data)
     SELECT id,'scan.pdf','application/pdf','sample' FROM context.documents WHERE title='Holder' RETURNING id INTO pdf;
@@ -39,8 +39,8 @@ BEGIN
   IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE file_id=pdf AND page_no=1) THEN
     RAISE EXCEPTION 'a language change discarded page embeddings';
   END IF;
-  GRANT SELECT ON pg_temp.expected TO myctx_vault;
-  SET LOCAL ROLE myctx_vault;
+  GRANT SELECT ON pg_temp.expected TO myctx_user;
+  SET LOCAL ROLE myctx_user;
   SELECT string_agg(q,', ') INTO wrong FROM pg_temp.expected
     WHERE wanted IS DISTINCT FROM EXISTS (SELECT FROM pg_temp.search_targets(q,true,1) WHERE file_id=pdf);
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'wrong page matches for: %',wrong; END IF;

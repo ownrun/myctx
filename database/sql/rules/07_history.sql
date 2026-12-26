@@ -6,7 +6,7 @@ CREATE FUNCTION context.file_history_visible(file_id uuid) RETURNS boolean
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF context.has_scope('console:full') THEN RETURN true; END IF;
-  IF NOT context.has_scope('vault:read') OR NOT has_schema_privilege(current_user,'vault','USAGE') THEN
+  IF NOT context.has_scope('vault:read') THEN
     RETURN false;
   END IF;
   RETURN EXISTS (SELECT FROM vault.files f WHERE f.id=file_id);

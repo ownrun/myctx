@@ -529,13 +529,6 @@ async fn begin_user_tx(
         .await
         .map_err(AppError::from_sqlx)?;
     let timeout_str = format!("{}ms", ctx.statement_timeout.as_millis());
-    // Only approval calls and their verified client-name binding use
-    // secret_client. Keep the original scopes so file RLS remains unchanged.
-    let target_role = if ctx.scopes.needs_vault_role() || ctx.secret_client.is_some() {
-        "myctx_vault"
-    } else {
-        "myctx_user"
-    };
     let scopes_guc = ctx.scopes.to_guc_value();
 
     // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
@@ -543,27 +536,26 @@ async fn begin_user_tx(
     // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
     match sqlx::query(
         "SELECT
-           pg_catalog.set_config('role', $2, true),
+           pg_catalog.set_config('role', 'myctx_user', true),
            pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
-           pg_catalog.set_config('myctx.scopes', $3, true),
-           pg_catalog.set_config('myctx.credential_id', COALESCE($4, ''), true),
+           pg_catalog.set_config('myctx.scopes', $2, true),
+           pg_catalog.set_config('myctx.credential_id', COALESCE($3, ''), true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
-           pg_catalog.set_config('statement_timeout', $5, true),
+           pg_catalog.set_config('statement_timeout', $4, true),
            pg_catalog.set_config('lock_timeout', '2s', true),
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
            pg_catalog.set_config('jit', 'off', true),
-           pg_catalog.set_config('myctx.actor', $6, true),
-           pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
-           pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL,
-           pg_catalog.set_config('myctx.secret_client', $9, true),
-           pg_catalog.set_config('myctx.agent_id', COALESCE($10, ''), true),
-           pg_catalog.set_config('myctx.caller', $11, true)
+           pg_catalog.set_config('myctx.actor', $5, true),
+           pg_catalog.set_config('myctx.reason', COALESCE($6, ''), true),
+           pg_catalog.set_config('myctx.quotas', $7, true) IS NOT NULL,
+           pg_catalog.set_config('myctx.secret_client', $8, true),
+           pg_catalog.set_config('myctx.agent_id', COALESCE($9, ''), true),
+           pg_catalog.set_config('myctx.caller', $10, true)
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
     )
     .bind(ctx.user_id.as_uuid())
-    .bind(target_role)
     .bind(&scopes_guc)
     .bind(ctx.credential_id.as_deref())
     .bind(&timeout_str)

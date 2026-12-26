@@ -3,13 +3,13 @@
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL myctx.caller = 'background';
-SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault', current_database()) \gexec
+SELECT format('GRANT TEMPORARY ON DATABASE %I TO myctx_user', current_database()) \gexec
 SET LOCAL jit=off;
 SET LOCAL max_parallel_maintenance_workers=0;
 SET LOCAL maintenance_work_mem='192MB';
 INSERT INTO context.users(username) VALUES ('retrieval_owner');
 SELECT set_config('myctx.user_id',context.resolve_user_id('retrieval_owner')::text,true);
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 SET LOCAL myctx.scopes='console:full';
 INSERT INTO context.documents(space,title,body)
 SELECT 'retrieval_owner','Note '||n,'abcdefgh' FROM generate_series(1,2048) n;

@@ -17,7 +17,7 @@ DECLARE
   v_aid    text;
   v_new    text;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.actor', 'console', true);
   PERFORM set_config('myctx.user_id', v_mom::text, true);
@@ -90,7 +90,7 @@ BEGIN
   IF NOT vault.forget_agent(v_new) THEN RAISE EXCEPTION 'FAIL: could not forget an unused agent'; END IF;
 
   -- Dad reads in the console and is renamed. Then someone else takes the old name.
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"pin": "v1:0000000000000000:1"}');
   PERFORM set_config('myctx.user_id', v_dad::text, true);
@@ -102,7 +102,7 @@ BEGIN
   INSERT INTO mcp.auth_audit_log (occurred_at, user_id, action, actor, details)
     VALUES (clock_timestamp(), v_dad, 'secret.read', 'mcp',
             jsonb_build_object('item_id', v_doc, 'agent_id', 'gone', 'key', 'old'));
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE keys = ARRAY['pin'];
   IF v_reads.person IS DISTINCT FROM 'v_father' THEN RAISE EXCEPTION 'FAIL: read shown under a reused name: %', v_reads; END IF;

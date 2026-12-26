@@ -73,7 +73,7 @@ BEGIN
   END IF;
 
   -- Seed one private document + secret + file as u7_owner1 so empty/invalid-GUC probes prove non-empty tables return 0 rows
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'suite-07', true);
@@ -170,9 +170,6 @@ BEGIN
     END;
     IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) INSERT into context.documents succeeded', v_text; END IF;
 
-    -- Repeat under myctx_vault
-    RESET ROLE;
-    SET LOCAL ROLE myctx_vault;
     SELECT count(*) INTO v_cnt FROM vault.secrets;
     IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.secrets', v_text, v_cnt; END IF;
     SELECT count(*) INTO v_cnt FROM vault.files;
@@ -246,24 +243,12 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: myctx_mcp could not read u7_owner1 from mcp.users_ro'; END IF;
 
   -- ==========================================================================
-  -- 3. Vault Defense-in-Depth: Schema Layer (myctx_user) + Scope Layer (AS RESTRICTIVE)
+  -- 3. Files and Secrets Need Their Own Scopes (AS RESTRICTIVE)
   -- ==========================================================================
   RESET SESSION AUTHORIZATION;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,sharing:write', true);
-
-  -- Layer 1: plan-time 42501 on vault.* for myctx_user
-  IF pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_user has USAGE on vault';
-  END IF;
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM vault.secrets;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: myctx_user read vault.secrets'; END IF;
 
   -- Vault space move guard blocks non-vault co-owner from moving document with vault attachments (42501/vault_access_denied)
   v_sqlstate := NULL; v_detail := NULL;
@@ -282,7 +267,7 @@ BEGIN
   VALUES ('u7_member_circle', v_vaulted_uid, 'write');
 
   RESET ROLE;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_vaulted_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO context.documents (space, title, body)
@@ -304,8 +289,8 @@ BEGIN
     RAISE EXCEPTION 'FAIL: detached vaulted circle document expected space=u7_vaulted, got %', v_text;
   END IF;
 
-  -- Layer 2: Belt-and-suspenders scope RLS even if myctx_vault role is used WITHOUT vault:read!
-  SET LOCAL ROLE myctx_vault;
+  -- No vault:read, no rows.
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
@@ -357,7 +342,7 @@ BEGIN
   END IF;
 
   -- Verify another user CANNOT see u7_newbie's context.users audit_log row (zero runtime admin!)
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users' AND space = 'u7_newbie';
@@ -436,7 +421,7 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role, invited_by)
   VALUES ('u7_circle_a', v_rename_uid, 'write', v_owner1_uid);
 
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   INSERT INTO context.documents (space, title, body, tags)
@@ -476,7 +461,7 @@ BEGIN
   -- Valid offline rename succeeds and syncs personal space (even with vaulted documents!)
   UPDATE context.users SET username = '  U7_Rename_Dst  ' WHERE id = v_rename_uid;
 
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -1033,18 +1018,14 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- 7f. myctx_user and myctx_vault CANNOT execute mcp.provision_oidc_user
+  -- 7f. myctx_user CANNOT execute mcp.provision_oidc_user
   RESET SESSION AUTHORIZATION;
   IF pg_catalog.has_function_privilege(
     'myctx_user',
     'mcp.provision_oidc_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT[])',
     'EXECUTE'
-  ) OR pg_catalog.has_function_privilege(
-    'myctx_vault',
-    'mcp.provision_oidc_user(TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT[])',
-    'EXECUTE'
   ) THEN
-    RAISE EXCEPTION 'FAIL: app capability roles unexpectedly have EXECUTE on mcp.provision_oidc_user';
+    RAISE EXCEPTION 'FAIL: myctx_user unexpectedly has EXECUTE on mcp.provision_oidc_user';
   END IF;
 
 END $$;
