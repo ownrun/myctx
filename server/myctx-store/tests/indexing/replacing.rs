@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::files::archive_file;
+use myctx_store::secrets::protect_file;
 use myctx_types::{AgentId, EffectiveScopes, FileUuid};
 use sqlx::{Executor as _, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -72,6 +73,34 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     .context("removing did not wait for the new version")?;
     committed?;
     assert!(!removed?.changed, "removed a version nobody has seen");
+
+    // The same for protection: the owner decides about the contents they see.
+    let contents = myctx_database_tests::store_blob(db, "plan").await?;
+    let mut tx = env.begin_vault_tx().await?;
+    let secret: Uuid = sqlx::query_scalar(
+        "SELECT vault.save_file($1, 'plan.txt', 'text/plain', $2, p_is_secret => true)",
+    )
+    .bind(doc)
+    .bind(contents)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut saving = env.begin_vault_tx().await?;
+    replace(&mut saving, secret).await?;
+    let seen = FileUuid::from_non_nil(secret)?;
+    let (committed, opened) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            commit_once_blocked(db, saving),
+            protect_file(&env.pools, &console, seen, false)
+        )
+    })
+    .await
+    .context("the change of protection did not wait for the new version")?;
+    committed?;
+    assert!(
+        matches!(opened, Err(AppError::Conflict(_))),
+        "opened a version nobody has seen"
+    );
 
     let mut removing = env.begin_vault_tx().await?;
     removing
