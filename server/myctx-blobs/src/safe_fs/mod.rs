@@ -20,9 +20,6 @@ pub use locks::{
 };
 #[cfg(unix)]
 pub use locks::{acquire_store_lock, try_acquire_shared_store_lock_sync};
-pub use myctx_config::{
-    check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
-};
 #[cfg(unix)]
 pub use overlap::{
     validate_local_store_dirfd_overlaps, validate_opened_local_store_dirfd_overlaps,

@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
-use myctx_config::LOCAL_STORE_MARKER_FILE;
 use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use rustix::io::Errno;
 use serde::Serialize;
@@ -17,10 +16,13 @@ use super::marker::{
 use super::store::open_verified_local_root;
 use crate::crypto::{GenKekEnvelope, ParsedIdentities, decrypt_gen_kek_envelope_bootstrap};
 use crate::encrypted_store::KeyEnvelopeBackend;
+use crate::layout::{
+    LOCAL_STORE_MARKER_FILE, check_local_encrypted_no_cas_artifacts,
+    check_local_plaintext_no_encrypted_artifacts,
+};
 use crate::safe_fs::{
     DEFAULT_LOCK_TIMEOUT, PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockMode,
-    acquire_store_lock, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts, create_root_dir_0700_and_sync_parent,
+    acquire_store_lock, create_root_dir_0700_and_sync_parent,
     open_or_create_root_dir_and_sync_parent, sync_fd, validate_opened_local_store_dirfd_overlaps,
 };
 

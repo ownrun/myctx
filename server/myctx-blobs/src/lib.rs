@@ -18,6 +18,7 @@
 pub mod blob_store;
 pub mod crypto;
 pub mod encrypted_store;
+mod layout;
 pub mod lcb2_codec;
 #[cfg(unix)]
 pub mod local_encrypted_store;
@@ -55,6 +56,8 @@ pub use encrypted_store::{
     EncryptedStore, EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations, S3KeyEnvelopeBackend,
     VersionedEnvelope, parse_gen_envelope_filename,
 };
+#[cfg(unix)]
+pub use layout::local_store_backup_paths;
 pub use lcb2_codec::{
     Lcb2EncryptedStreamSummary, Lcb2StreamEncryptor, VerifiedBlobReport, build_lcb2_decrypt_stream,
     encrypt_lcb2_stream_to_writer, open_runtime_from_envelope_backend,
@@ -62,11 +65,12 @@ pub use lcb2_codec::{
 };
 #[cfg(unix)]
 pub use local_encrypted_store::{
-    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalEncryptedBlobStore, LocalEncryptedGcStore,
-    LocalInspectResult, LocalKeyEnvelopeBackend, LocalQualifyCheck, LocalQualifyReport,
-    LocalRecoverResult, LocalStoreMarker, TmpSweepStats, init_local_encrypted_store,
-    inspect_local_encrypted_store, open_local_key_envelope_backend_for_maintenance,
-    read_and_validate_marker, read_marker_from_dir, recover_existing_local_encrypted_store,
+    LOCAL_MARKER_FORMAT, LOCAL_MARKER_VERSION, LocalEncryptedBlobStore, LocalEncryptedDirs,
+    LocalEncryptedGcStore, LocalInspectResult, LocalKeyEnvelopeBackend, LocalQualifyCheck,
+    LocalQualifyReport, LocalRecoverResult, LocalStoreMarker, TmpSweepStats,
+    init_local_encrypted_store, inspect_local_encrypted_store,
+    open_local_key_envelope_backend_for_maintenance, read_and_validate_marker,
+    read_marker_from_dir, recover_existing_local_encrypted_store,
     run_local_filesystem_qualification,
 };
 #[cfg(any(test, feature = "test-util"))]
@@ -83,8 +87,7 @@ pub use s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 pub use safe_fs::{
     DEFAULT_LOCK_TIMEOUT, DirIdentity, MAINTENANCE_LOCK_FILE, OpenedOrCreatedRootDir,
     PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockHandle, StoreLockMode,
-    WeakStoreLock, acquire_store_lock, check_local_encrypted_no_cas_artifacts,
-    check_local_plaintext_no_encrypted_artifacts, checked_metadata_effective_timestamp,
+    WeakStoreLock, acquire_store_lock, checked_metadata_effective_timestamp,
     checked_stat_effective_timestamp, create_root_dir_0700_and_sync_parent,
     invalid_timestamp_sentinel, open_or_create_root_dir_and_sync_parent, sync_fd,
     try_acquire_shared_store_lock_sync, validate_local_store_dirfd_overlaps,

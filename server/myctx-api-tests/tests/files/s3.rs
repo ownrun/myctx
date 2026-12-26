@@ -356,10 +356,10 @@ recipients = [{recipients_toml}]
     let s3_config = Arc::new(s3_config_mut);
     let blobs: Arc<dyn BlobStore> = registry.clone();
     let s3_oauth = Arc::new(OAuthState::new(s3_config.clone(), env.pools.clone())?);
-    let s3_files = Arc::new(FilesState::new(
+    let s3_files = Arc::new(FilesState::with_registry(
         s3_config.clone(),
         env.pools.clone(),
-        blobs.clone(),
+        registry.clone(),
     ));
     let s3_app = build_app(ServerComponents {
         config: s3_config.clone(),
