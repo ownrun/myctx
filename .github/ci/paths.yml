@@ -1,5 +1,5 @@
 # Which files start which CI jobs on a pull request. Pushes to main and manual runs start every job.
-# A file in no list starts only the Repository job, so add new folders here.
+# A file in no list starts only Repository checks, so add new folders here.
 rust:
   - .github/workflows/ci.yml
   - '**/Cargo.toml'
@@ -44,21 +44,11 @@ frontend:
   - domain/**
   - webapp/**
   - .github/actions/build-web/**
-
-demo:
-  - .github/workflows/ci.yml
-  - Cargo.toml
-  - Cargo.lock
-  - domain/**
-  - webapp/**
-  - server/myctx-http/**
+  # The end-to-end test runs the whole server with PostgreSQL.
+  - server/**
+  - postgres/src/**
   - postgres/migrations/**
-  - server/myctx/sql/**
   - examples/compose.postgres.yaml
-  - examples/config/**
-  - examples/demo/**
-  - examples/integrations/rauthy-external-as/**
-  - .github/actions/build-web/**
 
 packages:
   - .dockerignore
@@ -78,8 +68,3 @@ packages:
   - examples/integrations/docker/**
   - examples/integrations/caddy/**
   - one-click-deploy/**
-
-pdf:
-  - .github/workflows/ci.yml
-  - examples/integrations/pdf/**
-  - examples/demo/home-policy.pdf

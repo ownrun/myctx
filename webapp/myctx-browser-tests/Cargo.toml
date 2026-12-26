@@ -25,6 +25,8 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 hex = { workspace = true }
+myctx-api-tests = { workspace = true }
+myctx-test-support = { workspace = true }
 sha2 = { workspace = true }
 
 [lints]

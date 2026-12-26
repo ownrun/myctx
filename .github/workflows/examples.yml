@@ -1,0 +1,108 @@
+name: Examples
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/examples.yml'
+      # The demo Dockerfile copies the workspace members by name.
+      - 'Cargo.toml'
+      - 'examples/compose.postgres.yaml'
+      - 'examples/demo/**'
+      - 'examples/integrations/pdf/**'
+      - 'examples/integrations/rauthy-external-as/**'
+      # The demos create their databases from these files.
+      - 'server/myctx/sql/**'
+      - 'postgres/migrations/**'
+  schedule:
+    # Weekly, because other server changes do not start these checks
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browser:
+    name: Browser demo
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - name: Build the console with Trunk
+        uses: ./.github/actions/build-web
+      - name: Check the ARM64 configuration
+        run: DOCKER_DEFAULT_PLATFORM=linux/arm64 ./examples/demo/compose.sh config -q
+      - name: Start the demo
+        run: ./examples/demo/compose.sh up --build --wait
+      - name: Show the logs
+        if: failure()
+        run: ./examples/demo/compose.sh logs --tail 60
+
+  agent:
+    name: Agent demo
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: examples/integrations/rauthy-external-as
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the demo
+        run: docker compose up --build --wait
+      - name: List the accounts
+        run: docker compose run --rm --no-deps admin users list
+      - name: Start it again with the same data
+        run: |
+          docker compose down
+          docker compose up --wait
+      - name: Show the logs
+        if: failure()
+        run: docker compose logs --tail 60
+
+  page:
+    name: Offline page
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render the page
+        run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: myctx-demo
+          path: ${{ runner.temp }}/myctx-demo.html
+          if-no-files-found: error
+          retention-days: 3
+
+  pdf:
+    name: PDF service
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the service
+        run: docker build -t myctx-pdf examples/integrations/pdf
+      - name: Start the service
+        run: docker run -d --name pdf --read-only --tmpfs /tmp -p 127.0.0.1:8092:8092 myctx-pdf
+      - name: Read the text of an example document
+        # The port may reset connections until the service is ready.
+        run: |
+          curl --retry 5 --retry-delay 1 --retry-all-errors --max-time 15 -fsS \
+            -H 'Content-Type: application/pdf' --data-binary @examples/demo/home-policy.pdf \
+            -o "$RUNNER_TEMP/pages.json" http://127.0.0.1:8092/extract
+          jq -e 'any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
+      - name: Show the logs
+        if: failure()
+        run: docker logs pdf

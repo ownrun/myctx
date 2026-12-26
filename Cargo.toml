@@ -66,6 +66,7 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 leptos = { version = "0.8", features = ["csr"] }
 log = { version = "0.4", features = ["max_level_debug"] }
 myctx = { path = "server/myctx" }
+myctx-api-tests = { path = "server/myctx-api-tests" }
 myctx-blobs = { path = "server/myctx-blobs" }
 myctx-config = { path = "server/myctx-config" }
 myctx-core = { path = "server/myctx-core" }

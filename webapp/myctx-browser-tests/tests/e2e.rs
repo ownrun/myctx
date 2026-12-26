@@ -1,0 +1,162 @@
+//! Test the embedded console against the real server and PostgreSQL.
+
+use anyhow::Result;
+use axum::http::StatusCode;
+use myctx_api_tests::with_server;
+use myctx_browser_tests::{FilePayload, Locator, NameMatch, Page, PageGuard, WasmTestEnv};
+use myctx_test_support::fixtures::{TestServer, json_str};
+use myctx_types::UserId;
+use serde_json::{Value, json};
+
+const TITLE: &str = "Kitchen filter test";
+const EDIT: &str = "Order a replacement cartridge before the camping trip.";
+const FILENAME: &str = "camping-list.txt";
+const CONTENTS: &str = "Water filter and tent";
+
+fn exact_button(page: &Page, name: &str) -> Locator {
+    page.get_by_role("button", Some(NameMatch::exact(name)))
+}
+
+// The API tests cover the sign-in exchange, so start from a session in the database.
+async fn sign_in(env: &TestServer, user_id: UserId, subject: &str) -> Result<PageGuard> {
+    // This also fails with build instructions if the console bundle is missing.
+    let page = WasmTestEnv::shared().await?.new_page().await?;
+    let cookie = env.web_cookie(user_id, subject).await?;
+    page.add_init_script(&format!("document.cookie = '{cookie}'"))
+        .await?;
+    page.goto(&env.base_url).await?;
+    page.get_by_role(
+        "complementary",
+        Some(NameMatch::exact("Primary navigation")),
+    )
+    .wait_for()
+    .await?;
+    Ok(page)
+}
+
+async fn search_docs(page: &Page) -> Result<Value> {
+    page.keyboard().press("Control+k").await?;
+    let wait_resp = page.watch_response(|url, _| {
+        url.path() == "/api/content/documents"
+            && url.query_pairs().any(|(k, v)| k == "q" && v == TITLE)
+    });
+    page.get_by_role(
+        "combobox",
+        Some(NameMatch::contains("Search all spaces or jump to view")),
+    )
+    .fill(TITLE)
+    .await?;
+    let response = wait_resp.await?;
+    assert_eq!(response.status, 200);
+    response.json()
+}
+
+async fn open_document(page: &Page) -> Result<()> {
+    search_docs(page).await?;
+    page.get_by_role("option", None)
+        .filter_has_text(TITLE)
+        .first()
+        .click()
+        .await?;
+    page.get_by_role("heading", Some(NameMatch::exact(TITLE)))
+        .wait_for()
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn alice_edits_and_attaches_a_file_then_grants_bob_read_access() -> Result<()> {
+    with_server(edit_attach_and_share).await
+}
+
+async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
+    let note = json!({"title": TITLE, "body": "Check the filter.", "reason": "test"});
+    let saved = env
+        .tool_ok(&env.alice_jwt()?, "save_document", note)
+        .await?;
+    // Search and direct reads use separate access rules, so check both.
+    let path = format!("/api/content/documents/{}", json_str(&saved, "id")?);
+    env.bob_web()
+        .await?
+        .get_status(&path, StatusCode::NOT_FOUND)
+        .await?;
+
+    let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
+    let bob = sign_in(env, env.bob_id, "rauthy-sub-bob").await?;
+    assert_eq!(search_docs(&bob).await?["documents"], json!([]));
+    bob.keyboard().press("Escape").await?;
+
+    open_document(&alice).await?;
+    exact_button(&alice, "Edit").click().await?;
+    alice
+        .get_by_label("Document Markdown body")
+        .fill(EDIT)
+        .await?;
+    exact_button(&alice, "Done").click().await?;
+    alice
+        .get_by_text(NameMatch::exact(EDIT))
+        .first()
+        .wait_for()
+        .await?;
+
+    exact_button(&alice, "Attached files").click().await?;
+    alice
+        .get_by_label("Choose file to attach")
+        .set_input_files(&[FilePayload::new(
+            FILENAME,
+            "text/plain",
+            CONTENTS.as_bytes().to_vec(),
+        )])
+        .await?;
+    exact_button(&alice, "Confirm upload").click().await?;
+    alice
+        .get_by_role(
+            "link",
+            Some(NameMatch::contains(format!("Download {FILENAME}"))),
+        )
+        .wait_for()
+        .await?;
+
+    exact_button(&alice, "Access and sharing").click().await?;
+    let people = alice.get_by_role("region", Some(NameMatch::contains("People with access")));
+    // A text input stands in for the picker until the user list loads.
+    people
+        .get_by_label("Select person to share with")
+        .click()
+        .await?;
+    alice
+        .get_by_role("option", Some(NameMatch::contains(&env.bob_role)))
+        .click()
+        .await?;
+    people
+        .get_by_role("button", Some(NameMatch::exact("Add")))
+        .click()
+        .await?;
+    people
+        .get_by_label(format!("Access role for {}", env.bob_role))
+        .wait_for()
+        .await?;
+
+    open_document(&bob).await?;
+    bob.get_by_text(NameMatch::exact(EDIT))
+        .first()
+        .wait_for()
+        .await?;
+    assert_eq!(exact_button(&bob, "Edit").count().await?, 0);
+    exact_button(&bob, "Attached files").click().await?;
+
+    let download_fut = bob.watch_download();
+    let dl_link = bob.get_by_role(
+        "link",
+        Some(NameMatch::contains(format!("Download {FILENAME}"))),
+    );
+    let click_fut = dl_link.click();
+    let (download, click_res) = tokio::join!(download_fut, click_fut);
+    click_res?;
+    let download = download?;
+    assert_eq!(download.read_to_string().await?, CONTENTS);
+
+    alice.close().await?;
+    bob.close().await?;
+    Ok(())
+}

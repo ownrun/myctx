@@ -183,7 +183,6 @@ struct PageInner {
     browser_context_id: String,
     target_id: String,
     session_id: String,
-    default_timeout_ms: AtomicU64,
     routes: Arc<Mutex<Vec<RegisteredRoute>>>,
     fetch_enabled: Mutex<bool>,
     page_errors: Arc<Mutex<Vec<String>>>,
@@ -340,7 +339,6 @@ impl Page {
                 browser_context_id,
                 target_id,
                 session_id,
-                default_timeout_ms: AtomicU64::new(10_000),
                 routes,
                 fetch_enabled: Mutex::new(false),
                 page_errors,
@@ -353,14 +351,8 @@ impl Page {
         })
     }
 
-    pub fn set_default_timeout(&self, timeout: Duration) {
-        self.inner
-            .default_timeout_ms
-            .store(timeout.as_millis() as u64, Ordering::Relaxed);
-    }
-
     pub fn default_timeout(&self) -> Duration {
-        Duration::from_millis(self.inner.default_timeout_ms.load(Ordering::Relaxed))
+        Duration::from_secs(10)
     }
 
     pub(crate) async fn cdp_send(&self, method: &str, params: Value) -> Result<Value> {
