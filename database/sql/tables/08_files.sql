@@ -22,7 +22,7 @@ CREATE TABLE vault.files (
   document_id uuid NOT NULL REFERENCES context.documents (id),
   filename context.upload_filename NOT NULL,
   description text DEFAULT '' NOT NULL,
-  mime_type text DEFAULT '' NOT NULL CHECK (mime_type ~ '^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$'),
+  mime_type text NOT NULL CHECK (mime_type ~ '^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$'),
   external_uri text CHECK (btrim(external_uri) <> '' AND external_uri !~ '^(store|blob):'),
   size_bytes bigint CHECK (size_bytes IS NULL OR size_bytes >= 0),
   checksum text DEFAULT '' NOT NULL,

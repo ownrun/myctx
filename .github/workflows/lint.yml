@@ -76,6 +76,12 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt --no-self-update
           cargo +nightly-2026-12-19 fmt --all -- --check
+      - name: Compare SQL types with the Rust types of the same name
+        uses: ownrun/dbtype-lint@d926ea05aa918a5a60ae4cd00485de624829ba3e # v0.2.0
+        with:
+          sql: database/sql/tables
+          rust: domain server
+          known: database/unnamed-columns.txt
       - name: Cache lint dependencies and compiler driver
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
