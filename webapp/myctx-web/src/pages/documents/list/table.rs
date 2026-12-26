@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use myctx_types::{DocumentSortOrder, DocumentUuid};
-use myctx_wire::content::{ContentDocumentSummary, SearchMatch};
+use myctx_wire::content::{ContentDocumentSummary, MAX_BULK_ARCHIVE_IDS, SearchMatch};
 
 use super::bulk::BulkSelectState;
-use super::model::{DocTableEntry, MAX_BULK_SELECT, build_doc_table_entries, is_archivable_row};
+use super::model::{DocTableEntry, build_doc_table_entries, is_archivable_row};
 use crate::routes::FlashMessage;
 use crate::ui::{
     Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past_ts,
@@ -311,11 +311,11 @@ fn DocumentRow(
                                 on_toggle=Callback::new(move |()| {
                                     bulk.set_selected.update(|set| {
                                         if !set.remove(&id) {
-                                            if set.len() < MAX_BULK_SELECT {
+                                            if set.len() < MAX_BULK_ARCHIVE_IDS {
                                                 set.insert(id);
                                             } else {
                                                 let _ = on_flash.try_run(FlashMessage::err(format!(
-                                                    "You can select up to {MAX_BULK_SELECT} documents at once."
+                                                    "You can select up to {MAX_BULK_ARCHIVE_IDS} documents at once."
                                                 )));
                                             }
                                         }
@@ -338,7 +338,7 @@ fn DocumentRow(
                         if bulk.select_mode.get_untracked() {
                             if archivable {
                                 bulk.set_selected.update(|set| {
-                                    if !set.remove(&id) && set.len() < MAX_BULK_SELECT {
+                                    if !set.remove(&id) && set.len() < MAX_BULK_ARCHIVE_IDS {
                                         set.insert(id);
                                     }
                                 });

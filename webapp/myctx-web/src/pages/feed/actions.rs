@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, ImapFolder, McpAuditReason, SourceUuid, SpaceName};
+use myctx_types::{
+    DocumentUuid, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, McpAuditReason, SourceUuid, SpaceName,
+};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
@@ -14,10 +16,10 @@ use myctx_wire::sources::{
 
 use super::model::{
     CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedItemKey, FeedToast, FeedUndoEntry,
-    MAX_THREAD_IMPORT_MESSAGES, apply_thread_import_result, build_custom_import_fields,
-    chain_count, default_attachment_selection, dismiss_hit_on_server, email_preview_key,
-    hit_doc_id, hit_key, is_email_chain, member_preview_key, next_triage_candidate,
-    paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
+    apply_thread_import_result, build_custom_import_fields, chain_count,
+    default_attachment_selection, dismiss_hit_on_server, email_preview_key, hit_doc_id, hit_key,
+    is_email_chain, member_preview_key, next_triage_candidate, paperless_preview_key,
+    recompute_thread_aggregate, resolve_cached_external_key,
 };
 use super::state::FeedState;
 use crate::api::ApiClientError;

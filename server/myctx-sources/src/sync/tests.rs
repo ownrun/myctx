@@ -7,8 +7,8 @@ use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceName,
-    SourceUuid, SpaceName, UserId,
+    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES,
+    PaperlessDocId, SourceName, SourceUuid, SpaceName, UserId,
 };
 use uuid::Uuid;
 

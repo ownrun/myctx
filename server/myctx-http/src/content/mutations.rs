@@ -13,16 +13,18 @@ use myctx_oauth::WebSessionUser;
 use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
-    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretRead,
-    SingleApprovalAction, UpsertSecretParams,
+    self as secrets_domain, MAX_SECRET_DATA_BYTES, RevokeScope, SecretRead, SingleApprovalAction,
+    UpsertSecretParams,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, SecretFieldKey,
-    UploadFilename,
+    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, MAX_SECRET_KEYS,
+    SecretFieldKey, UploadFilename,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
-use myctx_wire::content::{DocumentLinkDirection, SecretReadTarget, SecretReadView, SecretReader};
+use myctx_wire::content::{
+    DocumentLinkDirection, MAX_BULK_ARCHIVE_IDS, SecretReadTarget, SecretReadView, SecretReader,
+};
 use serde::Deserialize;
 
 use super::dto::{
@@ -102,7 +104,6 @@ pub fn router() -> ConsoleRouter {
         )
 }
 
-const MAX_BULK_ARCHIVE_IDS: usize = 100;
 const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 
 // ============================================================================

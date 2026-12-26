@@ -7,8 +7,8 @@ use myctx_core::error::AppError;
 pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_types::{
     DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    McpAuditReason, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, UserId,
-    Username,
+    MAX_THREAD_IMPORT_MESSAGES, McpAuditReason, PaperlessDocId, ShortDescription, SourceName,
+    SourceUuid, SpaceName, UserId, Username,
 };
 use serde::{Serialize, Serializer};
 
@@ -16,8 +16,6 @@ use super::SourceSyncEngine;
 use crate::email::EmailAttachmentMeta;
 use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
-
-pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 
 #[expect(
     clippy::ref_option,

@@ -5,9 +5,8 @@ use myctx_types::{DocumentSortOrder, OriginFilter, SourcePrefix, SpaceName};
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
-use super::model::MAX_FILTER_TAGS;
 use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
-use crate::routes::ConsoleRoute;
+use crate::routes::{ConsoleRoute, MAX_FILTER_TAGS};
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
     IconSize, InlineFilterInput,

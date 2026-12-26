@@ -12,7 +12,9 @@ use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, compute_body_pagination};
-use myctx_types::{AuditReason, DocumentTitle, DocumentUuid, FileUuid, Tag};
+use myctx_types::{
+    AuditReason, DocumentTitle, DocumentUuid, FileUuid, MAX_DOCUMENT_BODY_CHARS, Tag,
+};
 use serde::Deserialize;
 
 use super::dto::{
@@ -169,8 +171,6 @@ async fn get_api_content_document(
     let detail = render_detail(&state, raw, params.body_offset);
     Ok(api_json(StatusCode::OK, &detail))
 }
-
-const MAX_DOCUMENT_BODY_CHARS: usize = 250_000;
 
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedUpdateDocument {

@@ -1,11 +1,13 @@
-use myctx_types::{AgentId, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId};
+use myctx_types::{
+    AgentId, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, MAX_SECRET_KEYS, SecretFieldId,
+};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::model::{
-    MAX_KEY_CHARS, MAX_SECRET_FIELDS, SecretFieldRow, SecretFieldsError, extract_secret_entries,
-    format_secret_val, granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
+    MAX_KEY_CHARS, SecretFieldRow, SecretFieldsError, extract_secret_entries, format_secret_val,
+    granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
 };
 
 const AGENT_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -274,12 +276,12 @@ fn validate_secret_rows_enforces_empty_key_length_and_field_count_limits() {
         Err(SecretFieldsError::KeyTooLong)
     ));
 
-    let exact_max_fields: Vec<SecretFieldRow> = (0..MAX_SECRET_FIELDS)
+    let exact_max_fields: Vec<SecretFieldRow> = (0..MAX_SECRET_KEYS)
         .map(|i| text_row(i as u64, format!("field_{i}"), "v"))
         .collect();
     assert!(validate_secret_rows(&exact_max_fields).is_ok());
 
-    let too_many_fields: Vec<SecretFieldRow> = (0..=MAX_SECRET_FIELDS)
+    let too_many_fields: Vec<SecretFieldRow> = (0..=MAX_SECRET_KEYS)
         .map(|i| text_row(i as u64, format!("field_{i}"), "v"))
         .collect();
     assert!(matches!(

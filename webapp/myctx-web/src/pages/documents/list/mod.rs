@@ -18,8 +18,8 @@ use myctx_wire::content::{
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
-    INLINE_DEBOUNCE, MAX_FILTER_TAGS, append_unique_documents, default_sort_for_view,
-    resolve_effective_sort, toggle_tag_list,
+    INLINE_DEBOUNCE, append_unique_documents, default_sort_for_view, resolve_effective_sort,
+    toggle_tag_list,
 };
 use self::table::DocumentTable;
 use self::toolbar::{
@@ -29,7 +29,7 @@ use self::toolbar::{
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
 use crate::components::ResolvedShellTopbar;
-use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
+use crate::routes::{ConsoleRoute, FlashMessage, MAX_FILTER_TAGS, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
     AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, TimerSlot,

@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 use crate::{has_scope, lock_active_document_for_share, vault_secret_privileges};
 
-pub const MAX_SECRET_KEYS: usize = 64;
 pub const MAX_SECRET_DATA_BYTES: usize = 65_536;
 
 /// Audited secret reveal result (custom `Debug` redacts `data`).

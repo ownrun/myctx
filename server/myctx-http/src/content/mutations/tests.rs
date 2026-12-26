@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use myctx_core::types::AclRole;
 use myctx_store::access_role;
-use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
+use myctx_store::secrets::MAX_SECRET_DATA_BYTES;
 use rstest::rstest;
 
 use super::*;

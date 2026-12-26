@@ -27,9 +27,9 @@ pub use types::{
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
     ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportLink,
     ImportOptions, ImportPaperlessOutcome, ImportPaperlessRequest, ImportThreadMessageInput,
-    MAX_THREAD_IMPORT_MESSAGES, PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit,
-    SearchEmailsOutcome, SourceImportStats, SourceImportedEmailSummary, SourcesHandle,
-    SyncAuditContext, SyncOutcome, ThreadMessages,
+    PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit, SearchEmailsOutcome,
+    SourceImportStats, SourceImportedEmailSummary, SourcesHandle, SyncAuditContext, SyncOutcome,
+    ThreadMessages,
 };
 
 use self::cache::{

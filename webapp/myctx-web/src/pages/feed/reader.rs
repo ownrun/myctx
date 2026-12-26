@@ -1,8 +1,8 @@
 use leptos::prelude::*;
-use myctx_types::SpaceName;
+use myctx_types::{MAX_THREAD_IMPORT_MESSAGES, SpaceName};
 use myctx_wire::sources::{EmailImportStatusWire, SourceKindWire};
 
-use super::model::{MAX_THREAD_IMPORT_MESSAGES, hit_key, is_email_chain};
+use super::model::{hit_key, is_email_chain};
 use super::previews::{
     EmailThreadPreviewBody, FeedCustomizeForm, PaperlessPreviewBody, SingleEmailPreviewBody,
 };

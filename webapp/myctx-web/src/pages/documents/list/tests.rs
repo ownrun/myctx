@@ -4,10 +4,11 @@ use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
 
 use super::model::{
-    DocTableEntry, DocTableKey, MAX_FILTER_TAGS, append_unique_documents,
-    build_doc_table_entries_with, date_group_label_from_ms, default_sort_for_view,
-    expiry_group_label, is_archivable_row, resolve_effective_sort, toggle_tag_list,
+    DocTableEntry, DocTableKey, append_unique_documents, build_doc_table_entries_with,
+    date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
+    resolve_effective_sort, toggle_tag_list,
 };
+use crate::routes::MAX_FILTER_TAGS;
 
 fn doc_id(n: u128) -> anyhow::Result<DocumentUuid> {
     Ok(DocumentUuid::from_non_nil(Uuid::from_u128(n))?)

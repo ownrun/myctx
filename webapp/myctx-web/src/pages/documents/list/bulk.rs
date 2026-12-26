@@ -5,9 +5,11 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::DocumentUuid;
-use myctx_wire::content::{ContentBulkArchiveRequest, ContentDocumentSummary};
+use myctx_wire::content::{
+    ContentBulkArchiveRequest, ContentDocumentSummary, MAX_BULK_ARCHIVE_IDS,
+};
 
-use super::model::{MAX_BULK_SELECT, is_archivable_row};
+use super::model::is_archivable_row;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{AliveGuard, FlashError, Icon, IconName, IconSize};
@@ -54,7 +56,7 @@ impl BulkSelectState {
                 return false;
             }
             let sel = selected.get();
-            let target_count = eligible.len().min(MAX_BULK_SELECT);
+            let target_count = eligible.len().min(MAX_BULK_ARCHIVE_IDS);
             eligible
                 .iter()
                 .take(target_count)
@@ -121,7 +123,7 @@ impl BulkSelectState {
             .archivable_ids
             .get_untracked()
             .into_iter()
-            .take(MAX_BULK_SELECT)
+            .take(MAX_BULK_ARCHIVE_IDS)
             .collect();
         self.set_selected.set(ids);
     }
@@ -293,7 +295,7 @@ pub(super) fn BulkActionBar(
                                 } else {
                                     format!(
                                         "Select all ({})",
-                                        bulk.archivable_ids.get().len().min(MAX_BULK_SELECT)
+                                        bulk.archivable_ids.get().len().min(MAX_BULK_ARCHIVE_IDS)
                                     )
                                 }
                             }}

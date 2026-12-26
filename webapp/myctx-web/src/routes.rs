@@ -417,7 +417,7 @@ pub enum ConsoleRoute {
     Settings(SettingsRoute),
 }
 
-const MAX_FILTER_TAGS: usize = 10;
+pub(crate) const MAX_FILTER_TAGS: usize = 10;
 
 const MAX_HISTORY_VERSION: i32 = 100_000;
 const MAX_QUERY_LEN: usize = 200;

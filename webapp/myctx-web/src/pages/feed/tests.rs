@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid,
-    SpaceName,
+    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES,
+    PaperlessDocId, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{

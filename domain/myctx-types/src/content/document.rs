@@ -5,6 +5,12 @@ use nutype::nutype;
 use crate::error::ValidationError;
 use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
 
+/// Longest document text that a client can save.
+pub const MAX_DOCUMENT_BODY_CHARS: usize = 250_000;
+
+/// Most fields in the secret of one document.
+pub const MAX_SECRET_KEYS: usize = 64;
+
 single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
 /// A user-supplied title for a document or import override.
@@ -323,7 +329,7 @@ single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 pub struct AuditReason(String);
 
 impl AuditReason {
-    pub(super) const MAX_CHARS: usize = 500;
+    pub const MAX_CHARS: usize = 500;
 
     pub fn as_str(&self) -> &str {
         self.as_ref()

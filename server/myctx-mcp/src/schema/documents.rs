@@ -2,14 +2,13 @@ use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, SearchMatch, SecretFileRef, SourceKind, SyncMode};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
-use myctx_types::{DocumentUuid, FileUuid, SourceUuid};
+use myctx_types::{DocumentUuid, FileUuid, MAX_DOCUMENT_BODY_CHARS, SourceUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::files::FileLinkInfo;
 use super::sharing::{CircleLinkAccess, CircleSummary};
 
-pub const MAX_BODY_CHARS: usize = 250_000;
 pub const MAX_SEARCH_TAGS_COUNT: usize = 20;
 pub const MAX_CREATE_CIRCLES: usize = 10;
 pub const MAX_CREATE_CO_OWNERS: usize = 20;
@@ -454,12 +453,12 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
     Ok(result)
 }
 
-/// Validate `get_document.body_offset` (`0..=MAX_BODY_CHARS`) and convert safely to PostgreSQL `INTEGER`.
+/// Validate `get_document.body_offset` (`0..=MAX_DOCUMENT_BODY_CHARS`) and convert safely to PostgreSQL `INTEGER`.
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
-    if body_offset > MAX_BODY_CHARS as u32 {
+    if body_offset > MAX_DOCUMENT_BODY_CHARS as u32 {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
-            format!("`body_offset` must be between 0 and {MAX_BODY_CHARS}."),
+            format!("`body_offset` must be between 0 and {MAX_DOCUMENT_BODY_CHARS}."),
         ));
     }
     Ok(body_offset as i32)

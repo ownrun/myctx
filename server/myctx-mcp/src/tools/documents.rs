@@ -21,8 +21,8 @@ use myctx_store::documents::{
 use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, load_my_circles, load_whoami};
 use myctx_types::{
-    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
-    SpaceName, Tag,
+    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, MAX_DOCUMENT_BODY_CHARS,
+    McpAuditReason, SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -30,13 +30,13 @@ use super::{ToolDeps, json_success, reject_if, require_field, require_scopes, ro
 use crate::schema::documents::{
     ArchiveDocumentInput, ArchiveDocumentOutput, ArchiveTargetId, BulkArchiveOutput, CatalogEntry,
     ClearableField, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks,
-    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_BODY_CHARS,
-    MAX_BULK_ARCHIVE_IDS, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS,
-    MAX_SEARCH_TAGS_COUNT, MIN_GET_BODY_CHARS, ManageDocumentAction, ManageDocumentInput,
-    MoveDocumentSpaceInput, MoveDocumentSpaceOutput, OrientInput, OrientOutput,
-    OrientSourceSummary, RecentDocumentSummary, RestoreDocumentInput, RestoreDocumentOutput,
-    SaveDocumentCircleLink, SaveDocumentInput, SaveDocumentOutput, SearchDocumentsInput,
-    SearchDocumentsOutput, SearchHit, normalize_search_aliases, validate_body_offset,
+    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_BULK_ARCHIVE_IDS,
+    MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, MAX_GET_BODY_CHARS, MAX_SEARCH_TAGS_COUNT,
+    MIN_GET_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, MoveDocumentSpaceInput,
+    MoveDocumentSpaceOutput, OrientInput, OrientOutput, OrientSourceSummary, RecentDocumentSummary,
+    RestoreDocumentInput, RestoreDocumentOutput, SaveDocumentCircleLink, SaveDocumentInput,
+    SaveDocumentOutput, SearchDocumentsInput, SearchDocumentsOutput, SearchHit,
+    normalize_search_aliases, validate_body_offset,
 };
 use crate::schema::files::FileLinkInfo;
 use crate::schema::sharing::{CircleLinkAccess, CircleMemberSummary, CircleSummary};
@@ -534,11 +534,11 @@ pub async fn save_document(
     let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
 
     if let Some(ref body) = input.body
-        && body.chars().count() > MAX_BODY_CHARS
+        && body.chars().count() > MAX_DOCUMENT_BODY_CHARS
     {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
-            format!("`body` exceeds maximum length of {MAX_BODY_CHARS} characters."),
+            format!("`body` exceeds maximum length of {MAX_DOCUMENT_BODY_CHARS} characters."),
         ));
     }
 

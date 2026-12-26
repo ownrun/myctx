@@ -5,9 +5,9 @@ use myctx_types::{DocumentSortOrder, DocumentUuid};
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
 
+use crate::routes::MAX_FILTER_TAGS;
+
 pub(super) const INLINE_DEBOUNCE: Duration = Duration::from_millis(180);
-pub(super) const MAX_FILTER_TAGS: usize = 10;
-pub(super) const MAX_BULK_SELECT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum DocTableKey {
