@@ -14,7 +14,7 @@ pub use auth::{
     link_user_identity, list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
 pub use bootstrap::{
-    DatabaseUrlArg, MIGRATOR, ROLES_SQL, RevertArgs, SearchLanguagesArgs, assert_owner_role,
+    DatabaseUrlArg, MIGRATOR, RevertArgs, SETUP_SQL, SearchLanguagesArgs, assert_owner_role,
     check_schema_version, check_secret_key, cmd_check, cmd_encrypt_secrets, cmd_migrate,
     cmd_revert, cmd_search_languages, cmd_status, connect, normalize_database_url, plan_revert,
     resolve_owner_database_url, up_migrations,

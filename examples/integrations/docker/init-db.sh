@@ -6,10 +6,6 @@ psql -v ON_ERROR_STOP=1 \
   -v mcp_pw="$MYCTX_MCP_PASSWORD" \
   --username "$POSTGRES_USER" \
   --dbname "$POSTGRES_DB" <<'SQL'
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-CREATE EXTENSION IF NOT EXISTS unaccent;
-ALTER DATABASE context OWNER TO context;
-ALTER ROLE context         PASSWORD :'owner_pw';
-ALTER ROLE context         SET search_path = public;
+ALTER ROLE context PASSWORD :'owner_pw';
 ALTER ROLE myctx_mcp PASSWORD :'mcp_pw';
 SQL

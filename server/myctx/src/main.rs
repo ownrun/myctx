@@ -132,8 +132,9 @@ enum DbCommand {
     Migrate(DatabaseUrlArg),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
     Revert(RevertArgs),
-    /// Print the role initialization SQL for manual installation
-    RolesSql,
+    /// Print the SQL that an administrator runs to prepare an empty database
+    #[command(alias = "roles-sql")]
+    SetupSql,
     /// Encrypt secret values saved by versions without encryption (must run as DB owner `context`)
     ///
     /// Stop the server and back up the database and the key first. Supply the key through
@@ -149,8 +150,8 @@ impl DbCommand {
     async fn run(self) -> Result<()> {
         match self {
             Self::Bootstrap(args) => myctx::cmd_bootstrap(args).await,
-            Self::RolesSql => {
-                print!("{}", myctx::ROLES_SQL);
+            Self::SetupSql => {
+                print!("{}", myctx::SETUP_SQL);
                 Ok(())
             }
             Self::Migrate(arg) => {

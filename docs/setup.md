@@ -45,6 +45,20 @@ Import `./nixos/host.nix` and run `sudo nixos-rebuild switch`. Keep the checkout
 
 </details>
 
+<a name="database-connections"></a>
+
+### 1.1 Database connections
+
+myctx needs its own PostgreSQL 18 database and three logins. Only the last one belongs in the server's configuration. The [Compose files](#docker-compose) set all of this up for you.
+
+| Login | Used for | What it must have | What checks it |
+| --- | --- | --- | --- |
+| Administrator, such as `postgres` | [`setup.sql`](../database/sql/setup.sql) or `myctx db bootstrap`, once | Superuser. Or it owns the empty database and has `CREATEROLE` and `CREATEDB` | The setup, before it changes anything |
+| `context` | `myctx db` and other administration commands, through `DATABASE_URL` | Owns the database. The setup arranges this. You set how it logs in | Each command |
+| `myctx_mcp` | The server, through `MYCTX_DB_URL` | Only what the setup and `myctx db migrate` grant. You set how it logs in | The server, at every start |
+
+All three need a direct connection or a pooler in session mode, because myctx uses prepared statements and session locks. The setup limits how many connections the server login may open. The [configuration](../server/myctx-config/src/) refuses pool sizes above that limit.
+
 <a name="register-the-oidc-client"></a>
 
 ## 2. Register the OIDC client
@@ -86,7 +100,7 @@ For a native Linux service, skip to [systemd](#linux-with-systemd).
 
 Use `myctx db bootstrap` when the platform provides a dedicated PostgreSQL 18 server and can run a setup job before the app. For the manual Compose installation below, skip this job. If you already have a provisioned database, follow the [owner migration procedure](operations.md#upgrade).
 
-**Prepare PostgreSQL.** Start with an empty `context` database owned by `postgres` and the extensions available in the [PostgreSQL image](https://hub.docker.com/_/postgres). With that image set `POSTGRES_DB=context` on first start. The job needs a direct, password-authenticated TCP connection as `postgres`. That role must be a superuser or have `CREATEROLE` and `CREATEDB`. A transaction pooler, a socket with peer authentication, a managed service that provides only an owner URL or one that does not accept hashed passwords cannot perform this setup.
+**Prepare PostgreSQL.** Start with an empty `context` database owned by `postgres` and the extensions available in the [PostgreSQL image](https://hub.docker.com/_/postgres). With that image set `POSTGRES_DB=context` on first start. The job needs a direct, password-authenticated TCP connection as `postgres`, with the [rights of an administrator](#database-connections). A transaction pooler, a socket with peer authentication, a managed service that provides only an owner URL or one that does not accept hashed passwords cannot perform this setup.
 
 **Run the job.** Use the same image as the app. Read `myctx db bootstrap --help` for the inputs. Supply the database administrator's existing password and two independent new passwords for the owner and runtime login. Store them as secrets and pass them to the job through the environment or mounted files. Keep them for retries. With the database named `context` and its Compose service named `postgres`, the command inside the setup container is
 
@@ -96,7 +110,7 @@ myctx db bootstrap --host postgres
 
 With the image entrypoint, use `command: ["db", "bootstrap", "--host", "postgres"]`. Use the database service's private DNS name and container port on a shared network. From a host, use its reachable hostname and published port with `--port`. The job does not use `DATABASE_URL` or the server's runtime URL. For TLS with server verification, mount the issuing CA certificate, set `PGSSLROOTCERT` to its path and pass `--ssl-mode verify-full` with the hostname on the certificate. See [PostgreSQL certificate verification](https://www.postgresql.org/docs/18/libpq-ssl.html).
 
-**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as `postgres`, installs the [roles](../server/myctx/sql/roles.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as `postgres`, so you can remove `POSTGRES_PASSWORD` from the job after the first success. Give the server only the runtime connection as `myctx_mcp` using the [configuration guide](../examples/config/config.toml).
+**Wait for success.** The job first tries to log in as `context`. If that is refused, it connects as `postgres`, installs the [roles](../database/sql/setup.sql) and extensions and hands the database over to `context`, all in one transaction. It then tests both logins and migrates and checks the database as `context`. Later runs never connect as `postgres`, so you can remove `POSTGRES_PASSWORD` from the job after the first success. Give the server only the runtime connection as `myctx_mcp` using the [configuration guide](../examples/config/config.toml).
 
 If the connection times out, check the network and listener from the job's network. If authentication fails, check the role named in the error and its saved secret. Fix the cause and rerun the job. It sets up only an empty database. It never changes a password or enables a login that is disabled. Follow the [upgrade runbook](operations.md#upgrade) for later releases.
 
@@ -290,19 +304,11 @@ sudo useradd --system --user-group --no-create-home myctx_mcp
 
 The database needs a UTF-8 character type (`LC_CTYPE` other than `C` or `POSIX`; `psql -l` shows it). With `LC_CTYPE` `C`, `pg_trgm` extracts no trigrams from non-ASCII text and typo-tolerant search finds nothing for it. The builtin `C.UTF-8` locale provider does not change this on its own; set `LC_CTYPE` as well.
 
-On a fresh cluster ([roles](../server/myctx/sql/roles.sql)):
+[`setup.sql`](../database/sql/setup.sql) creates the roles and extensions and makes `context` the owner. It checks first that the [administrator](#database-connections) has enough rights and changes nothing if something is missing:
 
 ```sh
 sudo -u postgres createdb context
-sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
-CREATE EXTENSION pg_trgm;
-CREATE EXTENSION unaccent;
-SQL
-myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
-sudo -u postgres psql -d context -v ON_ERROR_STOP=1 <<'SQL'
-ALTER DATABASE context OWNER TO context;
-ALTER ROLE context SET search_path = public;
-SQL
+myctx db setup-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
 ```
 
 For semantic search, [install pgvector](#systemd-embeddings) before migrating.

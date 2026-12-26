@@ -10,7 +10,7 @@ on:
       # The demos create their databases from these files.
       - "database/sql/migrations/**"
       - "database/sql/rules/**"
-      - "server/myctx/sql/**"
+      - "database/sql/setup.sql"
   push:
     branches: [main]
     paths:
@@ -19,7 +19,7 @@ on:
       - "examples/**"
       - "database/sql/migrations/**"
       - "database/sql/rules/**"
-      - "server/myctx/sql/**"
+      - "database/sql/setup.sql"
   schedule:
     # Weekly, for other server changes
     - cron: "0 7 * * 1"

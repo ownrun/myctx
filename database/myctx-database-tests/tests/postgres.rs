@@ -501,7 +501,7 @@ async fn replay(
 #[tokio::test]
 async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
         let owner = myctx::connect(&db.owner_url).await?;
         myctx::cmd_migrate(&owner).await?;
         owner
@@ -525,7 +525,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
             .execute("SELECT format('%I', current_database())")
             .await;
         anyhow::ensure!(planted.is_err(), "the planted functions are not active");
-        admin.execute(myctx::ROLES_SQL).await?;
+        admin.execute(myctx::SETUP_SQL).await?;
         admin.close().await?;
 
         // `gc-blobs` opens its own connection and relies on this check alone.
@@ -549,7 +549,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
 #[tokio::test]
 async fn migration_reversibility() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
         let mut run = Vec::new();
         for up in myctx::up_migrations() {
@@ -624,7 +624,7 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
 #[tokio::test]
 async fn names_become_the_people_who_had_them() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
         for up in myctx::up_migrations().filter(|m| m.version < 20261228000001) {
             apply(&mut conn, up).await?;

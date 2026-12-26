@@ -9,7 +9,7 @@ unset COMPOSE_FILE COMPOSE_PROFILES
 trap 'rm -rf "$scratch"' EXIT
 stack=examples/integrations/docker
 tar cf - examples/compose.postgres.yaml "$stack"/{docker-compose.yml,init-db.sh,prepare.py,compose.*yaml,enable-vector.sql} \
-  examples/config/config.toml examples/integrations/caddy/Caddyfile server/myctx/sql/roles.sql |
+  examples/config/config.toml examples/integrations/caddy/Caddyfile database/sql/setup.sql |
   tar xf - -C "$scratch"
 fixture="$PWD/.github/docker/fixtures/persistence.sql"
 cd "$scratch/$stack"

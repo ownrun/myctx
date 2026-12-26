@@ -115,7 +115,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
 
 ### 2.2 Host PostgreSQL
 
-1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) through `ALTER ROLE context SET search_path = public;` but skip `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+1. Follow [Prepare PostgreSQL](../setup.md#prepare-postgresql) up to `myctx db setup-sql`. Do not run `myctx db migrate`. For semantic search, install `pgvector` and run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
 2. Restore `context.dump`:
 
    ```bash
@@ -165,20 +165,20 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
    ```
 
 3. Install the old version, or set `MYCTX_IMAGE` to it, and restore the `config.toml` that it used.
-4. Prepare the empty database. For semantic search, also run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
+4. Prepare the empty database. `db roles-sql` of v0.1.10 and earlier creates only the roles, so the other commands are needed too. For semantic search, also run [`enable-vector.sql`](../../examples/integrations/docker/enable-vector.sql) as `postgres`.
 
    ```sh
    # Docker Compose:
    docker compose run --rm -T myctx db roles-sql |
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
    docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 \
-     -c 'CREATE EXTENSION pg_trgm' -c 'CREATE EXTENSION unaccent' \
+     -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
      -c 'ALTER DATABASE context OWNER TO context'
 
    # Host:
    /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    sudo -u postgres psql -d context -v ON_ERROR_STOP=1 \
-     -c 'CREATE EXTENSION pg_trgm' -c 'CREATE EXTENSION unaccent' \
+     -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS unaccent' \
      -c 'ALTER DATABASE context OWNER TO context'
    ```
 

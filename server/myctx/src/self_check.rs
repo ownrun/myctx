@@ -184,7 +184,7 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         .with_context(|| format!("boot self-check failed inspecting role {role_name:?}"))?
         .with_context(|| {
             format!(
-                "boot self-check failed: static role {role_name:?} does not exist (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)"
+                "boot self-check failed: static role {role_name:?} does not exist (run: myctx db setup-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)"
             )
         })?;
 
@@ -799,7 +799,7 @@ pub async fn verify_ingest_schema(pools: &DbPools) -> Result<()> {
     )
     .fetch_all(pools.main_pool())
     .await
-    .context("ingest self-check failed (run `myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`, then `myctx db migrate`)")?;
+    .context("ingest self-check failed (run `myctx db setup-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`, then `myctx db migrate`)")?;
     if !problems.is_empty() {
         anyhow::bail!("ingest self-check failed: {}", problems.join("; "));
     }

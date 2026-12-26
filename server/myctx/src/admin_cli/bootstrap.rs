@@ -12,8 +12,8 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection as _, PgPool, Row};
 use uuid::Uuid;
 
-/// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`server/myctx/sql/roles.sql`).
-pub const ROLES_SQL: &str = include_str!("../../sql/roles.sql");
+/// Roles, extensions and owner of the database.
+pub const SETUP_SQL: &str = include_str!("../../../../database/sql/setup.sql");
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
@@ -426,7 +426,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
         println!("Roles:    OK (all 4 static roles present)");
     } else {
         println!(
-            "Roles:    MISSING [{}] (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)",
+            "Roles:    MISSING [{}] (run: myctx db setup-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)",
             missing.join(", ")
         );
     }

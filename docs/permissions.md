@@ -159,7 +159,7 @@ Limits and approvals for assistants do not move. Assistant tokens issued before 
 
 People are not database roles. Each person is a row in `context.users`, and the server passes that person's ID to PostgreSQL with every request. Adding a person never creates a role.
 
-There are four roles. The PostgreSQL administrator creates them once, with [`roles.sql`](../server/myctx/sql/roles.sql). None of them can create another role.
+There are four roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../database/sql/setup.sql). None of them can create another role.
 
 ```mermaid
 flowchart TD
@@ -222,7 +222,7 @@ A server role that can reach these tables sees everyone's rows. The server filte
 
 File links, setup links, quotas and the indexing queue have no grants at all. The server reaches them only through functions.
 
-See the [role definitions](../server/myctx/sql/roles.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
+See the [role definitions](../database/sql/setup.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
 
 <a name="documents-circles-and-sharing"></a>
 

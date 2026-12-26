@@ -68,11 +68,11 @@ fn validate_username_cases(#[case] raw: &str, #[case] valid: bool) {
 }
 
 #[test]
-fn roles_sql_is_embedded_and_non_empty() {
-    assert!(!ROLES_SQL.trim().is_empty());
-    assert!(ROLES_SQL.contains("myctx_mcp"));
-    assert!(ROLES_SQL.contains("myctx_user"));
-    assert!(ROLES_SQL.contains("myctx_vault"));
+fn setup_sql_is_embedded_and_non_empty() {
+    assert!(!SETUP_SQL.trim().is_empty());
+    assert!(SETUP_SQL.contains("myctx_mcp"));
+    assert!(SETUP_SQL.contains("myctx_user"));
+    assert!(SETUP_SQL.contains("myctx_vault"));
 }
 
 #[test]
