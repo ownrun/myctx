@@ -7,9 +7,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{any, get, post};
 use myctx_config::Config;
-use myctx_core::audit::list_user_auth_audit_log;
 use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditRow;
+use myctx_oauth::audit::{AuthAuditRow, list_user_auth_audit_log};
 use myctx_oauth::db::{
     OidcIdentityRecord, WebSessionRecord, list_user_identities, list_user_web_sessions,
 };
