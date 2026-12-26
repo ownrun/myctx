@@ -10,7 +10,7 @@ use myctx_files::{
 use myctx_store::files::{UploadDocument, check_upload_document};
 use myctx_store::{FileSearch, browse_files, load_active_file_meta};
 use myctx_types::{
-    AuditReason, AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, SpaceName,
+    AuditReason, AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription,
     UploadFilename,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -195,7 +195,6 @@ pub async fn create_upload_link(
         title: document_title,
         replacing,
     } = check_upload_document(&deps.pools, &ctx, document_id, replace_file_id).await?;
-    let space = SpaceName::try_new(&space).map_err(|err| AppError::Internal(err.into()))?;
     let replacing_file = replacing.map(|file| ReplacingFileInfo {
         id: file.id,
         filename: file.filename,

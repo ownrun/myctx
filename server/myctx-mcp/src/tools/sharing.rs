@@ -6,7 +6,7 @@ use myctx_store::circles::{
     InviteCircleMemberParams, LinkDocumentCircleParams,
 };
 use myctx_store::documents as documents_domain;
-use myctx_types::{AuthScope, LinkRelation, McpAuditReason, ShortDescription, SpaceName};
+use myctx_types::{AuthScope, CircleName, LinkRelation, McpAuditReason, ShortDescription};
 use rmcp::model::CallToolResult;
 
 use super::{
@@ -68,7 +68,7 @@ pub async fn manage_circle(
             require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
         }
     }
-    let caller_role = auth.db_role.as_str().to_string();
+    let caller_role = &auth.db_role;
     reject_if(
         input.confirm_share_secret.is_some()
             && !matches!(
@@ -137,11 +137,10 @@ pub async fn manage_circle(
         "`include_archived` is only valid for `action: \"list\"`.",
     )?;
     let act = action.as_str();
-    let circle = SpaceName::try_new(require_field(
+    let circle = CircleName::try_new(require_field(
         input.circle.as_deref(),
         format!("`circle` is required for `action: \"{act}\"`."),
-    )?)?
-    .into_inner();
+    )?)?;
     let reason = McpAuditReason::try_new(require_field(
         input.reason.as_deref(),
         format!("`reason` is required for `action: \"{act}\"`."),
@@ -273,7 +272,7 @@ pub async fn manage_circle(
                 "`member` is required for `action: \"remove\"`.",
             )?;
             reject_if(
-                member == caller_role,
+                &member == caller_role,
                 "Use `action: \"leave\"` to leave a circle yourself.",
             )?;
             let removed = circles_domain::remove_circle_member(
@@ -297,7 +296,7 @@ pub async fn manage_circle(
             )?;
             let left = circles_domain::leave_circle(&deps.pools, &ctx, circle).await?;
             ManageCircleOutput {
-                circle: left.name,
+                circle: left.name.into_inner(),
                 action: act,
                 description: Some(left.description),
                 auto_co_own: Some(left.auto_co_own),
@@ -322,7 +321,7 @@ pub async fn manage_document_access(
     let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
     let act = action.as_str();
-    let caller_role = auth.db_role.as_str().to_string();
+    let caller_role = &auth.db_role;
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
 
     let target_member = input
@@ -333,9 +332,8 @@ pub async fn manage_document_access(
     let target_circle = input
         .circle
         .as_deref()
-        .map(SpaceName::try_new)
-        .transpose()?
-        .map(SpaceName::into_inner);
+        .map(CircleName::try_new)
+        .transpose()?;
     let role = input.role;
     let access = input.access;
     let ctx = rw_ctx(deps, auth, reason);
@@ -398,7 +396,7 @@ pub async fn manage_document_access(
                 "`member` is required for `action: \"remove_member\"`.",
             )?;
             reject_if(
-                member == caller_role,
+                &member == caller_role,
                 "Use `action: \"leave\"` to leave a document yourself.",
             )?;
             circles_domain::remove_document_member(

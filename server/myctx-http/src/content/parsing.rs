@@ -4,7 +4,7 @@ use myctx_core::types::{MAX_QUERY_CHARS, PreviewKind};
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::FileUuid;
+use myctx_types::{FileUuid, SourcePrefix};
 use serde::Deserialize;
 
 use super::dto::{
@@ -128,13 +128,13 @@ fn parse_origin_filter(raw: Option<&str>) -> Result<Option<OriginFilter>, QueryE
         .ok_or(QueryError::Origin)
 }
 
-fn parse_source_prefix(raw: Option<&str>) -> Result<Option<String>, QueryError> {
+fn parse_source_prefix(raw: Option<&str>) -> Result<Option<SourcePrefix>, QueryError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let prefix =
-        myctx_types::SourcePrefix::try_new(s).map_err(|_invalid| QueryError::SourcePrefix)?;
-    Ok(Some(prefix.email_external_key_prefix()))
+    SourcePrefix::try_new(s)
+        .map(Some)
+        .map_err(|_invalid| QueryError::SourcePrefix)
 }
 
 fn parse_sort_param(raw: Option<&str>) -> Result<Option<SortOrder>, QueryError> {

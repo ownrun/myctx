@@ -5,12 +5,13 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::CircleAccess;
-use myctx_core::{RowEntityUuid, RowTimestamp};
-use myctx_types::{DocumentTitle, DocumentUuid, ExternalKey};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{
+    CircleName, DocumentTitle, DocumentUuid, ExternalKey, SpaceName, UserId, Username,
+};
 use serde_json::json;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 use super::refused_edit;
 use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
@@ -39,19 +40,19 @@ pub struct UpdateDocumentParams {
 
 #[derive(Debug)]
 pub struct UpsertDocumentParams {
-    pub space: String,
+    pub space: SpaceName,
     pub title: DocumentTitle,
     pub fields: DocumentFields,
     /// Applied only when the save creates the document.
-    pub co_owners: Vec<String>,
+    pub co_owners: Vec<Username>,
     /// Applied only when the save creates the document.
-    pub circles: Vec<(String, CircleAccess)>,
+    pub circles: Vec<(CircleName, CircleAccess)>,
 }
 
 #[derive(Debug)]
 pub struct SavedDocument {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
@@ -104,7 +105,7 @@ fn finish_save(pools: &DbPools, saved: SavedRow) -> Result<SavedDocument, AppErr
     }
     Ok(SavedDocument {
         id: row.entity_uuid("id")?,
-        space: row.get("space"),
+        space: row.validated("space")?,
         title: row.get("title"),
         tags,
         external_key: saved.external_key,
@@ -235,15 +236,17 @@ pub async fn update_document(
 async fn apply_create_only_acls(
     tx: &mut sqlx::PgConnection,
     document_id: DocumentUuid,
-    create_co_owners: &[String],
-    create_circles: &[(String, CircleAccess)],
+    create_co_owners: &[Username],
+    create_circles: &[(CircleName, CircleAccess)],
 ) -> Result<(), AppError> {
     for co_owner in create_co_owners {
-        let co_owner_id: Option<Uuid> = sqlx::query_scalar("SELECT context.resolve_user_id($1)")
-            .bind(co_owner)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
+        let co_owner_id: Option<UserId> =
+            sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
+                .bind(co_owner.as_str())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(AppError::from_sqlx)?
+                .opt_entity_uuid("user_id")?;
         let Some(co_owner_id) = co_owner_id else {
             return Err(AppError::tool(
                 ErrorCode::InvalidInput,
@@ -256,7 +259,7 @@ async fn apply_create_only_acls(
              ON CONFLICT (document_id, user_id) DO NOTHING",
         )
         .bind(document_id.as_uuid())
-        .bind(co_owner_id)
+        .bind(co_owner_id.as_uuid())
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -271,7 +274,7 @@ async fn apply_create_only_acls(
                WHERE context.document_circles.access IS DISTINCT FROM EXCLUDED.access",
         )
         .bind(document_id.as_uuid())
-        .bind(circle_name)
+        .bind(circle_name.as_str())
         .bind(access.as_str())
         .execute(&mut *tx)
         .await
@@ -283,7 +286,7 @@ async fn apply_create_only_acls(
 /// The document that the caller's own key names in this space, if there is one to update.
 async fn document_to_update(
     tx: &mut Transaction<'_, Postgres>,
-    space: &str,
+    space: &SpaceName,
     key: &ExternalKey,
 ) -> Result<Option<DocumentUuid>, AppError> {
     // Two first saves under one key must not create two documents, also from two members of a circle.
@@ -291,7 +294,7 @@ async fn document_to_update(
         "SELECT pg_advisory_xact_lock(
            hashtextextended(concat_ws('/', $1, $2), 7105))",
     )
-    .bind(space)
+    .bind(space.as_str())
     .bind(key.as_str())
     .execute(&mut **tx)
     .await
@@ -305,7 +308,7 @@ async fn document_to_update(
            SELECT FROM context.document_keys k
            WHERE k.document_id = f.document_id AND k.space = $1 AND k.key = $2 AND k.current)",
     )
-    .bind(space)
+    .bind(space.as_str())
     .bind(key.as_str())
     .fetch_optional(&mut **tx)
     .await
@@ -377,7 +380,7 @@ pub async fn upsert_document(
                          WHERE id = $1 AND space = $2 AND archived_at IS NULL"
                     ))
                     .bind(id.as_uuid())
-                    .bind(&space)
+                    .bind(space.as_str())
                     .bind(title.as_str())
                     .bind(&body)
                     .bind(&tags)
@@ -411,7 +414,7 @@ pub async fn upsert_document(
                        starts_on = COALESCE($5, documents.starts_on),
                        ends_on   = COALESCE($6, documents.ends_on)"
                 ))
-                .bind(&space)
+                .bind(space.as_str())
                 .bind(title.as_str())
                 .bind(&body)
                 .bind(&tags)

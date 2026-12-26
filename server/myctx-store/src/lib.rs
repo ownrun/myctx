@@ -10,11 +10,10 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{CircleName, DocumentUuid, FileUuid, SpaceName, Username};
+use myctx_types::{AuthScope, CircleName, DocumentUuid, FileUuid, SpaceName, UserId, Username};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 /// Ordering strategy for member lists (`circle_members` and `document_members`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,20 +26,6 @@ pub enum MemberOrder {
     RoleAlphaThenUsername,
 }
 
-pub(crate) fn parse_acl_role(raw: &str) -> Result<AclRole, AppError> {
-    raw.parse::<AclRole>().map_err(|err| {
-        AppError::Internal(anyhow::anyhow!("unexpected ACL role from database: {err}"))
-    })
-}
-
-pub(crate) fn parse_circle_access(raw: &str) -> Result<CircleAccess, AppError> {
-    raw.parse::<CircleAccess>().map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
-            "unexpected circle access from database: {err}"
-        ))
-    })
-}
-
 pub fn access_role(level: i16) -> AclRole {
     AclRole::from_level(level).unwrap_or(AclRole::Read)
 }
@@ -48,8 +33,8 @@ pub fn access_role(level: i16) -> AclRole {
 /// Caller identity from `context.whoami()`.
 #[derive(Debug, Clone)]
 pub struct WhoamiRow {
-    pub user_id: Option<Uuid>,
-    pub username: String,
+    pub user_id: Option<UserId>,
+    pub username: Username,
     pub allowed_spaces: Vec<SpaceName>,
 }
 
@@ -217,16 +202,19 @@ pub fn compute_body_pagination(
 }
 
 /// Check whether the current transaction's effective scope set includes `scope`.
-pub async fn has_scope(tx: &mut Transaction<'_, Postgres>, scope: &str) -> Result<bool, AppError> {
+pub async fn has_scope(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: AuthScope,
+) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.has_scope($1)")
-        .bind(scope)
+        .bind(scope.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
 }
 
 pub async fn can_read_vault(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
-    has_scope(tx, "vault:read").await
+    has_scope(tx, AuthScope::VaultRead).await
 }
 
 /// Tell a caller without `vault:read` why, instead of finding no file.
@@ -322,15 +310,16 @@ pub async fn lock_active_document_for_share(
 /// Resolve an enabled user's UUID by username via `context.resolve_user_id($1)`.
 pub async fn resolve_enabled_user_id(
     tx: &mut Transaction<'_, Postgres>,
-    member: &str,
+    member: &Username,
     not_found_msg: &'static str,
-) -> Result<Uuid, AppError> {
-    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT context.resolve_user_id($1)")
-        .bind(member)
+) -> Result<UserId, AppError> {
+    let row = sqlx::query("SELECT context.resolve_user_id($1) AS user_id")
+        .bind(member.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-    user_id.ok_or_else(|| AppError::tool(ErrorCode::InvalidInput, not_found_msg))
+    row.opt_entity_uuid("user_id")?
+        .ok_or_else(|| AppError::tool(ErrorCode::InvalidInput, not_found_msg))
 }
 
 /// Load `context.whoami()` inside an active RLS user transaction.
@@ -340,15 +329,14 @@ pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-    let username: Option<String> = row.try_get("username").map_err(AppError::from_sqlx)?;
-    let Some(username) = username else {
+    let Some(username) = row.opt_validated::<Username>("username")? else {
         return Err(AppError::tool(
             ErrorCode::UserDisabled,
             "User account is disabled.",
         ));
     };
     Ok(WhoamiRow {
-        user_id: row.try_get("user_id").map_err(AppError::from_sqlx)?,
+        user_id: row.opt_entity_uuid("user_id")?,
         username,
         allowed_spaces: row.validated_vec("allowed_spaces")?,
     })
@@ -367,10 +355,9 @@ pub async fn load_my_circles(
     .map_err(AppError::from_sqlx)?;
     rows.into_iter()
         .map(|r| {
-            let raw_role: String = r.get("role");
             Ok(MyCircleRow {
                 circle: r.validated("circle")?,
-                role: parse_acl_role(&raw_role)?,
+                role: r.validated("role")?,
                 auto_co_own: r.get("auto_co_own"),
                 description: r.get("description"),
                 member_count: r.get("member_count"),
@@ -399,10 +386,9 @@ pub async fn load_document_acl_rows(
     .map_err(AppError::from_sqlx)?
     .into_iter()
     .map(|r| {
-        let raw_role: String = r.get("role");
         Ok(DocumentMemberRow {
             member: r.validated("member")?,
-            role: parse_acl_role(&raw_role)?,
+            role: r.validated("role")?,
             from_version: r.get("from_version"),
         })
     })
@@ -436,10 +422,9 @@ pub async fn load_document_acl_rows(
     .map_err(AppError::from_sqlx)?
     .into_iter()
     .map(|r| {
-        let raw_access: String = r.get("access");
         Ok(DocumentCircleRow {
             circle: r.validated("circle")?,
-            access: parse_circle_access(&raw_access)?,
+            access: r.validated("access")?,
             from_version: r.get("from_version"),
         })
     })
@@ -710,7 +695,7 @@ pub async fn restore_file_revision(
 ) -> Result<FileUuid, AppError> {
     let conflict =
         || AppError::Conflict("File changed or version unavailable. Refresh and retry.".into());
-    let raw_document: Uuid = sqlx::query_scalar(
+    let document: DocumentUuid = sqlx::query(
         "SELECT document_id FROM vault.files WHERE id=$1 AND archived_at IS NULL
            AND context.has_scope('console:full') AND context.my_document_access(document_id)>=2",
     )
@@ -718,20 +703,20 @@ pub async fn restore_file_revision(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(conflict)?;
-    let document =
-        DocumentUuid::from_non_nil(raw_document).map_err(|err| AppError::Internal(err.into()))?;
+    .ok_or_else(conflict)?
+    .entity_uuid("document_id")?;
     lock_active_document_for_share(tx, document, "Restore the document first.").await?;
-    let root: Uuid = sqlx::query_scalar(
+    let root: FileUuid = sqlx::query(
         "UPDATE vault.files SET archived_at=now(), superseded=true
-          WHERE id=$1 AND archived_at IS NULL RETURNING coalesce(attachment_id,id)",
+          WHERE id=$1 AND archived_at IS NULL RETURNING coalesce(attachment_id,id) AS root_id",
     )
     .bind(current.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(conflict)?;
-    let restored: Uuid = sqlx::query_scalar(
+    .ok_or_else(conflict)?
+    .entity_uuid("root_id")?;
+    sqlx::query(
         "INSERT INTO vault.files (attachment_id,document_id,filename,description,mime_type,
                                   external_uri,checksum)
          SELECT $1,document_id,filename,description,mime_type,external_uri,checksum
@@ -739,15 +724,15 @@ pub async fn restore_file_revision(
              AND coalesce(attachment_id,id)=$1 AND document_id=$4
          RETURNING id",
     )
-    .bind(root)
+    .bind(root.as_uuid())
     .bind(source.as_uuid())
     .bind(current.as_uuid())
     .bind(document.as_uuid())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(conflict)?;
-    FileUuid::from_non_nil(restored).map_err(|err| AppError::Internal(err.into()))
+    .ok_or_else(conflict)?
+    .entity_uuid("id")
 }
 
 /// Load metadata for a single active file (checks vault USAGE + `vault:read` first; returns `Ok(None)` when absent or no vault access).
@@ -832,25 +817,6 @@ mod tests {
         assert_eq!(access_role(2), AclRole::Write);
         assert_eq!(access_role(1), AclRole::Read);
         assert_eq!(access_role(0), AclRole::Read);
-    }
-
-    #[test]
-    fn parse_db_acl_and_circle_access_fail_closed_on_unknown_values() -> anyhow::Result<()> {
-        assert_eq!(parse_acl_role("read")?, AclRole::Read);
-        assert_eq!(parse_acl_role("write")?, AclRole::Write);
-        assert_eq!(parse_acl_role("owner")?, AclRole::Owner);
-        assert!(matches!(
-            parse_acl_role("superadmin"),
-            Err(AppError::Internal(_))
-        ));
-
-        assert_eq!(parse_circle_access("read")?, CircleAccess::Read);
-        assert_eq!(parse_circle_access("write")?, CircleAccess::Write);
-        assert!(matches!(
-            parse_circle_access("owner"),
-            Err(AppError::Internal(_))
-        ));
-        Ok(())
     }
 
     #[test]

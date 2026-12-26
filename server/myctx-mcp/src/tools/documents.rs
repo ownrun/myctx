@@ -21,8 +21,8 @@ use myctx_store::documents::{
 use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, load_my_circles, load_whoami};
 use myctx_types::{
-    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
-    SpaceName, Tag,
+    AuthScope, CircleName, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason,
+    SourceUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 
@@ -81,7 +81,7 @@ pub async fn orient(
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
                 let who = load_whoami(tx).await?;
-                let db_user = who.username;
+                let db_user = who.username.into_inner();
                 let allowed_spaces: Vec<String> = who
                     .allowed_spaces
                     .into_iter()
@@ -96,7 +96,7 @@ pub async fn orient(
                     .into_iter()
                     .map(|r| {
                         let members = members_by_circle
-                            .remove(r.circle.as_str())
+                            .remove(&r.circle)
                             .unwrap_or_default()
                             .into_iter()
                             .map(|m| CircleMemberSummary {
@@ -122,7 +122,7 @@ pub async fn orient(
                 let catalog = catalog
                     .into_iter()
                     .map(|r| CatalogEntry {
-                        space: r.space,
+                        space: r.space.into_inner(),
                         tag: r.tag,
                         document_count: r.document_count,
                         latest_update: r.latest_update,
@@ -136,7 +136,7 @@ pub async fn orient(
                         .into_iter()
                         .map(|r| RecentDocumentSummary {
                             id: r.id,
-                            space: r.space,
+                            space: r.space.into_inner(),
                             title: r.title,
                             tags: r.tags,
                             external_key: r.external_key,
@@ -155,7 +155,7 @@ pub async fn orient(
                     .into_iter()
                     .map(|r| ExpiringDocumentSummary {
                         id: r.id,
-                        space: r.space,
+                        space: r.space.into_inner(),
                         title: r.title,
                         tags: r.tags,
                         starts_on: r.starts_on,
@@ -575,7 +575,7 @@ pub async fn save_document(
 fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
     json_success(&SaveDocumentOutput {
         id: saved.id,
-        space: saved.space,
+        space: saved.space.into_inner(),
         title: saved.title,
         tags: saved.tags,
         external_key: saved.external_key,
@@ -680,7 +680,7 @@ async fn update_existing_document(
 
 fn parse_create_circles(
     raw: Option<Vec<SaveDocumentCircleLink>>,
-) -> Result<Vec<(String, CircleLinkAccess)>, AppError> {
+) -> Result<Vec<(CircleName, CircleLinkAccess)>, AppError> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
@@ -693,7 +693,7 @@ fn parse_create_circles(
     let mut seen = HashSet::with_capacity(raw.len());
     raw.into_iter()
         .map(|link| {
-            let circle_name = SpaceName::try_new(&link.circle)?.into_inner();
+            let circle_name = CircleName::try_new(&link.circle)?;
             if !seen.insert(circle_name.clone()) {
                 return Err(AppError::tool(
                     ErrorCode::InvalidInput,
@@ -708,8 +708,8 @@ fn parse_create_circles(
 
 fn parse_create_co_owners(
     raw: Option<Vec<String>>,
-    caller_role: &str,
-) -> Result<(bool, Vec<String>), AppError> {
+    caller_role: &Username,
+) -> Result<(bool, Vec<Username>), AppError> {
     let supplied = raw.as_ref().is_some_and(|v| !v.is_empty());
     let Some(raw) = raw else {
         return Ok((false, Vec::new()));
@@ -752,15 +752,20 @@ async fn create_or_upsert_document(
     }
 
     let space = match input.space.as_deref() {
-        Some(s) => SpaceName::try_new(s)?.into_inner(),
-        None => auth.db_role.as_str().to_string(),
+        Some(s) => SpaceName::try_new(s)?,
+        None => SpaceName::try_new(auth.db_role.as_str())
+            .map_err(|err| AppError::Internal(err.into()))?,
     };
 
     let create_circles = parse_create_circles(input.circles)?;
     let (co_owners_supplied, create_co_owners) =
-        parse_create_co_owners(input.co_owners, auth.db_role.as_str())?;
+        parse_create_co_owners(input.co_owners, &auth.db_role)?;
 
-    if co_owners_supplied || create_circles.iter().any(|(c, _)| c != &space) {
+    if co_owners_supplied
+        || create_circles
+            .iter()
+            .any(|(c, _)| c.as_str() != space.as_str())
+    {
         require_scopes(
             auth,
             &[
@@ -907,7 +912,7 @@ async fn move_document_space(
             "`expected_version` must be >= 1.",
         ));
     }
-    let target_space = SpaceName::try_new(&input.target_space)?.into_inner();
+    let target_space = SpaceName::try_new(&input.target_space)?;
     let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
     let confirm_share_secret = input.confirm_share_secret.unwrap_or(false);
     let document_id = parse_uuid(&input.id, "id")?;
