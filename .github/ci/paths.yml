@@ -1,72 +1,85 @@
 # Which files start which CI jobs on a pull request. Pushes to main and manual runs start every job.
 # A file in no list starts only the Repository job, so add new folders here.
 rust:
-  - &ci '.github/{workflows/ci,ci/paths}.yml'
-  - &cargo ['**/Cargo.toml', Cargo.lock, clippy.toml]
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
+  - clippy.toml
   - '**/*.rs'
   - dylint.toml
   - rustfmt.toml
 
 dependencies:
-  - *ci
-  - *cargo
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
   - deny.toml
   - .github/ci/dependencies.sh
 
 mcp:
-  - *ci
+  - .github/workflows/ci.yml
   - Cargo.toml
   - server.json
   - .github/release.py
-  - '.github/actions/validate-mcp/**'
+  - .github/actions/validate-mcp/**
   - .github/workflows/publish-mcp.yml
 
 backend:
-  - *ci
-  - *cargo
-  - 'domain/**'
-  - 'server/**'
-  - 'postgres/**'
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
+  - clippy.toml
+  - domain/**
+  - server/**
+  - postgres/**
   # Tests read the example configs, demo data and backup script.
-  - 'examples/**'
+  - examples/**
   - .github/docker/restore_pg.sh
 
 frontend:
-  - *ci
-  - *cargo
-  - 'domain/**'
-  - 'webapp/**'
-  - '.github/actions/build-web/**'
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
+  - clippy.toml
+  - domain/**
+  - webapp/**
+  - .github/actions/build-web/**
 
 demo:
-  - *ci
+  - .github/workflows/ci.yml
   - Cargo.toml
   - Cargo.lock
-  - 'domain/**'
-  - 'webapp/**'
-  - 'server/myctx-http/**'
-  - &database ['postgres/migrations/**', 'server/myctx/sql/**', examples/compose.postgres.yaml]
-  - 'examples/config/**'
-  - 'examples/demo/**'
-  - 'examples/integrations/rauthy-external-as/**'
-  - '.github/actions/build-web/**'
+  - domain/**
+  - webapp/**
+  - server/myctx-http/**
+  - postgres/migrations/**
+  - server/myctx/sql/**
+  - examples/compose.postgres.yaml
+  - examples/config/**
+  - examples/demo/**
+  - examples/integrations/rauthy-external-as/**
+  - .github/actions/build-web/**
 
 packages:
   - .dockerignore
   - server.json
   - .github/release.py
-  - '.github/workflows/{package,release}.yml'
-  - '.github/actions/setup-grype/**'
-  - '.github/docker/**'
-  - *database
-  - 'server/myctx/src/admin_cli/**'
+  - .github/workflows/package.yml
+  - .github/workflows/release.yml
+  - .github/actions/setup-grype/**
+  - .github/docker/**
+  - postgres/migrations/**
+  - server/myctx/sql/**
+  - examples/compose.postgres.yaml
+  - server/myctx/src/admin_cli/**
   - server/myctx/src/pdf.rs
-  - 'server/myctx-config/src/**'
-  - 'examples/config/**'
-  - 'examples/integrations/{docker,caddy}/**'
-  - 'one-click-deploy/**'
+  - server/myctx-config/src/**
+  - examples/config/**
+  - examples/integrations/docker/**
+  - examples/integrations/caddy/**
+  - one-click-deploy/**
 
 pdf:
-  - *ci
-  - 'examples/integrations/pdf/**'
+  - .github/workflows/ci.yml
+  - examples/integrations/pdf/**
   - examples/demo/home-policy.pdf
