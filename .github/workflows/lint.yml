@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   files:
-    name: Docs, SQL, workflows and scripts
+    name: Docs, workflows and scripts
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -46,9 +46,6 @@ jobs:
       - name: Reject AI punctuation and invisible characters
         uses: ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 # v0.2.0
 
-      - name: Check SQL format and style
-        run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
-
       - name: Check documentation links and headings
         run: |
           curl -fsSL --retry 3 https://github.com/rvben/rumdl/releases/download/v0.4.4/rumdl-v0.4.4-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/rumdl.tar.gz"
@@ -76,12 +73,6 @@ jobs:
         run: |
           rustup toolchain install nightly-2026-12-19 --profile minimal --component rustfmt --no-self-update
           cargo +nightly-2026-12-19 fmt --all -- --check
-      - name: Compare SQL types with the Rust types of the same name
-        uses: ownrun/dbtype-lint@d926ea05aa918a5a60ae4cd00485de624829ba3e # v0.2.0
-        with:
-          sql: database/sql/tables
-          rust: domain server
-          known: database/unnamed-columns.txt
       - name: Cache lint dependencies and compiler driver
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

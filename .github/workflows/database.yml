@@ -16,6 +16,25 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  sql:
+    name: SQL style and types
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check SQL format and style
+        run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
+
+      - name: Compare SQL types with the Rust types of the same name
+        uses: ownrun/dbtype-lint@d926ea05aa918a5a60ae4cd00485de624829ba3e # v0.2.0
+        with:
+          sql: database/sql/tables
+          rust: domain server
+          known: database/unnamed-columns.txt
+
   test:
     name: Access rules and migrations
     runs-on: ubuntu-26.04
