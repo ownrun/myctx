@@ -387,10 +387,7 @@ pub fn DocumentsView(
         );
     };
 
-    let set_sort_choice = move |next_sort: String| {
-        let Some(parsed) = DocumentSortOrder::parse_case_insensitive(&next_sort) else {
-            return;
-        };
+    let set_sort_choice = move |parsed: DocumentSortOrder| {
         let default_sort =
             default_sort_for_view(searching.get_untracked(), expiring.get_untracked());
         let stored = (parsed != default_sort).then_some(parsed);

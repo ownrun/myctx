@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_types::{DocumentUuid, FileUuid, UploadUuid};
+use myctx_types::{DocumentUuid, FileUuid, UploadUuid, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ pub enum PendingInitAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredMultipartSession {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "userId")]
-    pub user_id: Option<String>,
+    pub user_id: Option<UserId>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -91,7 +91,7 @@ pub struct StoredMultipartSession {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionIdentity<'a> {
-    pub user_id: &'a str,
+    pub user_id: UserId,
     pub document_id: DocumentUuid,
     pub filename: &'a str,
     pub size: u64,
@@ -257,7 +257,7 @@ pub fn session_matches_identity(
     session: &StoredMultipartSession,
     identity: &SessionIdentity<'_>,
 ) -> bool {
-    session.user_id.as_deref() == Some(identity.user_id)
+    session.user_id == Some(identity.user_id)
         && session.document_id == identity.document_id
         && session.replace_file_id == identity.replace_file_id
         && session.is_secret == identity.is_secret
@@ -356,12 +356,12 @@ pub fn find_matching_session(
 
 pub fn filter_sessions_for_user_document(
     sessions: Vec<StoredMultipartSession>,
-    user_id: &str,
+    user_id: UserId,
     document_id: DocumentUuid,
 ) -> Vec<StoredMultipartSession> {
     sessions
         .into_iter()
-        .filter(|s| s.user_id.as_deref() == Some(user_id) && s.document_id == document_id)
+        .filter(|s| s.user_id == Some(user_id) && s.document_id == document_id)
         .collect()
 }
 
@@ -421,7 +421,7 @@ pub fn clear_stored_sessions() {
 }
 
 pub fn list_stored_sessions_for_document(
-    user_id: &str,
+    user_id: UserId,
     document_id: DocumentUuid,
 ) -> Vec<StoredMultipartSession> {
     filter_sessions_for_user_document(load_stored_sessions(), user_id, document_id)
@@ -441,7 +441,7 @@ mod tests {
     }
 
     fn sample_session(
-        user_id: Option<&str>,
+        user_id: Option<UserId>,
         doc_id: DocumentUuid,
         upload_id: UploadUuid,
         filename: &str,
@@ -449,7 +449,7 @@ mod tests {
         last_modified: i64,
     ) -> StoredMultipartSession {
         StoredMultipartSession {
-            user_id: user_id.map(str::to_owned),
+            user_id,
             replace_file_id: None,
             replace_filename: None,
             is_secret: false,
@@ -506,9 +506,10 @@ mod tests {
 
     #[test]
     fn manual_resume_rejects_mismatched_file_session_across_pause_switch() -> anyhow::Result<()> {
+        let user_1 = UserId::from_non_nil(uuid::Uuid::from_u128(101))?;
         let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(10))?;
         let session_a = sample_session(
-            Some("user-1"),
+            Some(user_1),
             doc_id,
             UploadUuid::from_non_nil(uuid::Uuid::from_u128(1))?,
             "file-a.bin",
@@ -516,7 +517,7 @@ mod tests {
             1000,
         );
         let identity_b = SessionIdentity {
-            user_id: "user-1",
+            user_id: user_1,
             document_id: doc_id,
             filename: "file-b.bin",
             size: 10_000_000,
@@ -535,7 +536,7 @@ mod tests {
         );
 
         let identity_a_changed_desc = SessionIdentity {
-            user_id: "user-1",
+            user_id: user_1,
             document_id: doc_id,
             filename: "file-a.bin",
             size: 10_000_000,
@@ -554,7 +555,7 @@ mod tests {
         );
 
         let identity_a_exact = SessionIdentity {
-            user_id: "user-1",
+            user_id: user_1,
             document_id: doc_id,
             filename: "file-a.bin",
             size: 10_000_000,
@@ -573,7 +574,7 @@ mod tests {
         let long_desc = "x".repeat(501);
         let long_upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(99))?;
         let mut long_session = sample_session(
-            Some("user-1"),
+            Some(user_1),
             doc_id,
             long_upload_id,
             "report.pdf",
@@ -582,7 +583,7 @@ mod tests {
         );
         long_session.description = long_desc.clone();
         let long_identity = SessionIdentity {
-            user_id: "user-1",
+            user_id: user_1,
             document_id: doc_id,
             filename: "report.pdf",
             size: 12_000_000,
@@ -605,9 +606,11 @@ mod tests {
     #[test]
     fn scopes_stored_sessions_to_authenticated_user_and_isolates_legacy_entries()
     -> anyhow::Result<()> {
+        let user_alice = UserId::from_non_nil(uuid::Uuid::from_u128(201))?;
+        let user_bob = UserId::from_non_nil(uuid::Uuid::from_u128(202))?;
         let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
         let s1 = sample_session(
-            Some("user-alice"),
+            Some(user_alice),
             doc_id,
             UploadUuid::from_non_nil(uuid::Uuid::from_u128(1))?,
             "secret.pdf",
@@ -615,7 +618,7 @@ mod tests {
             10,
         );
         let s2 = sample_session(
-            Some("user-bob"),
+            Some(user_bob),
             doc_id,
             UploadUuid::from_non_nil(uuid::Uuid::from_u128(2))?,
             "bob.pdf",
@@ -632,10 +635,10 @@ mod tests {
         );
 
         let all = vec![s1.clone(), s2.clone(), legacy];
-        let alice_list = filter_sessions_for_user_document(all.clone(), "user-alice", doc_id);
+        let alice_list = filter_sessions_for_user_document(all.clone(), user_alice, doc_id);
         assert_eq!(alice_list, vec![s1]);
 
-        let bob_list = filter_sessions_for_user_document(all, "user-bob", doc_id);
+        let bob_list = filter_sessions_for_user_document(all, user_bob, doc_id);
         assert_eq!(bob_list, vec![s2]);
         Ok(())
     }
@@ -726,26 +729,28 @@ mod tests {
 
     #[test]
     fn parses_migrates_and_matches_stored_sessions() -> anyhow::Result<()> {
+        let user_1 = UserId::from_non_nil(uuid::Uuid::from_u128(101))?;
+        let user_2 = UserId::from_non_nil(uuid::Uuid::from_u128(102))?;
         let upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(7))?;
         let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
         let raw = format!(
-            r#"[{{"userId":"user-1","item_id":"{doc_id}","upload_id":"{upload_id}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#
+            r#"[{{"userId":"{user_1}","item_id":"{doc_id}","upload_id":"{upload_id}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#
         );
         let (sessions, migrated) = parse_stored_sessions_json(&raw);
         assert!(migrated);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].document_id, doc_id);
-        assert_eq!(sessions[0].user_id.as_deref(), Some("user-1"));
+        assert_eq!(sessions[0].user_id, Some(user_1));
 
         // Entries with a nil UUID are dropped cleanly.
         let nil_raw = format!(
-            r#"[{{"userId":"user-1","document_id":"{doc_id}","upload_id":"{}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#,
+            r#"[{{"userId":"{user_1}","document_id":"{doc_id}","upload_id":"{}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#,
             uuid::Uuid::nil()
         );
         assert!(parse_stored_sessions_json(&nil_raw).0.is_empty());
 
         let match_id = SessionIdentity {
-            user_id: "user-1",
+            user_id: user_1,
             document_id: doc_id,
             filename: "a.pdf",
             size: 1024,
@@ -763,7 +768,7 @@ mod tests {
         assert!(find_matching_session(&sessions, &wrong_secret).is_none());
 
         let wrong_user = SessionIdentity {
-            user_id: "user-2",
+            user_id: user_2,
             ..match_id
         };
         assert!(find_matching_session(&sessions, &wrong_user).is_none());

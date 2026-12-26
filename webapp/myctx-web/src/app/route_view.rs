@@ -13,7 +13,8 @@ use crate::pages::feed::{FeedRouteParams, FeedView};
 use crate::pages::files::FilesView;
 use crate::pages::settings::SettingsView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, FeedStatusFilter, FileKindFilter, FlashMessage, SettingsRoute,
+    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FileKindFilter, FlashMessage,
+    HistoryMode, SettingsRoute,
 };
 use crate::ui::EmptyState;
 
@@ -24,7 +25,7 @@ pub(super) fn SignedInRouteView(
     active_page: Memo<ActivePage>,
     is_settings_rail: Memo<bool>,
     overview_ok: Signal<Option<ContentOverviewResponse>>,
-    allowed_spaces: Signal<Vec<String>>,
+    allowed_spaces: Signal<Vec<SpaceName>>,
     can_access_vault: Signal<bool>,
     can_import: Signal<bool>,
     on_signed_out: Callback<Option<String>>,
@@ -84,7 +85,7 @@ pub(super) fn SignedInRouteView(
 
     let files_kind: Signal<FileKindFilter> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Files { kind, .. } => kind,
-        _ => FileKindFilter::All,
+        _ => FileKindFilter::ALL,
     })
     .into();
     let files_space: Signal<Option<SpaceName>> = Memo::new(move |_| match state.route.get() {
@@ -191,8 +192,8 @@ pub(super) fn SignedInRouteView(
                             compare_from,
                         },
                         _ => crate::pages::documents::reader::DocSubviewRoute {
-                            view: None,
-                            hmode: None,
+                            view: DocPanel::Reader,
+                            hmode: HistoryMode::Diff,
                             version: None,
                             compare_from: None,
                         },
@@ -203,7 +204,7 @@ pub(super) fn SignedInRouteView(
                         <DocumentReaderView
                             api=api
                             id=id
-                            user_id=session.user_id.clone()
+                            user_id=session.user_id
                             current_username=session.username.clone()
                             secrets_enabled=session.allow_secrets
                             can_access_vault=can_access_vault

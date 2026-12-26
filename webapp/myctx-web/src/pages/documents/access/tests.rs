@@ -117,7 +117,8 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
         )?,
     ];
 
-    let merged = merge_effective_people(&doc, &circles, "alice");
+    let alice = Username::try_new("alice")?;
+    let merged = merge_effective_people(&doc, &circles, &alice);
     let names: Vec<(&str, AclRole)> = merged
         .iter()
         .map(|p| (p.username.as_str(), p.effective_role))
@@ -140,8 +141,8 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
     assert_eq!(
         lee.via_circles,
         vec![
-            ("household".to_string(), AclRole::Write),
-            ("tax".to_string(), AclRole::Read),
+            (CircleName::try_new("household")?, AclRole::Write),
+            (CircleName::try_new("tax")?, AclRole::Read),
         ]
     );
 
@@ -150,7 +151,7 @@ fn merge_effective_people_combines_direct_and_circle_caps_and_sorts_self_first()
     assert_eq!(harvey.effective_role, AclRole::Read);
     assert_eq!(
         harvey.via_circles,
-        vec![("household".to_string(), AclRole::Read)]
+        vec![(CircleName::try_new("household")?, AclRole::Read)]
     );
     Ok(())
 }

@@ -253,14 +253,15 @@ fn feed_helpers_handle_senders_thread_status_and_filters() -> anyhow::Result<()>
 #[test]
 fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Result<()> {
     let doc_id = DocumentUuid::now_v7();
+    let family = SpaceName::try_new("family")?;
     let c = build_custom_import_fields(&CustomImportInput {
-        target_space: "family",
+        target_space: family.clone(),
         base_title: "Original",
         use_custom: true,
         custom_title_raw: "Custom Title",
         custom_tags_csv: "Finance, Tax, finance",
         link_to_id: Some(doc_id),
-        link_relation_raw: "evidence_for",
+        link_relation: crate::routes::LinkRelationPreset::EvidenceFor,
         link_note_raw: "Attached bill",
     })?;
     assert_eq!(c.space.as_ref().map(SpaceName::as_str), Some("family"));
@@ -278,18 +279,18 @@ fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Resu
     );
     assert_eq!(c.link_note.as_deref(), Some("Attached bill"));
 
-    // Invalid space fails cleanly with typed error variant.
+    // Invalid title fails cleanly with typed error variant.
     let err = build_custom_import_fields(&CustomImportInput {
-        target_space: "bad space!",
+        target_space: family,
         base_title: "Orig",
-        use_custom: false,
-        custom_title_raw: "",
+        use_custom: true,
+        custom_title_raw: "bad\ntitle",
         custom_tags_csv: "",
         link_to_id: None,
-        link_relation_raw: "evidence_for",
+        link_relation: crate::routes::LinkRelationPreset::EvidenceFor,
         link_note_raw: "",
     });
-    assert!(matches!(err, Err(FeedImportError::Space(_))));
+    assert!(matches!(err, Err(FeedImportError::Title(_))));
     Ok(())
 }
 
@@ -384,7 +385,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
                     uidvalidity: uv7,
                     uid: Some(ImapUid::try_new(10)?),
                 },
-                status: "new",
+                status: EmailImportStatusWire::New,
                 thread_count: 1,
                 thread_status_counts: (0, 0, 0),
             },
@@ -395,7 +396,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
                     uidvalidity: uv7,
                     uid: Some(ImapUid::try_new(11)?),
                 },
-                status: "imported",
+                status: EmailImportStatusWire::Imported,
                 thread_count: 1,
                 thread_status_counts: (0, 0, 0),
             },
@@ -407,7 +408,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
                     uidvalidity: uv7,
                     uid: Some(ImapUid::try_new(10)?),
                 },
-                status: "new",
+                status: EmailImportStatusWire::New,
                 thread_count: 1,
                 thread_status_counts: (0, 0, 0),
             },
@@ -508,7 +509,7 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
     assert!(matches!(
         key_before,
         FeedListKey::Hit {
-            status: "new",
+            status: EmailImportStatusWire::New,
             thread_count: 2,
             thread_status_counts: (2, 0, 0),
             ..
@@ -517,7 +518,7 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
     assert!(matches!(
         key_after,
         FeedListKey::Hit {
-            status: "new",
+            status: EmailImportStatusWire::New,
             thread_count: 2,
             thread_status_counts: (1, 1, 0),
             ..

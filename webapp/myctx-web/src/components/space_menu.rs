@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use myctx_types::CircleName;
 use myctx_wire::content::ContentOverviewResponse;
 
 use crate::ui::{DropdownOption, IconName};
@@ -16,13 +17,9 @@ pub fn space_menu_options(
             .checked(selected.is_empty()),
     ];
     if let Some(ov) = overview {
-        let circles: BTreeSet<String> = ov
-            .circles
-            .into_iter()
-            .map(|c| c.circle.into_inner())
-            .collect();
+        let circles: BTreeSet<CircleName> = ov.circles.into_iter().map(|c| c.circle).collect();
         opts.extend(ov.spaces.into_iter().map(|sp| {
-            let is_circle = circles.contains(sp.space.as_str());
+            let is_circle = circles.iter().any(|c| c.as_str() == sp.space.as_str());
             let checked = selected == sp.space;
             let label = sp.space.as_str().to_string();
             DropdownOption::new(label.clone(), label)

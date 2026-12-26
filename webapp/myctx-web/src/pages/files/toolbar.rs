@@ -1,7 +1,6 @@
 use leptos::prelude::*;
 use myctx_types::SpaceName;
 use myctx_wire::content::ContentOverviewResponse;
-use strum::VariantArray;
 
 use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
 use crate::routes::{ConsoleRoute, FileKindFilter};
@@ -68,25 +67,19 @@ impl FilesToolbarState {
 
         let type_label = Signal::derive(move || {
             let k = kind.get();
-            if k == FileKindFilter::All {
+            if k.is_all() {
                 "Type".to_string()
             } else {
                 k.label().to_string()
             }
         });
-        let type_active = Signal::derive(move || kind.get() != FileKindFilter::All);
+        let type_active = Signal::derive(move || !kind.get().is_all());
         let type_menu_options = Signal::derive(move || {
             let cur = kind.get();
-            FileKindFilter::VARIANTS
-                .iter()
-                .copied()
+            FileKindFilter::all_options()
                 .map(|k| {
                     let val = k.query_value().unwrap_or_default().to_string();
-                    let label = if k == FileKindFilter::All {
-                        "All types"
-                    } else {
-                        k.label()
-                    };
+                    let label = if k.is_all() { "All types" } else { k.label() };
                     DropdownOption::new(val, label).checked(cur == k)
                 })
                 .collect::<Vec<_>>()
@@ -319,8 +312,7 @@ pub(super) fn FilesActiveChips(
     on_update_route: Callback<(ConsoleRoute, bool)>,
     on_clear_all: Callback<()>,
 ) -> impl IntoView {
-    let has_removable_chips =
-        Signal::derive(move || space.get().is_some() || kind.get() != FileKindFilter::All);
+    let has_removable_chips = Signal::derive(move || space.get().is_some() || !kind.get().is_all());
 
     view! {
         <Show when=move || has_removable_chips.get()>
@@ -340,13 +332,13 @@ pub(super) fn FilesActiveChips(
                         })
                     />
                 })}
-                {move || (kind.get() != FileKindFilter::All).then(|| view! {
+                {move || (!kind.get().is_all()).then(|| view! {
                     <ActiveFilterChip
                         label=kind.get().label().to_string()
                         on_remove=Callback::new(move |()| {
                             let _ = on_update_route.try_run((
                                 ConsoleRoute::Files {
-                                    kind: FileKindFilter::All,
+                                    kind: FileKindFilter::ALL,
                                     space: space.get_untracked(),
                                     query: query.get_untracked(),
                                 },

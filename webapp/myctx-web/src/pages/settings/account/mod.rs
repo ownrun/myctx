@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{OidcProviderId, SessionUuid};
+use myctx_types::{OidcProviderId, SessionUuid, SpaceName, Username};
 use myctx_wire::auth::{AuthAuditEntryView, AuthInfoResponse, AuthProviderView, WebSessionView};
 use strum::VariantArray;
 
@@ -28,9 +28,9 @@ use crate::ui::{
 #[component]
 pub fn AccountSettingsView(
     api: ConsoleApi,
-    username: String,
+    username: Username,
     display_name: String,
-    target_space: String,
+    target_space: SpaceName,
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
@@ -44,9 +44,7 @@ pub fn AccountSettingsView(
     let load_gen = GenCounter::new();
     let link_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let username_store = StoredValue::new_local(username);
     let display_name_store = StoredValue::new_local(display_name);
-    let target_space_store = StoredValue::new_local(target_space);
     let _ = on_select_route;
     let overlay_state = use_context::<AppOverlayState>();
     let mcp_copy = CopyFeedback::new();
@@ -60,7 +58,8 @@ pub fn AccountSettingsView(
     let (busy_sessions, set_busy_sessions) = signal(HashSet::<SessionUuid>::new());
     let (unlinking_identity, set_unlinking_identity) = signal(Option::<String>::None);
     let (linking_provider, set_linking_provider) = signal(Option::<OidcProviderId>::None);
-    let (selected_link_provider, set_selected_link_provider) = signal(String::new());
+    let (selected_link_provider, set_selected_link_provider) =
+        signal(Option::<OidcProviderId>::None);
     let (activity_open, set_activity_open) = signal(false);
     let (logging_out_all, set_logging_out_all) = signal(false);
     let (confirm_modal, set_confirm_modal) = signal(Option::<PendingAccountConfirm>::None);
@@ -372,15 +371,11 @@ pub fn AccountSettingsView(
         };
         let all_providers = providers.get();
         let provider_list = linkable_providers(&all_providers, &info.identities);
-        let default_link_id = provider_list
-            .first()
-            .map(|p| p.id.as_str().to_string())
-            .unwrap_or_default();
+        let default_link_id = provider_list.first().map(|p| p.id.clone());
         let current_selected = selected_link_provider.get_untracked();
-        if current_selected.is_empty()
-            || !provider_list
-                .iter()
-                .any(|p| p.id.as_str() == current_selected)
+        if current_selected
+            .as_ref()
+            .is_none_or(|cur| !provider_list.iter().any(|p| p.id == *cur))
         {
             set_selected_link_provider.set(default_link_id);
         }
@@ -403,21 +398,22 @@ pub fn AccountSettingsView(
                     .unwrap_or_default()
                     .trim()
                     .to_string();
-                let username_str = info_opt
+                let username_val = info_opt
                     .as_ref()
-                    .map(|i| i.user.as_str().to_string())
-                    .unwrap_or_else(|| username_store.try_get_value().unwrap_or_default());
+                    .map(|i| i.user.clone())
+                    .unwrap_or_else(|| username.clone());
                 let target_sp = info_opt
                     .as_ref()
-                    .map(|i| i.target_space.as_str().to_string())
-                    .unwrap_or_else(|| target_space_store.try_get_value().unwrap_or_default());
+                    .map(|i| i.target_space.clone())
+                    .unwrap_or_else(|| target_space.clone());
+                let username_str = username_val.as_str();
                 let primary_name = if disp_name.is_empty() {
-                    username_str.clone()
+                    username_str.to_string()
                 } else {
                     disp_name.clone()
                 };
                 let show_at_user = !disp_name.is_empty();
-                let show_target_space = !target_sp.is_empty() && target_sp != username_str;
+                let show_target_space = target_sp.as_str() != username_str;
                 let avatar_initial = primary_name
                     .chars()
                     .next()
@@ -437,7 +433,7 @@ pub fn AccountSettingsView(
                                         </div>
                                         {show_target_space.then(|| view! {
                                             <div class="row-sub">
-                                                "Personal space: "<code>{target_sp}</code>
+                                                "Personal space: "<code>{target_sp.into_inner()}</code>
                                             </div>
                                         })}
                                     </div>
@@ -555,24 +551,25 @@ pub fn AccountSettingsView(
                                                                 } else {
                                                                     p.display_name.clone()
                                                                 };
-                                                                DropdownOption::new(id_val.clone(), lbl)
-                                                                    .checked(cur == id_val)
+                                                                DropdownOption::new(id_val, lbl)
+                                                                    .checked(cur.as_ref() == Some(&p.id))
                                                             })
                                                             .collect::<Vec<_>>()
                                                     });
                                                     let provider_label = Signal::derive(move || {
                                                         let cur = selected_link_provider.get();
-                                                        provs_lbl
-                                                            .iter()
-                                                            .find(|p| p.id.as_str() == cur)
-                                                            .map(|p| {
-                                                                if p.display_name.trim().is_empty() {
-                                                                    p.id.as_str().to_string()
-                                                                } else {
-                                                                    p.display_name.clone()
-                                                                }
+                                                        cur.as_ref()
+                                                            .and_then(|cid| {
+                                                                provs_lbl.iter().find(|p| p.id == *cid).map(|p| {
+                                                                    if p.display_name.trim().is_empty() {
+                                                                        p.id.as_str().to_string()
+                                                                    } else {
+                                                                        p.display_name.clone()
+                                                                    }
+                                                                })
                                                             })
-                                                            .unwrap_or(cur)
+                                                            .or_else(|| cur.map(OidcProviderId::into_inner))
+                                                            .unwrap_or_default()
                                                     });
                                                     view! {
                                                         <DropdownMenu
@@ -581,7 +578,11 @@ pub fn AccountSettingsView(
                                                             sheet_title="Provider to link"
                                                             options=provider_options
                                                             disabled=Signal::derive(move || linking_provider.get().is_some())
-                                                            on_select=Callback::new(move |val: String| set_selected_link_provider.set(val))
+                                                            on_select=Callback::new(move |val: String| {
+                                                                if let Ok(pid) = OidcProviderId::try_new(val) {
+                                                                    set_selected_link_provider.set(Some(pid));
+                                                                }
+                                                            })
                                                             variant=DropdownVariant::Select
                                                             size=DropdownSize::Sm
                                                             align=DropdownAlign::Right
@@ -593,14 +594,15 @@ pub fn AccountSettingsView(
                                                     class="btn btn-sm"
                                                     disabled=move || {
                                                         linking_provider.get().is_some()
-                                                            || selected_link_provider.get().is_empty()
+                                                            || selected_link_provider.get().is_none()
                                                             || unlinking_identity.get().is_some()
                                                             || logging_out_all.get()
                                                     }
                                                     on:click=move |_| {
-                                                        let chosen = selected_link_provider.get_untracked();
-                                                        if let Some(p) = provs_for_click.iter().find(|p| p.id.as_str() == chosen) {
-                                                            execute_link_provider(p.id.clone());
+                                                        if let Some(chosen) = selected_link_provider.get_untracked()
+                                                            && provs_for_click.iter().any(|p| p.id == chosen)
+                                                        {
+                                                            execute_link_provider(chosen);
                                                         }
                                                     }
                                                 >

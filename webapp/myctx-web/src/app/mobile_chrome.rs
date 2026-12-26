@@ -214,7 +214,7 @@ pub(super) fn MobileSettingsDirectory(
                                         <span class="settings-dir-title">{m_label}</span>
                                         <span class="settings-dir-sub">
                                             "Personal space: "
-                                            <code>{m_space}</code>
+                                            <code>{m_space.into_inner()}</code>
                                         </span>
                                     </span>
                                 </span>
@@ -278,21 +278,25 @@ pub(super) fn MobileSettingsDirectory(
                                         <span class="settings-dir-title">"Circles"</span>
                                         <span class="settings-dir-sub">
                                             {move || {
-                                                let names: Vec<String> = state
+                                                let names: Vec<myctx_types::CircleName> = state
                                                     .overview
                                                     .get()
                                                     .and_then(Result::ok)
                                                     .map(|o| {
                                                         o.circles
                                                             .into_iter()
-                                                            .map(|c| c.circle.into_inner())
+                                                            .map(|c| c.circle)
                                                             .collect()
                                                     })
                                                     .unwrap_or_default();
                                                 if names.is_empty() {
                                                     "Manage shared spaces".to_string()
                                                 } else {
-                                                    names.join(", ")
+                                                    names
+                                                        .iter()
+                                                        .map(myctx_types::CircleName::as_str)
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ")
                                                 }
                                             }}
                                         </span>

@@ -138,10 +138,9 @@ pub fn App() -> impl IntoView {
                 defaults,
                 ..
             })) => {
-                let current_username = user.into_inner();
                 let raw_display_name = display_name.trim().to_string();
                 let account_initial = (if raw_display_name.is_empty() {
-                    current_username.as_str()
+                    user.as_str()
                 } else {
                     raw_display_name.as_str()
                 })
@@ -151,12 +150,12 @@ pub fn App() -> impl IntoView {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "?".to_string());
                 let session = SignedInSession {
-                    user_id: user_id.to_string(),
-                    account_label: current_username.clone(),
-                    username: current_username,
+                    user_id,
+                    account_label: user.as_str().to_string(),
+                    username: user,
                     raw_display_name,
                     account_initial,
-                    target_space: target_space.into_inner(),
+                    target_space,
                     api: ConsoleApi::new(csrf_token.clone()),
                     csrf_token,
                     allow_secrets,
@@ -193,17 +192,12 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
 
     let active_page = Memo::new(move |_| ActivePage::from_route(&state.route.get()));
     let overview_ok = Signal::derive(move || state.overview.get().and_then(Result::ok));
-    let allowed_spaces = Signal::derive(move || {
+    let allowed_spaces: Signal<Vec<SpaceName>> = Signal::derive(move || {
         state
             .overview
             .get()
             .and_then(Result::ok)
-            .map(|o| {
-                o.allowed_spaces
-                    .into_iter()
-                    .map(SpaceName::into_inner)
-                    .collect()
-            })
+            .map(|o| o.allowed_spaces)
             .unwrap_or_default()
     });
     let can_access_vault = Signal::derive(move || {

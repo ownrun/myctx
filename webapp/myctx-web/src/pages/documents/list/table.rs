@@ -23,7 +23,7 @@ pub(super) fn DocumentTable(
     expanded_hits: ReadSignal<BTreeSet<DocumentUuid>>,
     set_expanded_hits: WriteSignal<BTreeSet<DocumentUuid>>,
     is_desktop_rail: Signal<bool>,
-    on_set_sort: Callback<String>,
+    on_set_sort: Callback<DocumentSortOrder>,
     on_toggle_tag: Callback<String>,
     on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
     on_flash: Callback<FlashMessage>,
@@ -105,7 +105,7 @@ pub(super) fn DocumentTable(
                         class="col-sort-btn"
                         class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Title
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run(DocumentSortOrder::Title.as_str().to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Title);
                         }
                     >
                         <span>"Title"</span>
@@ -130,7 +130,7 @@ pub(super) fn DocumentTable(
                         class="col-sort-btn"
                         class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Version
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run(DocumentSortOrder::Version.as_str().to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Version);
                         }
                     >
                         <span>"Ver"</span>
@@ -149,7 +149,7 @@ pub(super) fn DocumentTable(
                         class="col-sort-btn"
                         class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Expiring
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run(DocumentSortOrder::Expiring.as_str().to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Expiring);
                         }
                     >
                         <span>"Expiry"</span>
@@ -168,7 +168,7 @@ pub(super) fn DocumentTable(
                         class="col-sort-btn col-sort-right"
                         class:col-sort-active=move || effective_sort.get() == DocumentSortOrder::Updated
                         on:click=move |_| {
-                            let _ = on_set_sort.try_run(DocumentSortOrder::Updated.as_str().to_string());
+                            let _ = on_set_sort.try_run(DocumentSortOrder::Updated);
                         }
                     >
                         <span>"Updated"</span>

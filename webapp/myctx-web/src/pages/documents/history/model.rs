@@ -1,20 +1,6 @@
 use myctx_wire::content::{ContentVersionDetailResponse, ContentVersionSummary};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoryMode {
-    Diff,
-    Snapshot,
-}
-
-impl HistoryMode {
-    pub fn from_query(raw: Option<&str>) -> Self {
-        if raw.is_some_and(|s| s.eq_ignore_ascii_case("snapshot")) {
-            Self::Snapshot
-        } else {
-            Self::Diff
-        }
-    }
-}
+pub use crate::routes::HistoryMode;
 
 #[derive(Debug, Clone)]
 pub(super) enum BaseVersionState {

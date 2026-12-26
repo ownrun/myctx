@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use myctx_types::SpaceName;
 use myctx_wire::sources::{EmailImportStatusWire, SourceKindWire};
 
 use super::model::{MAX_THREAD_IMPORT_MESSAGES, hit_key, is_email_chain};
@@ -136,7 +137,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                 })
                                 current_space=state.import_space
                                 allowed_spaces=state.allowed_spaces
-                                personal_space=state.default_space_store.try_get_value().unwrap_or_default()
+                                personal_space=state.default_space_store.try_get_value().unwrap_or_else(|| state.import_space.get_untracked())
                                 open=state.dest_menu_open
                                 primary_disabled=Signal::derive(move || {
                                     state.mutating.get() || state.preview_loading.get()
@@ -153,7 +154,7 @@ pub(super) fn FeedReaderPane(state: FeedState, shell: ResolvedShellTopbar) -> im
                                 on_toggle_menu=Callback::new(move |()| {
                                     state.set_dest_menu_open.update(|v| *v = !*v);
                                 })
-                                on_select_space=Callback::new(move |sp: String| {
+                                on_select_space=Callback::new(move |sp: SpaceName| {
                                     state.set_import_space.set(sp);
                                     state.set_dest_menu_open.set(false);
                                 })

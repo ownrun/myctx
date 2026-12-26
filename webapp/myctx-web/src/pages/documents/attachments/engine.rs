@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, FileUuid, ShortDescription, UploadFilename, UploadUuid};
+use myctx_types::{DocumentUuid, FileUuid, ShortDescription, UploadFilename, UploadUuid, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::MultipartInitRequest;
 
@@ -35,7 +35,7 @@ pub(super) struct UploadController {
     pub can_write: Signal<bool>,
     pub can_access_vault: Signal<bool>,
     pub api_store: StoredValue<ConsoleApi>,
-    pub user_id_store: StoredValue<String>,
+    pub user_id: UserId,
     pub uploads_store: StoredValue<UploadCapabilitiesView>,
     pub alive: AliveGuard,
     pub upload_state: ReadSignal<UploadUiState>,
@@ -64,7 +64,7 @@ impl UploadController {
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         document_id: DocumentUuid,
-        user_id: String,
+        user_id: UserId,
         can_write: Signal<bool>,
         can_access_vault: Signal<bool>,
         uploads: UploadCapabilitiesView,
@@ -74,10 +74,9 @@ impl UploadController {
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let upload_mode = resolve_attachment_upload_mode(Some(&uploads));
-        let user_id_store = StoredValue::new(user_id.clone());
         let uploads_store = StoredValue::new(uploads);
         let initial_saved = if upload_mode == AttachmentUploadMode::Multipart {
-            list_stored_sessions_for_document(&user_id, document_id)
+            list_stored_sessions_for_document(user_id, document_id)
         } else {
             Vec::new()
         };
@@ -111,7 +110,7 @@ impl UploadController {
             can_write,
             can_access_vault,
             api_store,
-            user_id_store,
+            user_id,
             uploads_store,
             alive,
             upload_state,
@@ -154,10 +153,7 @@ impl UploadController {
 
     pub(super) fn refresh_saved_sessions(self) {
         let saved = if self.upload_mode == AttachmentUploadMode::Multipart {
-            self.user_id_store
-                .try_get_value()
-                .map(|uid| list_stored_sessions_for_document(&uid, self.document_id))
-                .unwrap_or_default()
+            list_stored_sessions_for_document(self.user_id, self.document_id)
         } else {
             Vec::new()
         };
@@ -374,7 +370,7 @@ impl UploadController {
                 let Some(alive_tok) = self.alive.token() else {
                     return;
                 };
-                let uid = self.user_id_store.try_get_value().unwrap_or_default();
+                let uid = self.user_id;
                 let document_id = self.document_id;
                 let set_upload_state = self.set_upload_state;
                 let on_auth_err = self.on_auth_err;
@@ -391,7 +387,7 @@ impl UploadController {
                     match res {
                         Ok(()) => {
                             remove_stored_session(session.upload_id);
-                            let saved = list_stored_sessions_for_document(&uid, document_id);
+                            let saved = list_stored_sessions_for_document(uid, document_id);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         }
                         Err(err) => {
@@ -401,7 +397,7 @@ impl UploadController {
                             }
                             if is_completion_abort_conflict(err.status, err.code.as_deref()) {
                                 remove_stored_session(session.upload_id);
-                                let saved = list_stored_sessions_for_document(&uid, document_id);
+                                let saved = list_stored_sessions_for_document(uid, document_id);
                                 let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 let _ = on_flash
                                     .try_run(FlashMessage::err(COMPLETION_ABORT_CONFLICT_WARNING));
@@ -410,7 +406,7 @@ impl UploadController {
                             }
                             if err.status == 404 || err.status == 410 {
                                 remove_stored_session(session.upload_id);
-                                let saved = list_stored_sessions_for_document(&uid, document_id);
+                                let saved = list_stored_sessions_for_document(uid, document_id);
                                 let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 return;
                             }
@@ -430,10 +426,7 @@ impl UploadController {
         }
 
         let saved = if self.upload_mode == AttachmentUploadMode::Multipart {
-            self.user_id_store
-                .try_get_value()
-                .map(|uid| list_stored_sessions_for_document(&uid, self.document_id))
-                .unwrap_or_default()
+            list_stored_sessions_for_document(self.user_id, self.document_id)
         } else {
             Vec::new()
         };
@@ -539,9 +532,7 @@ impl UploadController {
         let Some(client) = self.api_store.try_get_value() else {
             return;
         };
-        let Some(current_uid) = self.user_id_store.try_get_value() else {
-            return;
-        };
+        let current_uid = self.user_id;
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
@@ -591,7 +582,7 @@ impl UploadController {
                 if let Some(uid) = clear_session {
                     remove_stored_session(uid);
                 }
-                let saved = list_stored_sessions_for_document(&current_uid, document_id);
+                let saved = list_stored_sessions_for_document(current_uid, document_id);
                 let _ = set_upload_state.try_update(|s| {
                     s.phase = UploadPhase::Error;
                     s.pending_init_action = PendingInitAction::None;
@@ -602,7 +593,7 @@ impl UploadController {
                 });
             };
 
-            let identity = meta.identity(&current_uid, document_id);
+            let identity = meta.identity(current_uid, document_id);
             let mut session = resolve_resumable_session(
                 manual_resume_session,
                 &load_stored_sessions(),
@@ -629,8 +620,7 @@ impl UploadController {
                             run.finish();
                             remove_stored_session(existing.upload_id);
                             let _ = active_file_handle.try_set_value(None);
-                            let saved =
-                                list_stored_sessions_for_document(&current_uid, document_id);
+                            let saved = list_stored_sessions_for_document(current_uid, document_id);
                             let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                             let _ = on_flash
                                 .try_run(FlashMessage::ok(format!("Uploaded {}.", meta.filename)));
@@ -647,8 +637,7 @@ impl UploadController {
                             existing.total_parts = st.total_parts;
                             save_stored_session(existing.clone());
                             next_part_number = st.next_part_number;
-                            let saved =
-                                list_stored_sessions_for_document(&current_uid, document_id);
+                            let saved = list_stored_sessions_for_document(current_uid, document_id);
                             let resume_note = (next_part_number > 1).then(|| {
                                 format!(
                                     "Resuming from part {} / {}",
@@ -706,7 +695,7 @@ impl UploadController {
                                         remove_stored_session(existing.upload_id);
                                         let _ = active_file_handle.try_set_value(None);
                                         let saved = list_stored_sessions_for_document(
-                                            &current_uid,
+                                            current_uid,
                                             document_id,
                                         );
                                         let _ =
@@ -778,7 +767,7 @@ impl UploadController {
                             }
                         }
                         let _ = active_file_handle.try_set_value(None);
-                        let saved = list_stored_sessions_for_document(&current_uid, document_id);
+                        let saved = list_stored_sessions_for_document(current_uid, document_id);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         run.finish();
                         return;
@@ -861,10 +850,8 @@ impl UploadController {
                                 }
                                 if deferred == PendingInitAction::Cancel {
                                     let _ = active_file_handle.try_set_value(None);
-                                    let saved = list_stored_sessions_for_document(
-                                        &current_uid,
-                                        document_id,
-                                    );
+                                    let saved =
+                                        list_stored_sessions_for_document(current_uid, document_id);
                                     let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 }
                                 return;
@@ -879,7 +866,7 @@ impl UploadController {
                                 return;
                             }
                             let stored = StoredMultipartSession {
-                                user_id: Some(current_uid.clone()),
+                                user_id: Some(current_uid),
                                 replace_file_id: meta.replace_file_id,
                                 replace_filename: meta.replace_filename.clone(),
                                 is_secret: meta.is_secret,
@@ -893,8 +880,7 @@ impl UploadController {
                                 total_parts: init_resp.total_parts,
                             };
                             save_stored_session(stored.clone());
-                            let saved =
-                                list_stored_sessions_for_document(&current_uid, document_id);
+                            let saved = list_stored_sessions_for_document(current_uid, document_id);
                             next_part_number = 1;
                             let _ = set_upload_state.try_update(|s| {
                                 s.active_session = Some(stored.clone());
@@ -921,10 +907,8 @@ impl UploadController {
                                     && deferred == PendingInitAction::Cancel
                                 {
                                     let _ = active_file_handle.try_set_value(None);
-                                    let saved = list_stored_sessions_for_document(
-                                        &current_uid,
-                                        document_id,
-                                    );
+                                    let saved =
+                                        list_stored_sessions_for_document(current_uid, document_id);
                                     let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 }
                                 run.finish();
@@ -1198,7 +1182,7 @@ impl UploadController {
                         }
                         remove_stored_session(active_session.upload_id);
                         let _ = active_file_handle.try_set_value(None);
-                        let saved = list_stored_sessions_for_document(&current_uid, document_id);
+                        let saved = list_stored_sessions_for_document(current_uid, document_id);
                         let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                         let _ = on_flash.try_run(FlashMessage::ok(format!(
                             "Attached {}.",

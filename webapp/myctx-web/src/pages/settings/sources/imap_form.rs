@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_types::SourceUuid;
+use myctx_types::{SourceUuid, SpaceName};
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceDraftView, SourcePayload, SourceView, SyncModeWire,
 };
@@ -25,7 +25,7 @@ pub(super) fn ImapSourceEditor(
     clear_secret_nonce: ReadSignal<u64>,
     focus_secret: bool,
     defaults: SourceDefaultsView,
-    target_space: String,
+    target_space: SpaceName,
     saving: ReadSignal<bool>,
     server_error: ReadSignal<Option<String>>,
     busy: Signal<Option<BusyAction>>,
@@ -380,20 +380,23 @@ pub(super) fn ImapSourceEditor(
     let tls_options = Signal::derive(move || {
         let cur = tls_mode.get();
         vec![
-            DropdownOption::new("implicit", "Implicit TLS (993)")
+            DropdownOption::new(ImapTlsModeWire::Implicit.as_str(), "Implicit TLS (993)")
                 .hint("Recommended")
                 .checked(cur == ImapTlsModeWire::Implicit),
-            DropdownOption::new("starttls", "STARTTLS (143)")
+            DropdownOption::new(ImapTlsModeWire::StartTls.as_str(), "STARTTLS (143)")
                 .checked(cur == ImapTlsModeWire::StartTls),
         ]
     });
     let sync_mode_options = Signal::derive(move || {
         let cur = sync_mode.get();
         vec![
-            DropdownOption::new("manual", "Triage in Feed (recommended)")
-                .hint("Review in Feed before importing.")
-                .checked(cur == SyncModeWire::Manual),
-            DropdownOption::new("auto", "Auto-import to Documents")
+            DropdownOption::new(
+                SyncModeWire::Manual.as_str(),
+                "Triage in Feed (recommended)",
+            )
+            .hint("Review in Feed before importing.")
+            .checked(cur == SyncModeWire::Manual),
+            DropdownOption::new(SyncModeWire::Auto.as_str(), "Auto-import to Documents")
                 .hint("Save new emails directly to Documents.")
                 .checked(cur == SyncModeWire::Auto),
         ]
@@ -700,15 +703,20 @@ pub(super) fn ImapSourceEditor(
                                             options=tls_options
                                             disabled=Signal::derive(is_busy)
                                             on_select=Callback::new(move |v: String| {
-                                                if v == "starttls" {
-                                                    set_tls_mode.set(ImapTlsModeWire::StartTls);
-                                                    if port_raw.get_untracked().trim() == "993" {
-                                                        set_port_raw.set("143".to_string());
+                                                let Ok(mode) = v.parse::<ImapTlsModeWire>() else {
+                                                    return;
+                                                };
+                                                set_tls_mode.set(mode);
+                                                match mode {
+                                                    ImapTlsModeWire::StartTls => {
+                                                        if port_raw.get_untracked().trim() == "993" {
+                                                            set_port_raw.set("143".to_string());
+                                                        }
                                                     }
-                                                } else {
-                                                    set_tls_mode.set(ImapTlsModeWire::Implicit);
-                                                    if port_raw.get_untracked().trim() == "143" {
-                                                        set_port_raw.set("993".to_string());
+                                                    ImapTlsModeWire::Implicit => {
+                                                        if port_raw.get_untracked().trim() == "143" {
+                                                            set_port_raw.set("993".to_string());
+                                                        }
                                                     }
                                                 }
                                             })
@@ -722,7 +730,7 @@ pub(super) fn ImapSourceEditor(
                             <span class="security-note-icon"><Icon name=IconName::Lock size=IconSize::Sm /></span>
                             <span>
                                 "Encrypted; hidden from AI agents. Read-only sync into "
-                                <code>{target_space}</code>"."
+                                <code>{target_space.into_inner()}</code>"."
                             </span>
                         </p>
                     </section>
@@ -982,11 +990,12 @@ pub(super) fn ImapSourceEditor(
                                         options=sync_mode_options
                                         disabled=Signal::derive(is_busy)
                                         on_select=Callback::new(move |v: String| {
-                                            if v == "auto" {
-                                                set_sync_mode.set(SyncModeWire::Auto);
+                                            let Ok(mode) = v.parse::<SyncModeWire>() else {
+                                                return;
+                                            };
+                                            set_sync_mode.set(mode);
+                                            if mode == SyncModeWire::Auto {
                                                 set_advanced_open.set(true);
-                                            } else {
-                                                set_sync_mode.set(SyncModeWire::Manual);
                                             }
                                         })
                                     />

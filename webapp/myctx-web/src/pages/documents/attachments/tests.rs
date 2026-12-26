@@ -94,17 +94,17 @@ fn filter_attachments_combines_kind_filter_and_case_insensitive_search() -> anyh
         )?,
     ];
 
-    let pdfs = filter_attachments(files.clone(), "pdf", "");
+    let pdfs = filter_attachments(files.clone(), Some(AttachmentKind::Pdf), "");
     assert_eq!(pdfs.len(), 1);
     assert_eq!(pdfs[0].id, file_id(1)?);
 
-    let porch_all = filter_attachments(files.clone(), "all", "  PORCH ");
+    let porch_all = filter_attachments(files.clone(), None, "  PORCH ");
     assert_eq!(
         porch_all.iter().map(|f| f.id).collect::<Vec<_>>(),
         vec![file_id(2)?, file_id(3)?]
     );
 
-    let porch_other = filter_attachments(files, "other", "porch");
+    let porch_other = filter_attachments(files, Some(AttachmentKind::Other), "porch");
     assert_eq!(porch_other.len(), 1);
     assert_eq!(porch_other[0].id, file_id(3)?);
     Ok(())

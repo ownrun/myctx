@@ -9,7 +9,7 @@ use myctx_wire::sources::{
 
 use super::model::{extract_sender_display, format_thread_member_date, member_preview_key};
 use super::state::FeedState;
-use crate::routes::{ConsoleRoute, FlashMessage};
+use crate::routes::{ConsoleRoute, FlashMessage, LinkRelationPreset};
 use crate::ui::{
     DocPickerOption, DocumentSearchPicker, DropdownAlign, DropdownMenu, DropdownOption,
     DropdownSize, DropdownVariant, FlashError, FlushRadioRow, Icon, IconName, IconSize,
@@ -17,30 +17,17 @@ use crate::ui::{
     format_relative_past_ts, format_ts_iso,
 };
 
-const FEED_LINK_RELATIONS: &[(&str, &str, &str)] = &[
-    ("evidence_for", "Evidence for", "Supports a claim or filing"),
-    ("part_of", "Part of", "Belongs to a parent"),
-    ("related_to", "Related to", "General link"),
-    ("supersedes", "Supersedes", "Replaces an older document"),
-];
-
-fn feed_relation_label(raw: &str) -> String {
-    FEED_LINK_RELATIONS
-        .iter()
-        .find(|(val, _, _)| *val == raw)
-        .map_or_else(|| raw.replace('_', " "), |(_, lbl, _)| (*lbl).to_string())
-}
-
 #[component]
 pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl IntoView {
     let relation_dropdown_options = Signal::derive(move || {
         let cur = state.link_relation.get();
-        FEED_LINK_RELATIONS
+        LinkRelationPreset::FEED_ORDER
             .iter()
-            .map(|(val, lbl, hint)| {
-                DropdownOption::new(*val, *lbl)
-                    .hint(*hint)
-                    .checked(cur == *val)
+            .copied()
+            .map(|preset| {
+                DropdownOption::new(preset.as_str(), preset.title_label())
+                    .hint(preset.hint())
+                    .checked(cur == preset)
             })
             .collect::<Vec<_>>()
     });
@@ -136,12 +123,16 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                 </div>
                                 <div class="link-form-controls u-mt-6">
                                     <DropdownMenu
-                                        label=Signal::derive(move || feed_relation_label(&state.link_relation.get()))
+                                        label=Signal::derive(move || state.link_relation.get().title_label().to_string())
                                         aria_label="Link relation"
                                         sheet_title="Relation"
                                         options=relation_dropdown_options
                                         disabled=Signal::derive(move || state.mutating.get())
-                                        on_select=Callback::new(move |val: String| state.set_link_relation.set(val))
+                                        on_select=Callback::new(move |val: String| {
+                                            if let Some(preset) = LinkRelationPreset::parse_str(&val) {
+                                                state.set_link_relation.set(preset);
+                                            }
+                                        })
                                         variant=DropdownVariant::Select
                                         size=DropdownSize::Md
                                         align=DropdownAlign::Left

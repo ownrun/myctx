@@ -1,6 +1,7 @@
 use myctx_types::{
-    AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentSortOrder, DocumentUuid, OriginFilter,
-    SecretFieldId, SourcePrefix, SourceUuid, SpaceName, Tag,
+    AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentSortOrder, DocumentUuid, FileKind,
+    LinkRelation, LinkRelationError, OidcProviderId, OriginFilter, SecretFieldId, SourcePrefix,
+    SourceUuid, SpaceName, Tag,
 };
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
 use url::{Url, form_urlencoded};
@@ -196,6 +197,66 @@ impl SettingsRoute {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
 )]
+#[strum(serialize_all = "snake_case", ascii_case_insensitive)]
+pub enum LinkRelationPreset {
+    #[default]
+    RelatedTo,
+    PartOf,
+    EvidenceFor,
+    Supersedes,
+}
+
+impl LinkRelationPreset {
+    pub const FEED_ORDER: &'static [Self] = &[
+        Self::EvidenceFor,
+        Self::PartOf,
+        Self::RelatedTo,
+        Self::Supersedes,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RelatedTo => "related to",
+            Self::PartOf => "part of",
+            Self::EvidenceFor => "evidence for",
+            Self::Supersedes => "supersedes",
+        }
+    }
+
+    pub const fn title_label(self) -> &'static str {
+        match self {
+            Self::RelatedTo => "Related to",
+            Self::PartOf => "Part of",
+            Self::EvidenceFor => "Evidence for",
+            Self::Supersedes => "Supersedes",
+        }
+    }
+
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::RelatedTo => "General link",
+            Self::PartOf => "Belongs to a parent",
+            Self::EvidenceFor => "Supports a claim or filing",
+            Self::Supersedes => "Replaces an older document",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        raw.trim().parse().ok()
+    }
+
+    pub fn to_link_relation(self) -> Result<LinkRelation, LinkRelationError> {
+        LinkRelation::try_new(self.as_str())
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
+)]
 #[strum(serialize_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
@@ -222,39 +283,99 @@ impl ThemeMode {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, AsRefStr, IntoStaticStr, EnumString, VariantArray,
-)]
-#[strum(serialize_all = "lowercase")]
-pub enum FileKindFilter {
-    #[default]
-    All,
-    Pdf,
-    Image,
-    Text,
-    Other,
-}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileKindFilter(pub Option<FileKind>);
 
 impl FileKindFilter {
+    pub const ALL: Self = Self(None);
+
+    pub const fn of(kind: FileKind) -> Self {
+        Self(Some(kind))
+    }
+
+    pub const fn is_all(self) -> bool {
+        self.0.is_none()
+    }
+
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Pdf => "PDFs",
-            Self::Image => "Images",
-            Self::Text => "Text",
-            Self::Other => "Other",
+        match self.0 {
+            None => "All",
+            Some(FileKind::Pdf) => "PDFs",
+            Some(FileKind::Image) => "Images",
+            Some(FileKind::Text) => "Text",
+            Some(FileKind::Other) => "Other",
         }
     }
 
     pub fn query_value(self) -> Option<&'static str> {
-        match self {
-            Self::All => None,
-            other => Some(other.into()),
-        }
+        self.0.map(FileKind::as_str)
     }
 
     pub fn from_query(raw: Option<&str>) -> Self {
-        raw.and_then(|s| s.parse().ok()).unwrap_or_default()
+        Self(raw.and_then(FileKind::parse_case_insensitive))
+    }
+
+    pub fn all_options() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::ALL).chain(FileKind::VARIANTS.iter().copied().map(Self::of))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DocPanel {
+    #[default]
+    Reader,
+    History,
+    Files,
+    Relations,
+    Access,
+    Secret,
+}
+
+impl DocPanel {
+    pub fn from_view_query(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("history") => Self::History,
+            Some("links" | "relations") => Self::Relations,
+            Some("files") => Self::Files,
+            Some("access") => Self::Access,
+            Some("secret") => Self::Secret,
+            _ => Self::Reader,
+        }
+    }
+
+    pub const fn as_view_query(self) -> Option<&'static str> {
+        match self {
+            Self::Reader => None,
+            Self::History => Some("history"),
+            Self::Relations => Some("links"),
+            Self::Files => Some("files"),
+            Self::Access => Some("access"),
+            Self::Secret => Some("secret"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HistoryMode {
+    #[default]
+    Diff,
+    Snapshot,
+}
+
+impl HistoryMode {
+    pub fn from_query(raw: Option<&str>) -> Self {
+        if raw.is_some_and(|s| s.trim().eq_ignore_ascii_case("snapshot")) {
+            Self::Snapshot
+        } else {
+            Self::Diff
+        }
+    }
+
+    pub const fn as_query(self) -> Option<&'static str> {
+        match self {
+            Self::Diff => None,
+            Self::Snapshot => Some("snapshot"),
+        }
     }
 }
 
@@ -273,8 +394,8 @@ pub enum ConsoleRoute {
     },
     Document {
         id: DocumentUuid,
-        view: Option<String>,
-        hmode: Option<String>,
+        view: DocPanel,
+        hmode: HistoryMode,
         version: Option<i32>,
         compare_from: Option<i32>,
     },
@@ -305,25 +426,6 @@ fn normalize_source_prefix(raw: Option<&str>) -> Option<SourcePrefix> {
     SourcePrefix::try_new(raw?).ok()
 }
 
-fn normalize_doc_view(raw: Option<&str>) -> Option<String> {
-    match raw?.trim().to_ascii_lowercase().as_str() {
-        "history" => Some("history".to_string()),
-        "links" | "relations" => Some("links".to_string()),
-        "files" => Some("files".to_string()),
-        "access" => Some("access".to_string()),
-        "secret" => Some("secret".to_string()),
-        _ => None,
-    }
-}
-
-fn normalize_history_mode(raw: Option<&str>) -> Option<String> {
-    if raw?.trim().eq_ignore_ascii_case("snapshot") {
-        Some("snapshot".to_string())
-    } else {
-        None
-    }
-}
-
 impl ConsoleRoute {
     pub const fn documents_all() -> Self {
         Self::Documents {
@@ -341,8 +443,8 @@ impl ConsoleRoute {
     pub const fn document(id: DocumentUuid) -> Self {
         Self::Document {
             id,
-            view: None,
-            hmode: None,
+            view: DocPanel::Reader,
+            hmode: HistoryMode::Diff,
             version: None,
             compare_from: None,
         }
@@ -403,19 +505,17 @@ impl ConsoleRoute {
                 compare_from,
             } => {
                 ser.append_pair("document", &id.to_string());
-                if let Some(v) = normalize_doc_view(view.as_deref()) {
-                    ser.append_pair("view", &v);
-                    if v == "history" {
-                        let norm_hmode = normalize_history_mode(hmode.as_deref());
-                        let is_snapshot = norm_hmode.as_deref() == Some("snapshot");
-                        if let Some(hm) = norm_hmode {
-                            ser.append_pair("hmode", &hm);
+                if let Some(v) = view.as_view_query() {
+                    ser.append_pair("view", v);
+                    if *view == DocPanel::History {
+                        if let Some(hm) = hmode.as_query() {
+                            ser.append_pair("hmode", hm);
                         }
                         if let Some(ver) = version.filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
                         {
                             ser.append_pair("v", &ver.to_string());
                         }
-                        if !is_snapshot
+                        if *hmode != HistoryMode::Snapshot
                             && let Some(cmp) =
                                 compare_from.filter(|n| (1..=MAX_HISTORY_VERSION).contains(n))
                         {
@@ -597,14 +697,14 @@ impl ConsoleRoute {
             .or(legacy_item)
             .and_then(|s| DocumentUuid::parse(s.trim()).ok())
         {
-            let doc_view = normalize_doc_view(view.as_deref());
-            let is_hist = doc_view.as_deref() == Some("history");
+            let doc_view = DocPanel::from_view_query(view.as_deref());
+            let is_hist = doc_view == DocPanel::History;
             let norm_hmode = if is_hist {
-                normalize_history_mode(hmode.as_deref())
+                HistoryMode::from_query(hmode.as_deref())
             } else {
-                None
+                HistoryMode::Diff
             };
-            let is_snapshot = norm_hmode.as_deref() == Some("snapshot");
+            let is_snapshot = norm_hmode == HistoryMode::Snapshot;
             return Self::Document {
                 id,
                 view: doc_view,
@@ -1012,13 +1112,13 @@ pub fn build_login_href_with_draft(route: &ConsoleRoute, draft_token: Option<&st
 
 /// Build `/login?provider=<id>&return_to=...` for multi-provider OIDC sign-in.
 pub fn build_login_href_for_provider(
-    provider_id: &str,
+    provider_id: &OidcProviderId,
     route: &ConsoleRoute,
     draft_token: Option<&str>,
 ) -> String {
     let return_to = build_return_to(route, draft_token);
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    ser.append_pair("provider", provider_id);
+    ser.append_pair("provider", provider_id.as_str());
     if return_to != "/" {
         ser.append_pair("return_to", &return_to);
     }
@@ -1166,20 +1266,20 @@ mod tests {
             ConsoleRoute::document(doc_id),
             ConsoleRoute::Document {
                 id: doc_id,
-                view: Some("history".to_string()),
-                hmode: Some("snapshot".to_string()),
+                view: DocPanel::History,
+                hmode: HistoryMode::Snapshot,
                 version: Some(3),
                 compare_from: None,
             },
             ConsoleRoute::Document {
                 id: doc_id,
-                view: Some("history".to_string()),
-                hmode: None,
+                view: DocPanel::History,
+                hmode: HistoryMode::Diff,
                 version: Some(3),
                 compare_from: Some(1),
             },
             ConsoleRoute::Files {
-                kind: FileKindFilter::Pdf,
+                kind: FileKindFilter::of(FileKind::Pdf),
                 space: Some(family),
                 query: Some("vaccine".to_string()),
             },
@@ -1314,7 +1414,7 @@ mod tests {
         assert_eq!(
             ConsoleRoute::from_search("?space=INVALID SPACE!&tab=files&kind=exe"),
             ConsoleRoute::Files {
-                kind: FileKindFilter::All,
+                kind: FileKindFilter::ALL,
                 space: None,
                 query: None,
             }
@@ -1449,7 +1549,7 @@ mod tests {
         );
         assert_eq!(
             ConsoleRoute::Files {
-                kind: FileKindFilter::All,
+                kind: FileKindFilter::ALL,
                 space: Some(family),
                 query: None,
             }
@@ -1461,20 +1561,22 @@ mod tests {
             "Connectors"
         );
 
+        let dex = OidcProviderId::try_new("dex")?;
+        let github = OidcProviderId::try_new("github")?;
         assert_eq!(
-            build_login_href_for_provider("dex", &ConsoleRoute::documents_all(), None),
+            build_login_href_for_provider(&dex, &ConsoleRoute::documents_all(), None),
             "/login?provider=dex"
         );
         assert_eq!(
             build_login_href_for_provider(
-                "github",
+                &github,
                 &ConsoleRoute::Settings(SettingsRoute::account()),
                 None
             ),
             "/login?provider=github&return_to=%2F%3Ftab%3Dauth"
         );
         assert_eq!(
-            build_login_href_for_provider("dex", &ConsoleRoute::documents_all(), Some("tok123")),
+            build_login_href_for_provider(&dex, &ConsoleRoute::documents_all(), Some("tok123")),
             "/login?provider=dex&return_to=%2F%3Fdraft%3Dtok123"
         );
         Ok(())
@@ -1511,5 +1613,28 @@ mod tests {
             build_return_to(&ConsoleRoute::documents_all(), Some(&"z".repeat(1200))),
             "/"
         );
+    }
+
+    #[test]
+    fn link_relation_presets_and_file_kind_filters_roundtrip() -> anyhow::Result<()> {
+        LinkRelationPreset::VARIANTS.iter().copied().try_for_each(
+            |preset| -> anyhow::Result<()> {
+                let rel = preset.to_link_relation()?;
+                assert_eq!(rel.as_str(), preset.as_str());
+                assert_eq!(LinkRelationPreset::parse_str(preset.as_str()), Some(preset));
+                Ok(())
+            },
+        )?;
+        assert_eq!(
+            LinkRelationPreset::FEED_ORDER.len(),
+            LinkRelationPreset::VARIANTS.len()
+        );
+        let filters: Vec<FileKindFilter> = FileKindFilter::all_options().collect();
+        assert_eq!(filters.len(), FileKind::VARIANTS.len() + 1);
+        assert_eq!(filters[0], FileKindFilter::ALL);
+        filters.into_iter().for_each(|f| {
+            assert_eq!(FileKindFilter::from_query(f.query_value()), f);
+        });
+        Ok(())
     }
 }

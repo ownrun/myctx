@@ -5,7 +5,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentUuid, SpaceName, UserId, Username};
 use myctx_wire::agents::ApprovalDecision;
 use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_wire::content::{
@@ -71,12 +71,12 @@ impl ActivePage {
 
 #[derive(Clone)]
 pub(super) struct SignedInSession {
-    pub user_id: String,
-    pub username: String,
+    pub user_id: UserId,
+    pub username: Username,
     pub raw_display_name: String,
     pub account_label: String,
     pub account_initial: String,
-    pub target_space: String,
+    pub target_space: SpaceName,
     pub csrf_token: String,
     pub allow_secrets: bool,
     pub sources_enabled: bool,
@@ -107,12 +107,12 @@ pub(super) struct AppState {
     pub set_theme: WriteSignal<ThemeMode>,
     pub overview: ReadSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
     pub set_overview: WriteSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
-    pub expanded_spaces: ReadSignal<BTreeSet<String>>,
-    pub set_expanded_spaces: WriteSignal<BTreeSet<String>>,
-    pub space_tags: ReadSignal<BTreeMap<String, Vec<TagSummary>>>,
-    pub set_space_tags: WriteSignal<BTreeMap<String, Vec<TagSummary>>>,
-    pub loading_space_tags: ReadSignal<BTreeSet<String>>,
-    pub set_loading_space_tags: WriteSignal<BTreeSet<String>>,
+    pub expanded_spaces: ReadSignal<BTreeSet<SpaceName>>,
+    pub set_expanded_spaces: WriteSignal<BTreeSet<SpaceName>>,
+    pub space_tags: ReadSignal<BTreeMap<SpaceName, Vec<TagSummary>>>,
+    pub set_space_tags: WriteSignal<BTreeMap<SpaceName, Vec<TagSummary>>>,
+    pub loading_space_tags: ReadSignal<BTreeSet<SpaceName>>,
+    pub set_loading_space_tags: WriteSignal<BTreeSet<SpaceName>>,
     pub secret_pending_count: ReadSignal<usize>,
     pub set_secret_pending_count: WriteSignal<usize>,
     pub signing_out: ReadSignal<bool>,
@@ -184,9 +184,9 @@ impl AppState {
         let (theme, set_theme) = signal(load_saved_theme());
         let (overview, set_overview) =
             signal(Option::<Result<ContentOverviewResponse, ApiClientError>>::None);
-        let (expanded_spaces, set_expanded_spaces) = signal(BTreeSet::<String>::new());
-        let (space_tags, set_space_tags) = signal(BTreeMap::<String, Vec<TagSummary>>::new());
-        let (loading_space_tags, set_loading_space_tags) = signal(BTreeSet::<String>::new());
+        let (expanded_spaces, set_expanded_spaces) = signal(BTreeSet::<SpaceName>::new());
+        let (space_tags, set_space_tags) = signal(BTreeMap::<SpaceName, Vec<TagSummary>>::new());
+        let (loading_space_tags, set_loading_space_tags) = signal(BTreeSet::<SpaceName>::new());
         let (secret_pending_count, set_secret_pending_count) = signal(0usize);
         let (signing_out, set_signing_out) = signal(false);
         let (palette_open, set_palette_open) = signal(false);
@@ -876,10 +876,14 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::FileKind;
     use myctx_types::{CircleName, DocumentSortOrder, OriginFilter, SpaceName};
 
     use super::*;
-    use crate::routes::{CircleRouteTarget, FeedStatusFilter, FileKindFilter, SourceRouteTarget};
+    use crate::routes::{
+        CircleRouteTarget, DocPanel, FeedStatusFilter, FileKindFilter, HistoryMode,
+        SourceRouteTarget,
+    };
 
     #[test]
     fn maps_every_console_route_variant_to_active_page() -> anyhow::Result<()> {
@@ -910,8 +914,8 @@ mod tests {
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Document {
                 id: doc_a,
-                view: Some("history".to_string()),
-                hmode: Some("snapshot".to_string()),
+                view: DocPanel::History,
+                hmode: HistoryMode::Snapshot,
                 version: Some(3),
                 compare_from: None,
             }),
@@ -924,7 +928,7 @@ mod tests {
 
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Files {
-                kind: FileKindFilter::Pdf,
+                kind: FileKindFilter::of(FileKind::Pdf),
                 space: Some(SpaceName::try_new("family")?),
                 query: Some("receipt".to_string()),
             }),

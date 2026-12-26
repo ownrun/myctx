@@ -315,7 +315,7 @@ pub(super) fn ReaderInspector(
                         </Show>
 
                         {move || doc_state.get().and_then(Result::ok).map(|doc| {
-                            let can_upload_insp = matches!(doc.my_access.as_str(), "owner" | "write")
+                            let can_upload_insp = doc.my_access.can_write()
                                 && doc.archived_at.is_none()
                                 && can_access_vault.get();
                             let file_count = doc.files.len();

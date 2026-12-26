@@ -5,7 +5,7 @@ use myctx_types::FileUuid;
 use myctx_wire::content::{ContentFileView, PreviewKind};
 
 use super::engine::UploadController;
-use super::model::{count_attachment_kinds, filter_attachments};
+use super::model::{AttachmentKind, count_attachment_kinds, filter_attachments};
 use crate::api::build_file_download_url;
 use crate::routes::FlashMessage;
 use crate::ui::{
@@ -18,8 +18,8 @@ pub(super) fn AttachmentFilterToolbar(
     files: Signal<Vec<ContentFileView>>,
     file_filter: ReadSignal<String>,
     set_file_filter: WriteSignal<String>,
-    file_kind_filter: ReadSignal<&'static str>,
-    set_file_kind_filter: WriteSignal<&'static str>,
+    file_kind_filter: ReadSignal<Option<AttachmentKind>>,
+    set_file_kind_filter: WriteSignal<Option<AttachmentKind>>,
 ) -> impl IntoView {
     view! {
         <Show when=move || files.with(|f| f.len() >= 6)>
@@ -35,8 +35,8 @@ pub(super) fn AttachmentFilterToolbar(
                             <button
                                 type="button"
                                 class="files-fpill"
-                                class:files-fpill-active=move || file_kind_filter.get() == "all"
-                                on:click=move |_| set_file_kind_filter.set("all")
+                                class:files-fpill-active=move || file_kind_filter.get().is_none()
+                                on:click=move |_| set_file_kind_filter.set(None)
                             >
                                 <span>"All"</span>
                                 <span class="files-fpill-n tabular">{total}</span>
@@ -45,8 +45,8 @@ pub(super) fn AttachmentFilterToolbar(
                                 <button
                                     type="button"
                                     class="files-fpill"
-                                    class:files-fpill-active=move || file_kind_filter.get() == "pdf"
-                                    on:click=move |_| set_file_kind_filter.set("pdf")
+                                    class:files-fpill-active=move || file_kind_filter.get() == Some(AttachmentKind::Pdf)
+                                    on:click=move |_| set_file_kind_filter.set(Some(AttachmentKind::Pdf))
                                 >
                                     <span>"PDFs"</span>
                                     <span class="files-fpill-n tabular">{pdf_count}</span>
@@ -56,8 +56,8 @@ pub(super) fn AttachmentFilterToolbar(
                                 <button
                                     type="button"
                                     class="files-fpill"
-                                    class:files-fpill-active=move || file_kind_filter.get() == "image"
-                                    on:click=move |_| set_file_kind_filter.set("image")
+                                    class:files-fpill-active=move || file_kind_filter.get() == Some(AttachmentKind::Image)
+                                    on:click=move |_| set_file_kind_filter.set(Some(AttachmentKind::Image))
                                 >
                                     <span>"Images"</span>
                                     <span class="files-fpill-n tabular">{img_count}</span>
@@ -67,8 +67,8 @@ pub(super) fn AttachmentFilterToolbar(
                                 <button
                                     type="button"
                                     class="files-fpill"
-                                    class:files-fpill-active=move || file_kind_filter.get() == "other"
-                                    on:click=move |_| set_file_kind_filter.set("other")
+                                    class:files-fpill-active=move || file_kind_filter.get() == Some(AttachmentKind::Other)
+                                    on:click=move |_| set_file_kind_filter.set(Some(AttachmentKind::Other))
                                 >
                                     <span>"Other"</span>
                                     <span class="files-fpill-n tabular">{other_count}</span>
@@ -101,8 +101,8 @@ pub(super) fn AttachmentsTable(
     files: Signal<Vec<ContentFileView>>,
     file_filter: ReadSignal<String>,
     set_file_filter: WriteSignal<String>,
-    file_kind_filter: ReadSignal<&'static str>,
-    set_file_kind_filter: WriteSignal<&'static str>,
+    file_kind_filter: ReadSignal<Option<AttachmentKind>>,
+    set_file_kind_filter: WriteSignal<Option<AttachmentKind>>,
     file_agents_map: Memo<BTreeMap<FileUuid, Vec<String>>>,
     highlight_file_id: Signal<Option<FileUuid>>,
     busy_file: ReadSignal<Option<FileUuid>>,
@@ -170,7 +170,7 @@ pub(super) fn AttachmentsTable(
                             class="inline-link"
                             on:click=move |_| {
                                 set_file_filter.set(String::new());
-                                set_file_kind_filter.set("all");
+                                set_file_kind_filter.set(None);
                             }
                         >
                             "Reset"

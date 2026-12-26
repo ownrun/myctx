@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::extract_email_envelope;
-use myctx_types::{DocumentUuid, FileUuid, SpaceName};
+use myctx_types::{DocumentUuid, FileUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentDetailResponse, DocumentDetailQuery};
 use wasm_bindgen::JsCast;
@@ -44,13 +44,13 @@ use crate::ui::{
 pub fn DocumentReaderView(
     api: ConsoleApi,
     id: DocumentUuid,
-    user_id: String,
-    current_username: String,
+    user_id: UserId,
+    current_username: Username,
     secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     can_import_email: Signal<bool>,
     uploads: UploadCapabilitiesView,
-    allowed_spaces: Signal<Vec<String>>,
+    allowed_spaces: Signal<Vec<SpaceName>>,
     focus_target: Signal<Option<DocumentFocusTarget>>,
     route_subview: Signal<DocSubviewRoute>,
     #[prop(optional)] previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
@@ -67,17 +67,14 @@ pub fn DocumentReaderView(
     let alive = AliveGuard::new();
     let load_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
-    let user_id_store = StoredValue::new(user_id);
     let username_store = StoredValue::new(current_username);
     let uploads_store = StoredValue::new(uploads);
 
     let initial_subview = route_subview.get_untracked();
     let (doc_state, set_doc_state) =
         signal(Option::<Result<ContentDocumentDetailResponse, ApiClientError>>::None);
-    let (active_panel, set_active_panel) =
-        signal(DocPanel::from_view_query(initial_subview.view.as_deref()));
-    let (history_mode_state, set_history_mode_state) =
-        signal(HistoryMode::from_query(initial_subview.hmode.as_deref()));
+    let (active_panel, set_active_panel) = signal(initial_subview.view);
+    let (history_mode_state, set_history_mode_state) = signal(initial_subview.hmode);
     let (history_ver_state, set_history_ver_state) = signal(initial_subview.version);
     let (history_cmp_state, set_history_cmp_state) = signal(initial_subview.compare_from);
     let (collapsed_sections, set_collapsed_sections) = signal(BTreeSet::<String>::new());
@@ -119,11 +116,11 @@ pub fn DocumentReaderView(
         move |panel: DocPanel, hmode: HistoryMode, ver: Option<i32>, cmp: Option<i32>| {
             let next = ConsoleRoute::Document {
                 id,
-                view: panel.as_view_query().map(str::to_string),
-                hmode: if panel == DocPanel::History && hmode == HistoryMode::Snapshot {
-                    Some("snapshot".to_string())
+                view: panel,
+                hmode: if panel == DocPanel::History {
+                    hmode
                 } else {
-                    None
+                    HistoryMode::Diff
                 },
                 version: if panel == DocPanel::History {
                     ver
@@ -145,7 +142,7 @@ pub fn DocumentReaderView(
     let inline_secret = InlineSecretController::new(id, api_store, alive, on_auth_err_cb);
     let edit = EditorController::new(
         id,
-        user_id_store,
+        user_id,
         api_store,
         alive,
         load_gen,
@@ -168,8 +165,8 @@ pub fn DocumentReaderView(
     // Back/Forward) into local panel/history state when no dirty/busy guard is active.
     Effect::new(move || {
         let sub = route_subview.get();
-        let next_panel = DocPanel::from_view_query(sub.view.as_deref());
-        let next_hmode = HistoryMode::from_query(sub.hmode.as_deref());
+        let next_panel = sub.view;
+        let next_hmode = sub.hmode;
         let blocked = (next_panel != DocPanel::Reader && edit.is_editing.get_untracked())
             || (next_panel != DocPanel::Secret && secret_dirty.get_untracked())
             || (next_panel != DocPanel::Files && upload_busy.get_untracked());
@@ -595,10 +592,7 @@ pub fn DocumentReaderView(
                         && doc_state
                             .get_untracked()
                             .and_then(Result::ok)
-                            .is_some_and(|d| {
-                                matches!(d.my_access.as_str(), "owner" | "write")
-                                    && d.archived_at.is_none()
-                            });
+                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
                     drop_tracker.on_dragenter(&ev, enabled);
                 }
                 on:dragover=move |ev: web_sys::DragEvent| {
@@ -607,10 +601,7 @@ pub fn DocumentReaderView(
                         && doc_state
                             .get_untracked()
                             .and_then(Result::ok)
-                            .is_some_and(|d| {
-                                matches!(d.my_access.as_str(), "owner" | "write")
-                                    && d.archived_at.is_none()
-                            });
+                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
                     drop_tracker.on_dragover(&ev, enabled);
                 }
                 on:dragleave=move |ev: web_sys::DragEvent| {
@@ -619,10 +610,7 @@ pub fn DocumentReaderView(
                         && doc_state
                             .get_untracked()
                             .and_then(Result::ok)
-                            .is_some_and(|d| {
-                                matches!(d.my_access.as_str(), "owner" | "write")
-                                    && d.archived_at.is_none()
-                            });
+                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
                     drop_tracker.on_dragleave(&ev, enabled);
                 }
                 on:drop=move |ev: web_sys::DragEvent| {
@@ -828,7 +816,7 @@ pub fn DocumentReaderView(
                                                     <AttachmentsPanel
                                                         api=api_store.get_value()
                                                         document_id=id
-                                                        user_id=user_id_store.get_value()
+                                                        user_id=user_id
                                                         files=files_sig
                                                         highlight_file_id=highlighted_file_id.into()
                                                         can_write=can_write_sig
@@ -853,7 +841,7 @@ pub fn DocumentReaderView(
                                                         .get()
                                                         .and_then(Result::ok)
                                                         .is_some_and(|d| {
-                                                            matches!(d.my_access.as_str(), "owner" | "write")
+                                                            d.my_access.can_write()
                                                                 && d.archived_at.is_none()
                                                         })
                                                 });

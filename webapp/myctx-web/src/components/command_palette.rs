@@ -119,7 +119,7 @@ fn build_nav_targets(
             keywords: "files attachments pdf uploads documents library".to_string(),
             badge: None,
             route: ConsoleRoute::Files {
-                kind: FileKindFilter::All,
+                kind: FileKindFilter::ALL,
                 space: None,
                 query: None,
             },

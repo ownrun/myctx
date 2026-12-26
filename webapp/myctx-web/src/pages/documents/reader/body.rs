@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::ParsedEmailBody;
-use myctx_types::{DocumentUuid, SecretFieldId, SpaceName};
+use myctx_types::{DocumentUuid, SecretFieldId, SpaceName, Username};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::edit::EditorController;
@@ -22,7 +22,7 @@ use crate::ui::{
 pub(super) fn ReaderDocActionBar(
     edit: EditorController,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
-    username_store: StoredValue<String>,
+    username_store: StoredValue<Username>,
     display_body: Signal<String>,
     body_copy: CopyFeedback,
     previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
@@ -51,9 +51,9 @@ pub(super) fn ReaderDocActionBar(
                     .into_any(),
                     None => {
                         let cur_space = doc_state.get().and_then(Result::ok).map(|d| d.space);
-                        let is_personal = cur_space
-                            .as_ref()
-                            .is_some_and(|sp| *sp == username_store.get_value());
+                        let is_personal = cur_space.as_ref().is_some_and(|sp| {
+                            username_store.with_value(|u| sp.as_str() == u.as_str())
+                        });
                         let sp_for_click = cur_space.clone();
                         let cur_space_label = cur_space
                             .map(SpaceName::into_inner)
@@ -122,7 +122,7 @@ pub(super) fn ReaderDocActionBar(
                 </Show>
                 <Show when=move || {
                     doc_state.get().and_then(Result::ok).is_some_and(|d| {
-                        matches!(d.my_access.as_str(), "owner" | "write") && d.archived_at.is_none()
+                        d.my_access.can_write() && d.archived_at.is_none()
                     })
                 }>
                     <Show

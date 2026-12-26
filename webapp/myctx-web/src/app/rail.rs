@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::SpaceName;
+use myctx_types::{CircleName, SpaceName};
 use myctx_wire::sources::SourceKindWire;
 
 use super::state::{AppState, SignedInSession};
@@ -30,7 +30,7 @@ pub(super) fn PrimaryRail(
     has_non_imap_source: Signal<bool>,
 ) -> impl IntoView {
     let api_for_space_tags = session.api.clone();
-    let toggle_space_expand = Callback::new(move |space_name: String| {
+    let toggle_space_expand = Callback::new(move |space_name: SpaceName| {
         let mut now_expanded = false;
         state.set_expanded_spaces.update(|set| {
             if set.contains(&space_name) {
@@ -92,15 +92,12 @@ pub(super) fn PrimaryRail(
 
     let rail_spaces = Memo::new(move |_| match state.overview.get() {
         Some(Ok(ov)) => {
-            let circle_names: BTreeSet<String> = ov
-                .circles
-                .into_iter()
-                .map(|c| c.circle.into_inner())
-                .collect();
+            let circle_names: BTreeSet<CircleName> =
+                ov.circles.into_iter().map(|c| c.circle).collect();
             ov.spaces
                 .into_iter()
                 .map(|s| {
-                    let is_circle = circle_names.contains(s.space.as_str());
+                    let is_circle = circle_names.iter().any(|c| c.as_str() == s.space.as_str());
                     let label = s.space.as_str().to_string();
                     RailSpaceItem {
                         space: s.space,
@@ -214,7 +211,7 @@ pub(super) fn PrimaryRail(
                             class="rail-nav-item"
                             class:rail-nav-item-active=move || matches!(state.route.get(), ConsoleRoute::Files { .. })
                             on:click=move |_| state.navigate(ConsoleRoute::Files {
-                                kind: FileKindFilter::All,
+                                kind: FileKindFilter::ALL,
                                 space: None,
                                 query: None,
                             })
@@ -262,14 +259,13 @@ pub(super) fn PrimaryRail(
                                     let is_circle = item.is_circle;
                                     let sp_active = sp.clone();
                                     let sp_click = sp.clone();
+                                    let sp_exp = sp.clone();
+                                    let sp_btn = sp.clone();
                                     let sp_for_tag = sp;
-                                    let label_exp = label.clone();
-                                    let label_btn = label.clone();
-                                    let label_children = label.clone();
                                     let label_aria = label.clone();
                                     let kind_hint = if is_circle { "Circle" } else { "Personal" };
                                     let is_exp = Signal::derive(move || {
-                                        state.expanded_spaces.get().contains(&label_exp)
+                                        state.expanded_spaces.get().contains(&sp_exp)
                                     });
                                     let space_row_active = move || {
                                         active_space().as_ref() == Some(&sp_active)
@@ -293,7 +289,7 @@ pub(super) fn PrimaryRail(
                                                             format!("Expand {label_aria} topics")
                                                         }
                                                     }
-                                                    on:click=move |_| toggle_space_expand.run(label_btn.clone())
+                                                    on:click=move |_| toggle_space_expand.run(sp_btn.clone())
                                                 >
                                                     <Icon name=IconName::Chevron size=IconSize::Sm />
                                                 </button>
@@ -321,15 +317,14 @@ pub(super) fn PrimaryRail(
                                             </div>
                                             <Show when=move || is_exp.get()>
                                                 {
-                                                    let lc = label_children.clone();
                                                     let sp_t = sp_for_tag.clone();
                                                     move || {
-                                                        let is_loading = state.loading_space_tags.get().contains(&lc);
-                                                        let lower = lc.to_ascii_lowercase();
+                                                        let is_loading = state.loading_space_tags.get().contains(&sp_t);
+                                                        let lower = sp_t.as_str().to_ascii_lowercase();
                                                         let tags: Vec<String> = state
                                                             .space_tags
                                                             .get()
-                                                            .get(&lc)
+                                                            .get(&sp_t)
                                                             .cloned()
                                                             .unwrap_or_default()
                                                             .into_iter()

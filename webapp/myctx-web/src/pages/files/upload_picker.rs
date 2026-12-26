@@ -366,8 +366,7 @@ pub(super) fn FilesUploadPicker(
             .get()
             .into_iter()
             .map(|doc| {
-                let can_attach = doc.archived_at.is_none()
-                    && matches!(doc.my_access.as_str(), "owner" | "write");
+                let can_attach = doc.archived_at.is_none() && doc.my_access.can_write();
                 let badge = if doc.archived_at.is_some() {
                     Some("archived".to_string())
                 } else if !can_attach {

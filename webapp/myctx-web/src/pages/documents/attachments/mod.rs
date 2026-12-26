@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, FileUuid};
+use myctx_types::{DocumentUuid, FileUuid, UserId};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::ContentFileView;
@@ -21,6 +21,7 @@ use myctx_wire::content::ContentFileView;
 use self::engine::UploadController;
 use self::history::{FileHistoryAndModals, FileHistoryState};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
+use self::model::AttachmentKind;
 use self::upload_ui::{UploadHeaderSection, UploadStagingAndProgress};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
@@ -30,7 +31,7 @@ use crate::ui::{AliveGuard, FileDropTracker, GenCounter, PreviewTarget, format_b
 pub fn AttachmentsPanel(
     api: ConsoleApi,
     document_id: DocumentUuid,
-    user_id: String,
+    user_id: UserId,
     files: Signal<Vec<ContentFileView>>,
     highlight_file_id: Signal<Option<FileUuid>>,
     #[prop(into)] can_write: Signal<bool>,
@@ -80,7 +81,7 @@ pub fn AttachmentsPanel(
     let drop_tracker = FileDropTracker::new();
     let drag_over = drop_tracker.signal();
     let (file_filter, set_file_filter) = signal(String::new());
-    let (file_kind_filter, set_file_kind_filter) = signal("all");
+    let (file_kind_filter, set_file_kind_filter) = signal(Option::<AttachmentKind>::None);
     let upload_input_ref = NodeRef::<leptos::html::Input>::new();
     let (file_approvals, set_file_approvals) = signal(Vec::<SecretApprovalView>::new());
 

@@ -26,8 +26,8 @@ use crate::ui::{
 pub fn AccessPanel(
     api: ConsoleApi,
     doc: Signal<ContentDocumentDetailResponse>,
-    current_username: String,
-    allowed_spaces: Signal<Vec<String>>,
+    current_username: Username,
+    allowed_spaces: Signal<Vec<SpaceName>>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -36,16 +36,16 @@ pub fn AccessPanel(
     let api_store = StoredValue::new(api);
     let current_user_store = StoredValue::new(current_username);
 
-    let (known_users, set_known_users) = signal(Vec::<String>::new());
+    let (known_users, set_known_users) = signal(Vec::<Username>::new());
     let (all_circles, set_all_circles) = signal(Vec::<CircleView>::new());
-    let (target_space, set_target_space) = signal(String::new());
+    let (target_space, set_target_space) = signal(Option::<SpaceName>::None);
     let (moving_space, set_moving_space) = signal(false);
     let (panel_error, set_panel_error) = signal(Option::<String>::None);
-    let last_space_doc_key = StoredValue::new_local(Option::<(DocumentUuid, String)>::None);
+    let last_space_doc_key = StoredValue::new_local(Option::<(DocumentUuid, SpaceName)>::None);
     let (member_name, set_member_name) = signal(String::new());
-    let (member_role, set_member_role) = signal("read".to_string());
+    let (member_role, set_member_role) = signal(AclRole::Read);
     let (circle_name, set_circle_name) = signal(String::new());
-    let (circle_access, set_circle_access) = signal("write".to_string());
+    let (circle_access, set_circle_access) = signal(CircleAccess::Write);
     let (busy, set_busy) = signal(false);
     let (busy_row, set_busy_row) = signal(Option::<String>::None);
     let (pending_action, set_pending_action) = signal(Option::<PendingAccessAction>::None);
@@ -65,12 +65,7 @@ pub fn AccessPanel(
             }
             match res {
                 Ok(resp) => {
-                    let _ = set_known_users.try_set(
-                        resp.known_users
-                            .into_iter()
-                            .map(Username::into_inner)
-                            .collect(),
-                    );
+                    let _ = set_known_users.try_set(resp.known_users);
                     let _ = set_all_circles.try_set(resp.circles);
                 }
                 Err(err) => {
@@ -89,13 +84,13 @@ pub fn AccessPanel(
     // Initialize target_space and clear inline error only when (doc.id, doc.space) changes.
     Effect::new(move || {
         let d = doc.get();
-        let next_key = (d.id, d.space.as_str().to_string());
+        let next_key = (d.id, d.space.clone());
         let changed = last_space_doc_key
             .try_with_value(|prev| prev.as_ref() != Some(&next_key))
             .unwrap_or(true);
         if changed {
             last_space_doc_key.set_value(Some(next_key));
-            set_target_space.set(d.space.into_inner());
+            set_target_space.set(Some(d.space));
             set_panel_error.set(None);
         }
     });
@@ -113,38 +108,25 @@ pub fn AccessPanel(
     });
 
     let merged_people = Memo::new(move |_| {
-        merge_effective_people(
-            &doc.get(),
-            &all_circles.get(),
-            &current_user_store.get_value(),
-        )
+        current_user_store
+            .with_value(|me| merge_effective_people(&doc.get(), &all_circles.get(), me))
     });
 
     let available_users = Memo::new(move |_| {
-        let direct: Vec<String> = doc
-            .get()
-            .members
-            .into_iter()
-            .map(|m| m.member.into_inner())
-            .collect();
+        let direct: Vec<Username> = doc.get().members.into_iter().map(|m| m.member).collect();
         known_users
             .get()
             .into_iter()
-            .filter(|u| !direct.iter().any(|d| d.eq_ignore_ascii_case(u)))
+            .filter(|u| !direct.contains(u))
             .collect::<Vec<_>>()
     });
 
     let available_circles = Memo::new(move |_| {
-        let linked: Vec<String> = doc
-            .get()
-            .circles
-            .into_iter()
-            .map(|c| c.circle.into_inner())
-            .collect();
+        let linked: Vec<CircleName> = doc.get().circles.into_iter().map(|c| c.circle).collect();
         all_circles
             .get()
             .into_iter()
-            .filter(|c| c.archived_at.is_none() && !linked.iter().any(|l| l == c.name.as_str()))
+            .filter(|c| c.archived_at.is_none() && !linked.contains(&c.name))
             .collect::<Vec<_>>()
     });
 
@@ -198,23 +180,16 @@ pub fn AccessPanel(
         if !can_manage.get_untracked() {
             return;
         }
-        let sp = match SpaceName::try_new(target_space.get()) {
-            Ok(sp) => sp,
-            Err(err) => {
-                set_panel_error.set(Some(err.to_string()));
-                return;
-            }
+        let Some(sp) = target_space.get() else {
+            return;
         };
         let doc_now = doc.get_untracked();
-        if sp.as_str() == doc_now.space {
+        if sp == doc_now.space {
             set_panel_error.set(Some("Document is already in that space.".to_string()));
             return;
         }
-        if doc_now.has_secret
-            && !sp
-                .as_str()
-                .eq_ignore_ascii_case(&current_user_store.get_value())
-        {
+        let is_own_personal = current_user_store.with_value(|me| sp.as_str() == me.as_str());
+        if doc_now.has_secret && !is_own_personal {
             set_pending_action.set(Some(PendingAccessAction::ConfirmMoveSpace { space: sp }));
         } else {
             execute_move_space(sp, false);
@@ -248,7 +223,7 @@ pub fn AccessPanel(
             match res {
                 Ok(_) => {
                     let _ = set_member_name.try_set(String::new());
-                    let _ = set_member_role.try_set("read".to_string());
+                    let _ = set_member_role.try_set(AclRole::Read);
                     let _ = on_flash.try_run(FlashMessage::ok("Member added."));
                     let _ = on_reload_doc.try_run(());
                 }
@@ -283,10 +258,7 @@ pub fn AccessPanel(
                 return;
             }
         };
-        let Some(role) = AclRole::parse_case_insensitive(&member_role.get()) else {
-            let _ = on_flash.try_run(FlashMessage::err("Invalid member role."));
-            return;
-        };
+        let role = member_role.get();
         let doc_now = doc.get_untracked();
         if doc_now.has_secret || role == AclRole::Owner {
             set_pending_action.set(Some(PendingAccessAction::ConfirmAddMember {
@@ -327,7 +299,7 @@ pub fn AccessPanel(
                 match res {
                     Ok(_) => {
                         let _ = set_circle_name.try_set(String::new());
-                        let _ = set_circle_access.try_set("write".to_string());
+                        let _ = set_circle_access.try_set(CircleAccess::Write);
                         let _ = on_flash.try_run(FlashMessage::ok("Circle linked."));
                         let _ = on_reload_doc.try_run(());
                     }
@@ -361,10 +333,7 @@ pub fn AccessPanel(
                 return;
             }
         };
-        let Some(access) = CircleAccess::parse_case_insensitive(&circle_access.get()) else {
-            let _ = on_flash.try_run(FlashMessage::err("Invalid circle access level selected."));
-            return;
-        };
+        let access = circle_access.get();
         if doc.get_untracked().has_secret {
             set_pending_action.set(Some(PendingAccessAction::ConfirmLinkCircle {
                 circle,
@@ -375,18 +344,15 @@ pub fn AccessPanel(
         }
     };
 
-    let execute_role_change = move |member_raw: String, new_role: AclRole| {
+    let execute_role_change = move |member: Username, new_role: AclRole| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
         let Some(alive_tok) = alive.token() else {
             return;
         };
-        let Ok(member) = Username::parse_normalized(&member_raw) else {
-            return;
-        };
         let doc_id = doc.get_untracked().id;
-        set_busy_row.set(Some(format!("member:{member_raw}")));
+        set_busy_row.set(Some(format!("member:{member}")));
         spawn_local(async move {
             let res = client
                 .set_document_member_role(
@@ -453,14 +419,11 @@ pub fn AccessPanel(
                 let Some(alive_tok) = alive.token() else {
                     return;
                 };
-                let Ok(uname) = Username::parse_normalized(&member) else {
-                    return;
-                };
                 let doc_id = doc.get_untracked().id;
                 set_busy_row.set(Some(format!("member:{member}")));
                 spawn_local(async move {
                     let res = client
-                        .remove_document_member(doc_id, &uname, &OptionalReasonRequest::default())
+                        .remove_document_member(doc_id, &member, &OptionalReasonRequest::default())
                         .await;
                     if !alive_tok.load(Ordering::Acquire) {
                         crate::ui::report_browser_error(res, "change document access");
@@ -494,14 +457,11 @@ pub fn AccessPanel(
                 let Some(alive_tok) = alive.token() else {
                     return;
                 };
-                let Ok(cname) = CircleName::try_new(&circle) else {
-                    return;
-                };
                 let doc_id = doc.get_untracked().id;
                 set_busy_row.set(Some(format!("circle:{circle}")));
                 spawn_local(async move {
                     let res = client
-                        .unlink_document_circle(doc_id, &cname, &OptionalReasonRequest::default())
+                        .unlink_document_circle(doc_id, &circle, &OptionalReasonRequest::default())
                         .await;
                     if !alive_tok.load(Ordering::Acquire) {
                         crate::ui::report_browser_error(res, "change document access");
@@ -639,15 +599,19 @@ pub fn AccessPanel(
         let circles_list = all_circles.get();
         let _ = allowed_spaces.get();
         let cur_target = target_space.get();
-        let is_checked = |sp: &str| cur_target == sp || (cur_target.is_empty() && sp == cur);
+        let is_checked = |sp: &str| {
+            cur_target
+                .as_ref()
+                .map_or_else(|| sp == cur.as_str(), |t| t.as_str() == sp)
+        };
         let mut opts = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        if !me.is_empty() && seen.insert(me.clone()) {
+        if seen.insert(me.as_str().to_string()) {
             opts.push(
-                DropdownOption::new(me.clone(), me.clone())
+                DropdownOption::new(me.as_str(), me.as_str())
                     .hint("Personal space")
                     .icon(IconName::User)
-                    .checked(is_checked(&me)),
+                    .checked(is_checked(me.as_str())),
             );
         }
         circles_list.iter().for_each(|c| {
@@ -668,7 +632,7 @@ pub fn AccessPanel(
                 );
             }
         });
-        if !cur.is_empty() && seen.insert(cur.as_str().to_string()) {
+        if seen.insert(cur.as_str().to_string()) {
             opts.push(
                 DropdownOption::new(cur.as_str(), cur.as_str())
                     .icon(IconName::Users)
@@ -677,44 +641,44 @@ pub fn AccessPanel(
         }
         opts
     });
-    let member_role_opts_for = |cur: &'static str| {
+    let member_role_opts_for = |cur: AclRole| {
         Signal::derive(move || {
             vec![
-                DropdownOption::new("read", "read")
+                DropdownOption::new(AclRole::Read.as_str(), AclRole::Read.as_str())
                     .hint("Read only")
-                    .checked(cur == "read"),
-                DropdownOption::new("write", "write")
+                    .checked(cur == AclRole::Read),
+                DropdownOption::new(AclRole::Write.as_str(), AclRole::Write.as_str())
                     .hint("Edit content & files")
-                    .checked(cur == "write"),
-                DropdownOption::new("owner", "owner")
+                    .checked(cur == AclRole::Write),
+                DropdownOption::new(AclRole::Owner.as_str(), AclRole::Owner.as_str())
                     .hint("Full control")
-                    .checked(cur == "owner"),
+                    .checked(cur == AclRole::Owner),
             ]
         })
     };
     let add_member_role_options = Signal::derive(move || {
         let cur = member_role.get();
         vec![
-            DropdownOption::new("read", "read")
+            DropdownOption::new(AclRole::Read.as_str(), AclRole::Read.as_str())
                 .hint("Read only")
-                .checked(cur == "read"),
-            DropdownOption::new("write", "write")
+                .checked(cur == AclRole::Read),
+            DropdownOption::new(AclRole::Write.as_str(), AclRole::Write.as_str())
                 .hint("Edit content & files")
-                .checked(cur == "write"),
-            DropdownOption::new("owner", "owner")
+                .checked(cur == AclRole::Write),
+            DropdownOption::new(AclRole::Owner.as_str(), AclRole::Owner.as_str())
                 .hint("Full control")
-                .checked(cur == "owner"),
+                .checked(cur == AclRole::Owner),
         ]
     });
     let add_circle_access_options = Signal::derive(move || {
         let cur = circle_access.get();
         vec![
-            DropdownOption::new("read", "read")
+            DropdownOption::new(CircleAccess::Read.as_str(), CircleAccess::Read.as_str())
                 .hint("Read-only cap")
-                .checked(cur == "read"),
-            DropdownOption::new("write", "write")
+                .checked(cur == CircleAccess::Read),
+            DropdownOption::new(CircleAccess::Write.as_str(), CircleAccess::Write.as_str())
                 .hint("Up to write")
-                .checked(cur == "write"),
+                .checked(cur == CircleAccess::Write),
         ]
     });
     let available_user_options = Signal::derive(move || {
@@ -723,8 +687,8 @@ pub fn AccessPanel(
             .get()
             .into_iter()
             .map(|u| {
-                let checked = cur == u;
-                DropdownOption::new(u.clone(), u).checked(checked)
+                let checked = cur == u.as_str();
+                DropdownOption::new(u.as_str(), u.as_str()).checked(checked)
             })
             .collect::<Vec<_>>()
     });
@@ -734,9 +698,8 @@ pub fn AccessPanel(
             .get()
             .into_iter()
             .map(|c| {
-                let checked = cur == c.name;
-                let cname = c.name.into_inner();
-                let opt = DropdownOption::new(cname.clone(), cname).checked(checked);
+                let checked = cur == c.name.as_str();
+                let opt = DropdownOption::new(c.name.as_str(), c.name.as_str()).checked(checked);
                 if c.auto_co_own {
                     opt.hint("Joint ownership")
                 } else {
@@ -766,7 +729,9 @@ pub fn AccessPanel(
                             <div class="row-title-line">
                                 <span class="row-cue" aria-hidden="true">
                                     {move || {
-                                        let is_personal = doc.get().space == current_user_store.get_value();
+                                        let is_personal = current_user_store.with_value(|me| {
+                                            doc.get().space.as_str() == me.as_str()
+                                        });
                                         view! {
                                             <Icon
                                                 name=if is_personal { IconName::User } else { IconName::Users }
@@ -786,8 +751,10 @@ pub fn AccessPanel(
                             <form on:submit=move_space class="access-space-controls">
                                 <DropdownMenu
                                     label=Signal::derive(move || {
-                                        let t = target_space.get();
-                                        if t.is_empty() { doc.get().space.into_inner() } else { t }
+                                        target_space
+                                            .get()
+                                            .unwrap_or_else(|| doc.get().space)
+                                            .into_inner()
                                     })
                                     aria_label="Move document to space"
                                     sheet_title="Move to space"
@@ -796,14 +763,19 @@ pub fn AccessPanel(
                                     align=DropdownAlign::Right
                                     options=space_move_options
                                     disabled=Signal::derive(move || busy.get())
-                                    on_select=Callback::new(move |val: String| set_target_space.set(val))
+                                    on_select=Callback::new(move |val: String| {
+                                        if let Ok(sp) = SpaceName::try_new(val) {
+                                            set_target_space.set(Some(sp));
+                                        }
+                                    })
                                 />
                                 <button
                                     type="submit"
                                     class="btn btn-sm"
                                     disabled=move || {
                                         let t = target_space.get();
-                                        busy.get() || t.is_empty() || t == doc.get().space
+                                        busy.get()
+                                            || t.as_ref().is_none_or(|sp| *sp == doc.get().space)
                                     }
                                 >
                                     {move || if moving_space.get() { "Moving..." } else { "Move" }}
@@ -837,8 +809,8 @@ pub fn AccessPanel(
                             return view! { <div class="flush-empty">"No people."</div> }.into_any();
                         }
                         people.into_iter().map(|p| {
-                            let uname = p.username.clone();
-                            let is_self = uname.eq_ignore_ascii_case(&cur_user);
+                            let uname = p.username;
+                            let is_self = uname == cur_user;
                             let is_direct_owner = p.direct_role == Some(AclRole::Owner);
                             let is_sole_owner = is_self && is_direct_owner && owners <= 1;
                             let can_change_role = p.direct_role.is_some() && manage && !is_direct_owner;
@@ -848,7 +820,7 @@ pub fn AccessPanel(
                             let name_role = uname.clone();
                             let name_rm = uname.clone();
                             let direct_role = p.direct_role;
-                            let via_names: Vec<String> = p.via_circles.iter().map(|(c, _)| c.clone()).collect();
+                            let via_names: Vec<&str> = p.via_circles.iter().map(|(c, _)| c.as_str()).collect();
                             let subtitle = match direct_role {
                                 Some(AclRole::Owner) if owners > 1 && !via_names.is_empty() => format!("Joint owner \u{00B7} Also in {}", via_names.join(", ")),
                                 Some(AclRole::Owner) if owners > 1 => "Joint owner".to_string(),
@@ -863,7 +835,7 @@ pub fn AccessPanel(
                                 <div class="flush-row">
                                     <div class="row-main">
                                         <div class="row-title-line">
-                                            <span class="row-title">{uname}</span>
+                                            <span class="row-title">{uname.into_inner()}</span>
                                             {is_self.then(|| view! { <span class="micro-label">"You"</span> })}
                                         </div>
                                         <div class="row-sub">{subtitle}</div>
@@ -879,7 +851,7 @@ pub fn AccessPanel(
                                                     variant=DropdownVariant::Select
                                                     size=DropdownSize::Sm
                                                     align=DropdownAlign::Right
-                                                    options=member_role_opts_for(cur_r.as_str())
+                                                    options=member_role_opts_for(cur_r)
                                                     disabled=Signal::derive(move || {
                                                         busy_row.get().as_deref() == Some(row_key.as_str()) || is_sole_owner
                                                     })
@@ -983,7 +955,7 @@ pub fn AccessPanel(
                             }
                         }}
                         <DropdownMenu
-                            label=Signal::derive(move || member_role.get())
+                            label=Signal::derive(move || member_role.get().as_str().to_string())
                             aria_label="Role for new member"
                             sheet_title="Access role"
                             variant=DropdownVariant::Select
@@ -991,7 +963,11 @@ pub fn AccessPanel(
                             align=DropdownAlign::Right
                             options=add_member_role_options
                             disabled=Signal::derive(move || busy.get())
-                            on_select=Callback::new(move |val: String| set_member_role.set(val))
+                            on_select=Callback::new(move |val: String| {
+                                if let Some(role) = AclRole::parse_case_insensitive(&val) {
+                                    set_member_role.set(role);
+                                }
+                            })
                         />
                         <button
                             type="submit"
@@ -1026,10 +1002,10 @@ pub fn AccessPanel(
                                 let row_key_rm = row_key.clone();
                                 let acc_opts = Signal::derive(move || {
                                     vec![
-                                        DropdownOption::new("read", "read")
+                                        DropdownOption::new(CircleAccess::Read.as_str(), CircleAccess::Read.as_str())
                                             .hint("Read-only cap")
                                             .checked(cur_acc == CircleAccess::Read),
-                                        DropdownOption::new("write", "write")
+                                        DropdownOption::new(CircleAccess::Write.as_str(), CircleAccess::Write.as_str())
                                             .hint("Up to write")
                                             .checked(cur_acc == CircleAccess::Write),
                                     ]
@@ -1103,7 +1079,7 @@ pub fn AccessPanel(
                                                             on:click=move |_| {
                                                                 set_pending_action.set(Some(
                                                                     PendingAccessAction::UnlinkCircle {
-                                                                        circle: cname_rm.as_str().to_string(),
+                                                                        circle: cname_rm.clone(),
                                                                     },
                                                                 ));
                                                             }
@@ -1164,7 +1140,7 @@ pub fn AccessPanel(
                             }
                         }}
                         <DropdownMenu
-                            label=Signal::derive(move || circle_access.get())
+                            label=Signal::derive(move || circle_access.get().as_str().to_string())
                             aria_label="Circle access level"
                             sheet_title="Circle access cap"
                             variant=DropdownVariant::Select
@@ -1172,7 +1148,11 @@ pub fn AccessPanel(
                             align=DropdownAlign::Right
                             options=add_circle_access_options
                             disabled=Signal::derive(move || busy.get())
-                            on_select=Callback::new(move |val: String| set_circle_access.set(val))
+                            on_select=Callback::new(move |val: String| {
+                                if let Some(acc) = CircleAccess::parse_case_insensitive(&val) {
+                                    set_circle_access.set(acc);
+                                }
+                            })
                         />
                         <button
                             type="submit"

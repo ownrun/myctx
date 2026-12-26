@@ -1,4 +1,4 @@
-use myctx_types::{DocumentUuid, FileUuid, UploadUuid};
+use myctx_types::{DocumentUuid, FileUuid, UploadUuid, UserId};
 use myctx_wire::content::{ContentFileView, PreviewKind};
 
 use crate::api::upload::{PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase};
@@ -39,7 +39,7 @@ pub(super) struct ActiveFileMeta {
 impl ActiveFileMeta {
     pub(super) fn identity<'a>(
         &'a self,
-        user_id: &'a str,
+        user_id: UserId,
         document_id: DocumentUuid,
     ) -> SessionIdentity<'a> {
         SessionIdentity {
@@ -129,19 +129,17 @@ pub(super) fn count_attachment_kinds(files: &[ContentFileView]) -> AttachmentKin
 
 pub(super) fn filter_attachments(
     files: Vec<ContentFileView>,
-    kind_filter: &str,
+    kind_filter: Option<AttachmentKind>,
     raw_query: &str,
 ) -> Vec<ContentFileView> {
     let needle = raw_query.trim().to_ascii_lowercase();
     files
         .into_iter()
         .filter(|f| {
-            let kind = classify_attachment_kind(f);
-            match kind_filter {
-                "pdf" if kind != AttachmentKind::Pdf => return false,
-                "image" if kind != AttachmentKind::Image => return false,
-                "other" if kind != AttachmentKind::Other => return false,
-                _ => {}
+            if let Some(expected) = kind_filter
+                && classify_attachment_kind(f) != expected
+            {
+                return false;
             }
             if needle.is_empty() {
                 return true;
