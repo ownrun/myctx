@@ -163,7 +163,7 @@ BEGIN
      OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
      OR context._document_access_for_user(p_document_id, v_caller_id) < 1 THEN
     RAISE EXCEPTION 'permission denied for vault secret read audit'
-      USING ERRCODE = '42501';
+      USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
   END IF;
 
   SELECT (
@@ -185,7 +185,7 @@ BEGIN
 
   IF NOT COALESCE(v_valid, FALSE) THEN
     RAISE EXCEPTION 'permission denied for vault secret read audit'
-      USING ERRCODE = '42501';
+      USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
   END IF;
 
   v_keys := COALESCE(
@@ -227,7 +227,7 @@ CREATE FUNCTION vault.log_secret_read(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF NOT context.has_scope('vault:read') THEN
-    RAISE EXCEPTION 'permission denied for vault secret read audit' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'permission denied for vault secret read audit' USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
   END IF;
   PERFORM vault.log_approved_field(p_document_id,p_version,p_space,p_keys);
 END;

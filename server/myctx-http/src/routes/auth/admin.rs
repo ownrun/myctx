@@ -176,15 +176,11 @@ async fn delete_api_auth_identity(
     Ok(api_json(StatusCode::OK, &OkResponse::OK))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the sign-in audit log lives in mcp.*"
-)]
 async fn get_api_auth_activity(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    let rows = list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
+    let rows = list_user_auth_audit_log(&state.pools, session.user_id, 50)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth activity");

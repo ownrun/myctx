@@ -644,7 +644,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     reason = "tests the pool, not what a person can see"
 )]
 #[tokio::test]
-async fn a_connection_returns_to_the_pool_without_role_and_settings() -> anyhow::Result<()> {
+async fn a_connection_returns_to_the_pool_without_role_settings_and_locks() -> anyhow::Result<()> {
     with_server(async |env| {
         let mut config = env.config.as_ref().clone();
         config.server.db_max_connections = 1;
@@ -653,17 +653,21 @@ async fn a_connection_returns_to_the_pool_without_role_and_settings() -> anyhow:
         let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *conn)
             .await?;
-        sqlx::raw_sql("SET ROLE myctx_user; SET myctx.scopes = 'console:full'")
-            .execute(&mut *conn)
-            .await?;
+        sqlx::raw_sql(
+            "SET ROLE myctx_user; SET myctx.scopes = 'console:full'; SELECT pg_advisory_lock(1)",
+        )
+        .execute(&mut *conn)
+        .await?;
         drop(conn);
-        let after: (i32, String, String) = sqlx::query_as(
+        let after: (i32, String, String, i64) = sqlx::query_as(
             "SELECT pg_backend_pid(), current_user::text,
-                    COALESCE(current_setting('myctx.scopes', true), '')",
+                    COALESCE(current_setting('myctx.scopes', true), ''),
+                    (SELECT count(*) FROM pg_locks
+                     WHERE locktype = 'advisory' AND pid = pg_backend_pid())",
         )
         .fetch_one(pools.main_pool())
         .await?;
-        assert_eq!(after, (before, "myctx_mcp".into(), String::new()));
+        assert_eq!(after, (before, "myctx_mcp".into(), String::new(), 0));
         Ok(())
     })
     .await

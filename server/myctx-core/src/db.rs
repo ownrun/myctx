@@ -136,10 +136,13 @@ impl UploadBudget {
     }
 }
 
-/// Clear the role and all settings before a connection returns to the pool. `RESET ALL` leaves the
-/// role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
+/// Clear the role, all settings and locks before a connection returns to the pool. `RESET ALL`
+/// leaves the role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
 async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
-    Ok(conn.execute("RESET ROLE; RESET ALL").await.is_ok())
+    Ok(conn
+        .execute("RESET ROLE; RESET ALL; SELECT pg_catalog.pg_advisory_unlock_all()")
+        .await
+        .is_ok())
 }
 
 /// Dual PostgreSQL connection pools:

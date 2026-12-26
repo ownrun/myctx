@@ -1,16 +1,25 @@
+use std::time::Duration;
+
 use anyhow::Result;
+use myctx_core::db::DbPools;
 use myctx_database_tests::isolated;
 use myctx_sources::SourceDraft;
 use myctx_types::UserId;
 use sqlx::PgPool;
+
+async fn connect(url: &str) -> Result<DbPools> {
+    let pool = PgPool::connect(url).await?;
+    let timeout = Duration::from_secs(5);
+    Ok(DbPools::from_pools(pool.clone(), pool, timeout, timeout))
+}
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn only_the_owner_can_consume_a_draft_once_across_replicas() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
-        let first = PgPool::connect(&url).await?;
-        let second = PgPool::connect(&url).await?;
+        let first = connect(&url).await?;
+        let second = connect(&url).await?;
         let owner = UserId::from_non_nil(db.create_user("alice").await?)?;
         let other = UserId::from_non_nil(db.create_user("bob").await?)?;
         let (draft, _) = SourceDraft {
