@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -12,7 +13,7 @@ use myctx_types::blob::{
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
 use crate::safe_fs::{
@@ -103,10 +104,11 @@ pub trait BlobStoreGc: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'_, Result<BlobListPage, BlobError>>;
 
-    /// Delete a batch of unreferenced blobs and report deleted vs failed references.
+    /// Delete a batch of listed, unreferenced blobs and report deleted vs failed references. A blob
+    /// that was stored again since it was listed stays, and is in neither list.
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>>;
 }
 
@@ -209,6 +211,43 @@ impl LocalPlaintextBlobStore {
         Ok(())
     }
 
+    /// Delete a blob unless [`BlobStore::put`] has replaced it since it was listed. Moving it away
+    /// before looking leaves no moment in which a new copy can be deleted.
+    async fn delete_unchanged(&self, blob: &BlobListEntry) -> Result<bool, BlobError> {
+        if self.read_only {
+            return Err(BlobError::Forbidden(
+                "LocalPlaintextBlobStore was opened read-only and cannot delete blobs.".to_string(),
+            ));
+        }
+        let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?)?;
+        let moved = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
+        match tokio::fs::rename(&path, &moved).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // The folder for the move can be missing too.
+                return match tokio::fs::try_exists(&path).await {
+                    Ok(false) => Ok(true),
+                    _ => Err(BlobError::Io(e)),
+                };
+            }
+            Err(e) => return Err(BlobError::Io(e)),
+        }
+        let written = tokio::fs::symlink_metadata(&moved)
+            .await
+            .and_then(|meta| meta.modified())
+            .map_err(BlobError::Io)?;
+        if written <= blob.modified_at {
+            tokio::fs::remove_file(&moved)
+                .await
+                .map_err(BlobError::Io)?;
+            return Ok(true);
+        }
+        tokio::fs::rename(&moved, &path)
+            .await
+            .map_err(BlobError::Io)?;
+        Ok(false)
+    }
+
     fn sha256_dir(&self) -> PathBuf {
         self.root.join("sha256")
     }
@@ -243,10 +282,9 @@ impl LocalPlaintextBlobStore {
     /// Enumerate all local blobs on disk (helper retained for local filesystem tooling/tests).
     pub async fn list_all_local(&self) -> Result<Vec<BlobEntry>, BlobError> {
         let sha_root = self.sha256_dir();
-        let entries = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
+        tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root, None, usize::MAX))
             .await
-            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
-        Ok(entries)
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))?
     }
 }
 
@@ -360,32 +398,12 @@ impl BlobStore for LocalPlaintextBlobStore {
                 return Err(err);
             }
 
-            // Atomically publish via hard_link (never overwrites existing immutable blob).
-            // `AlreadyExists` means a CAS entry already exists at `final_path`; verify its actual
-            // size and SHA-256 on disk before accepting deduplication so a damaged CAS file can
-            // never be silently committed.
-            let publish_res = match tokio::fs::hard_link(&tmp_path, &final_path).await {
+            // Also replaces an existing copy. The contents are the same, and the new date keeps
+            // cleanup from deleting them before the caller has recorded that they are in use.
+            let publish_res = match tokio::fs::rename(&tmp_path, &final_path).await {
                 Ok(()) => {
-                    sync_dir_async(level2).await?;
-                    Ok(())
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    verify_existing_local_blob(&final_path, total_bytes, sha_validated.as_str())
-                        .await
-                }
-                Err(e) if e.kind() == ErrorKind::Unsupported => {
-                    // Fallback on filesystems without hard links
-                    tokio::fs::rename(&tmp_path, &final_path)
-                        .await
-                        .map_err(BlobError::Io)?;
                     tmp_guard.disarm();
-                    sync_dir_async(level2).await?;
-                    return Ok(BlobPutResult {
-                        blob_ref,
-                        sha256_hex: sha_validated,
-                        size_bytes: total_bytes,
-                        stored_size_bytes: None,
-                    });
+                    sync_dir_async(level2).await
                 }
                 Err(e) => Err(BlobError::Io(e)),
             };
@@ -505,6 +523,43 @@ impl BlobStore for LocalPlaintextBlobStore {
         })
     }
 
+    fn open_verified_full(
+        &self,
+        blob_ref: &BlobRef,
+        expected_external_size: Option<u64>,
+        expected_sha256: Option<&str>,
+    ) -> BoxFuture<'_, Result<BlobRangeStream, BlobError>> {
+        let blob_ref = blob_ref.clone();
+        let expected_sha256 = expected_sha256.map(str::to_string);
+        Box::pin(async move {
+            let expected =
+                Sha256Hex::try_new(Self::extract_local_sha256(&blob_ref)?).map_err(|e| {
+                    BlobError::Internal(anyhow::anyhow!("invalid local blob digest: {e}"))
+                })?;
+            let mut stream = self
+                .open_range(
+                    &blob_ref,
+                    0,
+                    None,
+                    expected_external_size,
+                    expected_sha256.as_deref(),
+                )
+                .await?;
+            // Nobody has to read an empty stream, so check it now.
+            if stream.total_size == 0 && encode_hex_lower(&Sha256::digest([])) != expected.as_str()
+            {
+                return Err(BlobError::Io(damaged_blob(&expected)));
+            }
+            stream.reader = Box::pin(HashCheckedReader {
+                inner: stream.reader,
+                hasher: Sha256::new(),
+                remaining: stream.total_size,
+                expected,
+            });
+            Ok(stream)
+        })
+    }
+
     fn stat(&self, blob_ref: &BlobRef) -> BoxFuture<'_, Result<Option<BlobMeta>, BlobError>> {
         let blob_ref = blob_ref.clone();
         Box::pin(async move {
@@ -559,36 +614,26 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
         let cursor = cursor.map(str::to_string);
         let limit = limit.max(1);
         Box::pin(async move {
-            let mut all = tokio::task::spawn_blocking(move || scan_blobs_sync(&sha_root))
-                .await
-                .map_err(|e| {
-                    BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}"))
-                })??;
-            all.sort_by(|a, b| a.sha256_hex.cmp(&b.sha256_hex));
-
-            let filtered: Vec<BlobEntry> = match cursor {
-                Some(ref after) => all
-                    .into_iter()
-                    .filter(|e| e.sha256_hex.as_str() > after.as_str())
-                    .collect(),
-                None => all,
-            };
-
-            let has_more = filtered.len() > limit;
-            let page_items = filtered.into_iter().take(limit);
-            let mut entries = Vec::new();
-            let mut last_hex = None;
-            page_items.into_iter().for_each(|item| {
-                let hex = item.sha256_hex.as_str();
-                let key = format!("sha256/{}/{}/{}", &hex[0..2], &hex[2..4], hex);
-                last_hex = Some(hex.to_string());
-                entries.push(BlobListEntry {
-                    blob_ref: BlobRef::LocalSha256(item.sha256_hex),
-                    key,
-                    size_bytes: item.size_bytes,
-                    modified_at: item.modified_at,
-                });
-            });
+            let mut blobs = tokio::task::spawn_blocking(move || {
+                scan_blobs_sync(&sha_root, cursor.as_deref(), limit.saturating_add(1))
+            })
+            .await
+            .map_err(|e| BlobError::Internal(anyhow::anyhow!("blob scan task failed: {e}")))??;
+            let has_more = blobs.len() > limit;
+            blobs.truncate(limit);
+            let last_hex = blobs.last().map(|b| b.sha256_hex.to_string());
+            let entries = blobs
+                .into_iter()
+                .map(|item| {
+                    let hex = item.sha256_hex.as_str();
+                    BlobListEntry {
+                        key: format!("sha256/{}/{}/{}", &hex[0..2], &hex[2..4], hex),
+                        blob_ref: BlobRef::LocalSha256(item.sha256_hex),
+                        size_bytes: item.size_bytes,
+                        modified_at: item.modified_at,
+                    }
+                })
+                .collect();
 
             Ok(BlobListPage {
                 entries,
@@ -599,15 +644,16 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs = blobs.to_vec();
         Box::pin(async move {
             let mut out = BlobDeleteBatchResult::default();
-            for bref in blobs {
-                match self.delete(&bref).await {
-                    Ok(_) => out.deleted.push(bref),
-                    Err(err) => out.failed.push((bref, err.to_string())),
+            for blob in blobs {
+                match self.delete_unchanged(&blob).await {
+                    Ok(true) => out.deleted.push(blob.blob_ref),
+                    Ok(false) => {}
+                    Err(err) => out.failed.push((blob.blob_ref, err.to_string())),
                 }
             }
             Ok(out)
@@ -661,73 +707,6 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
     .map_err(BlobError::Io)
 }
 
-async fn verify_existing_local_blob(
-    path: &Path,
-    expected_size: u64,
-    expected_sha256: &str,
-) -> Result<(), BlobError> {
-    let sym_meta = tokio::fs::symlink_metadata(path)
-        .await
-        .map_err(BlobError::Io)?;
-    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} is not a regular file",
-            path.display()
-        )));
-    }
-
-    let mut opts = tokio::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    if O_NOFOLLOW != 0 {
-        opts.custom_flags(O_NOFOLLOW);
-    }
-    let mut file = opts.open(path).await.map_err(BlobError::Io)?;
-    let meta = file.metadata().await.map_err(BlobError::Io)?;
-    if !meta.is_file() {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} is not a regular file",
-            path.display()
-        )));
-    }
-    if meta.len() != expected_size {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} size {} does not match expected {} bytes on deduplication",
-            path.display(),
-            meta.len(),
-            expected_size
-        )));
-    }
-
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
-    let mut total_read = 0u64;
-    loop {
-        let n = file.read(&mut buf).await.map_err(BlobError::Io)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total_read = total_read.saturating_add(n as u64);
-    }
-    if total_read != expected_size {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} read {} bytes (expected {}) on deduplication",
-            path.display(),
-            total_read,
-            expected_size
-        )));
-    }
-    let actual_hex = encode_hex_lower(&hasher.finalize());
-    if !bool::from(actual_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} SHA-256 mismatch on deduplication: observed {actual_hex}, expected {expected_sha256}",
-            path.display()
-        )));
-    }
-    Ok(())
-}
-
 async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         let f = fs::File::open(&dir)?;
@@ -771,72 +750,133 @@ fn sweep_stale_tmp_parts(tmp_dir: &Path, max_age: Duration) -> Result<()> {
     Ok(())
 }
 
-fn scan_blobs_sync(sha_root: &Path) -> Result<Vec<BlobEntry>, BlobError> {
+/// Up to `limit` blobs in the order of their hash, starting after the hash `after`. Reads only the
+/// shard folders that it needs.
+fn scan_blobs_sync(
+    sha_root: &Path,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Vec<BlobEntry>, BlobError> {
+    let after = after.unwrap_or_default();
+    let first_hh = after.get(..2).unwrap_or_default();
+    let first_jj = after.get(2..4).unwrap_or_default();
     let mut out = Vec::new();
-    let l1_entries = match fs::read_dir(sha_root) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
+    shard_dirs(sha_root, first_hh)?
+        .into_iter()
+        .try_for_each(|(hh, dir)| {
+            if out.len() >= limit {
+                return Ok(());
+            }
+            let first_jj = if hh == first_hh { first_jj } else { "" };
+            shard_dirs(&dir, first_jj)?
+                .into_iter()
+                .try_for_each(|(jj, dir)| {
+                    if out.len() < limit {
+                        out.extend(shard_blobs(&dir, &format!("{hh}{jj}"), after)?);
+                    }
+                    Ok::<_, BlobError>(())
+                })
+        })?;
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// The two-digit folders in `parent` from `first` on, sorted by name.
+fn shard_dirs(parent: &Path, first: &str) -> Result<Vec<(String, PathBuf)>, BlobError> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(BlobError::Io(e)),
     };
-    l1_entries.into_iter().try_for_each(|l1| {
-        let l1 = l1.map_err(BlobError::Io)?;
-        let l1_meta = fs::symlink_metadata(l1.path()).map_err(BlobError::Io)?;
-        if !l1_meta.file_type().is_dir() {
-            return Ok::<_, BlobError>(());
+    let mut dirs = entries
+        .map(|entry| {
+            let entry = entry?;
+            let name = entry.file_name().into_string().ok().filter(|n| {
+                n.len() == 2
+                    && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && n.as_str() >= first
+            });
+            Ok(match name {
+                Some(name) if entry.file_type()?.is_dir() => Some((name, entry.path())),
+                _ => None,
+            })
+        })
+        .filter_map(std::io::Result::transpose)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    dirs.sort();
+    Ok(dirs)
+}
+
+/// The blobs in one shard folder after the hash `after`, sorted by hash.
+fn shard_blobs(dir: &Path, prefix: &str, after: &str) -> Result<Vec<BlobEntry>, BlobError> {
+    let mut blobs = fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            let hash = entry.file_name().to_str().and_then(|name| {
+                Sha256Hex::try_new(name)
+                    .ok()
+                    .filter(|_| name.starts_with(prefix) && name > after)
+            });
+            let Some(sha256_hex) = hash else {
+                return Ok(None);
+            };
+            let meta = entry.metadata()?;
+            Ok(meta.is_file().then(|| BlobEntry {
+                sha256_hex,
+                size_bytes: meta.len(),
+                modified_at: checked_metadata_effective_timestamp(&meta)
+                    .unwrap_or_else(invalid_timestamp_sentinel),
+            }))
+        })
+        .filter_map(std::io::Result::transpose)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    blobs.sort_by(|a, b| a.sha256_hex.cmp(&b.sha256_hex));
+    Ok(blobs)
+}
+
+/// Hashes contents while they are read. If the hash is wrong, the last bytes are an error, so a
+/// reader never gets damaged contents in full.
+struct HashCheckedReader {
+    inner: Pin<Box<dyn AsyncRead + Send>>,
+    hasher: Sha256,
+    remaining: u64,
+    expected: Sha256Hex,
+}
+
+impl AsyncRead for HashCheckedReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        std::task::ready!(this.inner.as_mut().poll_read(cx, buf))?;
+        let read = &buf.filled()[before..];
+        if read.is_empty() {
+            if this.remaining > 0 && buf.remaining() > 0 {
+                return Poll::Ready(Err(ErrorKind::UnexpectedEof.into()));
+            }
+            return Poll::Ready(Ok(()));
         }
-        let Some(hh) = l1.file_name().to_str().map(str::to_string) else {
-            return Ok::<_, BlobError>(());
-        };
-        if hh.len() != 2 || !hh.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Ok::<_, BlobError>(());
+        this.hasher.update(read);
+        this.remaining = this.remaining.saturating_sub(read.len() as u64);
+        if this.remaining == 0
+            && encode_hex_lower(&std::mem::take(&mut this.hasher).finalize())
+                != this.expected.as_str()
+        {
+            buf.set_filled(before);
+            return Poll::Ready(Err(damaged_blob(&this.expected)));
         }
-        fs::read_dir(l1.path())
-            .map_err(BlobError::Io)?
-            .try_for_each(|l2| {
-                let l2 = l2.map_err(BlobError::Io)?;
-                let l2_meta = fs::symlink_metadata(l2.path()).map_err(BlobError::Io)?;
-                if !l2_meta.file_type().is_dir() {
-                    return Ok::<_, BlobError>(());
-                }
-                let Some(jj) = l2.file_name().to_str().map(str::to_string) else {
-                    return Ok::<_, BlobError>(());
-                };
-                if jj.len() != 2 || !jj.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                    return Ok::<_, BlobError>(());
-                }
-                fs::read_dir(l2.path())
-                    .map_err(BlobError::Io)?
-                    .into_iter()
-                    .try_for_each(|item| {
-                        let item = item.map_err(BlobError::Io)?;
-                        let meta = fs::symlink_metadata(item.path()).map_err(BlobError::Io)?;
-                        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                            return Ok::<_, BlobError>(());
-                        }
-                        let file_name = item.file_name();
-                        let Some(hex_raw) = file_name.to_str() else {
-                            return Ok::<_, BlobError>(());
-                        };
-                        let Ok(sha256_hex) = Sha256Hex::try_new(hex_raw) else {
-                            return Ok::<_, BlobError>(());
-                        };
-                        if !sha256_hex.as_str().starts_with(&format!("{hh}{jj}")) {
-                            return Ok::<_, BlobError>(());
-                        }
-                        let modified_at = checked_metadata_effective_timestamp(&meta)
-                            .unwrap_or_else(invalid_timestamp_sentinel);
-                        out.push(BlobEntry {
-                            sha256_hex,
-                            size_bytes: meta.len(),
-                            modified_at,
-                        });
-                        Ok::<_, BlobError>(())
-                    })?;
-                Ok::<_, BlobError>(())
-            })?;
-        Ok::<_, BlobError>(())
-    })?;
-    Ok(out)
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn damaged_blob(expected: &Sha256Hex) -> std::io::Error {
+    std::io::Error::new(
+        ErrorKind::InvalidData,
+        format!("local blob {expected} does not match its SHA-256"),
+    )
 }
 
 pub fn encode_hex_lower(bytes: &[u8]) -> String {
@@ -905,6 +945,78 @@ mod tests {
         assert!(!store.delete(&res1.blob_ref).await?);
         assert!(store.stat(&res1.blob_ref).await?.is_none());
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_verified_read_never_returns_damaged_contents_in_full() -> anyhow::Result<()> {
+        let root = temp_root("damaged");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let read = async |blob: &BlobPutResult| -> anyhow::Result<(usize, bool)> {
+            let mut stream = store
+                .open_verified_full(&blob.blob_ref, None, Some(blob.sha256_hex.as_str()))
+                .await?;
+            let mut out = Vec::new();
+            let ok = stream.reader.read_to_end(&mut out).await.is_ok();
+            Ok((out.len(), ok))
+        };
+
+        let contents = vec![7u8; 200_000];
+        let blob = store
+            .put(Box::pin(Cursor::new(contents.clone())), 1 << 20)
+            .await?;
+        assert_eq!(read(&blob).await?, (contents.len(), true));
+        let mut damaged = contents.clone();
+        damaged[10] ^= 1;
+        fs::write(store.blob_path(&blob.sha256_hex)?, &damaged)?;
+        let (len, ok) = read(&blob).await?;
+        assert!(!ok && len < contents.len());
+
+        let empty = store.put(Box::pin(Cursor::new(Vec::new())), 1024).await?;
+        assert_eq!(read(&empty).await?, (0, true));
+        fs::write(store.blob_path(&blob.sha256_hex)?, b"")?;
+        assert!(read(&blob).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pages_list_every_blob_once_and_read_only_the_folders_they_need() -> anyhow::Result<()>
+    {
+        let root = temp_root("pages");
+        let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
+        let hashes = ["00aa", "00ab", "00ab", "07ff", "a000", "ff00"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, prefix)| format!("{prefix}{i:060}"))
+            .collect::<Vec<_>>();
+        hashes.iter().try_for_each(|hash| {
+            let path = store.blob_path(hash)?;
+            fs::create_dir_all(path.parent().context("shard folder")?)?;
+            fs::write(path, b"x")?;
+            anyhow::Ok(())
+        })?;
+        // A page that touches this folder fails.
+        #[cfg(unix)]
+        let set_mode = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(root.join("sha256/ff"), fs::Permissions::from_mode(mode))
+        };
+        #[cfg(unix)]
+        set_mode(0o000)?;
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        while seen.len() < 4 {
+            let page = store.list_page(cursor.as_deref(), 2).await?;
+            seen.extend(page.entries.into_iter().map(|e| e.blob_ref.to_uri()));
+            cursor = page.next_cursor;
+        }
+        #[cfg(unix)]
+        set_mode(0o700)?;
+        let last = store.list_page(cursor.as_deref(), 2).await?;
+        assert!(last.next_cursor.is_none());
+        seen.extend(last.entries.into_iter().map(|e| e.blob_ref.to_uri()));
+        let expected = hashes.iter().map(|h| format!("blob:sha256/{h}"));
+        assert_eq!(seen, expected.collect::<Vec<_>>());
         Ok(())
     }
 
@@ -1115,38 +1227,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_dedup_fails_closed_when_existing_cas_file_is_damaged() -> anyhow::Result<()> {
-        let root = temp_root("dedup-corrupt");
+    async fn storing_again_replaces_the_copy_and_stops_its_deletion() -> anyhow::Result<()> {
+        let root = temp_root("again");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
-        let payload = b"original healthy cas blob content 0123456789";
-        let put = store
-            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
-            .await?;
+        let payload = b"contents that no file uses any more";
+        let put = || store.put(Box::pin(&payload[..]), 1024);
+        let blob_path = store.blob_path(&put().await?.sha256_hex)?;
 
-        let blob_path = store.blob_path(&put.sha256_hex)?;
+        // Stored again after cleanup has listed the old copy, which is damaged on disk
+        fs::write(&blob_path, b"damaged")?;
+        let listed = store.list_page(None, 10).await?.entries;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        put().await?;
+        assert_eq!(fs::read(&blob_path)?, payload);
+        let kept = store.delete_batch(&listed).await?;
+        assert!(kept.deleted.is_empty() && kept.failed.is_empty());
+        assert_eq!(fs::read(&blob_path)?, payload);
 
-        // 1. Same-length byte flip corruption
-        let mut corrupted = payload.to_vec();
-        corrupted[0] ^= 0xFF;
-        fs::write(&blob_path, &corrupted)?;
-        let err_flip = store
-            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
-            .await
-            .err()
-            .context("dedup against byte-flipped CAS blob must fail closed")?;
-        assert!(matches!(err_flip, BlobError::Internal(_)));
+        // Not stored again since it was listed
+        let again = store.list_page(None, 10).await?.entries;
+        assert!(again[0].modified_at > listed[0].modified_at);
+        assert_eq!(store.delete_batch(&again).await?.deleted.len(), 1);
+        assert!(!blob_path.exists());
         assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
-
-        // 2. Truncated existing CAS file
-        fs::write(&blob_path, &payload[..10])?;
-        let err_trunc = store
-            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
-            .await
-            .err()
-            .context("dedup against truncated CAS blob must fail closed")?;
-        assert!(matches!(err_trunc, BlobError::Internal(_)));
-        assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
-
         Ok(())
     }
 }

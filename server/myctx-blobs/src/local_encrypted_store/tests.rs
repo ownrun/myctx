@@ -706,27 +706,21 @@ async fn maintenance_mutations_fail_closed_after_exclusive_lock_dropped() -> Res
         RecipientPolicy::PqRequired,
     )
     .await?;
-    let put = fx
-        .store
+    fx.store
         .put(Box::pin(Cursor::new(b"lock-bound-blob".to_vec())), 1024)
         .await?;
+    let listed = fx.store.list_page(None, 10).await?.entries;
 
     // 1. LocalEncryptedGcStore::delete_batch requires an active exclusive lock.
     let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
     assert!(
-        gc_store
-            .delete_batch(std::slice::from_ref(&put.blob_ref))
-            .await
-            .is_err(),
+        gc_store.delete_batch(&listed).await.is_err(),
         "delete_batch without acquiring exclusive lock must fail closed"
     );
     let gc_lock = gc_store.acquire_exclusive_lock().await?;
     drop(gc_lock);
     assert!(
-        gc_store
-            .delete_batch(std::slice::from_ref(&put.blob_ref))
-            .await
-            .is_err(),
+        gc_store.delete_batch(&listed).await.is_err(),
         "delete_batch after dropping exclusive lock must fail closed"
     );
 

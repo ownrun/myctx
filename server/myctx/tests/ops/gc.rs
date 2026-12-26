@@ -124,8 +124,13 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         "soft-archived referenced blob must be preserved"
     );
 
-    // Move contents that an older version kept in the database into the store.
+    // Move contents that an older version kept in the database into the store. The size of the
+    // file was not known.
     let old = store_blob(&env.ephemeral_admin_pool, "kept in the database").await?;
+    sqlx::query("UPDATE vault.blobs SET size_bytes = NULL WHERE sha256 = $1")
+        .bind(&old)
+        .execute(&owner)
+        .await?;
     sqlx::query(
         "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
          VALUES ($1,'old.txt','text/plain',$2)",
@@ -142,8 +147,19 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     let report = run_migrate_blobs(&registry, &env.config, &owner, options.clone()).await?;
     assert_eq!((report.migrated, report.failed), (1, 0));
     assert_eq!(std::fs::read(blob_path(&old))?, b"kept in the database");
+    assert_eq!(file_size(&owner, &old).await?, Some(20));
     let again = run_migrate_blobs(&registry, &env.config, &owner, options).await?;
     assert_eq!(again.total_candidates, 0);
 
     Ok(())
+}
+
+/// The size recorded on the file with these contents.
+pub async fn file_size(owner: &PgPool, sha256: &str) -> Result<Option<i64>> {
+    Ok(
+        sqlx::query_scalar("SELECT size_bytes FROM vault.files WHERE blob_sha256 = $1")
+            .bind(sha256)
+            .fetch_one(owner)
+            .await?,
+    )
 }

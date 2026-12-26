@@ -10,7 +10,7 @@ use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 use myctx_core::RowEntityUuid;
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::owner::assert_owner;
-use myctx_core::types::BlobRef;
+use myctx_core::types::{BlobListEntry, BlobRef};
 use myctx_types::{BlobId, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
@@ -695,7 +695,7 @@ async fn sweep_unreferenced_blobs_with_limits(
             .await
             .context("failed to enumerate blob page")?;
 
-        let mut to_delete: Vec<BlobRef> = Vec::new();
+        let mut to_delete: Vec<BlobListEntry> = Vec::new();
         let mut sizes_by_ref: HashMap<BlobRef, u64> = HashMap::new();
 
         page.entries.into_iter().for_each(|entry| {
@@ -720,7 +720,7 @@ async fn sweep_unreferenced_blobs_with_limits(
                 stats.would_free_bytes = stats.would_free_bytes.saturating_add(entry.size_bytes);
             } else {
                 sizes_by_ref.insert(entry.blob_ref.clone(), entry.size_bytes);
-                to_delete.push(entry.blob_ref);
+                to_delete.push(entry);
             }
         });
 
@@ -783,9 +783,7 @@ mod tests {
         FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
         S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     };
-    use myctx_core::types::{
-        BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BoxFuture,
-    };
+    use myctx_core::types::{BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture};
     use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
     use secrecy::SecretString;
 
@@ -1218,10 +1216,10 @@ mod tests {
 
         fn delete_batch(
             &self,
-            blobs: &[BlobRef],
+            blobs: &[BlobListEntry],
         ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
             self.delete_calls.fetch_add(1, Ordering::SeqCst);
-            let deleted = blobs.to_vec();
+            let deleted = blobs.iter().map(|b| b.blob_ref.clone()).collect();
             Box::pin(async move {
                 Ok(BlobDeleteBatchResult {
                     deleted,
@@ -1461,9 +1459,9 @@ required_scopes = ["context:read"]
 
             fn delete_batch(
                 &self,
-                blobs: &[BlobRef],
+                blobs: &[BlobListEntry],
             ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-                let blobs = blobs.to_vec();
+                let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
                 Box::pin(async move {
                     if let Ok(mut guard) = self.deleted.lock() {
                         guard.extend(blobs.clone());

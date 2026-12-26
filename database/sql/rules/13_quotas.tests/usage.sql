@@ -208,3 +208,29 @@ BEGIN
   END IF;
 END $$;
 ROLLBACK;
+
+-- A size that a command finds later counts from then on.
+BEGIN;
+INSERT INTO context.users (username) VALUES ('quota_alice');
+INSERT INTO vault.blobs (sha256, uri) VALUES (repeat('e', 64), 'blob:sha256/' || repeat('e', 64));
+DO $$
+DECLARE
+  alice uuid := context.resolve_user_id('quota_alice');
+  doc uuid;
+BEGIN
+  PERFORM set_config('myctx.user_id', alice::text, true), set_config('myctx.scopes', 'console:full', true);
+  INSERT INTO context.documents (space, title) VALUES ('quota_alice', 'Old') RETURNING id INTO doc;
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (doc, 'old.pdf', 'application/pdf', repeat('e', 64));
+  PERFORM set_config('myctx.user_id', '', true);
+  UPDATE vault.files SET size_bytes = 9 WHERE document_id = doc;
+  IF (SELECT used FROM context.quota_usage WHERE user_id = alice AND resource = 'file_bytes') IS DISTINCT FROM 9 THEN
+    RAISE EXCEPTION 'the size is not charged to the person who added the file';
+  END IF;
+  DELETE FROM vault.files WHERE document_id = doc;
+  IF (SELECT used FROM context.quota_usage WHERE user_id = alice AND resource = 'file_bytes') IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'deleting the file left usage behind';
+  END IF;
+END;
+$$;
+ROLLBACK;

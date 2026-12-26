@@ -5,7 +5,7 @@ use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::{Config, StoreConfig};
-use myctx_core::owner::assert_owner;
+use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_core::types::{BlobPutResult, BlobRef};
 use myctx_types::StoreName;
 use serde::Serialize;
@@ -415,6 +415,8 @@ pub async fn run_migrate_blobs(
         .collect()
         .await;
 
+    record_file_sizes(pool).await?;
+
     let mut migrated = 0u64;
     let mut skipped_already_migrated = 0u64;
     let mut failed = 0u64;
@@ -460,6 +462,23 @@ pub async fn run_migrate_blobs(
         bytes_copied,
         failures,
     })
+}
+
+/// Give files without a known size the size that a copy has just found. This also counts them
+/// against the quota.
+pub(crate) async fn record_file_sizes(pool: &PgPool) -> Result<()> {
+    let context = "failed recording file sizes in vault.files";
+    let mut tx = begin_owner_tx(pool, "Recorded the size of the stored contents")
+        .await
+        .context(context)?;
+    sqlx::query(
+        "UPDATE vault.files f SET size_bytes = b.size_bytes FROM vault.blobs b
+         WHERE b.sha256 = f.blob_sha256 AND f.size_bytes IS NULL AND b.size_bytes IS NOT NULL",
+    )
+    .execute(&mut *tx)
+    .await
+    .context(context)?;
+    tx.commit().await.context(context)
 }
 
 async fn migrate_one_row(
@@ -862,8 +881,7 @@ mod tests {
         .await?;
         assert_eq!(back_cas.blob_ref, cas_put.blob_ref);
 
-        // 6. Reverse migration local_enc_a -> local_plaintext with damaged existing CAS file MUST fail
-        //    closed on AlreadyExists dedup (even when verify == false AND when verify == true).
+        // 6. Reverse migration local_enc_a -> local_plaintext repairs a damaged existing file.
         let cas_file_path = local_root
             .join("sha256")
             .join(&cas_put.sha256_hex[0..2])
@@ -873,32 +891,16 @@ mod tests {
         damaged[0] ^= 0xFF;
         fs::write(&cas_file_path, &damaged)?;
 
-        assert!(
-            copy_and_verify_single_blob(
-                &registry,
-                &back_enc.blob_ref,
-                &local_name,
-                Some(back_enc.size_bytes),
-                Some(&back_enc.sha256_hex),
-                false,
-            )
-            .await
-            .is_err(),
-            "reverse migration to local CAS must reject damaged existing CAS file even with verify=false"
-        );
-        assert!(
-            copy_and_verify_single_blob(
-                &registry,
-                &back_enc.blob_ref,
-                &local_name,
-                Some(back_enc.size_bytes),
-                Some(&back_enc.sha256_hex),
-                true,
-            )
-            .await
-            .is_err(),
-            "reverse migration to local CAS must reject damaged existing CAS file with verify=true"
-        );
+        copy_and_verify_single_blob(
+            &registry,
+            &back_enc.blob_ref,
+            &local_name,
+            Some(back_enc.size_bytes),
+            Some(&back_enc.sha256_hex),
+            false,
+        )
+        .await?;
+        assert_eq!(fs::read(&cas_file_path)?, payload);
 
         Ok(())
     }

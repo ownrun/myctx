@@ -38,6 +38,8 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
+use super::gc::file_size;
+
 struct LocalEncryptedE2eCtx {
     context_pool: PgPool,
     enc_root: PathBuf,
@@ -391,6 +393,12 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         .local_enc_store
         .put_with_gen(Box::pin(Cursor::new(pt2)), 1024 * 1024, 1)
         .await?;
+    // The second one is from a version that did not record the size.
+    sqlx::query("INSERT INTO vault.blobs (sha256, uri) VALUES ($1, $2)")
+        .bind(put2.sha256_hex.as_str())
+        .bind(put2.blob_ref.to_uri())
+        .execute(&ctx.context_pool)
+        .await?;
     let f_g1_active = Uuid::now_v7();
     let f_g1_arch = Uuid::now_v7();
     insert_vault_file_owner(
@@ -469,6 +477,11 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
             .fetch_one(&ctx.context_pool)
             .await?;
     assert_eq!(uri_after, moved_uri);
+
+    assert_eq!(
+        file_size(&ctx.context_pool, put2.sha256_hex.as_str()).await?,
+        Some(i64::try_from(put2.size_bytes)?)
+    );
 
     // A second run picks the moved file up.
     let rot = rotate().await?;

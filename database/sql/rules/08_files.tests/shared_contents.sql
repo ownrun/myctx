@@ -86,3 +86,32 @@ BEGIN
 END;
 $$;
 ROLLBACK;
+
+-- An old file with an unknown size. Only an administration command can fill it in, once.
+BEGIN;
+INSERT INTO context.users (username) VALUES ('size_alice');
+INSERT INTO vault.blobs (sha256, uri) VALUES (repeat('d', 64), 'blob:sha256/' || repeat('d', 64));
+DO $$
+DECLARE
+  doc uuid;
+  file uuid;
+BEGIN
+  SET LOCAL ROLE myctx_user;
+  PERFORM set_config('myctx.user_id', context.resolve_user_id('size_alice')::text, true),
+    set_config('myctx.scopes', 'console:full', true);
+  INSERT INTO context.documents (space, title) VALUES ('size_alice', 'Old') RETURNING id INTO doc;
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (doc, 'old.pdf', 'application/pdf', repeat('d', 64)) RETURNING id INTO file;
+  UPDATE vault.files SET size_bytes = 5 WHERE id = file;
+  IF (SELECT size_bytes FROM vault.files WHERE id = file) IS NOT NULL THEN
+    RAISE EXCEPTION 'a user set the size of a file';
+  END IF;
+  RESET ROLE;
+  UPDATE vault.files SET size_bytes = 5 WHERE id = file;
+  UPDATE vault.files SET size_bytes = 6 WHERE id = file;
+  IF (SELECT size_bytes FROM vault.files WHERE id = file) IS DISTINCT FROM 5 THEN
+    RAISE EXCEPTION 'the size was not filled in exactly once';
+  END IF;
+END;
+$$;
+ROLLBACK;

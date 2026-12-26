@@ -2,6 +2,8 @@
 BEGIN;
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('secret_file_owner');
+-- The first file is old and its size is unknown.
+INSERT INTO vault.blobs (sha256, data) VALUES (encode(sha256('first'), 'hex'), 'first');
 DO $$
 DECLARE
   uid uuid := context.resolve_user_id('secret_file_owner');
@@ -59,6 +61,13 @@ BEGIN
   IF EXISTS(SELECT FROM vault.redeem_secret_file(second_file,grant_id)) THEN RAISE EXCEPTION 'other file'; END IF;
   SELECT data INTO payload FROM vault.redeem_secret_file(first_file,grant_id);
   IF payload IS DISTINCT FROM 'first'::bytea THEN RAISE EXCEPTION 'remembered download'; END IF;
+  -- Moving contents to another store and learning their size keep the approval.
+  RESET ROLE;
+  UPDATE vault.blobs SET size_bytes=5 WHERE sha256=encode(sha256('first'),'hex');
+  UPDATE vault.files SET size_bytes=5 WHERE id=first_file;
+  SET LOCAL ROLE myctx_user;
+  IF vault.request_secret_target(doc,NULL,NULL,first_file)->>'status' IS NOT DISTINCT FROM 'pending'
+    THEN RAISE EXCEPTION 'a move ended the approval'; END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
   UPDATE vault.files SET description='changed' WHERE id=first_file;
   PERFORM set_config('myctx.scopes','context:read',true);

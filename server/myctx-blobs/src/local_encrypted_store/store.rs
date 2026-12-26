@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context as _, Result};
 use myctx_config::{FilesConfig, LocalEncryptedConfig};
 use myctx_types::blob::{
-    BlobDeleteBatchResult, BlobError, BlobListPage, BlobMeta, BlobPutResult, BlobRef, BoxFuture,
-    LCB2_FOOTER_BYTES,
+    BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BlobMeta, BlobPutResult,
+    BlobRef, BoxFuture, LCB2_FOOTER_BYTES,
 };
 use myctx_types::{BlobId, StoreId, StoreName};
 use secrecy::SecretString;
@@ -670,11 +670,11 @@ impl BlobStoreGc for LocalEncryptedBlobStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
-        let blobs = blobs.to_vec();
+        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 delete_local_encrypted_blobs_batch_sync(&blobs_dir, &store_name, &blobs)

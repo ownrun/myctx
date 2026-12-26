@@ -575,9 +575,10 @@ CREATE TRIGGER retire_file_access BEFORE DELETE ON vault.files
 FOR EACH ROW
 WHEN (old.is_secret)
 EXECUTE FUNCTION vault.retire_file_access();
+-- Learning the size of a file does not change the file.
 CREATE TRIGGER retire_updated_file_access AFTER UPDATE ON vault.files
 FOR EACH ROW
-WHEN (old.is_secret)
+WHEN (old.is_secret AND old.size_bytes IS NOT DISTINCT FROM new.size_bytes)
 EXECUTE FUNCTION vault.retire_file_access();
 
 CREATE FUNCTION vault.track_key_versions() RETURNS trigger

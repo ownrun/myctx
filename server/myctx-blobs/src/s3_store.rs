@@ -1016,9 +1016,9 @@ impl BlobStoreGc for S3EncryptedGcStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-        let blobs = blobs.to_vec();
+        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
         })
@@ -1046,9 +1046,9 @@ impl BlobStoreGc for S3EncryptedBlobStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-        let blobs = blobs.to_vec();
+        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         Box::pin(async move {
             s3_delete_blobs_batch(&self.client, &self.store_name, &self.store_config, &blobs).await
         })
@@ -1172,9 +1172,7 @@ mod tests {
         assert!(page.next_cursor.is_none());
 
         // delete_batch deletes blob and never touches keys/gen-1.age
-        let del = store
-            .delete_batch(std::slice::from_ref(&put.blob_ref))
-            .await?;
+        let del = store.delete_batch(&page.entries).await?;
         assert_eq!(del.deleted, vec![put.blob_ref.clone()]);
         assert!(del.failed.is_empty());
         assert!(store.stat(&put.blob_ref).await?.is_none());
