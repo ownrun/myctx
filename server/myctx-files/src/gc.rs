@@ -7,13 +7,13 @@ use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
+use myctx_core::RowEntityUuid;
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::types::BlobRef;
 use myctx_types::{BlobId, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
-use uuid::Uuid;
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
@@ -516,10 +516,15 @@ async fn validate_referenced_stores_against_config(
 
     upload_stores.into_iter().try_for_each(|row| {
         let raw_name: String = row.try_get("store_name")?;
-        let raw_store_id: Uuid = row.try_get("store_id")?;
         let parsed_name = StoreName::parse_strict(&raw_name).map_err(|e| {
             anyhow::anyhow!(
                 "gc-blobs encountered invalid store_name {raw_name:?} in mcp.blob_uploads: {e}"
+            )
+        })?;
+        let row_store_id: StoreId = row.entity_uuid("store_id").with_context(|| {
+            format!(
+                "gc-blobs encountered invalid store_id in mcp.blob_uploads for store {parsed_name:?}; \
+                 refusing to sweep"
             )
         })?;
         let Some(enc_cfg) = config.files.encrypted_store(&parsed_name) else {
@@ -529,10 +534,10 @@ async fn validate_referenced_stores_against_config(
             );
         };
         let cfg_store_id = enc_cfg.require_store_id()?;
-        if cfg_store_id.as_uuid() != raw_store_id {
+        if cfg_store_id != row_store_id {
             anyhow::bail!(
                 "gc-blobs refused: non-terminal mcp.blob_uploads for store {parsed_name:?} pins \
-                 store_id {raw_store_id}, which does not match configured store_id {cfg_store_id}; \
+                 store_id {row_store_id}, which does not match configured store_id {cfg_store_id}; \
                  refusing to sweep a mismatched or repointed store"
             );
         }
@@ -617,18 +622,22 @@ async fn load_encrypted_store_live_references(
     });
 
     let uploading = upload_rows.into_iter().map(|row| {
-        let raw_id: Uuid = row.try_get("blob_id")?;
-        let raw_store_id: Uuid = row.try_get("store_id")?;
-        if raw_store_id != expected_store_id.as_uuid() {
+        let row_store_id: StoreId = row.entity_uuid("store_id").with_context(|| {
+            format!(
+                "gc-blobs encountered invalid store_id in mcp.blob_uploads for store \
+                 {store_name:?}; refusing to sweep"
+            )
+        })?;
+        if row_store_id != expected_store_id {
             anyhow::bail!(
-                "gc-blobs encountered mismatched store_id {raw_store_id} (expected {expected_store_id}) \
+                "gc-blobs encountered mismatched store_id {row_store_id} (expected {expected_store_id}) \
                  on mcp.blob_uploads for store {store_name:?}; refusing to sweep"
             );
         }
         // Fail closed on any invalid/non-UUIDv7 blob_id rather than silently dropping a live upload.
-        let blob_id = BlobId::from_uuid(raw_id).with_context(|| {
+        let blob_id: BlobId = row.entity_uuid("blob_id").with_context(|| {
             format!(
-                "gc-blobs encountered invalid blob_id {raw_id} in mcp.blob_uploads for store \
+                "gc-blobs encountered invalid blob_id in mcp.blob_uploads for store \
                  {store_name:?}; refusing to sweep to prevent data loss"
             )
         })?;

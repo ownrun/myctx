@@ -10,7 +10,8 @@ use myctx_files::{
 use myctx_store::files::{UploadDocument, check_upload_document, load_small_inline_file};
 use myctx_store::{FileSearch, browse_files, classify_file_storage, load_active_file_meta};
 use myctx_types::{
-    AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, UploadFilename,
+    AuditReason, AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, SpaceName,
+    UploadFilename,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use tokio::io::AsyncReadExt;
@@ -231,11 +232,11 @@ pub async fn create_upload_link(
     input: CreateUploadLinkInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
-    let description =
-        ShortDescription::try_new(input.description.unwrap_or_default())?.into_inner();
-    let reason = McpAuditReason::try_optional(input.reason.as_deref())?
-        .map(McpAuditReason::into_inner)
-        .unwrap_or_default();
+    let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
+    let reason = match McpAuditReason::try_optional(input.reason.as_deref())? {
+        Some(reason) => AuditReason::try_new(reason.as_str())?,
+        None => AuditReason::try_new("mobile file upload")?,
+    };
     let document_id: DocumentUuid = parse_uuid(&input.document_id, "document_id")?;
     let replace_file_id: Option<FileUuid> =
         parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
@@ -247,6 +248,7 @@ pub async fn create_upload_link(
         title: document_title,
         replacing,
     } = check_upload_document(&deps.pools, &ctx, document_id, replace_file_id).await?;
+    let space = SpaceName::try_new(&space).map_err(|err| AppError::Internal(err.into()))?;
     let replacing_file = replacing.map(|file| ReplacingFileInfo {
         id: file.id,
         filename: file.filename,
@@ -267,11 +269,7 @@ pub async fn create_upload_link(
                 Some(file_id) => UploadLinkTarget::ReplaceExisting { file_id },
                 None => UploadLinkTarget::AttachNew,
             },
-            reason: if reason.is_empty() {
-                "mobile file upload".to_string()
-            } else {
-                reason
-            },
+            reason: Some(reason),
         })
         .await?;
 
@@ -285,7 +283,7 @@ pub async fn create_upload_link(
         ttl_secs: deps.config.files.upload_ttl.as_secs(),
         document_id,
         document_title,
-        space,
+        space: space.into_inner(),
         replacing_file,
         max_bytes: deps.config.files.max_blob_bytes,
         accepted_types: ACCEPTED_UPLOAD_MIME_TYPES,

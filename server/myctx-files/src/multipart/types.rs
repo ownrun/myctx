@@ -9,7 +9,7 @@ use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     BlobId, DocumentUuid, EffectiveScopes, FileUuid, MultipartUploadStatus, Sha256Hex, StoreId,
     StoreName, UploadUuid, UserId, Username,
@@ -387,7 +387,7 @@ pub fn compute_multipart_framing(
 
 /// Lightweight ownership & routing projection loaded before taking row locks.
 pub struct SessionAccessRow {
-    pub user_id: Uuid,
+    pub user_id: UserId,
     pub document_id: DocumentUuid,
     pub capability_token_hash: Option<Vec<u8>>,
     pub status: MultipartUploadStatus,
@@ -406,15 +406,15 @@ pub struct VerifiedSessionStore {
 pub struct UploadSessionRow {
     pub id: UploadUuid,
     pub file_id: FileUuid,
-    pub user_id: Uuid,
+    pub user_id: UserId,
     pub actor: String,
     pub document_id: DocumentUuid,
     pub is_secret: bool,
     pub replace_file_id: Option<FileUuid>,
     pub capability_token_hash: Option<Vec<u8>>,
     pub store_name: StoreName,
-    pub store_id: Uuid,
-    pub blob_id: Uuid,
+    pub store_id: StoreId,
+    pub blob_id: BlobId,
     pub s3_key: String,
     pub s3_upload_id: Option<String>,
     pub s3_etag: Option<String>,
@@ -447,15 +447,6 @@ pub struct UploadSessionRow {
 impl UploadSessionRow {
     pub fn external_uri(&self) -> String {
         format!("store:{}/v1/{}", self.store_name, self.blob_id)
-    }
-
-    pub fn blob_id_validated(&self) -> Result<BlobId, AppError> {
-        BlobId::from_uuid(self.blob_id)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("invalid blob_id in DB row: {e}")))
-    }
-
-    pub fn store_name_validated(&self) -> Result<StoreName, AppError> {
-        Ok(self.store_name.clone())
     }
 
     pub fn total_size_u64(&self) -> Result<u64, AppError> {
@@ -538,53 +529,19 @@ pub enum FooterReconcileOutcome {
     Transient(String),
 }
 
-pub fn parse_upload_status(raw: &str) -> Result<MultipartUploadStatus, AppError> {
-    raw.trim().parse::<MultipartUploadStatus>().map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
-            "unexpected multipart upload status in mcp.blob_uploads: {err}"
-        ))
-    })
-}
-
 pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow, AppError> {
-    let raw_status: String = row.get("status");
-    let status = parse_upload_status(&raw_status)?;
-    let raw_store_name: String = row.get("store_name");
-    let store_name = StoreName::try_new(&raw_store_name).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
-            "invalid store_name in mcp.blob_uploads: {err}"
-        ))
-    })?;
-    let computed_sha256 = row
-        .get::<Option<String>, _>("computed_sha256")
-        .map(Sha256Hex::try_new)
-        .transpose()
-        .map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
-                "invalid computed_sha256 in mcp.blob_uploads: {err}"
-            ))
-        })?;
-    let expected_sha256 = row
-        .get::<Option<String>, _>("expected_sha256")
-        .map(Sha256Hex::try_new)
-        .transpose()
-        .map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
-                "invalid expected_sha256 in mcp.blob_uploads: {err}"
-            ))
-        })?;
     Ok(UploadSessionRow {
         id: row.entity_uuid("id")?,
         file_id: row.entity_uuid("file_id")?,
-        user_id: row.get("user_id"),
+        user_id: row.entity_uuid("user_id")?,
         actor: row.get("actor"),
         document_id: row.entity_uuid("document_id")?,
         is_secret: row.get("is_secret"),
         replace_file_id: row.opt_entity_uuid("replace_file_id")?,
         capability_token_hash: row.get("capability_token_hash"),
-        store_name,
-        store_id: row.get("store_id"),
-        blob_id: row.get("blob_id"),
+        store_name: row.validated("store_name")?,
+        store_id: row.entity_uuid("store_id")?,
+        blob_id: row.entity_uuid("blob_id")?,
         s3_key: row.get("s3_key"),
         s3_upload_id: row.get("s3_upload_id"),
         s3_etag: row.get("s3_etag"),
@@ -603,9 +560,9 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         next_part_number: row.get("next_part_number"),
         in_flight_part: row.get("in_flight_part"),
         sha256_checkpoint: row.get("sha256_checkpoint"),
-        computed_sha256,
-        expected_sha256,
-        status,
+        computed_sha256: row.opt_validated("computed_sha256")?,
+        expected_sha256: row.opt_validated("expected_sha256")?,
+        status: row.validated("status")?,
         created_at: row.timestamp("created_at"),
         updated_at: row.timestamp("updated_at"),
         expires_at: row.timestamp("expires_at"),

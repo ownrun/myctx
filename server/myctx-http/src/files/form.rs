@@ -363,7 +363,8 @@ fn resolve_multipart_file_type(
                         .to_string(),
                 ));
             };
-            let filename = UploadFilename::try_with_mime(&filename, sniffed.mime)?.into_inner();
+            let filename =
+                UploadFilename::try_with_mime(filename.as_str(), sniffed.mime)?.into_inner();
             Ok((
                 filename,
                 sniffed.mime.to_string(),
@@ -377,7 +378,7 @@ fn resolve_multipart_file_type(
                 prefix,
                 strict_allowlist,
             )?;
-            Ok((filename, mime_type, false))
+            Ok((filename.into_inner(), mime_type, false))
         }
     }
 }

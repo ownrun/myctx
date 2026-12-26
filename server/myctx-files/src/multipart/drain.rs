@@ -1,17 +1,18 @@
 use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
 use myctx_core::config::S3StoreCliConfig;
+use myctx_core::{RowEntityUuid, RowValidated};
+use myctx_types::{BlobId, FileUuid, MultipartUploadStatus, StoreId, StoreName, UploadUuid};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
-use uuid::Uuid;
 
 use crate::gc::assert_db_owner_context;
 
 /// Summary report returned by `myctx keys --store <name> drain-uploads`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DrainUploadsReport {
-    pub store_name: String,
-    pub store_id: String,
+    pub store_name: StoreName,
+    pub store_id: StoreId,
     pub gen_filter: Option<u32>,
     pub inspected: u64,
     pub reconciled_published: u64,
@@ -87,8 +88,12 @@ pub async fn run_keys_drain_uploads(
 
     for row in rows {
         inspected = inspected.saturating_add(1);
-        let upload_id: Uuid = row.get("id");
-        let file_id: Uuid = row.get("file_id");
+        let upload_id: UploadUuid = row
+            .entity_uuid("id")
+            .context("invalid upload id in mcp.blob_uploads")?;
+        let file_id: FileUuid = row
+            .entity_uuid("file_id")
+            .context("invalid file_id in mcp.blob_uploads")?;
 
         let mut tx = pool
             .begin()
@@ -111,7 +116,7 @@ pub async fn run_keys_drain_uploads(
              WHERE id = $1
              FOR UPDATE",
         )
-        .bind(upload_id)
+        .bind(upload_id.as_uuid())
         .fetch_optional(&mut *tx)
         .await
         .context("failed re-reading mcp.blob_uploads row under advisory lock")?;
@@ -122,28 +127,41 @@ pub async fn run_keys_drain_uploads(
             continue;
         };
 
-        let status: String = locked.get("status");
-        let row_store_name: String = locked.get("store_name");
-        let row_blob_id: Uuid = locked.get("blob_id");
+        let status: MultipartUploadStatus = locked
+            .validated("status")
+            .with_context(|| format!("unexpected mcp.blob_uploads status on row {upload_id}"))?;
+        let row_store_name: StoreName = locked
+            .validated("store_name")
+            .with_context(|| format!("invalid store_name on mcp.blob_uploads row {upload_id}"))?;
+        let row_blob_id: BlobId = locked
+            .entity_uuid("blob_id")
+            .with_context(|| format!("invalid blob_id on mcp.blob_uploads row {upload_id}"))?;
         let s3_key: String = locked.get("s3_key");
         let s3_upload_id: Option<String> = locked.get("s3_upload_id");
         let s3_etag: Option<String> = locked.get("s3_etag");
         let next_part_number: i32 = locked.get("next_part_number");
         let total_parts: i32 = locked.get("total_parts");
 
-        let (abort_upload, delete_object) = match status.as_str() {
-            "published" | "aborted" => {
+        let (abort_upload, delete_object) = match status {
+            MultipartUploadStatus::Published | MultipartUploadStatus::Aborted => {
                 skipped_terminal = skipped_terminal.saturating_add(1);
                 (None, false)
             }
-            "initializing" | "open" | "object_committed" | "completing" | "abort_requested" => {
+            MultipartUploadStatus::Initializing
+            | MultipartUploadStatus::Open
+            | MultipartUploadStatus::ObjectCommitted
+            | MultipartUploadStatus::Completing
+            | MultipartUploadStatus::AbortRequested => {
                 // Reconcile against `vault.files` under the advisory lock for ALL states that
                 // could have completed S3 assembly or published a row (matching Phase 2 sweeper).
-                let may_have_assembled = !matches!(status.as_str(), "initializing" | "open");
+                let may_have_assembled = !matches!(
+                    status,
+                    MultipartUploadStatus::Initializing | MultipartUploadStatus::Open
+                );
                 let expected_uri = format!("store:{row_store_name}/v1/{row_blob_id}");
                 let is_published = may_have_assembled
                     && sqlx::query_scalar::<_, bool>("SELECT mcp.check_file_published($1, $2)")
-                        .bind(file_id)
+                        .bind(file_id.as_uuid())
                         .bind(&expected_uri)
                         .fetch_one(&mut *tx)
                         .await
@@ -159,7 +177,7 @@ pub async fn run_keys_drain_uploads(
                              updated_at = now()
                          WHERE id = $1",
                     )
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .execute(&mut *tx)
                     .await
                     .context("failed marking reconciled upload as published")?;
@@ -176,21 +194,18 @@ pub async fn run_keys_drain_uploads(
                              updated_at = now()
                          WHERE id = $1",
                     )
-                    .bind(upload_id)
+                    .bind(upload_id.as_uuid())
                     .execute(&mut *tx)
                     .await
                     .context("failed marking unpublished upload as aborted")?;
                     aborted = aborted.saturating_add(1);
-                    if status == "object_committed" {
+                    if status == MultipartUploadStatus::ObjectCommitted {
                         (None, true)
                     } else {
                         let all_parts_sent = s3_etag.is_some() || next_part_number > total_parts;
                         (s3_upload_id, may_have_assembled && all_parts_sent)
                     }
                 }
-            }
-            other => {
-                anyhow::bail!("unexpected mcp.blob_uploads status {other:?} on row {upload_id}");
             }
         };
 
@@ -255,8 +270,8 @@ pub async fn run_keys_drain_uploads(
     };
 
     Ok(DrainUploadsReport {
-        store_name: bundle.store_name.to_string(),
-        store_id: store_id.to_string(),
+        store_name: bundle.store_name.clone(),
+        store_id,
         gen_filter,
         inspected,
         reconciled_published,
