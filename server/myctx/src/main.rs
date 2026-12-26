@@ -733,9 +733,11 @@ impl Runtime {
         let Self { config, pools, .. } = self;
         let embeddings_on = config.embeddings.mode != myctx_config::EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
-        if let Some(extractor) = myctx::pdf::Extractor::configured(embeddings_on)? {
-            jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
-        }
+        jobs.spawn(myctx::pdf::Extractor::configured(embeddings_on)?.run(
+            pools.clone(),
+            self.blobs.clone(),
+            shutdown.clone(),
+        ));
         if embeddings_on {
             jobs.spawn(myctx_store::embeddings::run_indexer(
                 config.secrets.embedding_profiles.clone(),

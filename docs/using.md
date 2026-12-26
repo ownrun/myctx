@@ -42,7 +42,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console, open **Files > Upload file > New private document**. Keep the filename and select **Save privately**. Open **Access** from the document menu and check that only you have access.
 
-Search for `policy` in the main search box or [ask an agent to find the title](agent-setup.md#read-only-search). Opening the file requires [vault access](sharing.md#vault-access-and-attachments). Searching inside PDFs requires [text extraction](operations/search.md#index-pdf-text-and-scans).
+Search for `policy` in the main search box or [ask an agent to find the title](agent-setup.md#read-only-search). Opening the file requires [vault access](sharing.md#vault-access-and-attachments). Search also finds words inside text files, unless they are encrypted or marked as secret and your server is not set up to read those. Searching inside PDFs requires [text extraction](operations/search.md#index-pdf-text-and-scans).
 
 <a name="replace-or-restore-a-file"></a>
 

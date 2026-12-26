@@ -31,11 +31,13 @@ Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-s
 
 ## 3. Index PDF text and scans
 
-Off by default. The [PDF worker](../../server/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
+The [worker](../operations.md) always reads text and JSON files that are stored unencrypted and not marked as secret. It reads the text files of encrypted stores and secret files only if you add the PDF service below, or turn on embeddings for the files.
 
-The worker also reads bounded UTF-8 text and JSON locally. Without the PDF sidecar, text extraction runs when embeddings are enabled for the files. Paperless imports can supply unpaginated OCR directly with the file reference. When a stored PDF is extracted, its numbered pages replace that fallback. Other formats remain searchable by filename and description.
+PDFs are off by default. The [PDF worker](../../server/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
 
-Extracted text, including protected file text, is plaintext in `vault.file_pages`, even with encrypted blobs ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
+Paperless imports can supply unpaginated OCR directly with the file reference. When a stored PDF is extracted, its numbered pages replace that fallback. Other formats remain searchable by filename and description.
+
+Extracted text, including protected file text, is plaintext in `vault.file_pages`, even with encrypted blobs. Text that was saved before you encrypt a file or mark it as secret stays there ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
 
 Add `compose.pdf.yaml` to `COMPOSE_FILE` in `examples/integrations/docker/.env` (`COMPOSE_FILE=docker-compose.yml:compose.pdf.yaml`):
 
