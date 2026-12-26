@@ -228,7 +228,7 @@ enum LinkBody {
     Form(Multipart),
     Raw {
         body: Body,
-        filename: String,
+        filename: UploadFilename,
         mime_type: Option<String>,
         description: Option<ShortDescription>,
     },
@@ -337,7 +337,7 @@ async fn upload_from_link(
             let (filename, mime_type, staged) = stage_raw_body_stream(
                 state.blobs.as_ref(),
                 body,
-                &filename,
+                filename.as_str(),
                 mime_type.as_deref(),
                 inline,
                 limit,

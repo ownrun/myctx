@@ -16,7 +16,7 @@ use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
     MultipartUploadStatus,
 };
-use myctx_types::{BlobId, StoreId, UploadUuid};
+use myctx_types::{BlobId, StoreId, UploadFilename, UploadUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
 use subtle::ConstantTimeEq as _;
@@ -58,14 +58,14 @@ struct Part1HeadResult {
     prefix: Vec<u8>,
     hit_eof: bool,
     new_resolved_mime: Option<String>,
-    new_filename: Option<String>,
+    new_filename: Option<UploadFilename>,
 }
 
 struct UploadedPart {
     completed: CompletedPart,
     hash: PartHashOutcome,
     new_resolved_mime: Option<String>,
-    new_filename: Option<String>,
+    new_filename: Option<UploadFilename>,
 }
 
 impl FileTransfers {
@@ -166,7 +166,7 @@ impl FileTransfers {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         };
         let session = parse_session_row(&row)?;
-        if session.user_id != caller.user_id.as_uuid() {
+        if session.user_id != caller.user_id {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
         if let Some(ref caller_hash) = caller.capability_token_hash {
@@ -833,7 +833,7 @@ impl FileTransfers {
         .bind(upload_id.as_uuid())
         .bind(next_part_after as i32)
         .bind(uploaded.new_resolved_mime.as_deref())
-        .bind(uploaded.new_filename.as_deref())
+        .bind(uploaded.new_filename.as_ref().map(UploadFilename::as_str))
         .bind(checkpoint_bytes.as_deref())
         .bind(computed_sha256.as_deref())
         .bind(part_number as i32)
@@ -910,7 +910,7 @@ fn compute_part_framing_spec(
     let part_size_bytes = session.part_size_u64()?;
     let total_parts = session.total_parts_u32()?;
     let chunks_per_part = session.chunks_per_part_u32()?;
-    let blob_id = session.blob_id_validated()?;
+    let blob_id = session.blob_id;
     let Some(ref s3_upload_id) = session.s3_upload_id else {
         return Err(AppError::Internal(anyhow::anyhow!(
             "open multipart upload missing s3_upload_id"

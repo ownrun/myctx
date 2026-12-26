@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_core::error::AppError;
+use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
-use uuid::Uuid;
 
 use super::FileTransfers;
 use super::session::reconcile_completing_via_footer;
@@ -120,7 +120,7 @@ impl FileTransfers {
     ) {
         // Claim this stalled `completing` row before calling S3 so concurrent sweepers or
         // client retries cannot race on CompleteMultipartUpload -> NoSuchUpload -> abort.
-        let claimed: Option<Uuid> = match sqlx::query_scalar(
+        let claimed: Option<UploadUuid> = match sqlx::query(
             "UPDATE mcp.blob_uploads
              SET updated_at = now()
              WHERE id = $1
@@ -132,7 +132,14 @@ impl FileTransfers {
         .fetch_optional(self.pools.main_pool())
         .await
         {
-            Ok(v) => v,
+            Ok(Some(row)) => match row.entity_uuid("id") {
+                Ok(id) => Some(id),
+                Err(err) => {
+                    tracing::warn!(upload_id = %session.id, error = %err, "sweeper decoded invalid upload_id");
+                    return;
+                }
+            },
+            Ok(None) => None,
             Err(err) => {
                 tracing::warn!(upload_id = %session.id, error = %err, "sweeper failed claiming completing row");
                 return;
@@ -290,7 +297,7 @@ impl FileTransfers {
         for row in &committed_rows {
             let session = parse_session_row(row)?;
             let external_uri = session.external_uri();
-            let reconcile_res: Result<(), sqlx::Error> = async {
+            let reconcile_res: Result<(), AppError> = async {
                 let mut tx = self.pools.main_pool().begin().await?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
@@ -314,11 +321,9 @@ impl FileTransfers {
                     tx.commit().await?;
                     return Ok(());
                 };
-                let cur_status: String = locked.get("status");
+                let cur_status: MultipartUploadStatus = locked.validated("status")?;
                 let cur_expired: bool = locked.get("is_expired");
-                if cur_status.parse::<MultipartUploadStatus>().ok()
-                    != Some(MultipartUploadStatus::ObjectCommitted)
-                {
+                if cur_status != MultipartUploadStatus::ObjectCommitted {
                     tx.commit().await?;
                     return Ok(());
                 }
@@ -441,7 +446,7 @@ impl FileTransfers {
             session.s3_etag.is_some() || session.next_part_number > session.total_parts;
         if may_have_assembled {
             let external_uri = session.external_uri();
-            let check_res: Result<Option<bool>, sqlx::Error> = async {
+            let check_res: Result<Option<bool>, AppError> = async {
                 let mut tx = self.pools.main_pool().begin().await?;
                 sqlx::query(
                     "SELECT pg_advisory_xact_lock(
@@ -452,17 +457,14 @@ impl FileTransfers {
                 .execute(&mut *tx)
                 .await?;
 
-                let cur_status: Option<String> = sqlx::query_scalar(
-                    "SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE",
-                )
-                .bind(session.id.as_uuid())
-                .fetch_optional(&mut *tx)
-                .await?;
-                if cur_status
-                    .as_deref()
-                    .and_then(|s| s.parse::<MultipartUploadStatus>().ok())
-                    != Some(MultipartUploadStatus::AbortRequested)
-                {
+                let cur_status =
+                    sqlx::query("SELECT status FROM mcp.blob_uploads WHERE id = $1 FOR UPDATE")
+                        .bind(session.id.as_uuid())
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .map(|row| row.validated::<MultipartUploadStatus>("status"))
+                        .transpose()?;
+                if cur_status != Some(MultipartUploadStatus::AbortRequested) {
                     tx.commit().await?;
                     return Ok(None);
                 }

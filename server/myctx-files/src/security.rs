@@ -52,8 +52,8 @@ pub fn resolve_upload_mime(
 /// Sanitize a required caller-supplied filename (`X-Filename`, `?filename=`, or `upload_file`),
 /// rejecting empty or traversal/control-only inputs with `400 Bad Request` instead of silently
 /// fabricating `upload.<ext>`.
-pub fn extract_and_validate_filename(raw: &str) -> Result<String, AppError> {
-    Ok(UploadFilename::try_from_path(raw)?.into_inner())
+pub fn extract_and_validate_filename(raw: &str) -> Result<UploadFilename, AppError> {
+    Ok(UploadFilename::try_from_path(raw)?)
 }
 
 /// Apply upload MIME & canonical filename extension policy to an ALREADY-validated filename:
@@ -72,7 +72,7 @@ pub fn enforce_upload_mime_policy(
     declared_mime: Option<&str>,
     prefix: &[u8],
     strict_mime_allowlist: bool,
-) -> Result<(String, String), AppError> {
+) -> Result<(UploadFilename, String), AppError> {
     let resolved_mime = resolve_upload_mime(declared_mime, prefix, false)?;
     if strict_mime_allowlist {
         let sniff_ok = sniff_mime(prefix).is_some_and(|s| s.mime == resolved_mime)
@@ -84,8 +84,7 @@ pub fn enforce_upload_mime_policy(
             ));
         }
     }
-    let adjusted_filename =
-        UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?.into_inner();
+    let adjusted_filename = UploadFilename::try_with_mime(sanitized_filename, &resolved_mime)?;
     Ok((adjusted_filename, resolved_mime))
 }
 
@@ -99,10 +98,10 @@ pub fn resolve_and_enforce_upload_policy(
     declared_mime: Option<&str>,
     prefix: &[u8],
     strict_mime_allowlist: bool,
-) -> Result<(String, String), AppError> {
+) -> Result<(UploadFilename, String), AppError> {
     let validated_filename = extract_and_validate_filename(raw_filename)?;
     enforce_upload_mime_policy(
-        &validated_filename,
+        validated_filename.as_str(),
         declared_mime,
         prefix,
         strict_mime_allowlist,
@@ -225,15 +224,20 @@ mod tests {
 
         // Part-1 MIME policy enforcement MUST preserve `.report.pdf` instead of stripping the
         // leading dot a second time into `report.pdf`.
-        let (part1_name, part1_mime) =
-            enforce_upload_mime_policy(&init_name, Some("application/pdf"), pdf_prefix, true)?;
+        let (part1_name, part1_mime) = enforce_upload_mime_policy(
+            init_name.as_str(),
+            Some("application/pdf"),
+            pdf_prefix,
+            true,
+        )?;
         assert_eq!(part1_name, ".report.pdf");
         assert_eq!(part1_mime, "application/pdf");
 
         // Similarly, `. .` -> `.` on init must NOT be rejected as empty on part-1 MIME enforcement.
         let dot_init = extract_and_validate_filename(". .")?;
         assert_eq!(dot_init, ".");
-        let (dot_name, dot_mime) = enforce_upload_mime_policy(&dot_init, None, pdf_prefix, true)?;
+        let (dot_name, dot_mime) =
+            enforce_upload_mime_policy(dot_init.as_str(), None, pdf_prefix, true)?;
         assert_eq!(dot_name, "..pdf");
         assert_eq!(dot_mime, "application/pdf");
         Ok(())

@@ -4,7 +4,10 @@ use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_files::{FileLinks, MintUploadRequest, UploadLinkTarget};
 use myctx_postgres_tests::isolated;
-use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, UserId};
+use myctx_types::{
+    AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, SpaceName,
+    UserId,
+};
 use sqlx::PgPool;
 
 async fn replica(url: &str) -> Result<DbPools> {
@@ -73,25 +76,20 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let request = MintUploadRequest {
             document_id: DocumentUuid::now_v7(),
             document_title: "Passport".to_string(),
-            space: "alice".to_string(),
+            space: SpaceName::try_new("alice")?,
             user_id: alice_id,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
             scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
-            description: "Scan".to_string(),
+            description: ShortDescription::try_new("Scan")?,
             target: UploadLinkTarget::AttachNew,
-            reason: "Upload".to_string(),
+            reason: AuditReason::try_optional(Some("Upload"))?,
         };
         for bad in [
             "bad\ntext".to_string(),
             "x".repeat(ShortDescription::MAX_CHARS + 1),
         ] {
-            let mut invalid = request.clone();
-            invalid.description = bad;
-            assert!(matches!(
-                caps.mint_upload(invalid).await,
-                Err(AppError::Validation(_))
-            ));
+            assert!(ShortDescription::try_new(bad).is_err());
         }
         let mut console = request.clone();
         console.scopes = EffectiveScopes::console_full();
@@ -101,16 +99,12 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             .await?
             .context("console link")?;
         assert_eq!(stored.scopes.to_strings(), ["vault:read", "vault:write"]);
-        let mut invalid = request.clone();
-        invalid.reason = "bad\nreason".into();
-        assert!(matches!(
-            caps.mint_upload(invalid).await,
-            Err(AppError::Validation(_))
-        ));
+        assert_eq!(stored.space.as_str(), "alice");
+        assert!(AuditReason::try_optional(Some("bad\nreason")).is_err());
         for (reason, expected) in [(" \t ", "fallback"), ("  scanned  ", "scanned")] {
             let mut trimmed = request.clone();
-            trimmed.reason = reason.into();
-            trimmed.description = "  Scan  ".into();
+            trimmed.reason = AuditReason::try_optional(Some(reason))?;
+            trimmed.description = ShortDescription::try_new("  Scan  ")?;
             let (token, _) = caps.mint_upload(trimmed).await?;
             let cap = caps.get_upload(&token).await?.context("upload metadata")?;
             assert_eq!(cap.description.as_str(), "Scan");

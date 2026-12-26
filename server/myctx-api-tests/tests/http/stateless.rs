@@ -109,7 +109,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let request = MintUploadRequest {
         document_id: myctx_types::DocumentUuid::now_v7(),
         document_title: "Passport".to_string(),
-        space: "alice".to_string(),
+        space: myctx_types::SpaceName::try_new("alice")?,
         user_id: env.alice_id,
         db_role: DbRole::parse("alice")?,
         actor: "claude-mcp".to_string(),
@@ -117,9 +117,9 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
             myctx_types::AuthScope::VaultRead,
             myctx_types::AuthScope::VaultWrite,
         ])?,
-        description: "Scan".to_string(),
+        description: myctx_types::ShortDescription::try_new("Scan")?,
         target: UploadLinkTarget::AttachNew,
-        reason: "Upload".to_string(),
+        reason: Some(myctx_types::AuditReason::try_new("Upload")?),
     };
     let (tok, _) = caps.mint_upload(request).await?;
 
@@ -278,7 +278,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
         .mint_upload(MintUploadRequest {
             document_id: myctx_types::DocumentUuid::now_v7(),
             document_title: "Video".to_string(),
-            space: "alice".to_string(),
+            space: myctx_types::SpaceName::try_new("alice")?,
             user_id: env.alice_id,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
@@ -286,9 +286,9 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
                 myctx_types::AuthScope::VaultRead,
                 myctx_types::AuthScope::VaultWrite,
             ])?,
-            description: "Clip".to_string(),
+            description: myctx_types::ShortDescription::try_new("Clip")?,
             target: UploadLinkTarget::AttachNew,
-            reason: "Upload".to_string(),
+            reason: Some(myctx_types::AuditReason::try_new("Upload")?),
         })
         .await?;
 

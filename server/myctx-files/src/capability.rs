@@ -3,13 +3,14 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
+use myctx_core::RowEntityUuid;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 pub use myctx_core::types::generate_random_token as generate_token_256;
 use myctx_types::{
     AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid,
-    ShortDescription, UserId,
+    ShortDescription, SpaceName, UserId,
 };
 use rand::Rng;
 use secrecy::ExposeSecret;
@@ -77,14 +78,14 @@ impl UploadLinkTarget {
 pub struct MintUploadRequest {
     pub document_id: DocumentUuid,
     pub document_title: String,
-    pub space: String,
+    pub space: SpaceName,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub scopes: EffectiveScopes,
-    pub description: String,
+    pub description: ShortDescription,
     pub target: UploadLinkTarget,
-    pub reason: String,
+    pub reason: Option<AuditReason>,
 }
 
 /// Active upload capability stored in PostgreSQL (`/u/<tok>`).
@@ -92,7 +93,7 @@ pub struct MintUploadRequest {
 pub struct UploadCap {
     pub document_id: DocumentUuid,
     pub document_title: String,
-    pub space: String,
+    pub space: SpaceName,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
@@ -158,7 +159,7 @@ struct Download {
 struct Upload {
     identity: Identity,
     document_title: String,
-    space: String,
+    space: SpaceName,
     description: ShortDescription,
     target: UploadLinkTarget,
     reason: Option<AuditReason>,
@@ -256,9 +257,9 @@ impl<'a> FileLinks<'a> {
             ),
             document_title: req.document_title,
             space: req.space,
-            description: ShortDescription::try_new(req.description)?,
+            description: req.description,
             target: req.target,
-            reason: AuditReason::try_optional(Some(&req.reason))?,
+            reason: req.reason,
         };
         self.issue(
             req.user_id,
@@ -305,8 +306,8 @@ impl<'a> FileLinks<'a> {
             scopes: identity.scopes()?,
             db_role: identity.role,
             actor: identity.actor,
-            user_id: UserId::from_non_nil(row.try_get("owner_id")?)?,
-            file_id: FileUuid::from_non_nil(row.try_get("target_id")?)?,
+            user_id: row.entity_uuid("owner_id")?,
+            file_id: row.entity_uuid("target_id")?,
             issued_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
                 .to_jiff(),
@@ -330,8 +331,8 @@ impl<'a> FileLinks<'a> {
             scopes: payload.identity.scopes()?,
             db_role: payload.identity.role,
             actor: payload.identity.actor,
-            user_id: UserId::from_non_nil(row.try_get("owner_id")?)?,
-            document_id: DocumentUuid::from_non_nil(row.try_get("target_id")?)?,
+            user_id: row.entity_uuid("owner_id")?,
+            document_id: row.entity_uuid("target_id")?,
             document_title: payload.document_title,
             space: payload.space,
             description: payload.description,

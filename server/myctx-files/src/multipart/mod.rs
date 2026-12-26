@@ -129,7 +129,7 @@ impl FileTransfers {
 
         let runtime = s3_store.key_runtime();
         let store_id = runtime.store_id();
-        if store_id.as_uuid() != session.store_id {
+        if store_id != session.store_id {
             return Err(AppError::upload(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store_id no longer matches live store configuration.",

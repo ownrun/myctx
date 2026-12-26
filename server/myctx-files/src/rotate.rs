@@ -1,11 +1,12 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreLockGuard};
+use myctx_core::RowEntityUuid;
 use myctx_core::config::RecipientPolicy;
 use myctx_core::types::{BlobRef, is_valid_sha256_hex};
+use myctx_types::{FileUuid, StoreId, StoreName};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
-use uuid::Uuid;
 
 use crate::gc::assert_db_owner_context;
 
@@ -27,7 +28,7 @@ pub struct RotateGenReencryptOptions {
 /// Per-file failure captured during `keys rotate-gen --from <X> --to <Y>`.
 #[derive(Debug, Clone, Serialize)]
 pub struct RotateGenFailure {
-    pub file_id: Uuid,
+    pub file_id: FileUuid,
     pub external_uri: String,
     pub error: String,
 }
@@ -35,8 +36,8 @@ pub struct RotateGenFailure {
 /// Summary report returned by `myctx keys --store <name> rotate-gen --from <X> --to <Y>`.
 #[derive(Debug, Clone, Serialize)]
 pub struct RotateGenReencryptReport {
-    pub store_name: String,
-    pub store_id: String,
+    pub store_name: StoreName,
+    pub store_id: StoreId,
     pub from_gen: u32,
     pub to_gen: u32,
     pub dry_run: bool,
@@ -51,7 +52,7 @@ pub struct RotateGenReencryptReport {
 }
 
 struct RotateGenCandidate {
-    file_id: Uuid,
+    file_id: FileUuid,
     external_uri: String,
     external_size_bytes: Option<i64>,
     checksum: String,
@@ -173,13 +174,17 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
 
     let candidates: Vec<RotateGenCandidate> = raw_rows
         .into_iter()
-        .map(|row| RotateGenCandidate {
-            file_id: row.get("id"),
-            external_uri: row.get("external_uri"),
-            external_size_bytes: row.get("external_size_bytes"),
-            checksum: row.get("checksum"),
+        .map(|row| {
+            Ok(RotateGenCandidate {
+                file_id: row
+                    .entity_uuid("id")
+                    .context("invalid file id in vault.files")?,
+                external_uri: row.get("external_uri"),
+                external_size_bytes: row.get("external_size_bytes"),
+                checksum: row.get("checksum"),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     let scanned = candidates.len() as u64;
     let from_gen = opts.from_gen;
@@ -226,8 +231,8 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     failures.sort_by_key(|f| f.file_id);
 
     Ok(RotateGenReencryptReport {
-        store_name: store_name.to_string(),
-        store_id: store_id.to_string(),
+        store_name: store.store_name().clone(),
+        store_id,
         from_gen,
         to_gen,
         dry_run,
@@ -270,7 +275,7 @@ async fn rotate_gen_one_row_inner(
     to_gen: u32,
     dry_run: bool,
 ) -> Result<RotateGenRowOutcome> {
-    let store_name = store.store_name().as_str();
+    let store_name = store.store_name();
     let old_ref = BlobRef::parse_uri(&cand.external_uri).with_context(|| {
         format!(
             "invalid managed blob URI {:?} on vault.files row {}",
@@ -278,7 +283,7 @@ async fn rotate_gen_one_row_inner(
         )
     })?;
     let blob_id = match &old_ref {
-        BlobRef::StoreV1 { store, blob_id } if store.as_str() == store_name => *blob_id,
+        BlobRef::StoreV1 { store, blob_id } if store == store_name => *blob_id,
         _ => anyhow::bail!(
             "URI {:?} does not belong to encrypted store {store_name:?}",
             cand.external_uri
@@ -382,7 +387,7 @@ async fn rotate_gen_one_row_inner(
     )
     .bind(&new_uri)
     .bind(new_size_i64)
-    .bind(cand.file_id)
+    .bind(cand.file_id.as_uuid())
     .bind(&cand.external_uri)
     .execute(&mut *tx)
     .await

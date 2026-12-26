@@ -579,7 +579,7 @@ async fn store_direct_upload_inner(
 
     let filename = extract_and_validate_filename(&req.filename)?;
     let mime_type = resolve_upload_mime(req.mime_type.as_deref(), &req.bytes, req.is_text)?;
-    let filename = UploadFilename::try_with_mime(&filename, &mime_type)?.into_inner();
+    let filename = UploadFilename::try_with_mime(filename.as_str(), &mime_type)?.into_inner();
     let description = ShortDescription::try_truncated(&req.description)?.into_inner();
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
