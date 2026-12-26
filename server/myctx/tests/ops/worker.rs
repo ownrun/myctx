@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_blobs::test_helpers::TestTempDir;
+use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
 use myctx_database_tests::isolated;
 use sqlx::PgPool;
 use tokio::process::Command;
@@ -19,7 +20,6 @@ async fn wait_for_log(log: &Path, text: &str) -> Result<()> {
     .with_context(|| format!("no {text:?} in the log"))?
 }
 
-/// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
 async fn while_running(
     database: &str,
     args: &[&str],
@@ -27,6 +27,17 @@ async fn while_running(
     check: impl AsyncFnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let dir = TestTempDir::new("cli-worker")?;
+    while_running_in(dir.path(), database, args, ready, check).await
+}
+
+/// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
+async fn while_running_in(
+    dir: &Path,
+    database: &str,
+    args: &[&str],
+    ready: &str,
+    check: impl AsyncFnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let log = dir.join("log");
     let config = format!(
         r#"
@@ -46,7 +57,9 @@ blob_dir = "{}"
         .env_clear()
         .env("MYCTX_CONFIG_TOML", config)
         .env("MYCTX_DB_URL", database)
-        .current_dir(dir.path())
+        // Makes the worker read files. Only PDFs are sent to this address.
+        .env("MYCTX_PDF_EXTRACTOR_URL", "http://127.0.0.1:1/extract")
+        .current_dir(dir)
         .args(args)
         .stdout(File::create(&log)?)
         .stderr(File::create(dir.join("errors"))?)
@@ -181,6 +194,60 @@ async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()
                 assert!(!fs::read_to_string(log)?.contains(ready));
                 set_migrated(true).await?;
                 wait_for_log(log, ready).await
+            },
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?;
+        db.create_user("alice").await?;
+        let dir = TestTempDir::new("cli-worker")?;
+        let contents = "Spare poles";
+        let stored = LocalPlaintextBlobStore::open(dir.join("blobs"))?
+            .put(Box::pin(contents.as_bytes()), 1024)
+            .await?;
+        sqlx::query(
+            "WITH document AS (
+               INSERT INTO context.documents (space, title) VALUES ('alice', 'Packing list') RETURNING id
+             ), blob AS (
+               INSERT INTO vault.blobs (sha256, size_bytes, uri)
+               VALUES ($1, octet_length($2), 'blob:sha256/' || $1) RETURNING sha256
+             )
+             INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+             SELECT id, 'poles.txt', 'text/plain', sha256 FROM document, blob",
+        )
+        .bind(stored.sha256_hex.as_str())
+        .bind(contents)
+        .execute(&db.admin)
+        .await?;
+
+        while_running_in(
+            dir.path(),
+            &url,
+            &["worker"],
+            "myctx worker started",
+            async |_log| {
+                let text = async || {
+                    sqlx::query_scalar::<_, String>("SELECT body FROM vault.file_pages")
+                        .fetch_optional(&db.admin)
+                        .await
+                };
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while text().await?.is_none() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    anyhow::Ok(())
+                })
+                .await
+                .context("the worker did not read the file")??;
+                assert_eq!(text().await?.as_deref(), Some(contents));
+                Ok(())
             },
         )
         .await
