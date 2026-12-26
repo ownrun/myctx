@@ -31,7 +31,7 @@ use myctx::files::{
     run_migrate_blobs,
 };
 use myctx::oauth::OAuthState;
-use myctx::self_check::{boot_self_check, verify_ingest_schema};
+use myctx::self_check::boot_self_check;
 use myctx::server::{ServerComponents, build_app};
 use myctx::sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
@@ -689,9 +689,6 @@ impl Runtime {
             .wait_for_database(|| async {
                 let (pools, enabled_users) = connect_database(&config).await?;
                 database::check_secret_key(&config, pools.main_pool()).await?;
-                if config.sources.enabled {
-                    verify_ingest_schema(&pools).await?;
-                }
                 Ok((pools, enabled_users))
             })
             .await?;
@@ -1545,7 +1542,6 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
         .context("sync-sources requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
-    verify_ingest_schema(&pools).await?;
 
     let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
     let blobs: Arc<dyn BlobStore> = store_registry.clone();
@@ -1674,7 +1670,6 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .context("upsert-source requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY")?;
     config.verify_runtime_prereqs()?;
     let (pools, enabled_users) = connect_database(&config).await?;
-    verify_ingest_schema(&pools).await?;
 
     let Some(owner_user) = enabled_users.iter().find(|u| {
         if let Some(uid) = parsed_uid {

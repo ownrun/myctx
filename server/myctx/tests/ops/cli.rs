@@ -40,8 +40,7 @@ async fn cli_lifecycle() -> Result<()> {
             anyhow::ensure!(message.contains("Database check failed"), "{message}");
             Ok(())
         };
-        check_failure("missing table context.users")?;
-        check_failure("MISSING [")?;
+        check_failure("Run `myctx db migrate`")?;
         let roles = run(&["db", "setup-sql"])?;
         let mut tx = db.admin.begin().await?;
         tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
@@ -62,10 +61,18 @@ async fn cli_lifecycle() -> Result<()> {
         db.admin
             .execute("ALTER VIEW mcp.users_ro RENAME TO missing_users_ro")
             .await?;
-        check_failure("missing view mcp.users_ro")?;
+        check_failure("mcp.users_ro is missing")?;
         db.admin
             .execute("ALTER VIEW mcp.missing_users_ro RENAME TO users_ro")
             .await?;
+        run(&["db", "check"])?;
+
+        // The rules are still the ones of this version, but someone changed a right by hand.
+        db.admin
+            .execute("GRANT DELETE ON context.documents TO myctx_user")
+            .await?;
+        check_failure("on context.documents instead of")?;
+        run(&["db", "migrate"])?;
         run(&["db", "check"])?;
 
         // With other tables, `gc-blobs` could miss files that are in use and delete them.
