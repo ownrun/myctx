@@ -91,7 +91,7 @@ Release builds and browser tests need the console built first.
 
 Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge once the job "All checks passed" succeeds.
 
-This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules), including commit messages, PR descriptions, and logs or screenshots in issues.
+This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules), including commit messages and PR descriptions.
 
 <a name="use-of-ai"></a>
 
