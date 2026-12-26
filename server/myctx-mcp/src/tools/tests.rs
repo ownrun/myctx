@@ -22,7 +22,7 @@ use crate::schema::sharing::{
     ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
 };
 
-fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
+fn test_deps() -> anyhow::Result<(ToolDeps, tempfile::TempDir)> {
     let blob_dir = tempfile::Builder::new()
         .prefix("lc-mcp-tools-test-")
         .tempdir()?;
@@ -30,7 +30,6 @@ fn test_deps(allow_secrets: bool) -> anyhow::Result<(ToolDeps, tempfile::TempDir
         r#"
 [server]
 public_base_url = "https://ctx.example.com"
-allow_secrets = {allow_secrets}
 
 [auth.provider]
 id = "rauthy"
@@ -109,8 +108,7 @@ fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result
 
 #[tokio::test]
 async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::Result<()> {
-    let (deps_secrets, _dir1) = test_deps(true)?;
-    let (deps_no_secrets, _dir2) = test_deps(false)?;
+    let (deps, _dir) = test_deps()?;
 
     let ctx_read = auth_with_scopes(&[AuthScope::ContextRead])?;
     let ctx_rw = auth_with_scopes(&[AuthScope::ContextRead, AuthScope::ContextWrite])?;
@@ -118,7 +116,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     // 1. orient / search_documents / get_document require context:read
     let err = orient(
-        &deps_secrets,
+        &deps,
         &vault_read,
         OrientInput {
             space: None,
@@ -133,7 +131,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read"])?;
 
     let err = search_documents(
-        &deps_secrets,
+        &deps,
         &vault_read,
         SearchDocumentsInput {
             query: None,
@@ -151,7 +149,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read"])?;
 
     let err = get_document(
-        &deps_secrets,
+        &deps,
         &vault_read,
         GetDocumentInput {
             id: Some(Uuid::now_v7().to_string()),
@@ -170,7 +168,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     // 2. save_document requires context:read + context:write (+ sharing:write for co_owners)
     let err = save_document(
-        &deps_secrets,
+        &deps,
         &ctx_read,
         SaveDocumentInput {
             id: None,
@@ -195,7 +193,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
     let err = save_document(
-        &deps_secrets,
+        &deps,
         &ctx_rw,
         SaveDocumentInput {
             id: None,
@@ -221,7 +219,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     // 3. manage_document & manage_document_links
     let err = manage_document(
-        &deps_secrets,
+        &deps,
         &ctx_read,
         ManageDocumentInput {
             action: ManageDocumentAction::Archive,
@@ -240,7 +238,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "context:write"])?;
 
     let err = manage_document(
-        &deps_secrets,
+        &deps,
         &ctx_rw,
         ManageDocumentInput {
             action: ManageDocumentAction::Archive,
@@ -262,7 +260,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )?;
 
     let err = manage_document(
-        &deps_secrets,
+        &deps,
         &ctx_rw,
         ManageDocumentInput {
             action: ManageDocumentAction::MoveSpace,
@@ -281,7 +279,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read", "context:write", "sharing:write"])?;
 
     let err = manage_document_links(
-        &deps_secrets,
+        &deps,
         &ctx_read,
         ManageDocumentLinksInput {
             action: ManageDocumentLinksAction::Link,
@@ -299,7 +297,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     // 4. manage_circle per-action scopes & manage_document_access
     let err = manage_circle(
-        &deps_secrets,
+        &deps,
         &vault_read,
         ManageCircleInput {
             action: ManageCircleAction::List,
@@ -319,7 +317,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["context:read"])?;
 
     let err = manage_circle(
-        &deps_secrets,
+        &deps,
         &ctx_read,
         ManageCircleInput {
             action: ManageCircleAction::Create,
@@ -345,7 +343,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         ManageCircleAction::Invite,
     ] {
         let err = manage_circle(
-            &deps_secrets,
+            &deps,
             &ctx_rw,
             ManageCircleInput {
                 action,
@@ -366,7 +364,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     }
 
     let err = manage_document_access(
-        &deps_secrets,
+        &deps,
         &ctx_rw,
         ManageDocumentAccessInput {
             action: ManageDocumentAccessAction::AddMember,
@@ -386,7 +384,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     // 5. Vault file & secret scopes
     let err = get_file(
-        &deps_secrets,
+        &deps,
         &ctx_rw,
         GetFileInput {
             file_id: Uuid::now_v7().to_string(),
@@ -399,7 +397,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["vault:read"])?;
 
     let err = create_upload_link(
-        &deps_secrets,
+        &deps,
         &vault_read,
         CreateUploadLinkInput {
             document_id: Uuid::now_v7().to_string(),
@@ -414,7 +412,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
 
     let err = upload_file(
-        &deps_secrets,
+        &deps,
         &vault_read,
         UploadFileInput {
             document_id: Uuid::now_v7().to_string(),
@@ -432,9 +430,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("upload_file must require vault:write")?;
     assert_insufficient_scope(err, &["vault:read", "vault:write"])?;
 
-    // allow_secrets = false returns VaultAccessDenied (NOT InsufficientScope)
+    // A field needs a key on the server. Another scope would not help.
     let err = get_secret(
-        &deps_no_secrets,
+        &deps,
         &ctx_rw,
         GetSecretInput {
             id: Uuid::now_v7().to_string(),
@@ -446,14 +444,14 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     )
     .await
     .err()
-    .context("get_secret disabled must fail")?;
+    .context("a field without a key must fail")?;
     assert_eq!(
         err.mcp_error_payload().error.code,
         ErrorCode::VaultAccessDenied
     );
 
     let err = get_secret(
-        &deps_secrets,
+        &deps,
         &auth_with_scopes(&[AuthScope::SourcesRead])?,
         GetSecretInput {
             id: Uuid::now_v7().to_string(),

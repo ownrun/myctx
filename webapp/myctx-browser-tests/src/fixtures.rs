@@ -61,7 +61,6 @@ pub fn future_expiry_iso(secs_ahead: u64) -> String {
 #[derive(Debug, Clone)]
 pub struct SignedInMeBuilder {
     pub sources_enabled: bool,
-    pub allow_secrets: bool,
     pub user_id: Uuid,
     pub user: String,
     pub display_name: String,
@@ -74,12 +73,6 @@ pub struct SignedInMeBuilder {
 }
 
 impl SignedInMeBuilder {
-    #[must_use]
-    pub fn with_secrets(mut self) -> Self {
-        self.allow_secrets = true;
-        self
-    }
-
     #[must_use]
     pub fn with_sources_enabled(mut self, enabled: bool) -> Self {
         self.sources_enabled = enabled;
@@ -128,7 +121,6 @@ impl SignedInMeBuilder {
         Ok(MeResponse::SignedIn {
             authenticated: true,
             sources_enabled: self.sources_enabled,
-            allow_secrets: self.allow_secrets,
             user_id,
             user,
             display_name,
@@ -145,7 +137,6 @@ impl SignedInMeBuilder {
 pub fn signed_in_me_builder() -> SignedInMeBuilder {
     SignedInMeBuilder {
         sources_enabled: false,
-        allow_secrets: false,
         user_id: ALICE_USER_UUID,
         user: "alice".to_string(),
         display_name: "Alice".to_string(),
@@ -167,15 +158,10 @@ pub fn signed_in_me() -> Result<MeResponse> {
     signed_in_me_builder().build()
 }
 
-pub fn signed_in_secrets_me() -> Result<MeResponse> {
-    signed_in_me_builder().with_secrets().build()
-}
-
 pub fn signed_out_me() -> MeResponse {
     MeResponse::SignedOut {
         authenticated: false,
         sources_enabled: false,
-        allow_secrets: false,
         oidc_display_name: "Demo".to_string(),
     }
 }
@@ -677,17 +663,6 @@ mod tests {
             me,
             MeResponse::SignedIn {
                 authenticated: true,
-                allow_secrets: false,
-                ..
-            }
-        ));
-
-        let sec_json = serde_json::to_string(&signed_in_secrets_me()?)?;
-        let sec: MeResponse = serde_json::from_str(&sec_json)?;
-        assert!(matches!(
-            sec,
-            MeResponse::SignedIn {
-                allow_secrets: true,
                 ..
             }
         ));

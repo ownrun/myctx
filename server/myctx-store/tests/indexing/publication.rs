@@ -56,7 +56,6 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     let (_shutdown, stop) = watch::channel(false);
     let worker = run_indexer(
         [("default".into(), backend)].into(),
-        true,
         env.pools.clone(),
         stop,
     );

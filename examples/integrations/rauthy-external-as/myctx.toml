@@ -5,8 +5,6 @@
 [server]
 bind_addr = "0.0.0.0:8090"
 public_base_url = "http://localhost:8090"
-# Fictional data only. Agents need approval for each secret field or file.
-allow_secrets = true
 
 [auth.provider]
 id = "rauthy"

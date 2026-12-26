@@ -109,7 +109,6 @@ pub(super) fn AttachmentsTable(
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
     is_owner: bool,
-    secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     max_upload_label: Option<String>,
     on_preview: Callback<PreviewTarget>,
@@ -206,7 +205,6 @@ pub(super) fn AttachmentsTable(
                                 upload=upload
                                 upload_input_ref=upload_input_ref
                                 is_owner=is_owner
-                                secrets_enabled=secrets_enabled
                                 can_access_vault=can_access_vault
                                 on_preview=on_preview
                                 on_toggle_history=on_toggle_history
@@ -230,7 +228,6 @@ fn AttachmentRow(
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
     is_owner: bool,
-    secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     on_preview: Callback<PreviewTarget>,
     on_toggle_history: Callback<FileUuid>,
@@ -267,7 +264,7 @@ fn AttachmentRow(
     let is_image = file.mime_type.starts_with("image/");
 
     let show_replace = move || upload.can_upload() && can_dl && !is_ref;
-    let show_protect = move || is_owner && secrets_enabled && can_access_vault.get() && !is_ref;
+    let show_protect = move || is_owner && can_access_vault.get() && !is_ref;
     let show_subactions = move || rev > 1 || show_replace() || show_protect();
 
     view! {

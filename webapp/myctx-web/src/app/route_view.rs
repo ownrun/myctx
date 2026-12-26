@@ -206,7 +206,6 @@ pub(super) fn SignedInRouteView(
                             id=id
                             user_id=session.user_id
                             current_username=session.username.clone()
-                            secrets_enabled=session.allow_secrets
                             can_access_vault=can_access_vault
                             can_import_email=can_import
                             uploads=session.uploads.clone()
@@ -268,7 +267,6 @@ pub(super) fn SignedInRouteView(
                         space=files_space
                         query=files_query
                         overview=overview_ok
-                        secrets_enabled=session.allow_secrets
                         can_access_vault=can_access_vault
                         uploads=session.uploads.clone()
                         on_update_route=update_route_cb
@@ -356,7 +354,6 @@ pub(super) fn SignedInRouteView(
                         api=api
                         username=session.username.clone()
                         display_name=session.raw_display_name.clone()
-                        secrets_enabled=session.allow_secrets
                         sources_enabled=session.sources_enabled
                         sources=state.sources
                         set_sources=state.set_sources
@@ -420,7 +417,6 @@ pub(super) fn AppOverlays(
 ) -> impl IntoView {
     let api_for_palette = session.api;
     let sources_enabled = session.sources_enabled;
-    let allow_secrets = session.allow_secrets;
 
     view! {
         <Show when=move || state.palette_open.get()>
@@ -429,7 +425,6 @@ pub(super) fn AppOverlays(
                 overview=overview_ok
                 recent_documents=state.recent_documents.into()
                 sources_enabled=sources_enabled
-                secrets_enabled=allow_secrets
                 can_import=can_import
                 preview_handoff=state.preview_handoff
                 on_close=Callback::new(move |()| state.set_palette_open.set(false))

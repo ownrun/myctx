@@ -1,5 +1,5 @@
 use myctx_types::{SessionUuid, SourceUuid, UserId};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 
 use crate::db::{DbPools, TxContext};
 use crate::error::AppError;
@@ -194,7 +194,8 @@ pub struct NewAuthAuditEvent<'a> {
 
 /// Emit structured tracing and append a row to always-on `mcp.auth_audit_log`.
 /// Never fails an auth flow on DB write error (logs a warning instead).
-pub async fn insert_auth_audit_event(pool: &PgPool, event: &NewAuthAuditEvent<'_>) {
+#[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
+pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
     let details = normalized_audit_details(&event.details);
     tracing::info!(
         audit = true,
@@ -217,7 +218,7 @@ pub async fn insert_auth_audit_event(pool: &PgPool, event: &NewAuthAuditEvent<'_
     .bind(event.provider_id)
     .bind(event.session_id.map(SessionUuid::into_uuid))
     .bind(details)
-    .execute(pool)
+    .execute(pools.main_pool())
     .await
     {
         tracing::warn!(
@@ -230,8 +231,9 @@ pub async fn insert_auth_audit_event(pool: &PgPool, event: &NewAuthAuditEvent<'_
 }
 
 /// List recent always-on `mcp.auth_audit_log` entries for a single user (newest first).
+#[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
 pub async fn list_user_auth_audit_log(
-    pool: &PgPool,
+    pools: &DbPools,
     user_id: UserId,
     limit: i64,
 ) -> Result<Vec<AuthAuditRow>, AppError> {
@@ -248,7 +250,7 @@ pub async fn list_user_auth_audit_log(
     )
     .bind(user_id.as_uuid())
     .bind(clamped)
-    .fetch_all(pool)
+    .fetch_all(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
 

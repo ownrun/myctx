@@ -696,6 +696,11 @@ pub async fn check_encryption(pool: &PgPool, cipher: Option<&SecretCipher>) -> a
             "the database has secret values that are not encrypted. Run `myctx db encrypt-secrets` as the database owner"
         );
     }
+    if cipher.is_none() && !used.is_empty() {
+        tracing::warn!(
+            "the database has secret fields, but nobody can read or change them without MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY"
+        );
+    }
     check_key_ids(&used, cipher)
 }
 
@@ -894,7 +899,7 @@ pub enum ApprovedSecret {
 
 pub async fn request_target(
     pools: &DbPools,
-    cipher: SecretCipher,
+    cipher: Option<SecretCipher>,
     ctx: &TxContext,
     document: DocumentUuid,
     target: &SecretTarget,
@@ -921,7 +926,9 @@ pub async fn request_target(
                 // An error here rolls back, so it does not use up a one-time approval.
                 match reply {
                     SecretReply::Approved(ApprovedSecret::Field { key, value }) => {
-                        let value = cipher.open(document, &key, &value)?;
+                        let value = cipher
+                            .context("no key for secret fields")?
+                            .open(document, &key, &value)?;
                         Ok(SecretReply::Approved(ApprovedSecret::Field { key, value }))
                     }
                     reply => Ok(reply),
@@ -1067,7 +1074,7 @@ impl SingleApprovalAction {
 /// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
 pub async fn approvals(
     pools: &DbPools,
-    cipher: SecretCipher,
+    cipher: Option<SecretCipher>,
     ctx: &TxContext,
     document_id: Option<DocumentUuid>,
 ) -> Result<Vec<SecretApprovalEntry>, AppError> {
@@ -1083,6 +1090,9 @@ pub async fn approvals(
                     .into_iter()
                     .map(|(Json(mut entry), stored)| {
                         entry.nested = stored.map(|stored| {
+                            let Some(cipher) = &cipher else {
+                                return true;
+                            };
                             cipher
                                 .open(entry.document_id, &entry.key, &stored)
                                 .inspect_err(|error| {

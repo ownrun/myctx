@@ -319,7 +319,6 @@ impl TestServer {
 [server]
 bind_addr = "{bind_addr}"
 public_base_url = "{base_url}"
-allow_secrets = true
 db_max_connections = 6
 db_file_pool_connections = 2
 

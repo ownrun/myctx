@@ -101,10 +101,7 @@ pub(super) fn UploadHeaderSection(
 }
 
 #[component]
-pub(super) fn UploadStagingAndProgress(
-    upload: UploadController,
-    secrets_enabled: bool,
-) -> impl IntoView {
+pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoView {
     let is_single_shot = upload.is_single_shot();
 
     view! {
@@ -159,17 +156,15 @@ pub(super) fn UploadStagingAndProgress(
                                                 upload.set_choice_description.set(event_target_value(&ev));
                                             }
                                         />
-                                        {secrets_enabled.then(|| view! {
-                                            <SecretFileOption
-                                                checked=upload.choice_secret
-                                                disabled=Signal::derive(move || {
-                                                    is_resuming || upload.upload_state.get().phase.is_busy()
-                                                })
-                                                on_change=Callback::new(move |val| {
-                                                    upload.set_choice_secret.set(val);
-                                                })
-                                            />
-                                        })}
+                                        <SecretFileOption
+                                            checked=upload.choice_secret
+                                            disabled=Signal::derive(move || {
+                                                is_resuming || upload.upload_state.get().phase.is_busy()
+                                            })
+                                            on_change=Callback::new(move |val| {
+                                                upload.set_choice_secret.set(val);
+                                            })
+                                        />
                                     </div>
                                 </div>
                             }

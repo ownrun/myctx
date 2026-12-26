@@ -9,7 +9,8 @@ use myctx_core::RowTimestamp;
 use myctx_core::config::parse_32_byte_key;
 use myctx_core::format_ts;
 use myctx_core::owner::{assert_owner, begin_owner_tx};
-use myctx_sources::{CredentialKeyVersion, SourceCipher, SourceConfig, SourceKind, SourceRecord};
+use myctx_sources::SourceCipher;
+use myctx_sources::store::parse_source_row;
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -655,39 +656,6 @@ pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
     Ok(())
 }
 
-fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
-    let owner_user_id = UserId::from_non_nil(row.get::<Uuid, _>("owner_user_id"))?;
-    let raw_kind: String = row.get("kind");
-    let kind = raw_kind
-        .parse::<SourceKind>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let raw_key_version: i16 = row.get("key_version");
-    let key_version = CredentialKeyVersion::try_from(raw_key_version)?;
-    let config_val: serde_json::Value = row.get("config");
-    let config =
-        SourceConfig::from_kind_and_json(kind, config_val).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(SourceRecord {
-        id: myctx_types::SourceUuid::from_non_nil(row.get::<Uuid, _>("id"))?,
-        owner_user_id,
-        aad_owner: row.get("aad_owner"),
-        name: myctx_types::SourceName::try_new(row.get::<String, _>("name"))?,
-        kind,
-        config,
-        credentials_enc: row.get("credentials_enc"),
-        credentials_nonce: row.get("credentials_nonce"),
-        key_version,
-        enabled: row.get("enabled"),
-        last_sync_at: row.opt_timestamp("last_sync_at"),
-        last_success_at: row.opt_timestamp("last_success_at"),
-        next_sync_at: row.opt_timestamp("next_sync_at"),
-        last_sync_count: row.get("last_sync_count"),
-        consecutive_errors: row.get("consecutive_errors"),
-        last_error: row.get("last_error"),
-        created_at: row.timestamp("created_at"),
-        updated_at: row.timestamp("updated_at"),
-    })
-}
-
 struct SrcCircleMembership {
     circle: String,
     role: String,
@@ -831,11 +799,7 @@ async fn preflight_merge_collisions(
 
     // 2. Preflight ingest.sources name collisions & credential decryptability (preserving aad_owner).
     let src_source_rows = sqlx::query(
-        "SELECT id, owner_user_id, aad_owner, name, kind, config,
-                credentials_enc, credentials_nonce, key_version, enabled,
-                last_sync_at, last_success_at, next_sync_at, last_sync_count,
-                consecutive_errors, last_error, created_at, updated_at
-         FROM ingest.sources
+        "SELECT * FROM ingest.sources
          WHERE owner_user_id = $1
          ORDER BY id ASC
          FOR UPDATE",
@@ -857,7 +821,7 @@ async fn preflight_merge_collisions(
             source_name_collisions.push(name.clone());
         }
         if let Some(c) = cipher {
-            let rec = decode_source_row(row)
+            let rec = parse_source_row(row)
                 .with_context(|| format!("failed decoding ingest.sources row {name:?}"))?;
             rec.verify_credentials_decryptable(c).with_context(|| {
                 format!(
@@ -1295,18 +1259,14 @@ async fn apply_merge_documents_sources_and_identities(
         && !src_source_ids.is_empty()
     {
         let moved_rows = sqlx::query(
-            "SELECT id, owner_user_id, aad_owner, name, kind, config,
-                    credentials_enc, credentials_nonce, key_version, enabled,
-                    last_sync_at, last_success_at, next_sync_at, last_sync_count,
-                    consecutive_errors, last_error, created_at, updated_at
-             FROM ingest.sources
+            "SELECT * FROM ingest.sources
              WHERE id = ANY($1)",
         )
         .bind(src_source_ids)
         .fetch_all(&mut **tx)
         .await?;
         moved_rows.iter().try_for_each(|row| {
-            let rec = decode_source_row(row).context("failed decoding moved source")?;
+            let rec = parse_source_row(row).context("failed decoding moved source")?;
             rec.verify_credentials_decryptable(c).with_context(|| {
                 format!(
                     "post-merge decryptability check failed for source {:?} ({})",

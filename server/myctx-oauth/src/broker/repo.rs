@@ -145,7 +145,6 @@ pub struct PgAuthRepo {
 }
 
 impl AuthRepoBackend for PgAuthRepo {
-    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn record_auth_audit(
         &self,
         user_id: Option<UserId>,
@@ -163,7 +162,7 @@ impl AuthRepoBackend for PgAuthRepo {
             session_id,
             details,
         };
-        insert_auth_audit_event(self.pools.main_pool(), &event).await;
+        insert_auth_audit_event(&self.pools, &event).await;
     }
 
     async fn lookup_identity_status(

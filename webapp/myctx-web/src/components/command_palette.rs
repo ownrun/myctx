@@ -101,7 +101,6 @@ struct NavTarget {
 fn build_nav_targets(
     overview: Option<&ContentOverviewResponse>,
     sources_enabled: bool,
-    secrets_enabled: bool,
     can_import: bool,
 ) -> Vec<NavTarget> {
     let mut targets = vec![NavTarget {
@@ -134,15 +133,13 @@ fn build_nav_targets(
         route: ConsoleRoute::Settings(SettingsRoute::agents(None)),
     });
 
-    if secrets_enabled {
-        targets.push(NavTarget {
-            key: "nav:secrets".to_string(),
-            label: "Secret access".to_string(),
-            keywords: "secret access approvals vault pending grants ai".to_string(),
-            badge: None,
-            route: ConsoleRoute::Settings(SettingsRoute::secrets(None, None)),
-        });
-    }
+    targets.push(NavTarget {
+        key: "nav:secrets".to_string(),
+        label: "Secret access".to_string(),
+        keywords: "secret access approvals vault pending grants ai".to_string(),
+        badge: None,
+        route: ConsoleRoute::Settings(SettingsRoute::secrets(None, None)),
+    });
 
     if let Some(ov) = overview {
         if ov.expiring_soon_count > 0 {
@@ -261,11 +258,10 @@ pub fn build_palette_entries(
     recent_documents: &[ContentDocumentSummary],
     results: &[ContentDocumentSummary],
     sources_enabled: bool,
-    secrets_enabled: bool,
     can_import: bool,
 ) -> Vec<PaletteEntry> {
     let trimmed = raw_query.trim();
-    let nav_targets = build_nav_targets(overview, sources_enabled, secrets_enabled, can_import);
+    let nav_targets = build_nav_targets(overview, sources_enabled, can_import);
     let mut out = Vec::new();
 
     if trimmed.is_empty() {
@@ -382,7 +378,6 @@ pub fn CommandPalette(
     overview: Signal<Option<ContentOverviewResponse>>,
     recent_documents: Signal<Vec<ContentDocumentSummary>>,
     sources_enabled: bool,
-    secrets_enabled: bool,
     can_import: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
     on_close: Callback<()>,
@@ -547,7 +542,6 @@ pub fn CommandPalette(
             &recent,
             &res,
             sources_enabled,
-            secrets_enabled,
             can_import.get(),
         )
     });
@@ -1141,7 +1135,7 @@ mod tests {
     fn empty_query_shows_recent_documents_and_jump_targets() -> anyhow::Result<()> {
         let ov = sample_overview()?;
         let recent = vec![sample_doc("Home insurance", None)?];
-        let entries = build_palette_entries("", Some(&ov), &recent, &[], true, true, true);
+        let entries = build_palette_entries("", Some(&ov), &recent, &[], true, true);
 
         assert_eq!(entries[0].section, PaletteSection::Recent);
         assert!(entries.iter().any(|e| e.key == "nav:files"));
@@ -1172,7 +1166,7 @@ mod tests {
                 },
             ]),
         )?];
-        let entries = build_palette_entries("wifi", Some(&ov), &[], &res, true, false, true);
+        let entries = build_palette_entries("wifi", Some(&ov), &[], &res, true, true);
 
         let result_count = entries
             .iter()
@@ -1195,9 +1189,8 @@ mod tests {
     fn hides_files_nav_when_vault_disabled() -> anyhow::Result<()> {
         let mut ov = sample_overview()?;
         ov.can_access_vault = false;
-        let entries = build_palette_entries("", Some(&ov), &[], &[], false, false, false);
+        let entries = build_palette_entries("", Some(&ov), &[], &[], false, false);
         assert!(!entries.iter().any(|e| e.key == "nav:files"));
-        assert!(!entries.iter().any(|e| e.key == "nav:secrets"));
         assert!(!entries.iter().any(|e| e.key == "nav:feed"));
         assert!(!entries.iter().any(|e| e.key == "nav:sources"));
         Ok(())
@@ -1207,8 +1200,8 @@ mod tests {
     fn preserves_explicit_selection_when_live_results_arrive() -> anyhow::Result<()> {
         let ov = sample_overview()?;
         let res = vec![sample_doc("Boiler manual", None)?];
-        let before = build_palette_entries("boiler", Some(&ov), &[], &[], false, false, false);
-        let after = build_palette_entries("boiler", Some(&ov), &[], &res, false, false, false);
+        let before = build_palette_entries("boiler", Some(&ov), &[], &[], false, false);
+        let after = build_palette_entries("boiler", Some(&ov), &[], &res, false, false);
         let search_all_key = "search-all:boiler";
         assert_eq!(before[0].key, search_all_key);
 

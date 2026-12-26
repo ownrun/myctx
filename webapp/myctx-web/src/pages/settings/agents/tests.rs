@@ -71,20 +71,20 @@ fn computes_effective_document_access_summary() -> anyhow::Result<()> {
     let doc = sample_doc(AclRole::Owner, true)?;
 
     assert_eq!(
-        format_document_access(&agent, &scopes, &doc, true, false, true),
+        format_document_access(&agent, &scopes, &doc, false, true),
         "Edit / Upload / Share / Ask first"
     );
     assert_eq!(
-        format_document_access(&agent, &scopes, &doc, true, true, true),
+        format_document_access(&agent, &scopes, &doc, true, true),
         "Edit / Upload / Share / Approved secrets"
     );
     assert_eq!(
-        format_document_access(&agent, &scopes, &doc, true, true, false),
+        format_document_access(&agent, &scopes, &doc, true, false),
         "Disconnected"
     );
     let empty_selected = sample_agent(true)?;
     assert_eq!(
-        format_document_access(&empty_selected, &scopes, &doc, true, true, true),
+        format_document_access(&empty_selected, &scopes, &doc, true, true),
         "No access"
     );
     Ok(())

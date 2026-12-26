@@ -357,7 +357,6 @@ impl UploadPickerState {
 pub(super) fn FilesUploadPicker(
     state: UploadPickerState,
     drag_over: ReadSignal<bool>,
-    secrets_enabled: bool,
 ) -> impl IntoView {
     let file_input_ref = NodeRef::<leptos::html::Input>::new();
     let attach_doc_options = Signal::derive(move || {
@@ -539,13 +538,11 @@ pub(super) fn FilesUploadPicker(
                                                 <Show when=move || !valid_name()>
                                                     <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
                                                 </Show>
-                                                {secrets_enabled.then(|| view! {
-                                                    <SecretFileOption
-                                                        checked=state.upload_secret
-                                                        disabled=state.uploading
-                                                        on_change=Callback::new(move |val| state.set_upload_secret.set(val))
-                                                    />
-                                                })}
+                                                <SecretFileOption
+                                                    checked=state.upload_secret
+                                                    disabled=state.uploading
+                                                    on_change=Callback::new(move |val| state.set_upload_secret.set(val))
+                                                />
                                                 <div class="dest-actions">
                                                     <button
                                                         class="btn btn-primary btn-sm"
@@ -590,13 +587,11 @@ pub(super) fn FilesUploadPicker(
                                                         "Change"
                                                     </button>
                                                 </div>
-                                                {secrets_enabled.then(|| view! {
-                                                    <SecretFileOption
-                                                        checked=state.upload_secret
-                                                        disabled=state.uploading
-                                                        on_change=Callback::new(move |val| state.set_upload_secret.set(val))
-                                                    />
-                                                })}
+                                                <SecretFileOption
+                                                    checked=state.upload_secret
+                                                    disabled=state.uploading
+                                                    on_change=Callback::new(move |val| state.set_upload_secret.set(val))
+                                                />
                                                 <div class="dest-actions">
                                                     <button
                                                         type="button"

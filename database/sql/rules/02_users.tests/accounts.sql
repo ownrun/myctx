@@ -306,7 +306,8 @@ BEGIN
   BEGIN
     PERFORM vault.log_secret_read(v_document_id, 1, 'u7_owner1', ARRAY['code']);
   EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
+    GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
+    v_blocked := v_detail = 'vault_access_denied';
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read succeeded without vault:read'; END IF;
 

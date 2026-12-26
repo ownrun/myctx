@@ -5,7 +5,7 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, circle_member_view, circle_view, document_detail, empty_documents_response,
     empty_overview, empty_relations_response, empty_secret_approvals, household_vault_doc,
-    secret_reveal_response, signed_in_secrets_me, vault_overview,
+    secret_reveal_response, signed_in_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{AgentName, DocumentUuid, FileUuid, SecretFieldKey, Username};
@@ -25,8 +25,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
     let doc_id = DocumentUuid::parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")?;
     let (release_tx, release_rx) = watch::channel(false);
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
@@ -142,8 +141,7 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
     let file1 = FileUuid::parse("01950000-0000-7000-8000-000000000932")?;
     let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000933")?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json(
@@ -218,8 +216,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     let file2 = FileUuid::parse("01950000-0000-7000-8000-000000000933")?;
     let secret_puts: Arc<Mutex<Vec<PutSecretRequest>>> = Arc::new(Mutex::new(Vec::new()));
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())
@@ -397,8 +394,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000c209")?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
         .await?;
     page.route_json("**/api/secret-approvals*", empty_secret_approvals())

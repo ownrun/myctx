@@ -192,7 +192,6 @@ pub enum MeResponse {
     SignedIn {
         authenticated: bool,
         sources_enabled: bool,
-        allow_secrets: bool,
         user_id: UserId,
         user: Username,
         display_name: DisplayName,
@@ -206,7 +205,6 @@ pub enum MeResponse {
     SignedOut {
         authenticated: bool,
         sources_enabled: bool,
-        allow_secrets: bool,
         oidc_display_name: String,
     },
 }

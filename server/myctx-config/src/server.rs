@@ -53,8 +53,6 @@ pub struct RawServerConfig {
     bind_addr: SocketAddr,
     public_base_url: String,
     #[serde(default)]
-    allow_secrets: bool,
-    #[serde(default)]
     public_tool_list: bool,
     #[serde(default)]
     origins: ServerOriginsConfig,
@@ -92,8 +90,6 @@ pub struct RawServerConfig {
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub public_base_url: Url,
-    /// Enable Console secrets and approval-gated MCP reads.
-    pub allow_secrets: bool,
     /// Answer MCP `initialize` and `tools/list` without a token. Tool calls still require one.
     pub public_tool_list: bool,
     pub origins: ServerOriginsConfig,
@@ -196,7 +192,6 @@ pub fn resolve_raw_server(raw: RawServerConfig) -> Result<ServerConfig> {
     Ok(ServerConfig {
         bind_addr: raw.bind_addr,
         public_base_url,
-        allow_secrets: raw.allow_secrets,
         public_tool_list: raw.public_tool_list,
         origins: raw.origins,
         allowed_origins,

@@ -4,8 +4,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_browser_tests::fixtures::{
-    AGENT_2, FIELD_1, api_error, empty_overview, future_expiry, secret_approval_view,
-    signed_in_secrets_me, utc_ts,
+    AGENT_2, FIELD_1, api_error, empty_overview, future_expiry, secret_approval_view, signed_in_me,
+    utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, ApprovalUuid, DocumentUuid};
@@ -33,8 +33,7 @@ struct DeepLinkApprovalRoutes {
 }
 
 async fn setup_deep_link_approval_routes(page: &Page) -> Result<DeepLinkApprovalRoutes> {
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
@@ -135,8 +134,7 @@ async fn setup_secret_decisions_routes(
     let agent_2 = AgentId::try_new(AGENT_2)?;
     let expiry = future_expiry(3_600);
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agents*", Vec::<AgentView>::new())
@@ -333,8 +331,7 @@ async fn settings_secrets_shared_table_shows_granted_key_and_excludes_pending_ke
     let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000e201")?;
     let expiry = future_expiry(3_600);
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
@@ -472,8 +469,7 @@ async fn settings_secrets_focused_review_formats_cimd_url_shows_post_approval_gu
     let unknown_approval_id = ApprovalUuid::parse("01950000-0000-7000-8000-00000000e599")?;
     let home_vault_doc_id = DocumentUuid::parse(HOME_VAULT_DOC_ID)?;
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 

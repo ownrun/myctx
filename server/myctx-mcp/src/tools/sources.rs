@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
-
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_sources::store::{
@@ -846,7 +844,7 @@ async fn manage_source_setup_link(
         ..Default::default()
     };
 
-    let (token, expires_at) = draft.mint(deps.pools.main_pool(), auth.user_id).await?;
+    let (token, expires_at) = draft.mint(&deps.pools, auth.user_id).await?;
     insert_audit_event(
         &deps.pools,
         &rw_ctx(deps, auth, "Create source setup link".into()),

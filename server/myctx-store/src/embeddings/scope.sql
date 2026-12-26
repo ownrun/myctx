@@ -13,6 +13,6 @@ SELECT name,model,trusted_local,
        set_config('myctx.embedding_search',jsonb_build_object(
          'model',model,'space',$2::text,'tags',coalesce($3::text[],'{}'),
          'extractors',ARRAY[0,$4::integer,$5::integer],
-         'archived',$6::boolean,'protected',trusted_local AND $9::boolean
+         'archived',$6::boolean,'protected',trusted_local
        )::text,true) IS NOT NULL
 FROM selected WHERE model IS NOT NULL

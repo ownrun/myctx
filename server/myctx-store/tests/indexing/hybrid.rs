@@ -245,10 +245,8 @@ async fn check_file_only(
 async fn protected_passage_requires_approval_at_display_time() -> Result<()> {
     with_search(async |env, config, _, _| {
         let ctx = seed_attachment_pages(env, true).await?;
-        let mut config = config.clone();
-        config.server.allow_secrets = true;
         let mut pending =
-            query_search_documents(&env.pools, &ctx, &config, search_query("nebula", 2), 0..0)
+            query_search_documents(&env.pools, &ctx, config, search_query("nebula", 2), 0..0)
                 .await?;
         assert_eq!(pending.len(), 2);
         let mut tx = env.begin_vault_tx().await?;

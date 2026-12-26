@@ -1,12 +1,15 @@
+#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
+
 use std::time::Duration;
 
 use jiff::Timestamp;
+use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::types::generate_random_token;
 use myctx_types::{SourceUuid, UserId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::{PgPool, types::Json};
+use sqlx::types::Json;
 
 use crate::store::{ImapTlsMode, SourceKind, SyncMode, serde_opt_duration_secs};
 
@@ -60,7 +63,11 @@ pub struct SourceDraft {
 }
 
 impl SourceDraft {
-    pub async fn mint(self, pool: &PgPool, owner: UserId) -> Result<(String, Timestamp), AppError> {
+    pub async fn mint(
+        self,
+        pools: &DbPools,
+        owner: UserId,
+    ) -> Result<(String, Timestamp), AppError> {
         let token = generate_random_token();
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
@@ -68,7 +75,7 @@ impl SourceDraft {
         .bind(hash_draft_token(&token).as_slice())
         .bind(owner.as_uuid())
         .bind(Json(self))
-        .fetch_one(pool)
+        .fetch_one(pools.main_pool())
         .await?
         .ok_or_else(|| {
             AppError::TooManyRequests("Too many setup links. Try again later.".into())
@@ -77,7 +84,7 @@ impl SourceDraft {
     }
 
     pub async fn consume(
-        pool: &PgPool,
+        pools: &DbPools,
         owner: UserId,
         token: &str,
     ) -> Result<Option<Self>, AppError> {
@@ -88,7 +95,7 @@ impl SourceDraft {
         let draft: Option<Json<Self>> = sqlx::query_scalar("SELECT mcp.take_setup_draft($1,$2)")
             .bind(hash_draft_token(token).as_slice())
             .bind(owner.as_uuid())
-            .fetch_one(pool)
+            .fetch_one(pools.main_pool())
             .await?;
         Ok(draft.map(|v| v.0))
     }

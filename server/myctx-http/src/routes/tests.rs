@@ -293,7 +293,7 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
         );
     }
 
-    // Signed-out /api/me exposes oidc_display_name and allow_secrets without removed admin/vault fields.
+    // Signed-out /api/me exposes oidc_display_name without removed admin/vault fields.
     let me_resp = app
         .clone()
         .oneshot(
@@ -306,7 +306,6 @@ async fn removed_admin_and_broker_routes_return_404_and_auth_routes_require_sess
     let me_bytes = to_bytes(me_resp.into_body(), 4096).await?;
     let me_json: serde_json::Value = serde_json::from_slice(&me_bytes)?;
     assert_eq!(me_json["authenticated"], false);
-    assert_eq!(me_json["allow_secrets"], false);
     assert_eq!(me_json["oidc_display_name"], "Pocket ID");
     assert!(me_json.get("is_admin").is_none());
     assert!(me_json.get("can_access_vault").is_none());
@@ -448,7 +447,6 @@ blob_dir = "/tmp/myctx-console-multi-test"
     let me_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(me_resp.into_body(), 16_384).await?)?;
     assert_eq!(me_json["authenticated"], false);
-    assert_eq!(me_json["allow_secrets"], false);
     assert_eq!(me_json["oidc_display_name"], "Rauthy");
 
     Ok(())

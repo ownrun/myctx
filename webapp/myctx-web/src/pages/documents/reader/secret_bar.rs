@@ -178,7 +178,6 @@ pub(super) fn InlineSecretSection(
     secret: InlineSecretController,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     inspector_shared_agents: ReadSignal<Vec<(SecretFieldId, String, String)>>,
-    secrets_enabled: bool,
     on_open_panel: Callback<DocPanel>,
     on_navigate: Callback<ConsoleRoute>,
     on_flash: Callback<FlashMessage>,
@@ -194,8 +193,10 @@ pub(super) fn InlineSecretSection(
         })}
 
         <Show when=move || {
-            secrets_enabled
-                && doc_state.get().and_then(Result::ok).is_some_and(|d| d.secret_version.is_some())
+            doc_state
+                .get()
+                .and_then(Result::ok)
+                .is_some_and(|d| d.can_reveal_secret && d.secret_version.is_some())
         }>
             {move || match secret
                 .inline_secret

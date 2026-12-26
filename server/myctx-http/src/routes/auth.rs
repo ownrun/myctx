@@ -231,10 +231,6 @@ async fn get_api_auth_providers(State(state): State<Arc<ConsoleState>>) -> Respo
     api_json(StatusCode::OK, &AuthProvidersResponse { providers })
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the sign-in audit log lives in mcp.*"
-)]
 async fn get_api_auth(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
@@ -259,7 +255,7 @@ async fn get_api_auth(
             )
         })?;
 
-    let audit_rows = list_user_auth_audit_log(state.pools.main_pool(), session.user_id, 50)
+    let audit_rows = list_user_auth_audit_log(&state.pools, session.user_id, 50)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, db_role = %session.db_role, "failed listing user auth audit log");
@@ -303,7 +299,6 @@ async fn get_api_auth(
 
 async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) -> Response {
     let sources_enabled = state.sources.is_some();
-    let allow_secrets = state.config.server.allow_secrets;
     let oidc_display_name = state.config.auth.default_provider().display_name.clone();
 
     let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
@@ -313,7 +308,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                 &MeResponse::SignedOut {
                     authenticated: false,
                     sources_enabled,
-                    allow_secrets,
                     oidc_display_name,
                 },
             );
@@ -326,7 +320,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
                     &MeResponse::SignedOut {
                         authenticated: false,
                         sources_enabled,
-                        allow_secrets,
                         oidc_display_name,
                     },
                 );
@@ -376,7 +369,6 @@ async fn get_api_me(State(state): State<Arc<ConsoleState>>, headers: HeaderMap) 
         &MeResponse::SignedIn {
             authenticated: true,
             sources_enabled,
-            allow_secrets,
             user_id: session.user_id,
             user: username,
             display_name: session.display_name,

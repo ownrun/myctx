@@ -274,7 +274,6 @@ bind_addr = "{s3_addr}"
 public_base_url = "{s3_base_url}"
 db_max_connections = 8
 db_file_pool_connections = 2
-allow_secrets = true
 
 [auth.provider]
 id = "rauthy"

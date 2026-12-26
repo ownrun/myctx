@@ -24,9 +24,7 @@ jobs:
     name: Choose what to run
     runs-on: ubuntu-26.04
     outputs:
-      # The filter runs only on pull requests. Without its answer, every job runs.
-      server: ${{ steps.changes.outputs.server || 'true' }}
-      frontend: ${{ steps.changes.outputs.frontend || 'true' }}
+      # Outside of pull requests the release build always runs.
       release_build: ${{ steps.changes.outputs.release_build || 'true' }}
       candidate: ${{ steps.release.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
@@ -38,13 +36,30 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Find which jobs the pull request needs
+      # The release build is slow. Every other job runs for each pull request.
+      - name: Check if the pull request needs the release build
         id: changes
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: "" # Compare the local checkout, which also lists the old path of a moved file.
-          filters: .github/ci/paths.yml
+          filters: |
+            release_build:
+              - .dockerignore
+              - server.json
+              - .github/release.py
+              - .github/workflows/release-build.yml
+              - .github/workflows/release.yml
+              - .github/actions/setup-grype/**
+              - .github/docker/**
+              - database/**
+              - server/myctx/src/admin_cli/**
+              - server/myctx/src/pdf.rs
+              - server/myctx-config/src/**
+              - examples/compose.postgres.yaml
+              - examples/config/**
+              - examples/integrations/**
+              - one-click-deploy/**
 
       - name: Check release notes and whether this commit can be released
         id: release
@@ -67,7 +82,6 @@ jobs:
   database:
     name: Database
     needs: plan
-    if: needs.plan.outputs.server == 'true'
     uses: ./.github/workflows/database.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
@@ -75,7 +89,6 @@ jobs:
   server:
     name: Server
     needs: plan
-    if: needs.plan.outputs.server == 'true'
     uses: ./.github/workflows/server.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
@@ -83,7 +96,6 @@ jobs:
   frontend:
     name: Frontend
     needs: plan
-    if: needs.plan.outputs.frontend == 'true'
     uses: ./.github/workflows/frontend.yml
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}

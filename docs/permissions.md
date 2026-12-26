@@ -408,18 +408,15 @@ The console asks for no approval. Anyone who can read the document can see its s
 | Information | Assistant needs | Enforced by |
 | --- | --- | --- |
 | That a document has a secret | `context:read` | Function |
-| Names of secret files and secret fields | `context:read`, with `allow_secrets` on | Function. The setting by server |
+| Names of secret files and secret fields | `context:read` | Function |
 | That the text inside a secret file matches a search | **Always allow** for that file | Function |
 | The matching text itself | Never shown | Function |
 
 Do not put sensitive information in names.
 
-#### 5.2.2 The allow_secrets setting
+#### 5.2.2 Secret fields need a key
 
-`server.allow_secrets` is off by default. Only the server checks it.
-
-- **It controls:** showing and changing fields, approvals, secret downloads by assistants, listing secret names to assistants, finding them in the main search, reading text out of secret files for search, forgetting unused assistants, and showing owners who read the secrets.
-- **It does not control:** opening secret files in the console and finding them by name on the Files page. The console hides the controls to upload or protect a secret file, but its API still accepts both.
+Without [a key](operations/secrets.md#enable-secrets), the server refuses to show, change or hand out the value of a secret field. Names of saved fields stay visible as above. Secret files, their approvals and the list of assistants work without a key. Only the server checks this.
 
 The server encrypts secret values before it stores them, and PostgreSQL refuses a value that is not encrypted. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
 
@@ -458,7 +455,7 @@ An assistant can rename a document before it asks. The request therefore also sh
 | --- | --- |
 | The field changes or is removed | The document is archived |
 | The secret file is replaced, restored, archived or unprotected | The account is disabled |
-| The person or assistant loses the last route to the document, including through an archived circle | `server.allow_secrets` is turned off |
+| The person or assistant loses the last route to the document, including through an archived circle | For a field: the server runs without its key |
 | The person revokes it, or narrows the assistant's limits to exclude the document | |
 
 A paused **Always allow** works again when the cause is undone.
@@ -589,7 +586,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Indexing files and names | The same | `console:full` | Function and row rule. Only the server leaves out secret files and names |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
 
-**Semantic search** covers only people and circles that an operator has enrolled, and never documents tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching. Secret files and names are indexed only with `allow_secrets` on and a [local provider](operations/search.md#optional-semantic-search). Secret values are never indexed.
+**Semantic search** covers only people and circles that an operator has enrolled, and never documents tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching. Secret files and names are indexed only with a [local provider](operations/search.md#optional-semantic-search). Secret values are never indexed.
 
 - A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes for what the sync creates: `context:write`, and `vault:write` if the source saves attachments. Only the server checks that.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
@@ -657,8 +654,8 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
 | Documents and circles | The numbers for size limits. The version check on edits. [What is refused on an archived document](#archived-documents). Settings of an archived circle |
 | Sharing | Confirmation for documents with a secret. That the other account is enabled. Which usernames are listed |
-| Files and secrets | `server.allow_secrets`. `context:write` for archiving one file. That earlier file versions are for the console only. Recording a secret read in the console |
-| Background work | Leaving secret files and names out of semantic search unless `allow_secrets` is on and the provider is local. That a mail sync saves only to the owner's own space |
+| Files and secrets | `context:write` for archiving one file. That earlier file versions are for the console only. Recording a secret read in the console |
+| Background work | Leaving secret files and names out of semantic search unless the provider is local. That a mail sync saves only to the owner's own space |
 | Links and uploads | How long a download token lasts, and that it comes in a header. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
 
 The [security review](research/security-review.md) tracks known weaknesses. [Decision 0012](decisions/0012-permission-changes.md) says which agreed changes are built. [Decision 0011](decisions/0011-database-boundary.md) says which of these rules will move into PostgreSQL.
