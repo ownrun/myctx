@@ -27,15 +27,11 @@ async fn stored(pool: &PgPool, document: Uuid) -> Result<Vec<Value>> {
 /// Values from before encryption are converted without a new version or a lost approval.
 pub async fn existing_secrets(env: &TestServer) -> Result<()> {
     let owner = database::connect(&env.context_url).await?;
-    let cipher = SecretCipher::from_config(&env.config)?;
+    let cipher = SecretCipher::from_config(&env.config)?.context("key")?;
     check_encryption(&owner, Some(&cipher)).await?;
 
     let mut config = (*env.config).clone();
     config.secrets.secrets_key = None;
-    config.server.allow_secrets = true;
-    let missing = database::check_secret_key(&config, &owner).await;
-    assert!(missing.is_err_and(|e| e.to_string().contains("MYCTX_SECRETS_KEY_FILE")));
-    config.server.allow_secrets = false;
     database::check_secret_key(&config, &owner).await?;
 
     let mut tx = env.ephemeral_admin_pool.begin().await?;

@@ -49,7 +49,6 @@ allowed_groups = ["myctx"]
         cfg.server.public_base_url_trimmed(),
         "https://ctx.example.com"
     );
-    assert!(!cfg.server.allow_secrets);
     assert!(!cfg.server.public_tool_list);
     assert_eq!(
         cfg.server.canonical_allowed_origins().len(),
@@ -95,7 +94,6 @@ fn server_origins_none_and_additional_work() -> Result<()> {
     let toml = r#"
 [server]
 public_base_url = "http://localhost:8090"
-allow_secrets = true
 
 [server.origins]
 base = "none"
@@ -108,7 +106,6 @@ internal_url = "http://rauthy:8085"
 forward_public_host = true
 "#;
     let cfg = Config::from_toml_and_secrets(toml, minimal_secrets())?;
-    assert!(cfg.server.allow_secrets);
     assert_eq!(
         cfg.server.canonical_allowed_origins(),
         &["https://app.example.com".to_string()]
@@ -617,7 +614,6 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let main_toml = fs::read_to_string(&main_example_path)
         .with_context(|| format!("missing {}", main_example_path.display()))?;
     let main_cfg = Config::from_toml_and_secrets(&main_toml, minimal_secrets())?;
-    assert!(!main_cfg.server.allow_secrets);
     assert_eq!(main_cfg.auth.external_as.provider_id.as_str(), "rauthy");
     assert_eq!(
         main_cfg.auth.external_as.required_scopes,
@@ -633,8 +629,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     );
 
     let demo_toml = fs::read_to_string(repo_root.join("examples/demo/demo.toml"))?;
-    let demo_cfg = Config::from_toml_and_secrets(&demo_toml, minimal_secrets())?;
-    assert!(demo_cfg.server.allow_secrets);
+    Config::from_toml_and_secrets(&demo_toml, minimal_secrets())?;
 
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
     let rauthy_dir = repo_root.join("examples/integrations/rauthy-external-as");
@@ -642,7 +637,6 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
         .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;
     let rauthy_cfg = Config::from_toml_and_secrets(&rauthy_toml, minimal_secrets())?;
-    assert!(rauthy_cfg.server.allow_secrets);
     assert_eq!(
         rauthy_cfg.auth.external_as.required_scopes_param(),
         "context:read context:write"
@@ -2460,7 +2454,6 @@ fn external_as_default_scopes_validation() -> Result<()> {
     let valid_toml = r#"
 [server]
 public_base_url = "https://ctx.example.com"
-allow_secrets = true
 
 [auth.provider]
 id = "rauthy"
@@ -2720,12 +2713,11 @@ required_scopes = ["openid"]
 #[test]
 fn a_malformed_secrets_key_is_refused() -> Result<()> {
     let blob_dir = tempfile::tempdir()?;
-    let config = |allow_secrets: bool, key: Option<&str>| {
+    let config = |key: Option<&str>| {
         let toml = format!(
             r#"
 [server]
 public_base_url = "https://ctx.example.com"
-allow_secrets = {allow_secrets}
 
 [auth.provider]
 issuer = "https://auth.example.com/auth/v1"
@@ -2740,11 +2732,8 @@ blob_dir = "{}"
         secrets.secrets_key = key.map(SecretString::from);
         Config::from_toml_and_secrets(&toml, secrets)?.verify_runtime_prereqs()
     };
-    config(false, None)?;
-    config(true, Some(&"a5".repeat(32)))?;
-    // Commands such as `sync-sources` do not need it. `serve` and `doctor` check for it.
-    config(true, None)?;
-    assert!(config(true, Some("too-short")).is_err());
-    assert!(config(false, Some("too-short")).is_err());
+    config(None)?;
+    config(Some(&"a5".repeat(32)))?;
+    assert!(config(Some("too-short")).is_err());
     Ok(())
 }

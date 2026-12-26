@@ -398,19 +398,12 @@ async fn index_target(
 /// supervisor also cancels workers waiting for their next inference.
 pub async fn run_indexer(
     profiles: BTreeMap<String, EmbeddingBackend>,
-    allow_secrets: bool,
     pools: DbPools,
     shutdown: watch::Receiver<bool>,
 ) {
     let mut workers = tokio::task::JoinSet::new();
     profiles.into_iter().for_each(|(name, provider)| {
-        workers.spawn(run_profile(
-            name,
-            provider,
-            allow_secrets,
-            pools.clone(),
-            shutdown.clone(),
-        ));
+        workers.spawn(run_profile(name, provider, pools.clone(), shutdown.clone()));
     });
     while let Some(result) = workers.join_next().await {
         if let Err(err) = result {
@@ -423,11 +416,10 @@ pub async fn run_indexer(
 async fn run_profile(
     name: String,
     provider: EmbeddingBackend,
-    allow_secrets: bool,
     pools: DbPools,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let protected = provider.accepts_protected_inputs() && allow_secrets;
+    let protected = provider.accepts_protected_inputs();
     let worker = Worker {
         name,
         model: provider.model_key(),

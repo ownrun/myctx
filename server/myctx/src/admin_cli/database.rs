@@ -191,11 +191,6 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
 /// Refuse to run with another secrets key than before, or with values that are not encrypted.
 pub async fn check_secret_key(config: &Config, pool: &PgPool) -> Result<()> {
     let key = config.secrets.parse_secrets_key()?;
-    if key.is_none() && config.server.allow_secrets {
-        anyhow::bail!(
-            "server.allow_secrets = true requires MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY"
-        );
-    }
     secrets::check_encryption(pool, key.map(|key| SecretCipher::new(&key)).as_ref()).await
 }
 

@@ -85,9 +85,6 @@ impl MyctxMcpServer {
         sources: Option<SourcesHandle>,
     ) -> Self {
         let mut tool_router = Self::tool_router();
-        if !config.server.allow_secrets {
-            tool_router.remove_route("get_secret");
-        }
         if sources.is_none() {
             tool_router.remove_route("search_sources");
             tool_router.remove_route("get_source_document");
@@ -893,7 +890,6 @@ mod tests {
         let toml = r#"
 [server]
 public_base_url = "https://ctx.example.com/"
-allow_secrets = true
 
 [auth.provider]
 id = "rauthy"
@@ -936,7 +932,7 @@ required_scopes = ["context:read"]
         let request = PaginatedRequestParams::default().with_cursor(Some("invalid".into()));
         assert!(server.tool_list(Some(&request), None).is_err());
 
-        let toml_no_secrets = format!(
+        let toml_with_sources = format!(
             r#"
 [server]
 public_base_url = "https://ctx.example.com/"
@@ -964,39 +960,24 @@ enabled = true
             "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
         secrets_with_sources.sources_key = Some(SecretString::from("a5".repeat(32)));
-        let cfg_no_secrets = Arc::new(Config::from_toml_and_secrets(
-            &toml_no_secrets,
+        let cfg_with_sources = Arc::new(Config::from_toml_and_secrets(
+            &toml_with_sources,
             secrets_with_sources,
         )?);
-        cfg_no_secrets.verify_runtime_prereqs()?;
+        cfg_with_sources.verify_runtime_prereqs()?;
         let cipher = Arc::new(myctx_sources::SourceCipher::new(
-            &*cfg_no_secrets
+            &*cfg_with_sources
                 .secrets
                 .parse_sources_key()?
                 .context("expected sources key")?,
         )?);
         let sync = Arc::new(myctx_sources::SourceSyncEngine::new(
-            cfg_no_secrets.clone(),
+            cfg_with_sources,
             pools.clone(),
             blobs.clone(),
             cipher,
         ));
         let sources_handle = SourcesHandle { sync };
-
-        let server_no_secrets = MyctxMcpServer::new(
-            cfg_no_secrets,
-            pools.clone(),
-            blobs.clone(),
-            Some(sources_handle.clone()),
-        );
-        assert_eq!(server_no_secrets.tool_router.list_all().len(), 16);
-        assert!(
-            !server_no_secrets
-                .tool_router
-                .list_all()
-                .iter()
-                .any(|t| matches!(t.name.as_ref(), "get_secret" | "set_secret"))
-        );
 
         let server_all = MyctxMcpServer::new(config, pools, blobs, Some(sources_handle));
         assert_eq!(server_all.tool_router.list_all().len(), 17);

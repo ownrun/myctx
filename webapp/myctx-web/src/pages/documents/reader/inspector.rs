@@ -36,7 +36,6 @@ impl InspectorState {
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
-        secrets_enabled: bool,
         on_auth_err: Callback<ApiClientError>,
     ) -> Self {
         let (inspector_open, set_inspector_open) = signal(load_initial_inspector_open());
@@ -75,7 +74,7 @@ impl InspectorState {
                 return;
             };
             let doc_id = doc.id;
-            let has_sec = doc.has_secret && secrets_enabled;
+            let has_sec = doc.has_secret;
             if let Some((rel_gen, rel_arc)) = relations_gen.next_token() {
                 let client_rel = client.clone();
                 let alive_rel = alive_tok.clone();

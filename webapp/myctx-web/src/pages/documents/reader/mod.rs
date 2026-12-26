@@ -46,7 +46,6 @@ pub fn DocumentReaderView(
     id: DocumentUuid,
     user_id: UserId,
     current_username: Username,
-    secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     can_import_email: Signal<bool>,
     uploads: UploadCapabilitiesView,
@@ -158,8 +157,7 @@ pub fn DocumentReaderView(
         on_flash_cb,
         on_auth_err_cb,
     );
-    let inspector =
-        InspectorState::new(api_store, alive, doc_state, secrets_enabled, on_auth_err_cb);
+    let inspector = InspectorState::new(api_store, alive, doc_state, on_auth_err_cb);
 
     // Synchronize same-document sub-view route changes (e.g. internal Markdown links or browser
     // Back/Forward) into local panel/history state when no dirty/busy guard is active.
@@ -389,9 +387,7 @@ pub fn DocumentReaderView(
                 }
             }
             DocumentFocusTarget::SecretField(key) => {
-                if secrets_enabled
-                    && (doc.can_manage_secret || doc.can_reveal_secret)
-                    && open_panel(DocPanel::Secret)
+                if (doc.can_manage_secret || doc.can_reveal_secret) && open_panel(DocPanel::Secret)
                 {
                     set_highlighted_secret_key.set(Some(key));
                 }
@@ -567,7 +563,6 @@ pub fn DocumentReaderView(
                 is_editing=edit.is_editing
                 secret_dirty=secret_dirty
                 upload_busy=upload_busy
-                secrets_enabled=secrets_enabled
                 confirming_archive=confirming_archive
                 set_confirming_archive=set_confirming_archive
                 archive_reason=archive_reason
@@ -775,7 +770,6 @@ pub fn DocumentReaderView(
                                                         set_loading_full=edit.set_loading_full
                                                         inline_secret=inline_secret
                                                         inspector_shared_agents=inspector.inspector_shared_agents
-                                                        secrets_enabled=secrets_enabled
                                                         on_open_panel=on_open_panel
                                                         on_navigate_href=on_navigate_href
                                                         on_navigate=on_navigate
@@ -821,7 +815,6 @@ pub fn DocumentReaderView(
                                                         highlight_file_id=highlighted_file_id.into()
                                                         can_write=can_write_sig
                                                         is_owner=is_owner_sig
-                                                        secrets_enabled=secrets_enabled
                                                         can_access_vault=can_access_vault
                                                         uploads=uploads_store.get_value()
                                                         on_upload_busy=Callback::new(move |busy| set_upload_busy.set(busy))

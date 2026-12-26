@@ -8,7 +8,7 @@ SELECT i.id,i.space,i.title,w.query_terms AS terms,i.tags,
        w.relevance AS score,w.match_kind AS match_type,w.exact AS exact_title,
        w.evidence AS matches,
        w.my_level AS my_access_level,w.access_us
-FROM context.keyword_window($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+FROM context.keyword_window($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,$12,$13)
     WITH ORDINALITY w
 CROSS JOIN LATERAL (SELECT * FROM context.documents WHERE id=w.doc_id LIMIT 1) i
 ORDER BY w.ordinality

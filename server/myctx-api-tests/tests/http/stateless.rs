@@ -22,7 +22,6 @@ use uuid::Uuid;
 async fn replica(env: &TestServer) -> anyhow::Result<Arc<FilesState>> {
     let mut cfg = (*env.config).clone();
     cfg.files.max_concurrent_transfers = 1;
-    cfg.server.allow_secrets = true;
     Ok(Arc::new(FilesState::new(
         Arc::new(cfg),
         DbPools::connect(&env.config).await?,

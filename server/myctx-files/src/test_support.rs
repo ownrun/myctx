@@ -18,7 +18,6 @@ pub fn local_files() -> anyhow::Result<LocalFiles> {
     let toml = format!(
         r#"
 [server]
-allow_secrets = true
 bind_addr = "127.0.0.1:8090"
 public_base_url = "https://ctx.example.com"
 

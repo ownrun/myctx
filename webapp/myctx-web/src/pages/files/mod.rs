@@ -35,7 +35,6 @@ pub fn FilesView(
     space: Signal<Option<SpaceName>>,
     query: Signal<Option<String>>,
     overview: Signal<Option<ContentOverviewResponse>>,
-    secrets_enabled: bool,
     can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_update_route: Callback<(ConsoleRoute, bool)>,
@@ -389,7 +388,6 @@ pub fn FilesView(
                     <FilesUploadPicker
                         state=upload_state
                         drag_over=drag_over
-                        secrets_enabled=secrets_enabled
                     />
 
                     <FilesActiveChips

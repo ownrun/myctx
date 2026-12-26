@@ -174,7 +174,6 @@ pub(super) fn ReaderReadContent(
     set_loading_full: WriteSignal<bool>,
     inline_secret: InlineSecretController,
     inspector_shared_agents: ReadSignal<Vec<(SecretFieldId, String, String)>>,
-    secrets_enabled: bool,
     on_open_panel: Callback<DocPanel>,
     on_navigate_href: Callback<String>,
     on_navigate: Callback<ConsoleRoute>,
@@ -239,7 +238,6 @@ pub(super) fn ReaderReadContent(
             secret=inline_secret
             doc_state=doc_state
             inspector_shared_agents=inspector_shared_agents
-            secrets_enabled=secrets_enabled
             on_open_panel=on_open_panel
             on_navigate=on_navigate
             on_flash=on_flash

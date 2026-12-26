@@ -119,7 +119,6 @@ pub(super) fn PrimaryRail(
     let acc_initial = session.account_initial;
     let acc_label = session.account_label;
     let retry_tok = StoredValue::new(session.csrf_token);
-    let allow_secrets = session.allow_secrets;
     let sources_enabled = session.sources_enabled;
     let rail_aside_ref = if drawer_mode {
         state.sidebar_ref
@@ -509,40 +508,38 @@ pub(super) fn PrimaryRail(
                             <span class="rail-nav-label">"Agents"</span>
                         </span>
                     </a>
-                    {allow_secrets.then(|| view! {
-                        <a
-                            href="/?tab=secrets"
-                            class="rail-nav-item"
-                            class:rail-nav-item-active=move || matches!(
-                                state.route.get(),
-                                ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
-                            )
-                            aria-current=move || matches!(
-                                state.route.get(),
-                                ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
-                            ).then_some("page")
-                            title="Pending requests and approved agent access to secret fields and secret files"
-                            on:click=move |ev: web_sys::MouseEvent| {
-                                if !consume_spa_click(&ev) {
-                                    return;
-                                }
-                                state.navigate(ConsoleRoute::Settings(SettingsRoute::secrets(None, None)));
+                    <a
+                        href="/?tab=secrets"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || matches!(
+                            state.route.get(),
+                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
+                        )
+                        aria-current=move || matches!(
+                            state.route.get(),
+                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
+                        ).then_some("page")
+                        title="Pending requests and approved agent access to secret fields and secret files"
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            if !consume_spa_click(&ev) {
+                                return;
                             }
-                        >
-                            <span class="rail-nav-left">
-                                <Icon name=IconName::Key size=IconSize::Sm />
-                                <span class="rail-nav-label">"Secret access"</span>
+                            state.navigate(ConsoleRoute::Settings(SettingsRoute::secrets(None, None)));
+                        }
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Key size=IconSize::Sm />
+                            <span class="rail-nav-label">"Secret access"</span>
+                        </span>
+                        <Show when=move || state.secret_pending_count.get() != 0>
+                            <span
+                                class="rail-badge tabular"
+                                aria-label=move || format!("{} pending", state.secret_pending_count.get())
+                            >
+                                {move || state.secret_pending_count.get()}
                             </span>
-                            <Show when=move || state.secret_pending_count.get() != 0>
-                                <span
-                                    class="rail-badge tabular"
-                                    aria-label=move || format!("{} pending", state.secret_pending_count.get())
-                                >
-                                    {move || state.secret_pending_count.get()}
-                                </span>
-                            </Show>
-                        </a>
-                    })}
+                        </Show>
+                    </a>
                 </div>
             </nav>
 

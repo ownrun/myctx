@@ -4,8 +4,7 @@ use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
     auth_info_response, auth_provider_view, auth_providers_response, circle_summary,
     document_detail, empty_documents_response, empty_overview, empty_relations_response,
-    future_expiry, secret_approval_view, signed_in_me, signed_in_secrets_me, space_summary,
-    tag_summary, utc_ts,
+    future_expiry, secret_approval_view, signed_in_me, space_summary, tag_summary, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{ApprovalUuid, DocumentUuid, SessionUuid};
@@ -281,8 +280,7 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
     let session_id = SessionUuid::parse("01950000-0000-7000-8000-000000000100")?;
     let expiry = future_expiry(3_600);
 
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route("**/api/content/overview*", |req| async move {
         RouteAction::from_result((|| -> Result<RouteAction> {
             let mut overview = empty_overview()?;

@@ -85,7 +85,6 @@ async fn set_search_scope(
     conn: &mut sqlx::PgConnection,
     selection: Selection<'_>,
     q: &SearchDocumentsQuery,
-    allow_secrets: bool,
 ) -> Result<Option<(String, String, bool)>, AppError> {
     let (key, trusted, resolve) = match selection {
         Selection::Active { default, trusted } => (default, trusted, true),
@@ -100,7 +99,6 @@ async fn set_search_scope(
         .bind(q.include_archived)
         .bind(trusted)
         .bind(resolve)
-        .bind(allow_secrets)
         .fetch_optional(conn)
         .await
         .map_err(AppError::from_sqlx)
@@ -118,7 +116,6 @@ async fn try_search(
     let default = profiles.get("default");
     let default_key = default.map(EmbeddingProvider::model_key);
     let trusted = default.is_some_and(|p| p.accepts_protected_inputs());
-    let allow_secrets = cfg.server.allow_secrets;
     let filters = q.clone();
     times.outcome = Some("readiness_error");
     let started = Instant::now();
@@ -129,9 +126,7 @@ async fn try_search(
                     default: default_key.as_deref(),
                     trusted,
                 };
-                let Some(profile) =
-                    set_search_scope(tx, selection, &filters, allow_secrets).await?
-                else {
+                let Some(profile) = set_search_scope(tx, selection, &filters).await? else {
                     return Ok(None);
                 };
                 let ready = sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
@@ -207,7 +202,7 @@ async fn try_search(
                     key: &model_key,
                     trusted,
                 };
-                set_search_scope(tx, selection, &q, allow_secrets).await?;
+                set_search_scope(tx, selection, &q).await?;
                 sqlx::query(include_str!("rank.sql"))
                     .bind(vector.as_slice())
                     .bind(model_key)

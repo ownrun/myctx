@@ -114,6 +114,8 @@ p.write_text(re.sub(
 ' "$scratch/config.toml"
       ;;
   esac
+  # The changelog tells operators to delete this removed setting before the upgrade.
+  sed -i '/^allow_secrets = /d' "$scratch/config.toml"
   chmod 755 "$scratch/$binary"
   chmod 644 "$scratch/config.toml"
   verify_installation "$scratch/$binary" "$scratch/config.toml" "$before_baseline"

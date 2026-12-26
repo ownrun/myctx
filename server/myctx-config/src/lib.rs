@@ -207,11 +207,6 @@ impl Config {
         Ok(resolve_raw_server(Self::read_raw()?.server)?.bind_addr)
     }
 
-    /// Read the server's protected-input policy without loading unrelated credentials.
-    pub fn embedding_secrets_enabled() -> Result<bool> {
-        Ok(resolve_raw_server(Self::read_raw()?.server)?.allow_secrets)
-    }
-
     pub fn load_from_env() -> Result<Self> {
         let raw = Self::read_raw()?;
         Self::resolve(raw, FilesValidationMode::Strict, |auth, files| {

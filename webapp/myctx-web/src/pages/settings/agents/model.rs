@@ -212,7 +212,6 @@ pub(super) fn format_document_access(
     agent: &AgentView,
     active_scopes: &HashSet<AuthScope>,
     row: &AgentDocumentView,
-    secrets_enabled: bool,
     has_approved_secret: bool,
     connected: bool,
 ) -> String {
@@ -225,7 +224,7 @@ pub(super) fn format_document_access(
     }
     let notes = active_scopes.contains(&AuthScope::ContextRead);
     let downloads = active_scopes.contains(&AuthScope::VaultRead);
-    let secrets = secrets_enabled && (notes || downloads);
+    let secrets = notes || downloads;
 
     let mut labels: Vec<&'static str> = Vec::new();
     let can_write = row.role.can_write();

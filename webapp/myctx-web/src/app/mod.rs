@@ -131,7 +131,6 @@ pub fn App() -> impl IntoView {
                 display_name,
                 target_space,
                 csrf_token,
-                allow_secrets,
                 sources_enabled,
                 oidc_display_name,
                 uploads,
@@ -158,7 +157,6 @@ pub fn App() -> impl IntoView {
                     target_space,
                     api: ConsoleApi::new(csrf_token.clone()),
                     csrf_token,
-                    allow_secrets,
                     sources_enabled,
                     oidc_display_name,
                     uploads,
@@ -177,15 +175,9 @@ pub fn App() -> impl IntoView {
 fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView {
     let on_signed_out = Callback::new({
         let sources_enabled = session.sources_enabled;
-        let allow_secrets = session.allow_secrets;
         let oidc_name = session.oidc_display_name.clone();
         move |logout_url: Option<String>| {
-            state.complete_sign_out(
-                sources_enabled,
-                allow_secrets,
-                oidc_name.clone(),
-                logout_url,
-            );
+            state.complete_sign_out(sources_enabled, oidc_name.clone(), logout_url);
         }
     });
     let handle_rail_logout = make_rail_logout_callback(state, session.api.clone(), on_signed_out);

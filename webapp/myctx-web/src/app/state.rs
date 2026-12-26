@@ -78,7 +78,6 @@ pub(super) struct SignedInSession {
     pub account_initial: String,
     pub target_space: SpaceName,
     pub csrf_token: String,
-    pub allow_secrets: bool,
     pub sources_enabled: bool,
     pub oidc_display_name: String,
     pub uploads: UploadCapabilitiesView,
@@ -358,7 +357,6 @@ impl AppState {
                     user,
                     csrf_token,
                     sources_enabled,
-                    allow_secrets,
                     sources: initial_sources,
                     ..
                 }) => {
@@ -366,7 +364,6 @@ impl AppState {
                     Some((
                         csrf_token.clone(),
                         *sources_enabled,
-                        *allow_secrets,
                         initial_sources.clone(),
                     ))
                 }
@@ -387,25 +384,21 @@ impl AppState {
                     None
                 }
             };
-            if let Some((_, _, _, initial_sources)) = &signed_in_info {
+            if let Some((_, _, initial_sources)) = &signed_in_info {
                 let _ = self.set_sources.try_set(initial_sources.clone());
             }
             let _ = self.set_me.try_set(Some(res));
-            if let Some((token, sources_enabled, allow_secrets, initial_sources)) = signed_in_info {
+            if let Some((token, sources_enabled, initial_sources)) = signed_in_info {
                 self.load_overview(token.clone());
                 let cur_route = self.route.get_untracked();
-                if allow_secrets {
-                    if !matches!(
-                        cur_route,
-                        ConsoleRoute::Settings(SettingsRoute {
-                            tab: SettingsTab::Agents | SettingsTab::Secrets,
-                            ..
-                        })
-                    ) {
-                        self.load_pending_approvals(token.clone());
-                    }
-                } else {
-                    let _ = self.set_secret_pending_count.try_set(0);
+                if !matches!(
+                    cur_route,
+                    ConsoleRoute::Settings(SettingsRoute {
+                        tab: SettingsTab::Agents | SettingsTab::Secrets,
+                        ..
+                    })
+                ) {
+                    self.load_pending_approvals(token.clone());
                 }
                 if let Some(draft_tok) = self.pending_draft_token.get_untracked() {
                     let _ = self.set_pending_draft_token.try_set(None);
@@ -494,7 +487,6 @@ impl AppState {
     pub(super) fn complete_sign_out(
         self,
         sources_enabled: bool,
-        allow_secrets: bool,
         oidc_display_name: String,
         logout_url: Option<String>,
     ) {
@@ -520,7 +512,6 @@ impl AppState {
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
             authenticated: false,
             sources_enabled,
-            allow_secrets,
             oidc_display_name,
         })));
         // Provider navigation can fail or leave this document loaded.

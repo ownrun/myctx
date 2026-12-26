@@ -265,11 +265,10 @@ async fn post_api_content_document_secret_reveal(
     Session(session): Session,
     body: Bytes,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Vault secret reveal is disabled on this server.")?;
+    let cipher = secret_cipher(&state)?;
     let document_id = parse_document_id(&raw_id)?;
     let (requested_version, reason) = parse_secret_reveal_body(&body).map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
-    let cipher = secret_cipher(&state)?;
 
     let revealed = secrets_domain::reveal_secret(
         &state.pools,
@@ -361,7 +360,6 @@ async fn get_api_content_document_secret_versions(
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
     let document_id = parse_document_id(&raw_id)?;
     let tx_ctx = state.read_tx(session.user_id);
 
@@ -392,7 +390,6 @@ async fn get_api_content_document_secret_reads(
     Path(raw_id): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
     let document_id = parse_document_id(&raw_id)?;
     let ctx = state.read_tx(session.user_id);
     let reads = secrets_domain::secret_reads(&state.pools, &ctx, document_id)
@@ -448,13 +445,12 @@ async fn put_api_content_document_secret(
     Session(session): Session,
     payload: Result<Json<PutSecretRequest>, JsonRejection>,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Vault secrets are disabled on this server.")?;
+    let cipher = secret_cipher(&state)?;
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
     let (secret_value, expected_version, reason) =
         validate_put_secret_payload(&req).map_err(bad_request)?;
     let tx_ctx = state.write_tx(session.user_id, reason);
-    let cipher = secret_cipher(&state)?;
 
     let saved = secrets_domain::upsert_secret(
         &state.pools,
@@ -721,11 +717,10 @@ async fn get_approvals(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Secrets are disabled.")?;
     let tx = state.read_tx(session.user_id);
     let rows = secrets_domain::approvals(
         &state.pools,
-        secret_cipher(&state)?,
+        secrets_domain::SecretCipher::from_config(&state.config).map_err(AppError::Internal)?,
         &tx,
         filter.document_id,
     )
@@ -737,7 +732,6 @@ async fn get_inactive_agents(
     State(state): State<Arc<ConsoleState>>,
     Session(session): Session,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Secrets are disabled.")?;
     let tx = state.read_tx(session.user_id);
     Ok(no_cache_json(
         &secrets_domain::inactive_agents(&state.pools, &tx).await?,
@@ -749,7 +743,6 @@ async fn forget_agent(
     Path(agent): Path<String>,
     Session(session): Session,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Secrets are disabled.")?;
     let agent = parse_agent_id(agent)?;
     let tx = state.write_tx(session.user_id, "Forget inactive agent".into());
     secrets_domain::forget_agent(&state.pools, &tx, agent).await?;
@@ -798,7 +791,6 @@ async fn decide_approval(
     Session(session): Session,
     payload: Result<Json<RawApprovalDecisionInput>, JsonRejection>,
 ) -> ApiResult {
-    require_secrets_enabled(&state, "Secrets are disabled.")?;
     let id: ApprovalUuid = parse_uuid(&raw_id, "approval")?;
     let decision = parse_approval_decision(parse_json(payload)?)?;
     let tx = state.write_tx(session.user_id, "Review secret access".to_string());
@@ -836,20 +828,16 @@ async fn decide_approval(
     Ok(no_cache_json(&OkResponse::OK))
 }
 
-fn secret_cipher(state: &ConsoleState) -> Result<secrets_domain::SecretCipher, AppError> {
-    secrets_domain::SecretCipher::from_config(&state.config).map_err(AppError::Internal)
-}
-
-fn require_secrets_enabled(state: &ConsoleState, msg: &'static str) -> Result<(), ApiErr> {
-    if state.config.server.allow_secrets {
-        Ok(())
-    } else {
-        Err(ApiErr::from(api_error_with_code(
-            StatusCode::FORBIDDEN,
-            "secrets_disabled",
-            msg,
-        )))
-    }
+fn secret_cipher(state: &ConsoleState) -> Result<secrets_domain::SecretCipher, ApiErr> {
+    secrets_domain::SecretCipher::from_config(&state.config)
+        .map_err(AppError::Internal)?
+        .ok_or_else(|| {
+            ApiErr::from(api_error_with_code(
+                StatusCode::FORBIDDEN,
+                "secrets_disabled",
+                "This server has no key for secret fields.",
+            ))
+        })
 }
 
 #[cfg(test)]

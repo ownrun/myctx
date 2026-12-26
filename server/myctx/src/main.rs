@@ -732,15 +732,13 @@ impl Runtime {
     fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
         let Self { config, pools, .. } = self;
         let embeddings_on = config.embeddings.mode != myctx::config::EmbeddingMode::Off;
-        let allow_secrets = config.server.allow_secrets;
         let mut jobs = JoinSet::new();
-        if let Some(extractor) = myctx::pdf::Extractor::configured(allow_secrets, embeddings_on)? {
+        if let Some(extractor) = myctx::pdf::Extractor::configured(embeddings_on)? {
             jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
         }
         if embeddings_on {
             jobs.spawn(myctx_store::embeddings::run_indexer(
                 config.secrets.embedding_profiles.clone(),
-                allow_secrets,
                 pools.clone(),
                 shutdown.clone(),
             ));
@@ -852,7 +850,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         bind_addr = %bind_addr,
         public_base_url = %config.server.public_base_url_trimmed(),
         external_as_issuer = %config.auth.external_as.issuer,
-        allow_secrets = config.server.allow_secrets,
         enabled_users = enabled_users.len(),
         sources_enabled = config.sources.enabled,
         "myctx listening"

@@ -60,7 +60,7 @@ pub async fn tools_and_rls(
     assert_eq!(
         tools.len(),
         17,
-        "expected all unified MCP tools with allow_secrets and sources enabled"
+        "expected all unified MCP tools with sources enabled"
     );
     let tools_json_bytes = serde_json::to_string(&list_rpc["result"]["tools"])?.len();
     assert!(
@@ -421,7 +421,7 @@ pub async fn tools_and_rls(
             json!({"passport_number":"RAW-SECRET-999994821","mrz_line1":"P<USAALICE<<<"}),
         )
         .await?;
-    // The names of the current fields come with the document while secrets are enabled.
+    // The names of the current fields come with the document, also without a key.
     let get = json!({"id":document_id});
     let shown = env.tool_ok(alice_jwt, "get_document", get.clone()).await?;
     assert_eq!(shown["secret_fields"], json!(["mrz_line1", key]));
@@ -435,12 +435,16 @@ pub async fn tools_and_rls(
         .await?;
     assert!(old.get("secret_fields").is_none());
     let mut config = (*env.config).clone();
-    config.server.allow_secrets = false;
-    let hidden = env
-        .tool_on_replica(Arc::new(config), alice_jwt, "get_document", get)
+    config.secrets.secrets_key = None;
+    let config = Arc::new(config);
+    let locked = env
+        .tool_on_replica(config.clone(), alice_jwt, "get_document", get)
         .await?;
-    assert_eq!(hidden["has_secret"], true);
-    assert!(hidden.get("secret_fields").is_none());
+    assert_eq!(locked["secret_fields"], shown["secret_fields"]);
+    let refused = env
+        .tool_on_replica(config, alice_jwt, "get_secret", args.clone())
+        .await?;
+    assert_eq!(refused["error"]["code"], "VAULT_ACCESS_DENIED");
     let pending = env.tool_ok(alice_jwt, "get_secret", args.clone()).await?;
     alice.decide_secret(&pending, "always").await?;
     for _ in 0..2 {
@@ -1279,9 +1283,13 @@ pub async fn file_transfers(
         .await?;
     assert!(!hits.to_string().contains(&uploaded_file_id));
     let file_args = json!({"id":priv_document_id,"file_id":uploaded_file_id});
+    // A secret file does not need the key for secret fields.
+    let mut no_key = (*env.config).clone();
+    no_key.secrets.secrets_key = None;
     let pending = env
-        .tool_ok(alice_jwt, "get_secret", file_args.clone())
+        .tool_on_replica(Arc::new(no_key), alice_jwt, "get_secret", file_args.clone())
         .await?;
+    assert_eq!(pending["status"], "pending");
     assert!(pending.get("download_url").is_none());
     alice.decide_secret(&pending, "once").await?;
     let mut retry = file_args.clone();

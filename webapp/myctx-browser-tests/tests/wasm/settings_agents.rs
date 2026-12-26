@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, AGENT_2, api_error, empty_overview, empty_secret_approvals, future_expiry,
-    secret_approval_view, signed_in_me_builder, signed_in_secrets_me, utc_ts,
+    secret_approval_view, signed_in_me, signed_in_me_builder, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, ApprovalUuid, CircleName, DocumentUuid};
@@ -30,8 +30,7 @@ struct AgentLimitsRoutes {
 }
 
 async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
@@ -179,8 +178,7 @@ struct TwoAgentsRoutes {
 }
 
 async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
-    page.route_json("**/api/me", signed_in_secrets_me()?)
-        .await?;
+    page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
@@ -553,10 +551,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let expiry = future_expiry(3_600);
 
-    let me = signed_in_me_builder()
-        .with_secrets()
-        .with_sources_enabled(true)
-        .build()?;
+    let me = signed_in_me_builder().with_sources_enabled(true).build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
@@ -655,6 +650,13 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
         .await?;
     page.route_json("**/api/agents", Vec::<AgentView>::new())
         .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
+        .await?;
+    page.route_json(
+        "**/api/secret-agents/inactive",
+        Vec::<InactiveAgentView>::new(),
+    )
+    .await?;
     let saved = Arc::new(AtomicBool::new(false));
     let saved_route = Arc::clone(&saved);
     page.route("**/api/agent-defaults", move |req| {

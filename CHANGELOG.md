@@ -18,6 +18,15 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
 
+### Secrets
+
+The setting `server.allow_secrets` is gone. **Delete it from your configuration before you upgrade.** In the standalone stack, that is in `compose.yaml`. myctx does not start with a setting it does not know.
+
+- Secret files always work. Secret fields work when the server has [a key](docs/operations/secrets.md#enable-secrets).
+- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. The server reads the text of secret files for search. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
+- `myctx serve` no longer stops if the key is missing. If the database holds secret fields, it logs a warning.
+- `/api/me` no longer returns `allow_secrets`.
+
 ### Database setup
 
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
@@ -35,7 +44,7 @@ A source no longer reports "already in progress in another process" for a while 
 
 ### Upgrade from v0.1.10
 
-Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
+Delete `allow_secrets` from your configuration, or the new version [does not start](#secrets). Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
 
 If you use another login for the database, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
 

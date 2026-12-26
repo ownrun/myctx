@@ -24,10 +24,10 @@ fn compute_secret_capabilities_cases(
     #[case] is_archived: bool,
     #[case] expected: (bool, bool),
 ) {
-    let (allow_secrets, can_access_vault, can_select_secrets, can_write_secrets) = flags;
+    let (has_key, can_access_vault, can_select_secrets, can_write_secrets) = flags;
     assert_eq!(
         compute_secret_capabilities(
-            allow_secrets,
+            has_key,
             can_access_vault,
             can_select_secrets,
             can_write_secrets,
