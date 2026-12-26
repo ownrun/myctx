@@ -28,9 +28,9 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
-| Docs or workflows | [Lint](.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
+| Docs, SQL or workflows | [Lint](.github/workflows/lint.yml) / Docs, SQL, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
 | Any Rust code | Lint / Rust formatting and project rules | rustup, which installs the nightly toolchains these checks use |
-| `database/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) and `uv` |
+| `database/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
 | | Server / API and storage tests | [PostgreSQL](#postgresql) |
 | `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
@@ -39,14 +39,13 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Release build](.github/workflows/release-build.yml) | Nothing. CI runs these for you |
 | A demo or the PDF service in `examples/` | Browser demo, Agent demo, Offline page and PDF service in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
 
-Five checks run differently on your machine:
+Four checks run differently on your machine:
 
 - To fix formatting instead of only checking it, leave out `-- --check`.
 - To fix SQL formatting, run `uvx sqlfluff@4.6.1 format database/sql`. Use `lint` instead of `format` to only check it. It does not check code inside `$$` function bodies.
 - Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
 - To format YAML files, run `biome format --write .`.
 - To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.
-- To check that you did not edit an applied migration, run `BASE_SHA=origin/main python3 -B .github/ci/history.py`.
 
 <a name="22-postgresql"></a>
 

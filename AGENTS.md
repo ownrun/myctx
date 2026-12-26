@@ -22,7 +22,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `database/sql/{rules,tables}/<topic>.tests/` - the SQL tests of the file with the same name, found at runtime. Every rules file needs tests. Keep manual benchmarks in `database/sql/benchmarks/`.
 - `database/myctx-database-tests/` - disposable databases, the runner of the SQL tests, and tests of migrations and upgrades.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
-- `.github/ci/` - CI path lists, migration and dependency checks, and tests for the release scripts.
+- `.github/ci/` - CI path lists, dependency checks, and tests for the release scripts.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.
 - `examples/` - CI-validated `config/config.toml` and integration templates.

@@ -38,10 +38,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # Migrations are compared with the base commit and the last release.
           persist-credentials: false
-
-      - name: Check SQL format and style
-        run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -56,4 +54,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test access rules, migrations and upgrades
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: cargo test --locked -p myctx-database-tests -- --include-ignored --nocapture
