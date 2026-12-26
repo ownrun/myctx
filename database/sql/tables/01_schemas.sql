@@ -28,6 +28,9 @@ CREATE DOMAIN context.external_key AS context.line CHECK (char_length(value) BET
 CREATE DOMAIN context.stored_oidc_issuer AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.oidc_subject AS context.line CHECK (char_length(value) BETWEEN 1 AND 512);
 
+-- Any text. Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
+CREATE DOMAIN context.document_body AS text CHECK (char_length(value) <= 250000);
+
 -- Names that start with a letter.
 CREATE DOMAIN context.username AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,62}$');
 CREATE DOMAIN context.space_name AS text CHECK (value ~ '^[a-z][a-z0-9_-]{0,62}$');

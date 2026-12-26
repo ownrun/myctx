@@ -12,9 +12,7 @@ use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, compute_body_pagination};
-use myctx_types::{
-    AuditReason, DocumentTitle, DocumentUuid, FileUuid, MAX_DOCUMENT_BODY_CHARS, Tag,
-};
+use myctx_types::{AuditReason, DocumentBody, DocumentTitle, DocumentUuid, FileUuid, Tag};
 use serde::Deserialize;
 
 use super::dto::{
@@ -182,8 +180,8 @@ struct ValidatedUpdateDocument {
 }
 
 /// Raw HTTP body for `PATCH /api/content/documents/{id}` so JSON syntax/unknown-field
-/// rejections stay HTTP 400 while semantic domain validation (`DocumentTitle`, `AuditReason`,
-/// `Tag`, body bounds) returns HTTP 422 `invalid_input`.
+/// rejections stay HTTP 400 while semantic domain validation (`DocumentTitle`, `DocumentBody`,
+/// `AuditReason`, `Tag`) returns HTTP 422 `invalid_input`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawUpdateContentDocumentInput {
@@ -205,7 +203,7 @@ impl TryFrom<RawUpdateContentDocumentInput> for UpdateContentDocumentRequest {
         Ok(Self {
             expected_version: raw.expected_version,
             title: raw.title.map(DocumentTitle::try_new).transpose()?,
-            body: raw.body,
+            body: raw.body.map(DocumentBody::try_new).transpose()?,
             tags: raw.tags,
             reason: AuditReason::try_optional(raw.reason.as_deref())?,
         })
@@ -228,19 +226,6 @@ fn validate_update_document_request(
 
     let title = req.title.map(DocumentTitle::into_inner);
 
-    if let Some(body) = &req.body {
-        if body.contains('\0') {
-            return Err(AppError::UnprocessableEntity(
-                "`body` must not contain NUL bytes.".to_string(),
-            ));
-        }
-        if body.len() > MAX_DOCUMENT_BODY_CHARS && body.chars().count() > MAX_DOCUMENT_BODY_CHARS {
-            return Err(AppError::UnprocessableEntity(format!(
-                "`body` exceeds maximum length of {MAX_DOCUMENT_BODY_CHARS} characters."
-            )));
-        }
-    }
-
     let tags = req
         .tags
         .as_deref()
@@ -255,7 +240,7 @@ fn validate_update_document_request(
     Ok(ValidatedUpdateDocument {
         expected_version: req.expected_version,
         title,
-        body: req.body,
+        body: req.body.map(DocumentBody::into_inner),
         tags,
         reason,
     })
@@ -297,7 +282,7 @@ async fn patch_api_content_document(
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
-    let params = detail_params(document_id, 0, MAX_DOCUMENT_BODY_CHARS as i32, true, None);
+    let params = detail_params(document_id, 0, DocumentBody::MAX_CHARS as i32, true, None);
     let raw = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {

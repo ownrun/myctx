@@ -7,9 +7,9 @@ pub use myctx_types::{
     SearchMatch, SecretUpsertOutcome,
 };
 use myctx_types::{
-    AgentName, ApprovalUuid, AuditReason, CircleName, DocumentTitle, DocumentUuid, FileUuid,
-    LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, SourcePrefix, SpaceName, StoreName,
-    UploadFilename, UploadUuid, Username,
+    AgentName, ApprovalUuid, AuditReason, CircleName, DocumentBody, DocumentTitle, DocumentUuid,
+    FileUuid, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, SourcePrefix, SpaceName,
+    StoreName, UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -252,7 +252,7 @@ pub struct UpdateContentDocumentRequest {
     #[serde(default)]
     pub title: Option<DocumentTitle>,
     #[serde(default)]
-    pub body: Option<String>,
+    pub body: Option<DocumentBody>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]

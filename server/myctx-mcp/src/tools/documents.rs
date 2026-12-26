@@ -21,8 +21,8 @@ use myctx_store::documents::{
 use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, load_my_circles, load_whoami};
 use myctx_types::{
-    AuditReason, AuthScope, CircleName, DocumentTitle, DocumentUuid, ExternalKey, FileUuid,
-    MAX_BULK_ARCHIVE_IDS, MAX_DOCUMENT_BODY_CHARS, SourceUuid, SpaceName, Tag, Username,
+    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, DocumentUuid, ExternalKey,
+    FileUuid, MAX_BULK_ARCHIVE_IDS, SourceUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 
@@ -533,18 +533,9 @@ pub async fn save_document(
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let reason = AuditReason::try_new(&input.reason)?.into_inner();
 
-    if let Some(ref body) = input.body
-        && body.chars().count() > MAX_DOCUMENT_BODY_CHARS
-    {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            format!("`body` exceeds maximum length of {MAX_DOCUMENT_BODY_CHARS} characters."),
-        ));
-    }
-
     let title = input.title.take().map(DocumentTitle::try_new).transpose()?;
     let fields = DocumentFields {
-        body: input.body.take(),
+        body: input.body.take().map(DocumentBody::try_new).transpose()?,
         starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
         ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
         external_key: input

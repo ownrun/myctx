@@ -26,6 +26,7 @@ BEGIN
   ('external_key', ARRAY['a', repeat('é', 200)], same_text || ARRAY['', repeat('é', 201)]),
   ('stored_oidc_issuer', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
   ('oidc_subject', ARRAY['a', repeat('é', 512)], same_text || ARRAY['', repeat('é', 513)]),
+  ('document_body', ARRAY['', E' a\n\tb ', repeat('é', 250000)], ARRAY[repeat('é', 250001)]),
   ('username', ARRAY['a', 'a_1', repeat('a', 63)], same_name || ARRAY['a-b', repeat('a', 64)]),
   ('space_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
   ('circle_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),

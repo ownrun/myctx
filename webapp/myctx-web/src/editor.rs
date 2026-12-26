@@ -1,4 +1,4 @@
-use myctx_types::{AuditReason, DocumentTitle, Tag, ValidationError};
+use myctx_types::{AuditReason, DocumentBody, DocumentTitle, Tag, ValidationError};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -216,7 +216,7 @@ impl EditorState {
         let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
-            Some(self.draft_body.clone())
+            Some(DocumentBody::try_new(self.draft_body.clone())?)
         } else {
             None
         };
@@ -247,7 +247,7 @@ impl EditorState {
         let reason_text = build_auto_edit_reason(
             title_change.as_ref().map(DocumentTitle::as_str),
             &self.acked_body,
-            body_change.as_deref(),
+            body_change.as_ref().map(DocumentBody::as_str),
             &self.acked_tags,
             tags_change.as_deref(),
         );
@@ -674,7 +674,10 @@ mod tests {
             return Ok(());
         };
         assert_eq!(req2.expected_version, 8);
-        assert_eq!(req2.body.as_deref(), Some("Draft 2"));
+        assert_eq!(
+            req2.body.as_ref().map(DocumentBody::as_str),
+            Some("Draft 2")
+        );
 
         // PATCH 2 completes -> now transitions to Saved.
         let mut v9 = v8;

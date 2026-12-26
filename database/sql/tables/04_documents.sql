@@ -5,7 +5,7 @@ CREATE TABLE context.documents (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   space context.space_name NOT NULL,
   title context.document_title NOT NULL,
-  body text DEFAULT '' NOT NULL,
+  body context.document_body DEFAULT '' NOT NULL,
   tags text[] DEFAULT '{}' NOT NULL CHECK (context.valid_tags(tags)),
   starts_on timestamptz,
   ends_on timestamptz,

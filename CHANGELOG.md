@@ -49,6 +49,7 @@ A source no longer reports "already in progress in another process" for a while 
 - A secret can have any number of fields. Its total size is still limited.
 - A search can filter by up to 50 tags, as many as a document can have. Before, the limit was 10 in the web console and 20 in the MCP tool.
 - The MCP tool can archive up to 100 documents at once, like the web console. Before, the limit was 50.
+- The database now refuses a document text of more than 250,000 characters. The console and the MCP tools already did. `myctx db migrate` stops without changing anything if a stored text is longer.
 - Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
 
 ### Upgrade from v0.1.10

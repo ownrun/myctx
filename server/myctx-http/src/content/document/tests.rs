@@ -167,37 +167,24 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         );
     });
 
-    // Body bounds and NUL byte rejection: 0..=250_000 chars, no NUL bytes.
-    assert!(
-        validate_update_document_request(UpdateContentDocumentRequest {
-            expected_version: 1,
-            title: None,
-            body: Some("x".repeat(MAX_DOCUMENT_BODY_CHARS)),
-            tags: None,
-            reason: None,
-        })
-        .is_ok()
-    );
-    assert!(
-        validate_update_document_request(UpdateContentDocumentRequest {
-            expected_version: 1,
-            title: None,
-            body: Some("x".repeat(MAX_DOCUMENT_BODY_CHARS + 1)),
-            tags: None,
-            reason: None,
-        })
-        .is_err()
-    );
-    assert!(
-        validate_update_document_request(UpdateContentDocumentRequest {
-            expected_version: 1,
-            title: None,
-            body: Some("hello\0world".to_string()),
-            tags: None,
-            reason: None,
-        })
-        .is_err()
-    );
+    // Text that is too long or has a NUL byte.
+    [
+        "x".repeat(DocumentBody::MAX_CHARS + 1),
+        "hello\0world".to_string(),
+    ]
+    .into_iter()
+    .for_each(|bad_body| {
+        assert!(
+            UpdateContentDocumentRequest::try_from(RawUpdateContentDocumentInput {
+                expected_version: 1,
+                title: None,
+                body: Some(bad_body),
+                tags: None,
+                reason: None,
+            })
+            .is_err()
+        );
+    });
 
     // Tags bounds: <= 50 tags, each <= 64 chars, no control chars.
     let fifty_tags: Vec<String> = (0..Tag::MAX_PER_DOCUMENT)

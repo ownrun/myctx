@@ -1,8 +1,8 @@
 pub use myctx_types::blob::BlobError;
 use myctx_types::{
     AgeRecipientError, AgentNameError, AllowedEmailError, ApprovalUuidError, AuditReasonError,
-    AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentTitleError,
-    DocumentUuidError, EmailDomainError, ExternalKeyError, FileUuidError,
+    AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentBodyError,
+    DocumentTitleError, DocumentUuidError, EmailDomainError, ExternalKeyError, FileUuidError,
     GenerationCommitmentError, ImapFolderError, ImapUidError, ImapUidValidityError,
     InvalidScopeCombination, InviteTtlHoursError, LinkRelationError, OidcIssuerError,
     OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, S3BucketError, S3PrefixError,
@@ -604,6 +604,7 @@ impl_from_validation_error!(
     SpaceNameError,
     TagError,
     DocumentTitleError,
+    DocumentBodyError,
     AgentNameError,
     SecretFieldKeyError,
     ExternalKeyError,

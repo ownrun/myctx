@@ -98,7 +98,7 @@ CREATE FUNCTION context.search_vector(p_title text, p_tags text[], p_body text) 
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, context, pg_temp AS $$
 DECLARE
   v_title TEXT := context.search_norm(p_title);
-  v_body  TEXT := context.search_norm(left(p_body, 250000));
+  v_body  TEXT := context.search_norm(p_body);
   v_cfg   REGCONFIG;
   v_tsv   TSVECTOR;
 BEGIN
