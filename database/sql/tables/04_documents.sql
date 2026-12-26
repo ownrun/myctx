@@ -22,8 +22,8 @@ CREATE TABLE context.documents (
   search_aliases text[] DEFAULT '{}' NOT NULL,
   CONSTRAINT documents_search_aliases_check CHECK (
     cardinality(search_aliases) <= 32
-    AND COALESCE(array_ndims(search_aliases), 1) = 1
-    AND array_position(search_aliases, NULL::text) IS NULL
+    AND coalesce(array_ndims(search_aliases), 1) = 1
+    AND array_position(search_aliases, null::text) IS null
     AND length(array_to_string(search_aliases, ' ')) <= 2048
   ),
   CONSTRAINT documents_starts_on_check CHECK (
@@ -42,27 +42,27 @@ CREATE TABLE context.documents (
     AND external_key ~ '^(email|thread|paperless):[0-9a-f]{32}:'
   )
 );
-CREATE INDEX idx_documents_active ON context.documents (space, updated_at DESC) WHERE archived_at IS NULL;
+CREATE INDEX idx_documents_active ON context.documents (space, updated_at DESC) WHERE archived_at IS null;
 CREATE INDEX idx_documents_ends_on ON context.documents (ends_on)
-  WHERE ends_on IS NOT NULL AND archived_at IS NULL;
+WHERE ends_on IS NOT null AND archived_at IS null;
 CREATE UNIQUE INDEX idx_documents_external_key ON context.documents (space, external_key)
-  WHERE external_key IS NOT NULL AND archived_at IS NULL;
+WHERE external_key IS NOT null AND archived_at IS null;
 CREATE INDEX idx_documents_search_trgm ON context.documents USING gin (search_text public.gin_trgm_ops);
 CREATE INDEX idx_documents_search_tsv ON context.documents USING gin (search_tsv);
 CREATE INDEX idx_documents_tags ON context.documents USING gin (tags);
 ALTER TABLE context.documents ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.documents IS
-  'Single searchable table for family & personal context (1 doc = 1 row, Markdown body, tags for people & topics). Active filter is archived_at IS NULL. Keep raw passport numbers / SSNs in vault.secrets.';
+'Single searchable table for family & personal context (1 doc = 1 row, Markdown body, tags for people & topics). Active filter is archived_at IS NULL. Keep raw passport numbers / SSNs in vault.secrets.';
 COMMENT ON COLUMN context.documents.external_key IS
-  'Import key: which source record this document came from. Keys chosen by people are in context.document_keys.';
+'Import key: which source record this document came from. Keys chosen by people are in context.document_keys.';
 COMMENT ON COLUMN context.documents.search_aliases IS
-  'Derived synonyms, translations and alternate spellings. Searchable by every reader of this document.';
+'Derived synonyms, translations and alternate spellings. Searchable by every reader of this document.';
 
 -- A key decides where one person's next save goes, so it belongs to that person and not to the
 -- document. See docs/decisions/0008-document-keys.md.
 CREATE TABLE context.document_keys (
-  document_id uuid NOT NULL REFERENCES context.documents(id) ON DELETE CASCADE,
-  user_id uuid NOT NULL REFERENCES context.users(id) ON DELETE CASCADE,
+  document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   space text NOT NULL,
   key text NOT NULL,
   current boolean DEFAULT true NOT NULL,

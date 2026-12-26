@@ -15,8 +15,9 @@ $$;
 GRANT EXECUTE ON FUNCTION context.file_history_visible(uuid) TO myctx_user;
 
 -- Old versions come from the audit log, which can still hold such dates.
-CREATE VIEW context.document_versions WITH (security_invoker=true) AS
-SELECT document_id,
+CREATE VIEW context.document_versions WITH (security_invoker = true) AS
+SELECT
+  document_id,
   document_version AS version,
   changed_at,
   changed_by,
@@ -26,107 +27,140 @@ SELECT document_id,
   new_data ->> 'space' AS space,
   new_data ->> 'title' AS title,
   new_data ->> 'body' AS body,
-  ARRAY(SELECT jsonb_array_elements_text(COALESCE(new_data -> 'tags', '[]'::jsonb))) AS tags,
+  ARRAY(SELECT JSONB_ARRAY_ELEMENTS_TEXT(COALESCE(new_data -> 'tags', '[]'::jsonb))) AS tags,
   CASE
-    WHEN (new_data ->> 'starts_on')::timestamptz > '-infinity'
+    WHEN
+      (new_data ->> 'starts_on')::timestamptz > '-infinity'
       AND (new_data ->> 'starts_on')::timestamptz < '9999-12-30 22:00:01+00'
-    THEN (new_data ->> 'starts_on')::timestamptz
+      THEN (new_data ->> 'starts_on')::timestamptz
   END AS starts_on,
   CASE
-    WHEN (new_data ->> 'ends_on')::timestamptz > '-infinity'
+    WHEN
+      (new_data ->> 'ends_on')::timestamptz > '-infinity'
       AND (new_data ->> 'ends_on')::timestamptz < '9999-12-30 22:00:01+00'
-    THEN (new_data ->> 'ends_on')::timestamptz
+      THEN (new_data ->> 'ends_on')::timestamptz
   END AS ends_on,
   (new_data ->> 'archived_at')::timestamptz AS archived_at,
   old_data AS changed_from
 FROM context.audit_log
-WHERE table_name = 'context.documents' AND action IN ('INSERT', 'UPDATE') AND new_data IS NOT NULL
+WHERE
+  table_name = 'context.documents' AND action IN ('INSERT', 'UPDATE') AND new_data IS NOT null
   AND NOT COALESCE((new_data ->> 'redacted')::boolean, false);
 GRANT SELECT ON context.document_versions TO myctx_user;
 
-CREATE VIEW context.recent_changes WITH (security_invoker=true) AS
-SELECT a.id AS audit_id,
-   a.changed_at,
-   a.table_name,
-   a.action,
-   a.document_id,
-   a.document_version,
-   a.space,
-   COALESCE(i.title, a.new_data ->> 'title', a.old_data ->> 'title',
-       CASE
-           WHEN a.table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities') THEN 'user:' || a.space
-           ELSE 'circle:' || a.space
-       END) AS document_title,
-   a.changed_by,
-   a.actor_app,
-   a.change_reason,
-   a.changed_fields,
-   a.old_data,
-   a.new_data
-  FROM context.audit_log a
-    LEFT JOIN context.documents i ON i.id = a.document_id
- ORDER BY a.changed_at DESC, a.id DESC;
+CREATE VIEW context.recent_changes WITH (security_invoker = true) AS
+SELECT
+  a.id AS audit_id,
+  a.changed_at,
+  a.table_name,
+  a.action,
+  a.document_id,
+  a.document_version,
+  a.space,
+  COALESCE(
+    i.title, a.new_data ->> 'title', a.old_data ->> 'title',
+    CASE
+      WHEN a.table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities') THEN 'user:' || a.space
+      ELSE 'circle:' || a.space
+    END
+  ) AS document_title,
+  a.changed_by,
+  a.actor_app,
+  a.change_reason,
+  a.changed_fields,
+  a.old_data,
+  a.new_data
+FROM context.audit_log a
+LEFT JOIN context.documents i ON i.id = a.document_id
+ORDER BY a.changed_at DESC, a.id DESC;
 GRANT SELECT ON context.recent_changes TO myctx_user;
 
 -- context.audit_log
 GRANT SELECT ON context.audit_log TO myctx_user;
 CREATE POLICY rls_audit_log_scope_select ON context.audit_log AS RESTRICTIVE FOR SELECT
-  USING (CASE
-           WHEN table_name IN ('context.documents', 'context.circles', 'context.circle_members',
-                               'context.document_members', 'context.document_circles', 'context.document_links')
-             THEN context.has_scope('context:read')
-           WHEN table_name IN ('vault.secrets', 'vault.files') THEN context.has_scope('vault:read')
-           WHEN table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities')
-             THEN context.has_scope('console:full')
-           ELSE false
-         END);
+USING (CASE
+  WHEN
+    table_name IN (
+      'context.documents', 'context.circles', 'context.circle_members',
+      'context.document_members', 'context.document_circles', 'context.document_links'
+    )
+    THEN context.has_scope('context:read')
+  WHEN table_name IN ('vault.secrets', 'vault.files') THEN context.has_scope('vault:read')
+  WHEN table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities')
+    THEN context.has_scope('console:full')
+  ELSE false
+END);
 CREATE POLICY rls_audit_log_select ON context.audit_log FOR SELECT
-  USING (CASE
-           WHEN table_name IN ('context.circles', 'context.circle_members')
-             THEN context.my_circle_member_exists(space)
-           WHEN table_name = 'context.documents'
-             THEN context.my_document_access(document_id) >= 1
-               AND (context.my_document_from_version(document_id) = 1
-                    OR document_version > context.my_document_from_version(document_id)
-                    OR document_version = context.my_document_from_version(document_id)
-                      AND (old_data IS NULL OR COALESCE((old_data ->> 'redacted')::boolean, false) = true))
-           WHEN table_name = 'vault.secrets'
-             THEN context.my_is_enabled()
-               AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-               AND context.my_document_access(document_id) >= 1
-               AND (context.my_secret_from_version(document_id) = 1
-                    OR COALESCE(document_version, 0) >= context.my_secret_from_version(document_id)
-                    OR action = 'READ' AND changed_at >= context.my_document_added_at(document_id))
-           WHEN table_name = 'vault.files'
-             THEN context.my_is_enabled()
-               AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-               AND context.my_document_access(document_id) >= 1
-               AND (context.my_document_from_version(document_id) = 1
-                    OR changed_at >= context.my_document_added_at(document_id))
-           WHEN table_name IN ('context.document_members', 'context.document_circles')
-             THEN context.my_document_access(document_id) >= 1
-               AND (context.my_document_from_version(document_id) = 1
-                    OR changed_at >= context.my_document_added_at(document_id))
-           WHEN table_name = 'context.document_links'
-             THEN context.my_document_access(document_id) >= 1
-               AND context.my_document_access(COALESCE((new_data ->> 'to_id')::uuid, (old_data ->> 'to_id')::uuid)) >= 1
-               AND (context.my_document_from_version(document_id) = 1
-                    OR changed_at >= context.my_document_added_at(document_id))
-               AND (context.my_document_from_version(COALESCE((new_data ->> 'to_id')::uuid, (old_data ->> 'to_id')::uuid)) = 1
-                    OR changed_at >= context.my_document_added_at(COALESCE((new_data ->> 'to_id')::uuid, (old_data ->> 'to_id')::uuid)))
-           WHEN table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities')
-             THEN context.my_is_enabled()
-               AND COALESCE(NULLIF(new_data ->> 'user_id', ''), NULLIF(old_data ->> 'user_id', '')) = context.acting_user_id()::text
-           ELSE false
-         END);
+USING (CASE
+  WHEN table_name IN ('context.circles', 'context.circle_members')
+    THEN context.my_circle_member_exists(space)
+  WHEN table_name = 'context.documents'
+    THEN
+      context.my_document_access(document_id) >= 1
+      AND (
+        context.my_document_from_version(document_id) = 1
+        OR document_version > context.my_document_from_version(document_id)
+        OR document_version = context.my_document_from_version(document_id)
+        AND (old_data IS null OR COALESCE((old_data ->> 'redacted')::boolean, false) = true)
+      )
+  WHEN table_name = 'vault.secrets'
+    THEN
+      context.my_is_enabled()
+      AND HAS_SCHEMA_PRIVILEGE(CURRENT_USER, 'vault', 'USAGE')
+      AND context.my_document_access(document_id) >= 1
+      AND (
+        context.my_secret_from_version(document_id) = 1
+        OR COALESCE(document_version, 0) >= context.my_secret_from_version(document_id)
+        OR action = 'READ' AND changed_at >= context.my_document_added_at(document_id)
+      )
+  WHEN table_name = 'vault.files'
+    THEN
+      context.my_is_enabled()
+      AND HAS_SCHEMA_PRIVILEGE(CURRENT_USER, 'vault', 'USAGE')
+      AND context.my_document_access(document_id) >= 1
+      AND (
+        context.my_document_from_version(document_id) = 1
+        OR changed_at >= context.my_document_added_at(document_id)
+      )
+  WHEN table_name IN ('context.document_members', 'context.document_circles')
+    THEN
+      context.my_document_access(document_id) >= 1
+      AND (
+        context.my_document_from_version(document_id) = 1
+        OR changed_at >= context.my_document_added_at(document_id)
+      )
+  WHEN table_name = 'context.document_links'
+    THEN
+      context.my_document_access(document_id) >= 1
+      AND context.my_document_access(COALESCE((new_data ->> 'to_id')::uuid, (old_data ->> 'to_id')::uuid)) >= 1
+      AND (
+        context.my_document_from_version(document_id) = 1
+        OR changed_at >= context.my_document_added_at(document_id)
+      )
+      AND (
+        context.my_document_from_version(COALESCE((new_data ->> 'to_id')::uuid, (old_data ->> 'to_id')::uuid)) = 1
+        OR changed_at
+        >= context.my_document_added_at(COALESCE((new_data ->> 'to_id')::uuid, (old_data ->> 'to_id')::uuid))
+      )
+  WHEN table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities')
+    THEN
+      context.my_is_enabled()
+      AND COALESCE(NULLIF(new_data ->> 'user_id', ''), NULLIF(old_data ->> 'user_id', ''))
+      = context.acting_user_id()::text
+  ELSE false
+END);
 CREATE POLICY secret_audit_console ON context.audit_log AS RESTRICTIVE FOR SELECT
-  USING (table_name <> 'vault.secrets' OR context.has_scope('console:full'));
+USING (table_name <> 'vault.secrets' OR context.has_scope('console:full'));
 CREATE POLICY file_history ON context.audit_log AS RESTRICTIVE FOR SELECT
-  USING (table_name <> 'vault.files'
-         OR context.file_history_visible(COALESCE(new_data ->> 'file_id', old_data ->> 'file_id')::uuid));
+USING (
+  table_name <> 'vault.files'
+  OR context.file_history_visible(COALESCE(new_data ->> 'file_id', old_data ->> 'file_id')::uuid)
+);
 CREATE POLICY history_start ON context.audit_log AS RESTRICTIVE FOR SELECT
-  USING ((table_name NOT IN ('vault.files', 'vault.secrets', 'context.documents'))
-         OR changed_at >= context.my_document_added_at(document_id));
+USING (
+  (table_name NOT IN ('vault.files', 'vault.secrets', 'context.documents'))
+  OR changed_at >= context.my_document_added_at(document_id)
+);
 
 -- Besides direct changes, record each person who becomes a joint owner of a document.
 CREATE FUNCTION context.trg_audit_acl() RETURNS trigger
@@ -217,13 +251,13 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_audit_circle_members AFTER INSERT OR DELETE OR UPDATE ON context.circle_members
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 CREATE TRIGGER trg_audit_circles AFTER INSERT OR UPDATE ON context.circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 CREATE TRIGGER trg_audit_document_circles AFTER INSERT OR DELETE OR UPDATE ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 CREATE TRIGGER trg_audit_document_members AFTER INSERT OR DELETE OR UPDATE ON context.document_members
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_acl();
 
 CREATE FUNCTION context.trg_audit_document_links() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -304,7 +338,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_audit_document_links AFTER INSERT OR DELETE OR UPDATE ON context.document_links
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_document_links();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_document_links();
 
 CREATE FUNCTION context.trg_audit_documents() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
@@ -382,7 +416,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_audit_documents AFTER INSERT OR DELETE OR UPDATE ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_documents();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_documents();
 
 CREATE FUNCTION context.trg_audit_users() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -462,7 +496,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_audit_users AFTER INSERT OR UPDATE ON context.users
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_users();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_users();
 
 CREATE FUNCTION context.trg_audit_vault() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
@@ -554,9 +588,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_audit_vault_files AFTER INSERT OR DELETE OR UPDATE ON vault.files
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
 CREATE TRIGGER trg_audit_vault_secrets AFTER INSERT OR DELETE OR UPDATE ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
+FOR EACH ROW EXECUTE FUNCTION context.trg_audit_vault();
 
 -- Membership, sharing and edits can happen in the same transaction. now()
 -- is identical across those events. Use their actual order for new records.
@@ -582,8 +616,8 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER version_history_start BEFORE INSERT ON context.circle_members
-  FOR EACH ROW EXECUTE FUNCTION context.stamp_history_start();
+FOR EACH ROW EXECUTE FUNCTION context.stamp_history_start();
 CREATE TRIGGER version_history_start BEFORE INSERT ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.stamp_history_start();
+FOR EACH ROW EXECUTE FUNCTION context.stamp_history_start();
 CREATE TRIGGER version_history_start BEFORE INSERT ON context.document_members
-  FOR EACH ROW EXECUTE FUNCTION context.stamp_history_start();
+FOR EACH ROW EXECUTE FUNCTION context.stamp_history_start();

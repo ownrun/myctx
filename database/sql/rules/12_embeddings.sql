@@ -46,7 +46,7 @@ BEGIN
   RETURN NULL;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.search_target_kind(uuid,uuid,text,integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search_target_kind(uuid, uuid, text, integer) TO myctx_user;
 
 CREATE FUNCTION context.file_embedding_access(target_space text) RETURNS smallint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -67,7 +67,9 @@ GRANT EXECUTE ON FUNCTION context.file_embedding_access(text) TO myctx_user;
 -- Resolve the same sources as search_target_kind in a batch. A protected
 -- name is not permission to score text. An approval must match this file,
 -- document, enabled user and registered agent.
-CREATE FUNCTION context.visible_embedding_targets() RETURNS TABLE(doc uuid, attachment uuid, name text, passage boolean)
+CREATE FUNCTION context.visible_embedding_targets() RETURNS TABLE (
+  doc uuid, attachment uuid, name text, passage boolean
+)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH request AS MATERIALIZED (
     SELECT nullif(current_setting('myctx.embedding_search',true),'')::jsonb AS opts,
@@ -181,7 +183,7 @@ $$;
 
 -- Empty registry preserves the existing single-provider deployment. Once
 -- managed, a missing active profile must never select a different encoder.
-CREATE FUNCTION context.active_embedding_model() RETURNS TABLE(name text, model text, trusted_local boolean)
+CREATE FUNCTION context.active_embedding_model() RETURNS TABLE (name text, model text, trusted_local boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT m.name,m.model,m.trusted_local FROM context.embedding_models m WHERE m.state='active'
     UNION ALL
@@ -195,7 +197,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         WHERE name=profile AND model=model_key AND trusted_local=local_only AND state<>'retired')
         OR (profile='default' AND NOT EXISTS (SELECT FROM context.embedding_models))
 $$;
-GRANT EXECUTE ON FUNCTION mcp.embedding_worker_enabled(text,text,boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.embedding_worker_enabled(text, text, boolean) TO myctx_mcp;
 
 CREATE FUNCTION mcp.embedding_worker_failed(model_key text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -244,7 +246,7 @@ $$;
 -- Neither a document ID nor any content leaves the capability transaction.
 CREATE FUNCTION mcp.claim_embedding_work(
   p_profile text, p_model text, p_local boolean, p_protected boolean, p_extractors integer[]
-) RETURNS TABLE(ticket uuid, writers uuid[])
+) RETURNS TABLE (ticket uuid, writers uuid[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     doc uuid;
@@ -287,7 +289,7 @@ BEGIN
     RETURN NEXT;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.claim_embedding_work(text,text,boolean,boolean,integer[]) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.claim_embedding_work(text, text, boolean, boolean, integer[]) TO myctx_mcp;
 
 CREATE FUNCTION mcp.finish_embedding_work(ticket uuid, retry_seconds integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -303,7 +305,7 @@ BEGIN
         lease=NULL,writer=NULL WHERE lease=ticket;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.finish_embedding_work(uuid,integer) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.finish_embedding_work(uuid, integer) TO myctx_mcp;
 
 CREATE FUNCTION context.embedding_work_document(ticket uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -332,7 +334,7 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_embedding_page(uuid,uuid,integer,integer) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.lock_embedding_page(uuid, uuid, integer, integer) TO myctx_vault;
 
 -- Call after locking the source and before inserting the first vector.
 -- Queue rows remain private. A worker can lock only its own current job.
@@ -366,7 +368,7 @@ BEGIN
     RETURN FOUND AND deadline>clock_timestamp();
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_embedding_claim(uuid,uuid,text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.lock_embedding_claim(uuid, uuid, text) TO myctx_user;
 
 CREATE FUNCTION context.embedding_cutoff(model_key text) RETURNS double precision
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -381,24 +383,30 @@ GRANT EXECUTE ON FUNCTION context.embedding_cutoff(text) TO myctx_user;
 -- context.document_embeddings
 GRANT SELECT, INSERT ON context.document_embeddings TO myctx_user;
 CREATE POLICY embeddings_insert ON context.document_embeddings FOR INSERT
-  WITH CHECK (context.has_scope('context:write') AND EXISTS (
-    SELECT 1 FROM context.documents i
-    WHERE i.id = document_embeddings.document_id
-      AND context.embedding_access(i.space) >= 2
-      AND context.my_document_access(i.id) >= 2
-      AND NOT ('no-embed' = ANY (i.tags))
-      AND document_embeddings.end_char <= length(i.body)));
+WITH CHECK (context.has_scope('context:write') AND EXISTS (
+  SELECT 1 FROM context.documents i
+  WHERE
+    i.id = document_embeddings.document_id
+    AND context.embedding_access(i.space) >= 2
+    AND context.my_document_access(i.id) >= 2
+    AND NOT ('no-embed' = ANY(i.tags))
+    AND document_embeddings.end_char <= LENGTH(i.body)
+));
 CREATE POLICY embeddings_read ON context.document_embeddings FOR SELECT
-  USING ((SELECT context.has_scope('context:read'))
-         AND CASE
-           WHEN (SELECT NULLIF(current_setting('myctx.embedding_search', true), '')) IS NOT NULL
-             THEN document_id IN (SELECT context.embedding_search_documents(false))
-           ELSE EXISTS (
-             SELECT FROM context.documents i
-             WHERE i.id = document_embeddings.document_id
-               AND context.embedding_access(i.space) >= 1
-               AND NOT ('no-embed' = ANY (i.tags)))
-         END);
+USING (
+  (SELECT context.has_scope('context:read'))
+  AND CASE
+    WHEN (SELECT NULLIF(CURRENT_SETTING('myctx.embedding_search', true), '')) IS NOT null
+      THEN document_id IN (SELECT context.embedding_search_documents(false))
+    ELSE EXISTS (
+      SELECT FROM context.documents i
+      WHERE
+        i.id = document_embeddings.document_id
+        AND context.embedding_access(i.space) >= 1
+        AND NOT ('no-embed' = ANY(i.tags))
+    )
+  END
+);
 
 -- context.target_embeddings
 GRANT SELECT ON context.target_embeddings TO myctx_user;
@@ -406,31 +414,44 @@ GRANT INSERT ON context.target_embeddings TO myctx_vault;
 -- Keep the parent document's RLS in force as the caller. Use a non-null
 -- key for field names since SQL IN never matches NULL against NULL.
 CREATE POLICY target_read ON context.target_embeddings FOR SELECT
-  USING ((SELECT context.has_scope('context:read')));
+USING ((SELECT context.has_scope('context:read')));
 CREATE POLICY target_insert ON context.target_embeddings FOR INSERT
-  WITH CHECK (context.has_scope('console:full')
-              AND current_setting('myctx.actor', true) = 'embedding-worker'
-              AND EXISTS (
-                SELECT FROM context.documents i
-                WHERE i.id = target_embeddings.document_id
-                  AND i.archived_at IS NULL
-                  AND context.embedding_access(i.space) >= 2
-                  AND context.my_document_access(i.id) >= 2
-                  AND NOT ('no-embed' = ANY (i.tags)))
-              AND context.search_target_kind(document_id, file_id, label, page_no) IS NOT NULL
-              AND (page_no = 0 OR EXISTS (
-                SELECT FROM vault.file_pages p
-                JOIN vault.files f ON f.id = p.file_id AND f.checksum = p.checksum
-                WHERE p.file_id = target_embeddings.file_id
-                  AND p.page_no = target_embeddings.page_no
-                  AND p.extractor = target_embeddings.extractor
-                  AND target_embeddings.end_char <= length(p.body))));
-CREATE POLICY file_enrollment ON context.target_embeddings AS RESTRICTIVE
-  USING ((document_id, COALESCE(file_id::text, ''), label, page_no > 0) IN (
-    SELECT doc, COALESCE(attachment::text, ''), name, passage FROM context.visible_embedding_targets()))
-  WITH CHECK (EXISTS (
+WITH CHECK (
+  context.has_scope('console:full')
+  AND CURRENT_SETTING('myctx.actor', true) = 'embedding-worker'
+  AND EXISTS (
     SELECT FROM context.documents i
-    WHERE i.id = target_embeddings.document_id AND context.file_embedding_access(i.space) >= 2));
+    WHERE
+      i.id = target_embeddings.document_id
+      AND i.archived_at IS null
+      AND context.embedding_access(i.space) >= 2
+      AND context.my_document_access(i.id) >= 2
+      AND NOT ('no-embed' = ANY(i.tags))
+  )
+  AND context.search_target_kind(document_id, file_id, label, page_no) IS NOT null
+  AND (page_no = 0 OR EXISTS (
+    SELECT FROM vault.file_pages p
+    JOIN vault.files f ON f.id = p.file_id AND f.checksum = p.checksum
+    WHERE
+      p.file_id = target_embeddings.file_id
+      AND p.page_no = target_embeddings.page_no
+      AND p.extractor = target_embeddings.extractor
+      AND target_embeddings.end_char <= LENGTH(p.body)
+  ))
+);
+CREATE POLICY file_enrollment ON context.target_embeddings AS RESTRICTIVE
+USING ((document_id, COALESCE(file_id::text, ''), label, page_no > 0) IN (
+  SELECT
+    doc,
+    COALESCE(attachment::text, ''),
+    name,
+    passage
+  FROM context.visible_embedding_targets()
+))
+WITH CHECK (EXISTS (
+  SELECT FROM context.documents i
+  WHERE i.id = target_embeddings.document_id AND context.file_embedding_access(i.space) >= 2
+));
 
 -- context.embedding_queue_state has row security and no policy, so only its owner can use it.
 -- context.embedding_work has row security and no policy, so only its owner can use it.
@@ -443,13 +464,15 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER clear_document_embeddings AFTER UPDATE ON context.documents
-  FOR EACH ROW
-  WHEN (OLD.title IS DISTINCT FROM NEW.title
-        OR OLD.body IS DISTINCT FROM NEW.body
-        OR OLD.space IS DISTINCT FROM NEW.space
-        OR OLD.archived_at IS DISTINCT FROM NEW.archived_at
-        OR ('no-embed' = ANY (OLD.tags)) IS DISTINCT FROM ('no-embed' = ANY (NEW.tags)))
-  EXECUTE FUNCTION context.clear_document_embeddings();
+FOR EACH ROW
+WHEN (
+  old.title IS DISTINCT FROM new.title
+  OR old.body IS DISTINCT FROM new.body
+  OR old.space IS DISTINCT FROM new.space
+  OR old.archived_at IS DISTINCT FROM new.archived_at
+  OR ('no-embed' = ANY(old.tags)) IS DISTINCT FROM ('no-embed' = ANY(new.tags))
+)
+EXECUTE FUNCTION context.clear_document_embeddings();
 
 -- Membership, grants and protection are live predicates. Only changes to
 -- indexed inputs or their lifecycle require invalidating cached vectors.
@@ -473,24 +496,32 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER clear_document_targets AFTER UPDATE ON context.documents
-  FOR EACH ROW
-  WHEN (OLD.space IS DISTINCT FROM NEW.space
-        OR OLD.archived_at IS DISTINCT FROM NEW.archived_at
-        OR ('no-embed' = ANY (OLD.tags)) IS DISTINCT FROM ('no-embed' = ANY (NEW.tags)))
-  EXECUTE FUNCTION context.clear_target_embeddings();
+FOR EACH ROW
+WHEN (
+  old.space IS DISTINCT FROM new.space
+  OR old.archived_at IS DISTINCT FROM new.archived_at
+  OR ('no-embed' = ANY(old.tags)) IS DISTINCT FROM ('no-embed' = ANY(new.tags))
+)
+EXECUTE FUNCTION context.clear_target_embeddings();
 CREATE TRIGGER clear_file_targets AFTER UPDATE ON vault.files
-  FOR EACH ROW
-  WHEN (OLD.checksum IS DISTINCT FROM NEW.checksum
-        OR OLD.filename IS DISTINCT FROM NEW.filename
-        OR OLD.archived_at IS DISTINCT FROM NEW.archived_at
-        OR OLD.document_id IS DISTINCT FROM NEW.document_id)
-  EXECUTE FUNCTION context.clear_target_embeddings();
+FOR EACH ROW
+WHEN (
+  old.checksum IS DISTINCT FROM new.checksum
+  OR old.filename IS DISTINCT FROM new.filename
+  OR old.archived_at IS DISTINCT FROM new.archived_at
+  OR old.document_id IS DISTINCT FROM new.document_id
+)
+EXECUTE FUNCTION context.clear_target_embeddings();
 CREATE TRIGGER purge_page_targets AFTER TRUNCATE ON vault.file_pages
-  FOR EACH STATEMENT EXECUTE FUNCTION context.clear_target_embeddings();
+FOR EACH STATEMENT EXECUTE FUNCTION context.clear_target_embeddings();
 CREATE TRIGGER clear_field_targets AFTER DELETE OR UPDATE ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
-CREATE TRIGGER clear_page_targets AFTER DELETE OR UPDATE OF file_id, checksum, extractor, page_no, body ON vault.file_pages
-  FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
+FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
+CREATE TRIGGER clear_page_targets AFTER DELETE OR UPDATE OF file_id,
+checksum,
+extractor,
+page_no,
+body ON vault.file_pages
+FOR EACH ROW EXECUTE FUNCTION context.clear_target_embeddings();
 
 -- A worker may have been encoding when retirement began. Lock until commit,
 -- so a purge either sees the entire publication or fences it out.
@@ -505,9 +536,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER guard_embedding_publication BEFORE INSERT ON context.document_embeddings
-  FOR EACH ROW EXECUTE FUNCTION context.guard_embedding_publication();
+FOR EACH ROW EXECUTE FUNCTION context.guard_embedding_publication();
 CREATE TRIGGER guard_embedding_publication BEFORE INSERT ON context.target_embeddings
-  FOR EACH ROW EXECUTE FUNCTION context.guard_embedding_publication();
+FOR EACH ROW EXECUTE FUNCTION context.guard_embedding_publication();
 
 CREATE FUNCTION context.queue_embedding() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -528,29 +559,35 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER queue_new_document AFTER INSERT ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_changed_document AFTER UPDATE ON context.documents
-  FOR EACH ROW
-  WHEN (OLD.title IS DISTINCT FROM NEW.title
-        OR OLD.body IS DISTINCT FROM NEW.body
-        OR OLD.space IS DISTINCT FROM NEW.space
-        OR OLD.archived_at IS DISTINCT FROM NEW.archived_at
-        OR ('no-embed' = ANY (OLD.tags)) IS DISTINCT FROM ('no-embed' = ANY (NEW.tags)))
-  EXECUTE FUNCTION context.queue_embedding();
-CREATE TRIGGER queue_file AFTER INSERT OR UPDATE OF filename, checksum, is_secret, document_id, archived_at ON vault.files
-  FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+FOR EACH ROW
+WHEN (
+  old.title IS DISTINCT FROM new.title
+  OR old.body IS DISTINCT FROM new.body
+  OR old.space IS DISTINCT FROM new.space
+  OR old.archived_at IS DISTINCT FROM new.archived_at
+  OR ('no-embed' = ANY(old.tags)) IS DISTINCT FROM ('no-embed' = ANY(new.tags))
+)
+EXECUTE FUNCTION context.queue_embedding();
+CREATE TRIGGER queue_file AFTER INSERT OR UPDATE OF filename,
+checksum,
+is_secret,
+document_id,
+archived_at ON vault.files
+FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_page AFTER INSERT ON vault.file_pages
-  REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
+REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_page_update AFTER UPDATE ON vault.file_pages
-  REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
+REFERENCING NEW TABLE AS changed_pages FOR EACH STATEMENT EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_new_keys AFTER INSERT ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_changed_keys AFTER UPDATE ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_document_writer AFTER INSERT OR UPDATE ON context.document_members
-  FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 CREATE TRIGGER queue_document_circle AFTER INSERT OR UPDATE ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
+FOR EACH ROW EXECUTE FUNCTION context.queue_embedding();
 
 -- Enrollment and membership changes are local to spaces and grant links.
 -- A writer can gain document access via a different circle from its space.
@@ -608,22 +645,22 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER queue_model AFTER INSERT ON context.embedding_models
-  FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
 CREATE TRIGGER queue_retirement AFTER UPDATE OF state ON context.embedding_models
-  FOR EACH ROW
-  WHEN (old.state = 'retired' OR new.state = 'retired')
-  EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW
+WHEN (old.state = 'retired' OR new.state = 'retired')
+EXECUTE FUNCTION context.reset_embedding_queue();
 CREATE TRIGGER queue_user_enrollment AFTER INSERT OR UPDATE ON context.embedding_users
-  FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
 CREATE TRIGGER queue_circle_enrollment AFTER INSERT OR UPDATE ON context.embedding_circles
-  FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
 CREATE TRIGGER queue_circle_writer AFTER INSERT OR UPDATE ON context.circle_members
-  FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW EXECUTE FUNCTION context.reset_embedding_queue();
 CREATE TRIGGER queue_enable_user AFTER UPDATE OF enabled ON context.users
-  FOR EACH ROW
-  WHEN (new.enabled AND NOT old.enabled)
-  EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW
+WHEN (new.enabled AND NOT old.enabled)
+EXECUTE FUNCTION context.reset_embedding_queue();
 CREATE TRIGGER queue_restore_circle AFTER UPDATE OF archived_at ON context.circles
-  FOR EACH ROW
-  WHEN (new.archived_at IS NULL AND old.archived_at IS NOT NULL)
-  EXECUTE FUNCTION context.reset_embedding_queue();
+FOR EACH ROW
+WHEN (new.archived_at IS null AND old.archived_at IS NOT null)
+EXECUTE FUNCTION context.reset_embedding_queue();

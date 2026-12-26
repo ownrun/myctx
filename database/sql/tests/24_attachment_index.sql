@@ -3,7 +3,7 @@
 BEGIN;
 \ir helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
-INSERT INTO context.users(username) VALUES ('page_owner'), ('page_other');
+INSERT INTO context.users (username) VALUES ('page_owner'), ('page_other');
 DO $$
 DECLARE
   uid uuid := context.resolve_user_id('page_owner');
@@ -128,7 +128,7 @@ ROLLBACK;
 -- The search must still use the index instead of reading every page.
 BEGIN;
 SET LOCAL plan_cache_mode = force_generic_plan;
-INSERT INTO context.users(username) VALUES ('long_page_owner');
+INSERT INTO context.users (username) VALUES ('long_page_owner');
 DO $$
 DECLARE
   text_index oid := (SELECT i.indexrelid FROM pg_index i JOIN pg_class c ON c.reltoastrelid=i.indrelid

@@ -15,7 +15,7 @@ LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
     client->>'client_id', CASE WHEN client->>'client_id' = 'external-as'
     THEN client->>'binding' END)::text,'UTF8')),'hex')
 $$;
-GRANT EXECUTE ON FUNCTION vault.secret_agent_id(uuid,jsonb) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.secret_agent_id(uuid, jsonb) TO myctx_vault;
 
 -- The caller holds the per-user approval lock. Only verified identity fields
 -- participate in lookup. The reported MCP name is a display hint.
@@ -123,7 +123,7 @@ GRANT EXECUTE ON FUNCTION vault.remember_agent_name(text) TO myctx_vault;
 -- Its one-read approvals still use the exact bearer, never this group ID.
 CREATE FUNCTION context.observe_agent(
   client jsonb, valid_until bigint
-) RETURNS TABLE(id text, effective text[])
+) RETURNS TABLE (id text, effective text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   uid uuid := context._acting_enabled_user_id();
@@ -153,7 +153,7 @@ BEGIN
     FROM vault.agents g WHERE g.user_id = uid AND g.agent_id = aid;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.observe_agent(jsonb,bigint) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.observe_agent(jsonb, bigint) TO myctx_user;
 
 CREATE FUNCTION context.name_agent(hint text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -188,7 +188,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('console:full') AND aid IS NOT NULL
     AND context.agent_allows_document(context._acting_enabled_user_id(),aid,doc)
 $$;
-GRANT EXECUTE ON FUNCTION vault.agent_includes(text,uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.agent_includes(text, uuid) TO myctx_vault;
 
 CREATE FUNCTION vault.set_agent_access(
   aid text, revision bigint, limited boolean, files boolean, docs uuid[], groups text[]
@@ -226,7 +226,7 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.set_agent_access(text,bigint,boolean,boolean,uuid[],text[]) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.set_agent_access(text, bigint, boolean, boolean, uuid[], text[]) TO myctx_vault;
 
 -- A label reset must never remove a restriction or detach a live token.
 -- An empty selection is the starting point while the setting is on, so it does not keep an unused
@@ -275,24 +275,24 @@ GRANT EXECUTE ON FUNCTION vault.limit_new_agents(boolean) TO myctx_vault;
 GRANT SELECT ON vault.agents TO myctx_vault;
 GRANT UPDATE (custom_name) ON vault.agents TO myctx_vault;
 CREATE POLICY manage_own ON vault.agents
-  USING (context.has_scope('console:full') AND context.my_is_enabled() AND user_id = context.acting_user_id());
+USING (context.has_scope('console:full') AND context.my_is_enabled() AND user_id = context.acting_user_id());
 
 -- vault.agent_hints has row security and no policy, so only its owner can use it.
 
 -- vault.agent_scopes
 GRANT SELECT ON vault.agent_scopes TO myctx_vault;
 CREATE POLICY console_read ON vault.agent_scopes FOR SELECT
-  USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
+USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
 
 -- vault.agent_documents
 GRANT SELECT ON vault.agent_documents TO myctx_vault;
 CREATE POLICY console_read ON vault.agent_documents FOR SELECT
-  USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
+USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
 
 -- vault.agent_circles
 GRANT SELECT ON vault.agent_circles TO myctx_vault;
 CREATE POLICY console_read ON vault.agent_circles FOR SELECT
-  USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
+USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
 
 CREATE FUNCTION vault.forget_agent_hints() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -302,4 +302,4 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER forget_agent_hints AFTER DELETE ON vault.agents
-  FOR EACH ROW EXECUTE FUNCTION vault.forget_agent_hints();
+FOR EACH ROW EXECUTE FUNCTION vault.forget_agent_hints();

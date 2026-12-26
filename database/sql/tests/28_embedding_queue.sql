@@ -1,8 +1,12 @@
 -- Exercise the durable queue even on installations without pgvector.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('queue_owner'),('queue_writer');
-INSERT INTO context.embedding_users(user_id,include_files)
-    SELECT id,username='queue_writer' FROM context.users WHERE username IN ('queue_owner','queue_writer');
+INSERT INTO context.users (username) VALUES ('queue_owner'), ('queue_writer');
+INSERT INTO context.embedding_users (user_id, include_files)
+SELECT
+  id,
+  username = 'queue_writer'
+FROM context.users
+WHERE username IN ('queue_owner', 'queue_writer');
 
 CREATE FUNCTION pg_temp.take_jobs(expected uuid[], profiles integer DEFAULT 1)
 RETURNS void LANGUAGE plpgsql AS $$

@@ -2,59 +2,96 @@
 -- for each query. Run it before and after changing the ranking. The point is
 -- the overall order, so all misses are reported together with what won.
 BEGIN;
-SELECT context.search_set_languages(ARRAY['english','german']::regconfig[]);
-INSERT INTO context.users(username) VALUES ('relevance');
-SELECT set_config('myctx.user_id',context.resolve_user_id('relevance')::text,true);
+SELECT context.search_set_languages(ARRAY['english', 'german']::regconfig[]);
+INSERT INTO context.users (username) VALUES ('relevance');
+SELECT set_config('myctx.user_id', context.resolve_user_id('relevance')::text, true);
 SET LOCAL ROLE myctx_vault;
-SET LOCAL myctx.scopes='console:full';
+SELECT set_config('myctx.scopes', 'console:full', true);
 
-INSERT INTO context.documents(space,title,body,tags,search_aliases) SELECT 'relevance',* FROM (VALUES
-    ('Car insurance','Collision and liability cover for the blue hatchback. Policy DEMO-1042 renews in March.',
-        ARRAY['insurance','car'],ARRAY['auto coverage','vehicle']),
-    ('Home insurance','Fire and flood cover for the house. Policy DEMO-2077 renews in June.',
-        ARRAY['insurance','home'],'{}'),
-    ('Insurance reminders',repeat('Insurance insurance insurance. Pay the insurance bill. ',20),
-        ARRAY['reminder'],'{}'),
-    ('Passport renewal','Mom needs two photos and the old passport. The appointment takes twenty minutes.',
-        ARRAY['travel'],ARRAY['travel document','id']),
-    ('Summer trip','Flights to Lisbon in July. Check that every passport is valid. Pack sun cream.',
-        ARRAY['travel'],'{}'),
-    ('Wifi setup','The router is behind the bookcase. Restart it by holding the button for ten seconds.',
-        ARRAY['home'],ARRAY['internet','network password']),
-    ('Boiler service','Lee serviced the boiler and replaced the pressure valve. Next visit in autumn.',
-        ARRAY['home'],ARRAY['heating','hot water']),
-    ('Dentist visit','Harvey has two cavities. The dentist suggested braces next year.',
-        ARRAY['health'],ARRAY['teeth','orthodontist']),
-    ('Vaccination record','Tetanus booster in 2024. Measles and polio are complete.',
-        ARRAY['health'],ARRAY['shots','immunization']),
-    ('School calendar',repeat('Term dates, sports day and parent evenings. ',60)||
-        'The violin recital is on the last Friday of May.',ARRAY['school'],'{}'),
-    ('Mietvertrag Berlin','Die Wohnung hat drei Zimmer. Die Kündigungsfrist beträgt drei Monate.',
-        ARRAY['home'],ARRAY['lease','rental contract']),
-    ('Tax return','Upload the salary statements before the end of July.',ARRAY['money'],'{}'),
-    ('Pancake recipe','Flour, milk, eggs and a pinch of salt. Rest the batter for ten minutes.',ARRAY['food'],'{}'),
-    ('Garden notes','Plant tomatoes after the last frost. The green watering can leaks.',ARRAY['garden'],'{}'),
-    ('Green card','The card arrived by mail and is in the safe.',ARRAY['immigration'],'{}'),
-    ('Paper archive','Scans of old letters.',ARRAY['archive'],'{}'),
+INSERT INTO context.documents (space, title, body, tags, search_aliases) SELECT
+  'relevance',
+  *
+FROM (
+  VALUES
+    (
+      'Car insurance', 'Collision and liability cover for the blue hatchback. Policy DEMO-1042 renews in March.',
+      ARRAY['insurance', 'car'], ARRAY['auto coverage', 'vehicle']
+    ),
+    (
+      'Home insurance', 'Fire and flood cover for the house. Policy DEMO-2077 renews in June.',
+      ARRAY['insurance', 'home'], '{}'
+    ),
+    (
+      'Insurance reminders', repeat('Insurance insurance insurance. Pay the insurance bill. ', 20),
+      ARRAY['reminder'], '{}'
+    ),
+    (
+      'Passport renewal', 'Mom needs two photos and the old passport. The appointment takes twenty minutes.',
+      ARRAY['travel'], ARRAY['travel document', 'id']
+    ),
+    (
+      'Summer trip', 'Flights to Lisbon in July. Check that every passport is valid. Pack sun cream.',
+      ARRAY['travel'], '{}'
+    ),
+    (
+      'Wifi setup', 'The router is behind the bookcase. Restart it by holding the button for ten seconds.',
+      ARRAY['home'], ARRAY['internet', 'network password']
+    ),
+    (
+      'Boiler service', 'Lee serviced the boiler and replaced the pressure valve. Next visit in autumn.',
+      ARRAY['home'], ARRAY['heating', 'hot water']
+    ),
+    (
+      'Dentist visit', 'Harvey has two cavities. The dentist suggested braces next year.',
+      ARRAY['health'], ARRAY['teeth', 'orthodontist']
+    ),
+    (
+      'Vaccination record', 'Tetanus booster in 2024. Measles and polio are complete.',
+      ARRAY['health'], ARRAY['shots', 'immunization']
+    ),
+    (
+      'School calendar', repeat('Term dates, sports day and parent evenings. ', 60)
+      || 'The violin recital is on the last Friday of May.', ARRAY['school'], '{}'
+    ),
+    (
+      'Mietvertrag Berlin', 'Die Wohnung hat drei Zimmer. Die Kündigungsfrist beträgt drei Monate.',
+      ARRAY['home'], ARRAY['lease', 'rental contract']
+    ),
+    ('Tax return', 'Upload the salary statements before the end of July.', ARRAY['money'], '{}'),
+    ('Pancake recipe', 'Flour, milk, eggs and a pinch of salt. Rest the batter for ten minutes.', ARRAY['food'], '{}'),
+    ('Garden notes', 'Plant tomatoes after the last frost. The green watering can leaks.', ARRAY['garden'], '{}'),
+    ('Green card', 'The card arrived by mail and is in the safe.', ARRAY['immigration'], '{}'),
+    ('Paper archive', 'Scans of old letters.', ARRAY['archive'], '{}'),
     -- Decoys share words with the queries but answer something else.
-    ('Museum visit','A visit to the dinosaurs. Visit early.',ARRAY['weekend'],'{}'),
-    ('Grandma visit','Bring flowers for the visit.',ARRAY['weekend'],'{}'),
-    ('Zoo visit','The visit starts at the main gate.',ARRAY['weekend'],'{}'),
-    ('How to iron a shirt','How to start: collar, cuffs, sleeves.',ARRAY['home'],'{}'),
-    ('Music lessons','Recital rehearsal every Thursday.',ARRAY['school'],'{}'),
-    ('Bicycle','Blue frame. Three gears.',ARRAY['sport'],'{}'),
-    ('Shed','Ladder, bicycle, paint.',ARRAY['home'],'{}'),
-    ('Cottage','Heating stays off.',ARRAY['weekend'],'{}'),
-    ('Family planning','Calendar calendar calendar.',ARRAY['calendar'],ARRAY['calendar']),
-    ('School lunch','The cafeteria closes early.',ARRAY['food'],'{}'),
-    ('Weekend ideas','Try the Café near the station and walk back along the river.',ARRAY['weekend'],'{}')
-) v(title,body,tags,search_aliases);
-INSERT INTO vault.files(document_id,filename,description,mime_type,data)
-    SELECT id,'washing-machine-warranty.pdf','Receipt for the kitchen appliance','application/pdf','sample'
-    FROM context.documents WHERE title='Paper archive';
-INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,2,'The manufacturer repairs a broken drum motor free of charge for five years.'
-    FROM vault.files;
+    ('Museum visit', 'A visit to the dinosaurs. Visit early.', ARRAY['weekend'], '{}'),
+    ('Grandma visit', 'Bring flowers for the visit.', ARRAY['weekend'], '{}'),
+    ('Zoo visit', 'The visit starts at the main gate.', ARRAY['weekend'], '{}'),
+    ('How to iron a shirt', 'How to start: collar, cuffs, sleeves.', ARRAY['home'], '{}'),
+    ('Music lessons', 'Recital rehearsal every Thursday.', ARRAY['school'], '{}'),
+    ('Bicycle', 'Blue frame. Three gears.', ARRAY['sport'], '{}'),
+    ('Shed', 'Ladder, bicycle, paint.', ARRAY['home'], '{}'),
+    ('Cottage', 'Heating stays off.', ARRAY['weekend'], '{}'),
+    ('Family planning', 'Calendar calendar calendar.', ARRAY['calendar'], ARRAY['calendar']),
+    ('School lunch', 'The cafeteria closes early.', ARRAY['food'], '{}'),
+    ('Weekend ideas', 'Try the Café near the station and walk back along the river.', ARRAY['weekend'], '{}')
+) v (title, body, tags, search_aliases);
+INSERT INTO vault.files (document_id, filename, description, mime_type, data)
+SELECT
+  id,
+  'washing-machine-warranty.pdf',
+  'Receipt for the kitchen appliance',
+  'application/pdf',
+  'sample'
+FROM context.documents
+WHERE title = 'Paper archive';
+INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
+SELECT
+  id,
+  checksum,
+  1,
+  2,
+  'The manufacturer repairs a broken drum motor free of charge for five years.'
+FROM vault.files;
 
 DO $$
 DECLARE

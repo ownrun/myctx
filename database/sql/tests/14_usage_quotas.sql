@@ -1,7 +1,8 @@
 BEGIN;
-INSERT INTO context.users(username, display_name, enabled)
-VALUES ('quota_alice','Alice',true), ('quota_bob','Bob',true);
-INSERT INTO context.embedding_users SELECT id FROM context.users WHERE username IN ('quota_alice','quota_bob');
+INSERT INTO context.users (username, display_name, enabled)
+VALUES ('quota_alice', 'Alice', true), ('quota_bob', 'Bob', true);
+INSERT INTO context.embedding_users SELECT id FROM context.users
+WHERE username IN ('quota_alice', 'quota_bob');
 DO $$
 DECLARE
   alice UUID := context.resolve_user_id('quota_alice');
@@ -138,8 +139,9 @@ ROLLBACK;
 -- Shared content stays with the creator even if another member edits or indexes
 -- it. A new upload is charged to its uploader, regardless of the parent owner.
 BEGIN;
-INSERT INTO context.users(username,display_name) VALUES ('quota_owner','Owner'),('quota_writer','Writer');
-INSERT INTO context.embedding_users SELECT id FROM context.users WHERE username IN ('quota_owner','quota_writer');
+INSERT INTO context.users (username, display_name) VALUES ('quota_owner', 'Owner'), ('quota_writer', 'Writer');
+INSERT INTO context.embedding_users SELECT id FROM context.users
+WHERE username IN ('quota_owner', 'quota_writer');
 DO $$
 DECLARE
   uploader UUID := context.resolve_user_id('quota_writer');
@@ -182,15 +184,18 @@ ROLLBACK;
 
 -- Reusing a username must not transfer the previous user's usage.
 BEGIN;
-INSERT INTO context.users(username, display_name) VALUES ('quota_first','Original');
-SELECT set_config('myctx.user_id', context.resolve_user_id('quota_first')::text, true),
-       set_config('myctx.scopes','console:full',true);
+INSERT INTO context.users (username, display_name) VALUES ('quota_first', 'Original');
+SELECT
+  set_config('myctx.user_id', context.resolve_user_id('quota_first')::text, true),
+  set_config('myctx.scopes', 'console:full', true);
 SET LOCAL ROLE myctx_vault;
-INSERT INTO context.documents(space,title,body) VALUES('quota_first','A','abc') RETURNING id AS quota_doc \gset
-INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES(:'quota_doc','file.txt','text/plain','hello');
+INSERT INTO context.documents (space, title, body) VALUES ('quota_first', 'A', 'abc') RETURNING id AS quota_doc \gset
+INSERT INTO vault.files (document_id, filename, mime_type, data) VALUES
+  (:'quota_doc', 'file.txt', 'text/plain', 'hello');
 RESET ROLE;
-UPDATE context.users SET username='quota_original' WHERE username='quota_first';
-INSERT INTO context.users(username,display_name) VALUES ('quota_first','Unrelated');
+UPDATE context.users SET username = 'quota_original'
+WHERE username = 'quota_first';
+INSERT INTO context.users (username, display_name) VALUES ('quota_first', 'Unrelated');
 SET LOCAL ROLE context;
 DO $$
 DECLARE

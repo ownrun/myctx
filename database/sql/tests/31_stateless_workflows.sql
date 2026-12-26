@@ -1,6 +1,6 @@
 -- Exercise the same narrow entry points used on independent connections.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('links_a'), ('links_b');
+INSERT INTO context.users (username) VALUES ('links_a'), ('links_b');
 DO $$
 DECLARE
     a uuid := context.resolve_user_id('links_a');

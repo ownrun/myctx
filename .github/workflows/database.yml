@@ -40,6 +40,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check SQL format and style
+        run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:

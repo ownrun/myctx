@@ -1,7 +1,7 @@
 -- Keep approval lifetimes independent. Exercise sharing in the same transaction
 -- as changes, including a late circle join and an earlier direct grant.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('revision_owner'),('revision_late'),('revision_direct');
+INSERT INTO context.users (username) VALUES ('revision_owner'), ('revision_late'), ('revision_direct');
 DO $$
 DECLARE
   owner_id uuid := context.resolve_user_id('revision_owner');

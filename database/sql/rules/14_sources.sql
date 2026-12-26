@@ -19,12 +19,14 @@ BEGIN
         AND current_uid IS NOT DISTINCT FROM watermark;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)
-  TO myctx_user, myctx_vault;
+GRANT EXECUTE ON FUNCTION context.lock_sync_source(uuid, timestamp with time zone, text, bigint, bigint)
+TO myctx_user, myctx_vault;
 
 -- The scheduler has to find work before it knows the person. It gets no names, settings or
 -- passwords. The revision shows it whether a source changed before it was loaded.
-CREATE FUNCTION ingest.sources_to_sync() RETURNS TABLE(source_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean)
+CREATE FUNCTION ingest.sources_to_sync() RETURNS TABLE (
+  source_id uuid, owner_user_id uuid, revision timestamp with time zone, due boolean
+)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT s.id, s.owner_user_id, s.updated_at,
     s.kind = 'imap' AND coalesce(s.config->>'sync_mode', 'auto') <> 'manual'
@@ -38,36 +40,46 @@ GRANT EXECUTE ON FUNCTION ingest.sources_to_sync() TO myctx_mcp;
 -- ingest.sources
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.sources TO myctx_user;
 CREATE POLICY own_read ON ingest.sources FOR SELECT
-  USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
 CREATE POLICY own_insert ON ingest.sources FOR INSERT
-  WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 CREATE POLICY own_update ON ingest.sources FOR UPDATE
-  USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 CREATE POLICY own_delete ON ingest.sources FOR DELETE
-  USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 
 -- ingest.imap_cursors
 GRANT SELECT, INSERT, UPDATE, DELETE ON ingest.imap_cursors TO myctx_user;
 -- The subquery follows the rules of ingest.sources.
 CREATE POLICY own_source ON ingest.imap_cursors
-  USING (context.has_scope('sources:write')
-         AND EXISTS (SELECT FROM ingest.sources s WHERE s.id = imap_cursors.source_id));
+USING (
+  context.has_scope('sources:write')
+  AND EXISTS (
+    SELECT FROM ingest.sources s
+    WHERE s.id = imap_cursors.source_id
+  )
+);
 
 -- ingest.email_triage
 GRANT SELECT, INSERT, DELETE ON ingest.email_triage TO myctx_user;
 CREATE POLICY own_read ON ingest.email_triage FOR SELECT
-  USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:read'));
 CREATE POLICY own_insert ON ingest.email_triage FOR INSERT
-  WITH CHECK (owner_user_id = context.acting_user_id()
-              AND context.has_scope('sources:write')
-              AND EXISTS (SELECT FROM ingest.sources s WHERE s.id = email_triage.source_id));
+WITH CHECK (
+  owner_user_id = context.acting_user_id()
+  AND context.has_scope('sources:write')
+  AND EXISTS (
+    SELECT FROM ingest.sources s
+    WHERE s.id = email_triage.source_id
+  )
+);
 CREATE POLICY own_delete ON ingest.email_triage FOR DELETE
-  USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+USING (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 
 -- ingest.audit_log
 GRANT INSERT ON ingest.audit_log TO myctx_user;
 CREATE POLICY own_insert ON ingest.audit_log FOR INSERT
-  WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
+WITH CHECK (owner_user_id = context.acting_user_id() AND context.has_scope('sources:write'));
 
 -- updated_at is the revision observed by both sync and the header cache.
 CREATE FUNCTION ingest.bump_source_revision() RETURNS trigger
@@ -78,4 +90,4 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER bump_source_revision BEFORE UPDATE ON ingest.sources
-  FOR EACH ROW EXECUTE FUNCTION ingest.bump_source_revision();
+FOR EACH ROW EXECUTE FUNCTION ingest.bump_source_revision();

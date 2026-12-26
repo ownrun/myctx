@@ -1,7 +1,8 @@
 -- The normal schema and all lifecycle tests must work without pgvector.
 BEGIN;
 INSERT INTO context.users (username) VALUES ('embed_alice'), ('embed_bob');
-INSERT INTO context.embedding_users SELECT id FROM context.users WHERE username IN ('embed_alice','embed_bob');
+INSERT INTO context.embedding_users SELECT id FROM context.users
+WHERE username IN ('embed_alice', 'embed_bob');
 DO $$
 DECLARE
   alice UUID := context.resolve_user_id('embed_alice');
@@ -68,7 +69,8 @@ ROLLBACK;
 -- govern access to it even when the article is archived.
 BEGIN;
 INSERT INTO context.users (username) VALUES ('embed_owner'), ('embed_reader');
-INSERT INTO context.embedding_users SELECT id FROM context.users WHERE username='embed_owner';
+INSERT INTO context.embedding_users SELECT id FROM context.users
+WHERE username = 'embed_owner';
 DO $$
 DECLARE
   owner_id UUID := context.resolve_user_id('embed_owner');

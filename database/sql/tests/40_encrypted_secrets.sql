@@ -1,7 +1,7 @@
 -- PostgreSQL refuses a secret value that the server did not encrypt.
 BEGIN;
-INSERT INTO context.users(username, display_name) VALUES ('sealer', 'Sealer');
-INSERT INTO context.documents(space, title) VALUES ('sealer', 'Door');
+INSERT INTO context.users (username, display_name) VALUES ('sealer', 'Sealer');
+INSERT INTO context.documents (space, title) VALUES ('sealer', 'Door');
 DO $$
 DECLARE
   doc uuid := (SELECT id FROM context.documents WHERE space = 'sealer');

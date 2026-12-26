@@ -1,6 +1,6 @@
 -- Mail and Paperless sources belong to one person. The row rules decide, not the server's queries.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('src_owner'),('src_other'),('src_disabled');
+INSERT INTO context.users (username) VALUES ('src_owner'), ('src_other'), ('src_disabled');
 
 DO $$
 DECLARE

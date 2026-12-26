@@ -69,7 +69,7 @@ BEGIN
   PERFORM context._quota_charge(account, 'embedding_bytes', p_bytes);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(bigint,uuid) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(bigint, uuid) TO myctx_user;
 
 CREATE FUNCTION context.upload_budget(
   new_document boolean, edited_document uuid, OUT file_bytes bigint, OUT content_bytes bigint
@@ -113,7 +113,7 @@ BEGIN
   END LOOP;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.upload_budget(boolean,uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_vault;
 
 -- context.quota_objects has row security and no policy, so only its owner can use it.
 -- context.quota_usage has row security and no policy, so only its owner can use it.
@@ -149,6 +149,6 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER track_document_quota AFTER INSERT OR DELETE OR UPDATE OF title, body ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
+FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
 CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE OR UPDATE OF data, external_size_bytes ON vault.files
-  FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('file_bytes');
+FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('file_bytes');

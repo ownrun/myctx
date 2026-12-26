@@ -78,7 +78,7 @@ BEGIN
   RETURN v_cutoff;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.advance_identity_tokens_valid_after(text,text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.advance_identity_tokens_valid_after(text, text) TO myctx_mcp;
 
 CREATE FUNCTION mcp.link_oidc_identity(
   p_user_id uuid, p_issuer text, p_subject text, p_email text DEFAULT ''::text, p_email_verified boolean
@@ -211,12 +211,12 @@ BEGIN
   );
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.link_oidc_identity(uuid,text,text,text,boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.link_oidc_identity(uuid, text, text, text, boolean) TO myctx_mcp;
 
 CREATE FUNCTION mcp.provision_oidc_user(
   p_issuer text, p_subject text, p_preferred_username text, p_display_name text, p_email text,
   p_email_verified boolean DEFAULT false, p_starter_circles text[] DEFAULT '{}'::text[]
-) RETURNS TABLE(user_id uuid, username text, display_name text, enabled boolean, created boolean)
+) RETURNS TABLE (user_id uuid, username text, display_name text, enabled boolean, created boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp, public AS $$
 DECLARE
   v_issuer          TEXT := btrim(COALESCE(p_issuer, ''));
@@ -513,12 +513,12 @@ BEGIN
     TRUE;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.provision_oidc_user(text,text,text,text,text,boolean,text[]) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.provision_oidc_user(text, text, text, text, text, boolean, text[]) TO myctx_mcp;
 
 CREATE FUNCTION mcp.redeem_invite(
   p_token_hash bytea, p_issuer text, p_subject text, p_email text DEFAULT ''::text, p_email_verified boolean
   DEFAULT false
-) RETURNS TABLE(user_id uuid, username text, display_name text)
+) RETURNS TABLE (user_id uuid, username text, display_name text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
 DECLARE
   v_issuer          TEXT := btrim(COALESCE(p_issuer, ''));
@@ -745,7 +745,7 @@ BEGIN
   RETURN QUERY SELECT v_user.id, v_user.username, v_user.display_name;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.redeem_invite(bytea,text,text,text,boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.redeem_invite(bytea, text, text, text, boolean) TO myctx_mcp;
 
 CREATE FUNCTION mcp.touch_identity_login(p_issuer text, p_subject text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
@@ -768,7 +768,7 @@ BEGIN
     AND subject = v_subject;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.touch_identity_login(text,text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.touch_identity_login(text, text) TO myctx_mcp;
 
 CREATE FUNCTION mcp.unlink_oidc_identity(p_user_id uuid, p_issuer text, p_subject text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
@@ -859,31 +859,33 @@ BEGIN
   );
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.unlink_oidc_identity(uuid,text,text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.unlink_oidc_identity(uuid, text, text) TO myctx_mcp;
 
-CREATE VIEW context.user_directory WITH (security_invoker=false) AS
-SELECT id,
-   username,
-   display_name,
-   enabled
-  FROM context.users
- WHERE context.acting_user_id() IS NOT NULL AND context.my_is_enabled() AND context.has_scope('context:read');
+CREATE VIEW context.user_directory WITH (security_invoker = false) AS
+SELECT
+  id,
+  username,
+  display_name,
+  enabled
+FROM context.users
+WHERE context.acting_user_id() IS NOT null AND context.my_is_enabled() AND context.has_scope('context:read');
 COMMENT ON VIEW context.user_directory IS
-  'Fail-closed non-privileged user directory view exposing only (id, username, display_name, enabled) to active authenticated app users holding context:read scope.';
+'Fail-closed non-privileged user directory view exposing only (id, username, display_name, enabled) to active authenticated app users holding context:read scope.';
 GRANT SELECT ON context.user_directory TO myctx_user;
 
-CREATE VIEW mcp.users_ro WITH (security_invoker=false) AS
-SELECT id AS user_id,
-   username,
-   display_name,
-   enabled,
-   tokens_valid_after,
-   merged_into_user_id,
-   created_at,
-   updated_at
-  FROM context.users;
+CREATE VIEW mcp.users_ro WITH (security_invoker = false) AS
+SELECT
+  id AS user_id,
+  username,
+  display_name,
+  enabled,
+  tokens_valid_after,
+  merged_into_user_id,
+  created_at,
+  updated_at
+FROM context.users;
 COMMENT ON VIEW mcp.users_ro IS
-  'Read-only view owned by context (security_invoker = false) exposing user_id and auth metadata to myctx_mcp with ZERO USAGE on schema context.';
+'Read-only view owned by context (security_invoker = false) exposing user_id and auth metadata to myctx_mcp with ZERO USAGE on schema context.';
 GRANT SELECT ON mcp.users_ro TO myctx_mcp;
 
 -- mcp.user_identities
@@ -934,7 +936,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_users_after_rename_space_sync AFTER UPDATE OF username ON context.users
-  FOR EACH ROW EXECUTE FUNCTION context.trg_users_after_rename_space_sync();
+FOR EACH ROW EXECUTE FUNCTION context.trg_users_after_rename_space_sync();
 
 CREATE FUNCTION context.trg_users_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -990,4 +992,4 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_users_before_write BEFORE INSERT OR UPDATE ON context.users
-  FOR EACH ROW EXECUTE FUNCTION context.trg_users_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_users_before_write();

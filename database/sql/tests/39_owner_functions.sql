@@ -3,7 +3,7 @@
 -- SECURITY DEFINER.
 BEGIN;
 SET LOCAL search_path = pg_catalog;
-CREATE TEMP TABLE allowed(signature text PRIMARY KEY) ON COMMIT DROP;
+CREATE TEMP TABLE allowed (signature text PRIMARY KEY) ON COMMIT DROP;
 
 -- A row policy or view depends on it.
 INSERT INTO allowed VALUES
@@ -75,7 +75,9 @@ INSERT INTO allowed VALUES
   ('context.embedding_cutoff(text)'),
   ('context.find_document_by_key(text,text)'),
   ('context.guard_embedding_publication()'),
-  ('context.keyword_window(text,text,text[],boolean,integer,integer,boolean,boolean,text,text,boolean,integer,boolean,text)'),
+  (
+    'context.keyword_window(text,text,text[],boolean,integer,integer,boolean,boolean,text,text,boolean,integer,boolean,text)' -- noqa: LT05
+  ),
   ('context.lock_embedding_claim(uuid,uuid,text)'),
   ('context.lock_embedding_page(uuid,uuid,integer,integer)'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'),

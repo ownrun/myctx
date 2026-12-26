@@ -1,8 +1,8 @@
 -- Typed links between documents.
 
 CREATE TABLE context.document_links (
-  from_id uuid NOT NULL REFERENCES context.documents(id),
-  to_id uuid NOT NULL REFERENCES context.documents(id),
+  from_id uuid NOT NULL REFERENCES context.documents (id),
+  to_id uuid NOT NULL REFERENCES context.documents (id),
   relation text NOT NULL CHECK (relation ~ '^[a-z][a-z0-9_]{0,31}$'),
   note text DEFAULT '' NOT NULL CHECK (char_length(note) <= 500),
   created_by text DEFAULT context.acting_user() NOT NULL,

@@ -1,9 +1,13 @@
 -- Exercise the agent ceiling through the normal RLS roles. No Console grant
 -- can make an inaccessible record visible or turn one field into file access.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('limit_owner'),('limit_other');
-INSERT INTO context.embedding_users(user_id,include_files)
-  SELECT id,true FROM context.users WHERE username IN ('limit_owner','limit_other');
+INSERT INTO context.users (username) VALUES ('limit_owner'), ('limit_other');
+INSERT INTO context.embedding_users (user_id, include_files)
+SELECT
+  id,
+  true
+FROM context.users
+WHERE username IN ('limit_owner', 'limit_other');
 
 DO $$
 DECLARE

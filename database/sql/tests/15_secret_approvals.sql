@@ -9,7 +9,7 @@ BEGIN
     RAISE EXCEPTION 'unexpected binding key privileges';
   END IF;
 END $$;
-INSERT INTO context.users(username) VALUES ('approval_owner'), ('approval_reader');
+INSERT INTO context.users (username) VALUES ('approval_owner'), ('approval_reader');
 
 CREATE FUNCTION pg_temp.fail_secret_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -20,7 +20,7 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER test_block_audit BEFORE INSERT ON context.audit_log
-  FOR EACH ROW EXECUTE FUNCTION pg_temp.fail_secret_audit();
+FOR EACH ROW EXECUTE FUNCTION pg_temp.fail_secret_audit();
 
 DO $$
 DECLARE

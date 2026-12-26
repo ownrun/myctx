@@ -1,6 +1,6 @@
 -- A field and two same-named files must have independent approval lifetimes.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('secret_file_owner');
+INSERT INTO context.users (username) VALUES ('secret_file_owner');
 DO $$
 DECLARE
   uid uuid := context.resolve_user_id('secret_file_owner');

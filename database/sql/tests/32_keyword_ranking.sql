@@ -1,18 +1,29 @@
 -- Pin the order and match types of the keyword ranking. No title or
 -- attachment in this fixture matches the query.
 BEGIN;
-SET LOCAL plan_cache_mode=force_generic_plan;
-SET LOCAL track_functions='all';
-INSERT INTO context.users(username) VALUES ('rank_owner');
-SELECT set_config('myctx.user_id',context.resolve_user_id('rank_owner')::text,true);
+SET LOCAL plan_cache_mode = force_generic_plan;
+SET LOCAL track_functions = 'all';
+INSERT INTO context.users (username) VALUES ('rank_owner');
+SELECT set_config('myctx.user_id', context.resolve_user_id('rank_owner')::text, true);
 SET LOCAL ROLE myctx_vault;
-SET LOCAL myctx.scopes='console:full';
-INSERT INTO context.documents(space,title,body,tags)
-SELECT 'rank_owner','Memo '||n,body,ARRAY['selected']
-FROM unnest(ARRAY['repo review','review of the repo','repo review draft',
-    'repo only','review','repo review','outside the query','zircon']) WITH ORDINALITY f(body,n);
-INSERT INTO context.documents(space,title,body)
-SELECT 'rank_owner','Extra '||n,'zirconn recording' FROM generate_series(1,128) n;
+SELECT set_config('myctx.scopes', 'console:full', true);
+INSERT INTO context.documents (space, title, body, tags)
+SELECT
+  'rank_owner',
+  'Memo ' || n,
+  body,
+  ARRAY['selected']
+FROM unnest(ARRAY[
+  'repo review', 'review of the repo', 'repo review draft',
+  'repo only', 'review', 'repo review', 'outside the query', 'zircon'
+]) WITH ORDINALITY f (body, n
+);
+INSERT INTO context.documents (space, title, body)
+SELECT
+  'rank_owner',
+  'Extra ' || n,
+  'zirconn recording'
+FROM generate_series(1, 128) n;
 
 DO $$
 DECLARE
@@ -87,16 +98,16 @@ $$;
 -- Force an indexable plan on this tiny fixture. Two letters skip the
 -- separate spelling probe, so only ranking can touch the vector index.
 RESET ROLE;
-SET LOCAL myctx.agent_id='';
-SET LOCAL myctx.scopes='console:full';
+SELECT set_config('myctx.agent_id', '', true);
+SELECT set_config('myctx.scopes', 'console:full', true);
 SET LOCAL ROLE myctx_vault;
-INSERT INTO context.documents(space,title,body) VALUES ('rank_owner','Index fixture','zx');
+INSERT INTO context.documents (space, title, body) VALUES ('rank_owner', 'Index fixture', 'zx');
 RESET ROLE;
 ANALYZE context.documents;
 SET LOCAL ROLE myctx_vault;
-SET LOCAL plan_cache_mode=force_custom_plan;
-SET LOCAL enable_seqscan=off;
-SET LOCAL jit=off;
+SET LOCAL plan_cache_mode = force_custom_plan;
+SET LOCAL enable_seqscan = off;
+SET LOCAL jit = off;
 DO $$
 DECLARE
     idx regclass := 'context.idx_documents_search_tsv'::regclass;

@@ -2,14 +2,14 @@
 BEGIN;
 \ir helpers/search_targets.sql
 SELECT context.search_set_languages('{}');
-INSERT INTO context.users(username) VALUES ('words_owner');
-CREATE TEMP TABLE expected(q text, wanted boolean);
+INSERT INTO context.users (username) VALUES ('words_owner');
+CREATE TEMP TABLE expected (q text, wanted boolean);
 INSERT INTO expected VALUES
-  ('rental agreement',true),('agreement rental',true),('rental agreements',true),
-  ('cafe',true),('ZURICH',true),('total amount',true),('DEMO-1042',true),('1042',true),
-  ('"rental agreement"',true),('"agreement rental"',false),('"rental agreements"',false),
-  ('invoice',true),('due "total amount"',true),('due "amount total"',false),
-  ('rental missing',false),('greemen',false),('rental -annual',false),('rental OR missing',false);
+  ('rental agreement', true), ('agreement rental', true), ('rental agreements', true),
+  ('cafe', true), ('ZURICH', true), ('total amount', true), ('DEMO-1042', true), ('1042', true),
+  ('"rental agreement"', true), ('"agreement rental"', false), ('"rental agreements"', false),
+  ('invoice', true), ('due "total amount"', true), ('due "amount total"', false),
+  ('rental missing', false), ('greemen', false), ('rental -annual', false), ('rental OR missing', false);
 DO $$
 DECLARE
   uid uuid := context.resolve_user_id('words_owner');

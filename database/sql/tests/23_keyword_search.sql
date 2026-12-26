@@ -4,7 +4,7 @@ BEGIN;
 \ir helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'none';
-INSERT INTO context.users(username) VALUES ('keyword_owner');
+INSERT INTO context.users (username) VALUES ('keyword_owner');
 
 DO $$
 DECLARE

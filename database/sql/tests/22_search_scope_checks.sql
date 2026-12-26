@@ -2,9 +2,13 @@
 -- must be fresh on every execution, including after a console request.
 BEGIN;
 SET LOCAL plan_cache_mode = force_generic_plan;
-INSERT INTO context.users(username) VALUES ('scope_owner'), ('scope_other');
-INSERT INTO context.embedding_users(user_id,include_files)
-  SELECT id,true FROM context.users WHERE username IN ('scope_owner','scope_other');
+INSERT INTO context.users (username) VALUES ('scope_owner'), ('scope_other');
+INSERT INTO context.embedding_users (user_id, include_files)
+SELECT
+  id,
+  true
+FROM context.users
+WHERE username IN ('scope_owner', 'scope_other');
 DO $$
 DECLARE
   owner_id uuid := context.resolve_user_id('scope_owner');

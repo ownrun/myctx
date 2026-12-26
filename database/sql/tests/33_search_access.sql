@@ -2,8 +2,8 @@
 -- grant rows read, including sequential scans and index entries, so a
 -- small selection cannot silently regress to walking the entire account.
 BEGIN;
-SET LOCAL plan_cache_mode=force_generic_plan;
-INSERT INTO context.users(username) VALUES ('batch_owner'),('batch_reader');
+SET LOCAL plan_cache_mode = force_generic_plan;
+INSERT INTO context.users (username) VALUES ('batch_owner'), ('batch_reader');
 
 CREATE FUNCTION pg_temp.grant_rows(tbl regclass) RETURNS bigint LANGUAGE sql AS $$
     SELECT pg_stat_get_xact_tuples_returned(tbl)

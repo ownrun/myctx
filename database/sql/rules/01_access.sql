@@ -186,7 +186,9 @@ LANGUAGE sql IMMUTABLE AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.role_rank(text) TO myctx_user;
 
-CREATE FUNCTION context.whoami() RETURNS TABLE(user_id uuid, username text, allowed_spaces text[], active_scopes text[])
+CREATE FUNCTION context.whoami() RETURNS TABLE (
+  user_id uuid, username text, allowed_spaces text[], active_scopes text[]
+)
 LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
   SELECT
     CASE WHEN x.u_name IS NULL THEN NULL::UUID ELSE x.u_id END,
@@ -228,7 +230,7 @@ LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
     ORDER BY 1
   )
 $$;
-GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[],boolean,boolean) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean, boolean) TO myctx_vault;
 
 -- Re-evaluate the ceiling in PostgreSQL for every transaction, including
 -- previously minted file capabilities and resumed multipart uploads.
@@ -402,7 +404,7 @@ GRANT EXECUTE ON FUNCTION context.my_secret_from_version(uuid) TO myctx_user;
 
 CREATE FUNCTION context.vault_parent_document_meta(
   p_document_id uuid, p_require_write boolean DEFAULT false
-) RETURNS TABLE(id uuid, space text, archived_at timestamp with time zone, access_level smallint)
+) RETURNS TABLE (id uuid, space text, archived_at timestamp with time zone, access_level smallint)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
@@ -429,7 +431,7 @@ BEGIN
   WHERE i.id = p_document_id;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.vault_parent_document_meta(uuid,boolean) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.vault_parent_document_meta(uuid, boolean) TO myctx_vault;
 
 CREATE FUNCTION context.search_readable_documents() RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -439,7 +441,7 @@ GRANT EXECUTE ON FUNCTION context.search_readable_documents() TO myctx_user;
 
 -- The read rule of _document_access_for_user for every document at once, for search and embeddings.
 -- Never accept a caller-supplied grant list. Enrollment, archive state and query filters are separate.
-CREATE FUNCTION context._search_access() RETURNS TABLE(doc uuid, access_level smallint)
+CREATE FUNCTION context._search_access() RETURNS TABLE (doc uuid, access_level smallint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH request AS MATERIALIZED (
     SELECT context._acting_enabled_user_id() AS uid,
@@ -490,7 +492,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   GROUP BY p.document_id
 $$;
 
-CREATE FUNCTION context.search_document_levels() RETURNS TABLE(doc uuid, access_level smallint)
+CREATE FUNCTION context.search_document_levels() RETURNS TABLE (doc uuid, access_level smallint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT doc,access_level FROM context._search_access()
 $$;

@@ -1,0 +1,4 @@
+# An applied migration cannot be edited. Later migrations are checked.
+migrations/20261227000001_*
+# These need psql variables.
+benchmarks/

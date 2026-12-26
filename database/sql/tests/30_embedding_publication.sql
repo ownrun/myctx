@@ -1,7 +1,7 @@
 -- Exercise the worker boundary with and without a model registry. No
 -- vector extension or inference service is needed to validate a lease.
 BEGIN;
-INSERT INTO context.users(username) VALUES ('lease_writer'),('lease_other');
+INSERT INTO context.users (username) VALUES ('lease_writer'), ('lease_other');
 DO $$
 DECLARE
     uid uuid := context.resolve_user_id('lease_writer');

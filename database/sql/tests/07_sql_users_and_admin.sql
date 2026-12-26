@@ -9,10 +9,10 @@ BEGIN;
 -- Seed initial test users as owner/superuser (offline operator model; zero runtime admin)
 INSERT INTO context.users (username, display_name, enabled)
 VALUES
-  ('u7_owner1',  'Owner One', TRUE),
-  ('u7_owner2',  'Owner Two', TRUE),
-  ('u7_member',  'Member',    TRUE),
-  ('u7_vaulted', 'Vaulted',   TRUE);
+  ('u7_owner1', 'Owner One', TRUE),
+  ('u7_owner2', 'Owner Two', TRUE),
+  ('u7_member', 'Member', TRUE),
+  ('u7_vaulted', 'Vaulted', TRUE);
 
 DO $$
 DECLARE

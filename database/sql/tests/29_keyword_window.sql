@@ -1,10 +1,10 @@
 -- Reuse a generic plan as identities, selections and source permissions change.
 BEGIN;
-SET LOCAL plan_cache_mode=force_generic_plan;
-INSERT INTO context.users(username) VALUES ('window_owner'),('window_reader');
+SET LOCAL plan_cache_mode = force_generic_plan;
+INSERT INTO context.users (username) VALUES ('window_owner'), ('window_reader');
 
-CREATE FUNCTION pg_temp.keyword(q text,space_filter text DEFAULT NULL)
-RETURNS TABLE(id uuid,level smallint,matched jsonb) LANGUAGE sql STABLE AS $$
+CREATE FUNCTION pg_temp.keyword(q text, space_filter text DEFAULT NULL)
+RETURNS TABLE (id uuid, level smallint, matched jsonb) LANGUAGE sql STABLE AS $$
     SELECT w.doc_id,w.my_level,context.keyword_evidence(w.doc_id,w.evidence,q,1)
     FROM context.keyword_window(q,space_filter,NULL,false,10,NULL,true,false,NULL,NULL,true,1,true,'relevance') w
 $$;
@@ -124,7 +124,7 @@ END;
 $$;
 -- Each near miss violates exactly one filter. Even a matching attachment
 -- cannot bring back an excluded parent or an archived file source.
-CREATE FUNCTION pg_temp.filtered(q text, archived boolean, tags text[] DEFAULT ARRAY['red','blue'])
+CREATE FUNCTION pg_temp.filtered(q text, archived boolean, tags text[] DEFAULT ARRAY['red', 'blue'])
 RETURNS SETOF uuid LANGUAGE sql STABLE AS $$
     SELECT doc_id FROM context.keyword_window(q,'filter_circle',tags,archived,10,3,false,false,
         NULL,NULL,false,1,true,'title')

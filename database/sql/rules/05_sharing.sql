@@ -3,52 +3,58 @@
 -- context.document_members
 GRANT SELECT, INSERT, UPDATE, DELETE ON context.document_members TO myctx_user;
 CREATE POLICY rls_document_members_delete ON context.document_members FOR DELETE
-  USING (context.my_document_access(document_id) = 3 AND role <> 'owner'
-         OR user_id = context.acting_user_id() AND context.my_is_enabled());
+USING (
+  context.my_document_access(document_id) = 3 AND role <> 'owner'
+  OR user_id = context.acting_user_id() AND context.my_is_enabled()
+);
 CREATE POLICY rls_document_members_insert ON context.document_members FOR INSERT
-  WITH CHECK (context.my_document_access(document_id) = 3);
+WITH CHECK (context.my_document_access(document_id) = 3);
 CREATE POLICY rls_document_members_scope_delete ON context.document_members AS RESTRICTIVE FOR DELETE
-  USING (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'));
 CREATE POLICY rls_document_members_scope_insert ON context.document_members AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('sharing:write'));
+WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_document_members_scope_select ON context.document_members AS RESTRICTIVE FOR SELECT
-  USING (context.has_scope('context:read'));
+USING (context.has_scope('context:read'));
 CREATE POLICY rls_document_members_scope_update ON context.document_members AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('sharing:write'))
-  WITH CHECK (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'))
+WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_document_members_select ON context.document_members FOR SELECT
-  USING (context.my_document_access(document_id) >= 1);
+USING (context.my_document_access(document_id) >= 1);
 CREATE POLICY rls_document_members_update ON context.document_members FOR UPDATE
-  USING (context.my_document_access(document_id) = 3 AND role <> 'owner'
-         OR user_id = context.acting_user_id()
-             AND context.my_is_enabled()
-             AND role = 'owner'
-             AND context.my_document_access(document_id) = 3)
-  WITH CHECK (role IN ('owner', 'write', 'read'));
+USING (
+  context.my_document_access(document_id) = 3 AND role <> 'owner'
+  OR user_id = context.acting_user_id()
+  AND context.my_is_enabled()
+  AND role = 'owner'
+  AND context.my_document_access(document_id) = 3
+)
+WITH CHECK (role IN ('owner', 'write', 'read'));
 
 -- context.document_circles
 GRANT SELECT, INSERT, UPDATE, DELETE ON context.document_circles TO myctx_user;
 CREATE POLICY rls_document_circles_delete ON context.document_circles FOR DELETE
-  USING (context.my_document_access(document_id) = 3 OR context.my_circle_access(circle) = 3);
+USING (context.my_document_access(document_id) = 3 OR context.my_circle_access(circle) = 3);
 CREATE POLICY rls_document_circles_insert ON context.document_circles FOR INSERT
-  WITH CHECK (context.my_document_access(document_id) = 3 AND context.my_circle_access(circle) >= 2);
+WITH CHECK (context.my_document_access(document_id) = 3 AND context.my_circle_access(circle) >= 2);
 CREATE POLICY rls_document_circles_scope_delete ON context.document_circles AS RESTRICTIVE FOR DELETE
-  USING (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'));
 CREATE POLICY rls_document_circles_scope_insert ON context.document_circles AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('sharing:write')
-              OR context.has_scope('context:write') AND circle = context.document_current_space(document_id));
+WITH CHECK (
+  context.has_scope('sharing:write')
+  OR context.has_scope('context:write') AND circle = context.document_current_space(document_id)
+);
 CREATE POLICY rls_document_circles_scope_select ON context.document_circles AS RESTRICTIVE FOR SELECT
-  USING (context.has_scope('context:read'));
+USING (context.has_scope('context:read'));
 CREATE POLICY rls_document_circles_scope_update ON context.document_circles AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('sharing:write'))
-  WITH CHECK (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'))
+WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_document_circles_select ON context.document_circles FOR SELECT
-  USING (context.my_document_access(document_id) >= 1);
+USING (context.my_document_access(document_id) >= 1);
 CREATE POLICY rls_document_circles_update ON context.document_circles FOR UPDATE
-  USING (context.my_document_access(document_id) = 3)
-  WITH CHECK (context.my_document_access(document_id) = 3);
+USING (context.my_document_access(document_id) = 3)
+WITH CHECK (context.my_document_access(document_id) = 3);
 CREATE POLICY agent_links ON context.document_circles AS RESTRICTIVE
-  USING (context.agent_allows_circle(circle));
+USING (context.agent_allows_circle(circle));
 
 CREATE FUNCTION context.trg_document_circles_after_delete_space_sync() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
@@ -112,7 +118,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_document_circles_after_delete_space_sync AFTER DELETE ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_after_delete_space_sync();
+FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_after_delete_space_sync();
 
 CREATE FUNCTION context.trg_document_circles_after_insert_co_own() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -141,7 +147,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_document_circles_after_insert_co_own AFTER INSERT ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_after_insert_co_own();
+FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_after_insert_co_own();
 
 CREATE FUNCTION context.trg_document_circles_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
@@ -214,7 +220,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_document_circles_before_write BEFORE INSERT OR UPDATE ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_before_write();
 
 CREATE FUNCTION context.trg_document_members_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
@@ -316,7 +322,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_document_members_before_write BEFORE INSERT OR DELETE OR UPDATE ON context.document_members
-  FOR EACH ROW EXECUTE FUNCTION context.trg_document_members_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_document_members_before_write();
 
 -- An insert that waits for the document lock still passes RLS with the access its caller had before
 -- the wait. Check again once the lock is held, so a former owner cannot regain access to a document
@@ -334,6 +340,6 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_document_members_recheck_owner BEFORE INSERT ON context.document_members
-  FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_document_owner();
+FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_document_owner();
 CREATE TRIGGER trg_document_circles_recheck_owner BEFORE INSERT ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_document_owner();
+FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_document_owner();

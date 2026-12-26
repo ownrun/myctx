@@ -2,12 +2,12 @@
 BEGIN;
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'all';
-SELECT context.search_set_languages(ARRAY['english','russian']::regconfig[]);
+SELECT context.search_set_languages(ARRAY['english', 'russian']::regconfig[]);
 CREATE TEXT SEARCH CONFIGURATION public.preview_custom (COPY = pg_catalog.english);
-INSERT INTO context.users(username) VALUES ('map_alice'),('map_bob');
-INSERT INTO context.circles(name,created_by) VALUES ('map_family','map_alice');
-INSERT INTO context.circle_members(circle,user_id,role,invited_by)
-VALUES ('map_family',context.resolve_user_id('map_bob'),'read','map_alice');
+INSERT INTO context.users (username) VALUES ('map_alice'), ('map_bob');
+INSERT INTO context.circles (name, created_by) VALUES ('map_family', 'map_alice');
+INSERT INTO context.circle_members (circle, user_id, role, invited_by)
+VALUES ('map_family', context.resolve_user_id('map_bob'), 'read', 'map_alice');
 
 DO $$
 DECLARE

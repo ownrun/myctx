@@ -3,7 +3,7 @@
 CREATE TABLE mcp.blob_uploads (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   file_id uuid DEFAULT uuidv7() NOT NULL UNIQUE,
-  user_id uuid NOT NULL REFERENCES context.users(id) ON DELETE RESTRICT,
+  user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   actor text NOT NULL CHECK (btrim(actor) <> ''),
   document_id uuid NOT NULL,
   replace_file_id uuid,
@@ -43,7 +43,7 @@ CREATE TABLE mcp.blob_uploads (
   updated_at timestamptz DEFAULT now() NOT NULL,
   expires_at timestamptz NOT NULL,
   agent_id text,
-  is_secret boolean DEFAULT false NOT NULL,
+  is_secret boolean DEFAULT FALSE NOT NULL,
   declaration_digest bytea,
   CONSTRAINT blob_uploads_check CHECK (part_size_bytes = (chunks_per_part::bigint * chunk_size_bytes::bigint)),
   CONSTRAINT blob_uploads_check1 CHECK (total_parts = ((total_size_bytes - 1) / part_size_bytes + 1)::integer),
@@ -56,33 +56,33 @@ CREATE TABLE mcp.blob_uploads (
   CONSTRAINT blob_uploads_check4 CHECK (
     (status IN ('published', 'aborted')) AND encrypted_dek IS NULL
     OR (status NOT IN ('published', 'aborted'))
-        AND encrypted_dek IS NOT NULL
-        AND octet_length(encrypted_dek) = 72
+    AND encrypted_dek IS NOT NULL
+    AND octet_length(encrypted_dek) = 72
   ),
   CONSTRAINT blob_uploads_check5 CHECK (
     in_flight_part IS NULL AND in_flight_attempt_id IS NULL AND in_flight_until IS NULL
     OR status = 'open'
-        AND in_flight_part IS NOT NULL
-        AND in_flight_part = next_part_number
-        AND in_flight_attempt_id IS NOT NULL
-        AND in_flight_until IS NOT NULL
-        AND in_flight_lease_epoch > 0
+    AND in_flight_part IS NOT NULL
+    AND in_flight_part = next_part_number
+    AND in_flight_attempt_id IS NOT NULL
+    AND in_flight_until IS NOT NULL
+    AND in_flight_lease_epoch > 0
   ),
   CONSTRAINT blob_uploads_check6 CHECK (sha256_checkpoint IS NULL OR computed_sha256 IS NULL),
   CONSTRAINT blob_uploads_check7 CHECK (
     next_part_number = 1
-        AND sha256_checkpoint IS NULL
-        AND computed_sha256 IS NULL
-        AND resolved_mime_type IS NULL
+    AND sha256_checkpoint IS NULL
+    AND computed_sha256 IS NULL
+    AND resolved_mime_type IS NULL
     OR next_part_number >= 2
-        AND next_part_number <= total_parts
-        AND sha256_checkpoint IS NOT NULL
-        AND computed_sha256 IS NULL
-        AND resolved_mime_type IS NOT NULL
+    AND next_part_number <= total_parts
+    AND sha256_checkpoint IS NOT NULL
+    AND computed_sha256 IS NULL
+    AND resolved_mime_type IS NOT NULL
     OR next_part_number = (total_parts + 1)
-        AND computed_sha256 IS NOT NULL
-        AND sha256_checkpoint IS NULL
-        AND resolved_mime_type IS NOT NULL
+    AND computed_sha256 IS NOT NULL
+    AND sha256_checkpoint IS NULL
+    AND resolved_mime_type IS NOT NULL
     OR (status IN ('abort_requested', 'aborted'))
   ),
   CONSTRAINT blob_uploads_check8 CHECK (
@@ -100,14 +100,14 @@ CREATE TABLE mcp.blob_uploads (
   )
 );
 CREATE INDEX idx_mcp_blob_uploads_sweeper ON mcp.blob_uploads (status, expires_at, updated_at)
-  WHERE status NOT IN ('published', 'aborted');
+WHERE status NOT IN ('published', 'aborted');
 CREATE INDEX idx_mcp_blob_uploads_user_active ON mcp.blob_uploads (user_id, created_at DESC)
-  WHERE status IN ('initializing', 'open', 'completing', 'object_committed');
+WHERE status IN ('initializing', 'open', 'completing', 'object_committed');
 CREATE UNIQUE INDEX uq_mcp_blob_uploads_cap_hash ON mcp.blob_uploads (capability_token_hash)
-  WHERE capability_token_hash IS NOT NULL AND status <> 'aborted';
+WHERE capability_token_hash IS NOT NULL AND status <> 'aborted';
 
 CREATE TABLE mcp.blob_upload_parts (
-  upload_id uuid NOT NULL REFERENCES mcp.blob_uploads(id) ON DELETE CASCADE,
+  upload_id uuid NOT NULL REFERENCES mcp.blob_uploads (id) ON DELETE CASCADE,
   part_number integer NOT NULL CHECK (part_number >= 1 AND part_number <= 10000),
   etag text NOT NULL CHECK (btrim(etag) <> ''),
   plaintext_bytes bigint NOT NULL CHECK (plaintext_bytes > 0),
@@ -120,7 +120,7 @@ CREATE TABLE mcp.blob_upload_parts (
 -- Entry points below own the rows. No runtime role can enumerate link data.
 CREATE TABLE mcp.file_links (
   digest bytea PRIMARY KEY CHECK (octet_length(digest) = 32),
-  owner_id uuid NOT NULL REFERENCES context.users(id) ON DELETE CASCADE,
+  owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   kind text NOT NULL CHECK (kind IN ('download', 'secret', 'upload')),
   target_id uuid NOT NULL,
   payload jsonb NOT NULL,
@@ -143,7 +143,7 @@ ALTER TABLE mcp.file_links ENABLE ROW LEVEL SECURITY;
 
 -- Redemption and eviction must not refund the rolling rate budget.
 CREATE TABLE mcp.link_issues (
-  owner_id uuid NOT NULL REFERENCES context.users(id) ON DELETE CASCADE,
+  owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   upload boolean NOT NULL,
   issued_at timestamptz NOT NULL
 );
@@ -153,7 +153,7 @@ ALTER TABLE mcp.link_issues ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE mcp.setup_drafts (
   digest bytea PRIMARY KEY CHECK (octet_length(digest) = 32),
-  owner_id uuid NOT NULL REFERENCES context.users(id) ON DELETE CASCADE,
+  owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   payload jsonb NOT NULL,
   issued_at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL,

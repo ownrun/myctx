@@ -9,14 +9,14 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
       AND k.space = p_space AND k.current
   ));
 $$;
-GRANT EXECUTE ON FUNCTION context.document_key(uuid,text,text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.document_key(uuid, text, text) TO myctx_user;
 
 -- The active document a key names for the caller. Their own key wins. In a circle, fall back to a
 -- document that another member keeps under the key, if the caller can read it: `usable` is then
 -- false, and a save must not touch it. Never look at other people's keys in a personal space.
 CREATE FUNCTION context.find_document_by_key(
   p_space text, p_key text
-) RETURNS TABLE(document_id uuid, usable boolean)
+) RETURNS TABLE (document_id uuid, usable boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT f.id, f.own AND context.my_document_access(f.id) >= 2
   FROM (
@@ -35,7 +35,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   ORDER BY f.own DESC, f.updated_at DESC, f.id
   LIMIT 1;
 $$;
-GRANT EXECUTE ON FUNCTION context.find_document_by_key(text,text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.find_document_by_key(text, text) TO myctx_user;
 
 -- Set or, with NULL, clear the caller's own key for a document. Returns whether anything changed.
 CREATE FUNCTION context.set_document_key(p_document_id uuid, p_key text) RETURNS boolean
@@ -86,97 +86,109 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.set_document_key(uuid,text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.set_document_key(uuid, text) TO myctx_user;
 
-CREATE VIEW context.active_documents WITH (security_invoker=true) AS
-SELECT id,
-   space,
-   title,
-   body,
-   tags,
-   external_key,
-   starts_on,
-   ends_on,
-   version,
-   created_by,
-   updated_by,
-   created_at,
-   updated_at
-  FROM context.documents
- WHERE archived_at IS NULL;
+CREATE VIEW context.active_documents WITH (security_invoker = true) AS
+SELECT
+  id,
+  space,
+  title,
+  body,
+  tags,
+  external_key,
+  starts_on,
+  ends_on,
+  version,
+  created_by,
+  updated_by,
+  created_at,
+  updated_at
+FROM context.documents
+WHERE archived_at IS null;
 GRANT SELECT ON context.active_documents TO myctx_user;
 
-CREATE VIEW context.catalog WITH (security_invoker=true) AS
-SELECT i.space,
-   t.tag,
-   count(*) AS document_count,
-   max(i.updated_at) AS latest_update,
-   min(i.ends_on) FILTER (WHERE i.ends_on IS NOT NULL) AS next_expiry
-  FROM context.documents i
-    LEFT JOIN LATERAL unnest(
-       CASE
-           WHEN cardinality(i.tags) > 0 THEN i.tags
-           ELSE ARRAY['(untagged)']
-       END) t(tag) ON true
- WHERE i.archived_at IS NULL
- GROUP BY i.space, t.tag
- ORDER BY i.space, (count(*)) DESC, t.tag;
+CREATE VIEW context.catalog WITH (security_invoker = true) AS
+SELECT
+  i.space,
+  t.tag,
+  count(*) AS document_count,
+  max(i.updated_at) AS latest_update,
+  min(i.ends_on) FILTER (WHERE i.ends_on IS NOT null) AS next_expiry
+FROM context.documents i
+LEFT JOIN LATERAL unnest(
+  CASE
+    WHEN cardinality(i.tags) > 0 THEN i.tags
+    ELSE ARRAY['(untagged)']
+  END
+) t (tag) ON true
+WHERE i.archived_at IS null
+GROUP BY i.space, t.tag
+ORDER BY i.space, (count(*)) DESC, t.tag;
 GRANT SELECT ON context.catalog TO myctx_user;
 
-CREATE VIEW context.expiring_soon WITH (security_invoker=true) AS
-SELECT id,
-   space,
-   title,
-   tags,
-   starts_on,
-   ends_on,
-   floor(EXTRACT(epoch FROM ends_on - now()) / 86400::numeric)::integer AS days_left,
-   updated_at
-  FROM context.documents
- WHERE archived_at IS NULL AND ends_on IS NOT NULL AND NOT (('travel' = ANY (tags)) AND ends_on < now())
- ORDER BY ends_on;
+CREATE VIEW context.expiring_soon WITH (security_invoker = true) AS
+SELECT
+  id,
+  space,
+  title,
+  tags,
+  starts_on,
+  ends_on,
+  floor(extract(EPOCH FROM ends_on - now()) / 86400::numeric)::integer AS days_left,
+  updated_at
+FROM context.documents
+WHERE archived_at IS null AND ends_on IS NOT null AND NOT (('travel' = any(tags)) AND ends_on < now())
+ORDER BY ends_on;
 GRANT SELECT ON context.expiring_soon TO myctx_user;
 
 -- context.documents
 GRANT SELECT, INSERT, UPDATE ON context.documents TO myctx_user;
 CREATE POLICY rls_documents_insert ON context.documents FOR INSERT
-  WITH CHECK (created_by = context.acting_user()
-              AND (space = context.acting_user() OR context.my_circle_access(space) >= 2));
+WITH CHECK (
+  created_by = context.acting_user()
+  AND (space = context.acting_user() OR context.my_circle_access(space) >= 2)
+);
 CREATE POLICY rls_documents_scope_insert ON context.documents AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('context:write'));
+WITH CHECK (context.has_scope('context:write'));
 -- Scope, account status and schema privileges are constant for a statement.
 -- Scalar subqueries let PostgreSQL evaluate them as initplans. Keep document,
 -- attachment and approval checks correlated with each row.
 CREATE POLICY rls_documents_scope_select ON context.documents AS RESTRICTIVE FOR SELECT
-  USING ((SELECT context.has_scope('context:read')));
+USING ((SELECT context.has_scope('context:read')));
 CREATE POLICY rls_documents_scope_update ON context.documents AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('context:write'))
-  WITH CHECK (context.has_scope('context:write'));
+USING (context.has_scope('context:write'))
+WITH CHECK (context.has_scope('context:write'));
 -- The transaction flag only chooses between equivalent RLS plans. Keep
 -- point lookups indexed and preserve vault-only access to parent metadata.
 -- The restrictive scope, protection and history policies still apply.
 CREATE POLICY rls_documents_select ON context.documents FOR SELECT
-  USING (CASE
-           WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
-             THEN id IN (SELECT context.search_readable_documents())
-           ELSE context.my_document_access(id) >= 1
-         END
-         OR NOT acl_ready AND created_by = context.acting_user());
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+    THEN id IN (SELECT context.search_readable_documents())
+  ELSE context.my_document_access(id) >= 1
+END
+OR NOT acl_ready AND created_by = context.acting_user());
 CREATE POLICY rls_documents_update ON context.documents FOR UPDATE
-  USING (context.my_document_access(id) >= 2)
-  WITH CHECK (context.my_document_access(id) >= 2
-              AND (space = context.acting_user()
-                   OR context.my_circle_access(space) >= 2
-                   OR space = context.document_current_space(id)));
+USING (context.my_document_access(id) >= 2)
+WITH CHECK (
+  context.my_document_access(id) >= 2
+  AND (
+    space = context.acting_user()
+    OR context.my_circle_access(space) >= 2
+    OR space = context.document_current_space(id)
+  )
+);
 CREATE POLICY agent_create ON context.documents AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.agent_allows_circle(NULL::text));
+WITH CHECK (context.agent_allows_circle(null::text));
 
 -- context.document_keys
 GRANT SELECT ON context.document_keys TO myctx_user;
 CREATE POLICY rls_document_keys_select ON context.document_keys FOR SELECT
-  USING (user_id = context.acting_user_id()
-         AND (SELECT context.has_scope('context:read'))
-         AND context.my_document_access(document_id) > 0);
+USING (
+  user_id = context.acting_user_id()
+  AND (SELECT context.has_scope('context:read'))
+  AND context.my_document_access(document_id) > 0
+);
 
 CREATE FUNCTION context.trg_guard_vault_space_move() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
@@ -201,7 +213,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_guard_vault_space_move BEFORE UPDATE OF space ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_guard_vault_space_move();
+FOR EACH ROW EXECUTE FUNCTION context.trg_guard_vault_space_move();
 
 CREATE FUNCTION context.trg_documents_after_insert_acl() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -239,7 +251,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_after_insert_acl AFTER INSERT ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_documents_after_insert_acl();
+FOR EACH ROW EXECUTE FUNCTION context.trg_documents_after_insert_acl();
 
 CREATE FUNCTION context.trg_documents_after_space_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -265,7 +277,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_after_space_change AFTER UPDATE OF space ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_documents_after_space_change();
+FOR EACH ROW EXECUTE FUNCTION context.trg_documents_after_space_change();
 
 CREATE FUNCTION context.trg_documents_before_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, context, public AS $$
@@ -362,7 +374,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_before_write BEFORE INSERT OR UPDATE ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_documents_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_documents_before_write();
 
 -- A space change alters who can see a record, in either direction, so it
 -- needs the sharing scope like every other sharing change. The Console
@@ -381,9 +393,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_guard_sharing_space_move BEFORE UPDATE OF space ON context.documents
-  FOR EACH ROW
-  WHEN (old.space IS DISTINCT FROM new.space)
-  EXECUTE FUNCTION context.trg_guard_sharing_space_move();
+FOR EACH ROW
+WHEN (old.space IS DISTINCT FROM new.space)
+EXECUTE FUNCTION context.trg_guard_sharing_space_move();
 
 -- On-demand import matches records by external_key across every visible
 -- space, so a forged importer key would pull a private thread into someone
@@ -418,7 +430,7 @@ END;
 $$;
 -- Fires after trg_documents_before_write (alphabetical), which trims external_key.
 CREATE TRIGGER trg_documents_source_key_guard BEFORE INSERT OR UPDATE ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_documents_source_key_guard();
+FOR EACH ROW EXECUTE FUNCTION context.trg_documents_source_key_guard();
 
 -- A document that has left the space may come back shared with others, so its key ends for good.
 CREATE FUNCTION context.trg_documents_end_keys() RETURNS trigger
@@ -430,6 +442,6 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_end_keys AFTER UPDATE ON context.documents
-  FOR EACH ROW
-  WHEN (old.space IS DISTINCT FROM new.space)
-  EXECUTE FUNCTION context.trg_documents_end_keys();
+FOR EACH ROW
+WHEN (old.space IS DISTINCT FROM new.space)
+EXECUTE FUNCTION context.trg_documents_end_keys();

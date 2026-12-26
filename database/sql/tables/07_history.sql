@@ -16,20 +16,40 @@ CREATE TABLE context.audit_log (
   new_data jsonb,
   CONSTRAINT audit_log_action_check CHECK (action IN ('INSERT', 'UPDATE', 'DELETE', 'READ')),
   CONSTRAINT audit_log_document_id_table_check CHECK (
-    (table_name IN ('context.circles', 'context.circle_members', 'context.users', 'mcp.user_invites', 'mcp.user_identities'))
-        AND document_id IS NULL
-    OR (table_name NOT IN ('context.circles', 'context.circle_members', 'context.users', 'mcp.user_invites', 'mcp.user_identities'))
-        AND document_id IS NOT NULL
+    (
+      table_name IN (
+        'context.circles', 'context.circle_members', 'context.users', 'mcp.user_invites', 'mcp.user_identities'
+      )
+    )
+    AND document_id IS NULL
+    OR (
+      table_name NOT IN (
+        'context.circles', 'context.circle_members', 'context.users', 'mcp.user_invites', 'mcp.user_identities'
+      )
+    )
+    AND document_id IS NOT NULL
   ),
   CONSTRAINT audit_log_table_name_check CHECK (
-    table_name IN ('context.documents', 'vault.secrets', 'vault.files', 'context.circles', 'context.circle_members', 'context.document_members', 'context.document_circles', 'context.document_links', 'context.users', 'mcp.user_invites', 'mcp.user_identities')
+    table_name IN (
+      'context.documents',
+      'vault.secrets',
+      'vault.files',
+      'context.circles',
+      'context.circle_members',
+      'context.document_members',
+      'context.document_circles',
+      'context.document_links',
+      'context.users',
+      'mcp.user_invites',
+      'mcp.user_identities'
+    )
   )
 );
 CREATE INDEX idx_audit_log_changed_at ON context.audit_log (changed_at DESC, id DESC);
 CREATE INDEX idx_audit_log_document_time ON context.audit_log (document_id, changed_at DESC, id DESC);
 CREATE INDEX idx_audit_log_space ON context.audit_log (space, changed_at DESC);
 CREATE INDEX idx_audit_log_document_version ON context.audit_log (document_id, document_version DESC)
-  WHERE table_name = 'context.documents' AND document_version IS NOT NULL;
+WHERE table_name = 'context.documents' AND document_version IS NOT NULL;
 ALTER TABLE context.audit_log ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.audit_log IS
-  'Append-only, RLS-protected change & version history. For context.documents: old_data holds diff-only prior values and new_data holds the full snapshot at document_version (exposed via context.document_versions). vault.secrets logs key names only; vault.files logs metadata only. App roles have SELECT only.';
+'Append-only, RLS-protected change & version history. For context.documents: old_data holds diff-only prior values and new_data holds the full snapshot at document_version (exposed via context.document_versions). vault.secrets logs key names only; vault.files logs metadata only. App roles have SELECT only.';
