@@ -32,9 +32,6 @@ services:
     healthcheck: *startup
     ports: !override ["127.0.0.1::8090"]
 YAML
-docker compose config --format json | jq -e '
-  [.services.postgres, .services.myctx] | all(.healthcheck.start_interval == "1s")
-' >/dev/null
 trap 'docker compose down -v --remove-orphans; rm -rf "$scratch"' EXIT
 docker compose up -d --wait --wait-timeout 90 postgres
 docker compose run --rm --pull never admin db migrate

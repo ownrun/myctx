@@ -16,7 +16,7 @@ We aim to acknowledge reports within a few days. There is no bug bounty.
 
 Fixes land on `main` and ship in the next [myctx release](https://github.com/ownrun/myctx/releases). Older versions receive no backports. See the [upgrade guide](docs/operations.md#upgrade).
 
-[CI](.github/workflows/ci.yml) checks Rust advisories on dependency changes and on a schedule. The [image scan](.github/docker/scan.sh) checks both release archives for high and critical findings with available fixes. The [Examples workflow](.github/workflows/examples.yml) reports findings in third-party demo images when the demos change and every week. Scan errors fail that workflow. Findings appear in its summary and do not block releases. Review those images before using them outside a local demo.
+[CI](.github/workflows/ci.yml) checks Rust advisories on dependency changes and on a schedule. The [image scan](.github/docker/scan.sh) checks both release archives for high and critical findings with available fixes. CI does not scan the third-party images in the demos. Review them before using them outside a local demo.
 
 <a name="verify-a-linux-binary"></a>
 
@@ -30,7 +30,7 @@ grep -F "  $binary" SHA256SUMS | sha256sum --check -
 gh attestation verify "$binary" --repo ownrun/myctx
 ```
 
-If either check fails, do not install the binary. A checksum alone cannot authenticate it. If the [release workflow](.github/workflows/release.yml) skipped attestation, [build from reviewed source](CONTRIBUTING.md#build-and-test).
+If either check fails, do not install the binary. A checksum alone cannot authenticate it.
 
 <a name="what-the-server-protects"></a>
 
