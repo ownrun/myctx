@@ -16,9 +16,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
-      image: ${{ steps.candidate.outputs.image }}
       run: ${{ steps.candidate.outputs.run }}
-      artifact: ${{ steps.candidate.outputs.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +45,8 @@ jobs:
       attestations: write
     env:
       TAG: ${{ needs.verify.outputs.tag }}
-      IMAGE: ${{ needs.verify.outputs.image }}
+      STABLE: ${{ !contains(needs.verify.outputs.tag, '-') }}
+      IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,15 +57,10 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.verify.outputs.run }}
-          artifact-ids: ${{ needs.verify.outputs.artifact }}
-          merge-multiple: true
+          name: release-${{ github.sha }}
           path: dist
-      - name: Verify checksums and stage or resume the draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          python3 .github/release.py stage
+      - name: Verify checksums
+        run: cd dist && sha256sum --check SHA256SUMS
       - name: Attest downloads
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -93,7 +87,7 @@ jobs:
           anonymous=$(mktemp -d)
           for arch in amd64 arm64; do
             if ! docker --config "$anonymous" pull --platform "linux/$arch" "$IMAGE@$DIGEST"; then
-              echo "::error::Check GHCR package visibility and rerun failed jobs. The release is still staged."
+              echo "::error::Check GHCR package visibility and rerun failed jobs. This version is not published yet."
               exit 1
             fi
             docker image rm -f "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
@@ -103,9 +97,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.stage.outputs.digest }}
         run: |
+          python3 .github/release.py draft
           bash .github/docker/promote.sh "$TAG"
-          python3 .github/release.py publish
-          if [[ "$TAG" != *-* ]]; then
+          gh release edit "$TAG" --draft=false --latest="$STABLE"
+          if [[ "$STABLE" == true ]]; then
             bash .github/docker/promote.sh latest
           fi
           echo "Released $TAG from $GITHUB_SHA with $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"

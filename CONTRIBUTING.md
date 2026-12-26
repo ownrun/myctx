@@ -113,4 +113,4 @@ Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section i
 
 [Release build](.github/workflows/release-build.yml) builds the production Dockerfile natively and extracts the Linux downloads from the tested images. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
-Restrict the GitHub `release` environment to `main`. Reuse the original run for retries. The workflow checks existing asset digests and refuses to replace conflicting versions.
+Restrict the GitHub `release` environment to `main`. To retry, rerun the failed jobs. A retry replaces an unfinished draft, but never a published version.
