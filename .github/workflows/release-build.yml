@@ -55,7 +55,7 @@ jobs:
           path: web-dist
       - name: Read the workspace version
         run: |
-          tag=$(python3 .github/release.py version)
+          tag=$(python3 .github/release/release.py version)
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build the production Dockerfile
         run: |
@@ -73,15 +73,15 @@ jobs:
             --tag "myctx:$TAG" --output "type=docker,dest=$image" .
           gzip -n "$image"
       - name: Test the archive and extract the standalone download
-        run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
+        run: bash .github/release/smoke.sh "${{ matrix.arch }}" "$TAG"
       - name: Bootstrap a disposable PostgreSQL cluster and resume interrupted setup
-        run: bash .github/docker/verify_bootstrap.sh dist/myctx-linux-*
+        run: bash .github/release/verify_bootstrap.sh dist/myctx-linux-*
       - name: Upgrade and restore with the standalone download and the image
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/docker/verify_upgrade.sh "myctx:$TAG"
+        run: bash .github/release/verify_upgrade.sh "myctx:$TAG"
       - name: Verify production Compose installation, storage and restart
-        run: bash .github/docker/verify_compose.sh "myctx:$TAG"
+        run: bash .github/release/verify_compose.sh "myctx:$TAG"
       - name: Verify one-click bootstrap, TLS routing and restart
         run: bash one-click-deploy/tests/verify_compose.sh "myctx:$TAG"
       - name: Exercise Railway startup against disposable PostgreSQL
@@ -120,7 +120,7 @@ jobs:
           gunzip -c dist/myctx-image-linux-arm64.tar.gz > "$RUNNER_TEMP/arm64.tar"
           "$GRYPE" "docker-archive:$RUNNER_TEMP/arm64.tar" --only-fixed --fail-on high
       - name: Rehearse publishing both platforms to a disposable registry
-        run: bash .github/docker/verify_registry.sh
+        run: bash .github/release/verify_registry.sh
       - name: Render demo and checksum the release
         run: |
           bash examples/demo/preview/render.sh > dist/myctx-demo.html
