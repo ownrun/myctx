@@ -5,7 +5,8 @@ use myctx_core::error::AppError;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_postgres_tests::{allow_temporary_objects, enroll_embeddings};
 use myctx_store::documents::{
-    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
+    BrowseDocumentsQuery, DocumentSortOrder, ExpiringDocumentsQuery, SEARCH_CANDIDATES,
+    SearchDocumentsQuery, load_search_previews, query_browse_documents, query_expiring_documents,
     query_lexical_in_tx,
 };
 use myctx_store::{FileSearch, browse_files};
@@ -43,6 +44,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     keyword_search(env).await?;
     attachment_window(env).await?;
     files_list(env).await?;
+    list_previews(env).await?;
     mixed_evidence(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
@@ -679,6 +681,71 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
             .fetch_one(&mut *conn)
             .await?;
     assert_eq!(mode, None);
+    Ok(())
+}
+
+// A list previews one page. It must not read the bodies of all other documents.
+async fn list_previews(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    // Random text stays large, so PostgreSQL stores it outside the table.
+    tx.execute(
+        "INSERT INTO context.documents(space,title,body,tags,ends_on)
+         SELECT context.acting_user(),'Lease '||n,
+                (SELECT string_agg(md5(n||':'||k),E'\n\n') FROM generate_series(1,400) k),
+                '{lease}',now()+make_interval(days=>n) FROM generate_series(1,40) n",
+    )
+    .await?;
+    let tags = ["lease".to_string()];
+    let chunks = "SELECT pg_stat_get_xact_tuples_returned(x.indexrelid)
+                  FROM pg_class c JOIN pg_index x ON x.indrelid=c.reltoastrelid
+                  WHERE c.oid='context.documents'::regclass";
+    for expiring in [false, true] {
+        let mut reads = Vec::new();
+        for limit in [2, 40] {
+            let before: i64 = sqlx::query_scalar(chunks).fetch_one(&mut *tx).await?;
+            let rows = if expiring {
+                let query = ExpiringDocumentsQuery {
+                    days: 60,
+                    include_overdue: true,
+                    include_snippet: true,
+                    space: None,
+                    tags: Some(&tags),
+                    origin: None,
+                    source_prefix: None,
+                    sort: DocumentSortOrder::Expiring,
+                    limit,
+                    offset: 0,
+                };
+                query_expiring_documents(&mut tx, &query).await?
+            } else {
+                let query = BrowseDocumentsQuery {
+                    include_archived: false,
+                    space: None,
+                    tags: Some(&tags),
+                    origin: None,
+                    source_prefix: None,
+                    sort: DocumentSortOrder::Expiring,
+                    limit,
+                    offset: 0,
+                };
+                query_browse_documents(&mut tx, &query).await?
+            };
+            let after: i64 = sqlx::query_scalar(chunks).fetch_one(&mut *tx).await?;
+            reads.push(after - before);
+            assert_eq!(rows.len() as i64, limit);
+            assert_eq!(rows[1].title, "Lease 2");
+            assert!(rows.iter().all(|row| {
+                row.snippet
+                    .as_ref()
+                    .is_some_and(|text| text.len() == 240 && !text.contains('\n'))
+            }));
+        }
+        assert!(
+            reads[0] > 0 && reads[0] * 10 < reads[1],
+            "expiring {expiring}: read {reads:?} body chunks for 2 and 40 documents"
+        );
+    }
+    tx.rollback().await?;
     Ok(())
 }
 
