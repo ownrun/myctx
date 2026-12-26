@@ -68,8 +68,3 @@ packages:
   - examples/integrations/docker/**
   - examples/integrations/caddy/**
   - one-click-deploy/**
-
-pdf:
-  - .github/workflows/ci.yml
-  - examples/integrations/pdf/**
-  - examples/demo/home-policy.pdf

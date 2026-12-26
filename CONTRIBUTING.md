@@ -35,9 +35,8 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `webapp/` or `domain/` | Frontend: lint and unit tests | The same target |
 | `webapp/`, `server/` or `domain/` | Frontend: browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Dependencies and licenses | `cargo-machete` and `cargo-deny` |
-| `examples/integrations/pdf/` | PDF service | Docker |
 | `server.json`, Docker or release files | MCP registry metadata and Release packages | Nothing. CI runs these for you |
-| A demo in `examples/` | Browser demo, Agent demo and Offline page in [Demo checks](.github/workflows/demo-checks.yml) | [Trunk](#web-console) and Docker |
+| A demo or the PDF service in `examples/` | Browser demo, Agent demo, Offline page and PDF service in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
 
 Four checks run differently on your machine:
 

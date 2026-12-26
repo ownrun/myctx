@@ -1,13 +1,14 @@
-name: Demo checks
+name: Examples
 
 on:
   pull_request:
     paths:
-      - '.github/workflows/demo-checks.yml'
+      - '.github/workflows/examples.yml'
       # The demo Dockerfile copies the workspace members by name.
       - 'Cargo.toml'
       - 'examples/compose.postgres.yaml'
       - 'examples/demo/**'
+      - 'examples/integrations/pdf/**'
       - 'examples/integrations/rauthy-external-as/**'
       # The demos create their databases from these files.
       - 'server/myctx/sql/**'
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: demo-checks-${{ github.event_name }}-${{ github.ref }}
+  group: examples-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -83,3 +84,25 @@ jobs:
           path: ${{ runner.temp }}/myctx-demo.html
           if-no-files-found: error
           retention-days: 3
+
+  pdf:
+    name: PDF service
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the service
+        run: docker build -t myctx-pdf examples/integrations/pdf
+      - name: Start the service
+        run: docker run -d --name pdf --read-only --tmpfs /tmp -p 127.0.0.1:8092:8092 myctx-pdf
+      - name: Read the text of an example document
+        # The port may reset connections until the service is ready.
+        run: |
+          curl --retry 5 --retry-delay 1 --retry-all-errors --max-time 15 -fsS \
+            -H 'Content-Type: application/pdf' --data-binary @examples/demo/home-policy.pdf \
+            -o "$RUNNER_TEMP/pages.json" http://127.0.0.1:8092/extract
+          jq -e 'any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
+      - name: Show the logs
+        if: failure()
+        run: docker logs pdf
