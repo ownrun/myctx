@@ -11,14 +11,13 @@ use myctx::admin_cli::users::{
     ownership_transfer_document, update_user,
 };
 use myctx_core::db::TxContext;
-use myctx_core::types::TokenHash;
 use myctx_sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx_sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
 };
 use myctx_test_support::fixtures::TestServer;
-use myctx_types::{EffectiveScopes, UserId};
+use myctx_types::{EffectiveScopes, TokenHash, UserId};
 use uuid::Uuid;
 
 fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
@@ -307,11 +306,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
                 ($5, $6, $3, $4, 'sub-dave-old', $7, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 hour', now() - interval '1 hour', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("dave-old-active-disable"))
+    .bind(TokenHash::of("dave-old-active-disable").to_bytes())
     .bind(src_uid.as_uuid())
     .bind(&iss1)
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("dave-old-expired-disable"))
+    .bind(TokenHash::of("dave-old-expired-disable").to_bytes())
     .bind(dummy_csrf.as_slice())
     .execute(&ctx_pool)
     .await?;
@@ -462,11 +461,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
                 ($5, $6, $3, $4, 'sub-dave-old', $7, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 hour', now() - interval '1 hour', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("dave-old-active-revoke"))
+    .bind(TokenHash::of("dave-old-active-revoke").to_bytes())
     .bind(src_uid.as_uuid())
     .bind(&iss1)
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("dave-old-expired-revoke"))
+    .bind(TokenHash::of("dave-old-expired-revoke").to_bytes())
     .bind(dummy_csrf.as_slice())
     .execute(&ctx_pool)
     .await?;
@@ -504,11 +503,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
                 ($5, $6, $3, $4, 'sub-dave-old', $7, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 hour', now() - interval '1 hour', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("dave-old-merge-active-sess"))
+    .bind(TokenHash::of("dave-old-merge-active-sess").to_bytes())
     .bind(src_uid.as_uuid())
     .bind(&iss1)
     .bind(Uuid::now_v7())
-    .bind(TokenHash::of("dave-old-merge-expired-sess"))
+    .bind(TokenHash::of("dave-old-merge-expired-sess").to_bytes())
     .bind(dummy_csrf.as_slice())
     .execute(&ctx_pool)
     .await?;
@@ -517,9 +516,9 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
          VALUES ($1, $2, now() + interval '1 hour'),
                 ($3, $2, now() - interval '1 hour')",
     )
-    .bind(TokenHash::of("dave-old-merge-pending-inv"))
+    .bind(TokenHash::of("dave-old-merge-pending-inv").to_bytes())
     .bind(src_uid.as_uuid())
-    .bind(TokenHash::of("dave-old-merge-expired-inv"))
+    .bind(TokenHash::of("dave-old-merge-expired-inv").to_bytes())
     .execute(&ctx_pool)
     .await?;
 

@@ -7,12 +7,12 @@ use myctx_core::config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, TokenHash, lcb2_ciphertext_len,
+    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     BlobId, DocumentUuid, EffectiveScopes, FileUuid, MultipartUploadStatus, Sha256Hex, StoreId,
-    StoreName, UploadUuid, UserId, Username,
+    StoreName, TokenHash, UploadUuid, UserId, Username,
 };
 use serde::Serialize;
 use sqlx::Row as _;
@@ -528,7 +528,9 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         document_id: row.entity_uuid("document_id")?,
         is_secret: row.get("is_secret"),
         replace_file_id: row.opt_entity_uuid("replace_file_id")?,
-        capability_token_hash: row.try_get("capability_token_hash")?,
+        capability_token_hash: row
+            .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
+            .map(TokenHash::from),
         store_name: row.validated("store_name")?,
         store_id: row.entity_uuid("store_id")?,
         blob_id: row.entity_uuid("blob_id")?,

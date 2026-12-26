@@ -9,10 +9,10 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::error::ErrorCode;
-use myctx_core::types::{AuthAuditAction, TokenHash};
+use myctx_core::types::AuthAuditAction;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
-use myctx_types::{EffectiveScopes, SessionUuid, UserId};
+use myctx_types::{EffectiveScopes, SessionUuid, TokenHash, UserId};
 use sqlx::Row as _;
 #[cfg(any(test, feature = "test-util"))]
 use tokio::sync::RwLock;
@@ -403,7 +403,7 @@ impl AuthRepoBackend for PgAuthRepo {
                AND i.expires_at > now()
                AND u.enabled = TRUE",
         )
-        .bind(token_hash)
+        .bind(token_hash.to_bytes())
         .fetch_optional(self.pools.main_pool())
         .await
         .context("failed querying mcp.user_invites")?;

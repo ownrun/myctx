@@ -9,12 +9,12 @@ use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     BlobPutResult, BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    MultipartUploadStatus, TokenHash, lcb2_ciphertext_len,
+    MultipartUploadStatus, lcb2_ciphertext_len,
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobId, DocumentUuid, EffectiveScopes, FileUuid,
-    ShortDescription, StoreId, StoreName, UploadUuid, UserId,
+    ShortDescription, StoreId, StoreName, TokenHash, UploadUuid, UserId,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -65,7 +65,9 @@ impl FileTransfers {
         let Some(row) = row else {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         };
-        let stored_hash: Option<TokenHash> = row.try_get("capability_token_hash")?;
+        let stored_hash: Option<TokenHash> = row
+            .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
+            .map(TokenHash::from);
         if stored_hash != Some(provided_hash) {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
@@ -150,7 +152,9 @@ impl FileTransfers {
         let access = SessionAccessRow {
             user_id: row.entity_uuid("user_id")?,
             document_id: row.entity_uuid("document_id")?,
-            capability_token_hash: row.try_get("capability_token_hash")?,
+            capability_token_hash: row
+                .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
+                .map(TokenHash::from),
             status: row.validated("status")?,
             is_expired: row.get("is_expired"),
         };
@@ -232,7 +236,7 @@ impl FileTransfers {
            WHERE capability_token_hash=$1 AND status<>'aborted'
              ORDER BY created_at DESC LIMIT 1",
         )
-        .bind(TokenHash::of(token))
+        .bind(TokenHash::of(token).to_bytes())
         .fetch_optional(self.pools.main_pool())
         .await?;
         let row =
@@ -398,7 +402,7 @@ impl FileTransfers {
                    AND status = 'initializing'
                    AND updated_at < now() - interval '60 seconds'",
             )
-            .bind(cap_hash)
+            .bind(cap_hash.to_bytes())
             .execute(&mut *init_tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -450,7 +454,7 @@ impl FileTransfers {
         .bind(&actor)
         .bind(input.document_id.as_uuid())
         .bind(input.replace_file_id.map(FileUuid::into_uuid))
-        .bind(caller.capability_token_hash)
+        .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
         .bind(s3_store.store_name().as_str())
         .bind(store_id.as_uuid())
         .bind(blob_id.as_uuid())
@@ -520,7 +524,7 @@ impl FileTransfers {
             let mut tx = self.pools.main_pool().begin().await?;
             let owned = if let Some((ticket, _)) = claim {
                 sqlx::query_scalar::<_, Option<bool>>("SELECT mcp.spend_multipart_link($1,$2,$3)")
-                    .bind(caller.capability_token_hash)
+                    .bind(caller.capability_token_hash.map(TokenHash::to_bytes))
                     .bind(ticket)
                     .bind(upload_id.as_uuid())
                     .fetch_one(&mut *tx)
@@ -1548,7 +1552,9 @@ impl FileTransfers {
                 return Err(AppError::NotFound("Upload session not found.".to_string()));
             }
             if let Some(caller_hash) = caller.capability_token_hash {
-                let stored: Option<TokenHash> = row.try_get("capability_token_hash")?;
+                let stored: Option<TokenHash> = row
+                    .try_get::<Option<[u8; 32]>, _>("capability_token_hash")?
+                    .map(TokenHash::from);
                 if stored != Some(caller_hash) {
                     return Err(AppError::NotFound("Upload session not found.".to_string()));
                 }

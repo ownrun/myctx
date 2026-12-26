@@ -6,18 +6,16 @@ use jiff::Timestamp;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::types::TokenHash;
 pub use myctx_core::types::generate_random_token as generate_token_256;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{
-    AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid,
-    ShortDescription, SpaceName, UserId,
+    AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileLinkKind,
+    FileUuid, ShortDescription, SpaceName, TokenHash, UploadOutcome, UserId,
 };
 use rand::Rng;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
-use strum::{EnumString, IntoStaticStr};
 use uuid::Uuid;
 
 pub fn generate_nonce_128() -> String {
@@ -45,24 +43,6 @@ pub struct DownloadCap {
     pub scopes: EffectiveScopes,
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
-}
-
-/// What a link lets its holder do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum FileLinkKind {
-    Download,
-    Secret,
-    Upload,
-}
-
-/// How an upload link was used up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
-#[strum(serialize_all = "lowercase")]
-pub enum UploadOutcome {
-    Published,
-    Multipart,
-    Exhausted,
 }
 
 /// 2-phase upload lock state preventing double-tap races while bounding retries.
@@ -213,7 +193,7 @@ impl<'a> FileLinks<'a> {
         let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
         let expiry: Option<jiff_sqlx::Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
-                .bind(TokenHash::of(&token))
+                .bind(TokenHash::of(&token).to_bytes())
                 .bind(uid.as_uuid())
                 .bind(<&str>::from(kind))
                 .bind(target)
@@ -301,7 +281,7 @@ impl<'a> FileLinks<'a> {
             return Ok(None);
         }
         Ok(sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
-            .bind(TokenHash::of(token))
+            .bind(TokenHash::of(token).to_bytes())
             .bind(<&str>::from(kind))
             .fetch_optional(self.pool)
             .await?)
@@ -389,7 +369,7 @@ pub(crate) async fn spend(
     let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1,$2,$3)")
         .bind(target)
         .bind(attempt)
-        .bind(secret)
+        .bind(secret.map(TokenHash::to_bytes))
         .fetch_one(&mut **tx)
         .await?;
     if spent != Some(true) {

@@ -44,7 +44,7 @@ Some checks run differently on your machine:
 
 - To fix formatting instead of only checking it, leave out `-- --check`.
 - To fix SQL formatting, run `uvx sqlfluff@4.6.1 format database/sql`. Use `lint` instead of `format` to only check it. It does not check code inside `$$` function bodies.
-- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql database/sql/tables --rust domain server --known database/unnamed-columns.txt`.
+- To compare SQL types with Rust types, install the tool with `cargo install --locked --git https://github.com/ownrun/dbtype-lint`. Then run `dbtype-lint --sql database/sql/tables --rust domain/myctx-types --known database/unnamed-columns.txt`.
 - Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
 - To format YAML files, run `biome format --write .`.
 - To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.

@@ -5,7 +5,8 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::{BlobPutResult, TokenHash};
+use myctx_core::types::BlobPutResult;
+use myctx_types::TokenHash;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -135,7 +136,7 @@ impl FilesState {
             UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
         }
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
-            .bind(TokenHash::of(token))
+            .bind(TokenHash::of(token).to_bytes())
             .fetch_one(self.pools.main_pool())
             .await?;
         Ok(ReservedUpload {

@@ -5,16 +5,13 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::TokenHash;
 use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{
-    AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject, SessionUuid,
-    StoredOidcIssuer, UserId,
+    AuthTransactionPurpose, AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject,
+    SessionUuid, StoredOidcIssuer, TokenHash, UserId,
 };
-use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
-use strum::{EnumString, IntoStaticStr};
 use uuid::Uuid;
 
 /// Validated external OIDC identity joined with `mcp.users_ro`.
@@ -112,27 +109,6 @@ pub struct WebSessionRecord {
     pub revoked_at: Option<Timestamp>,
     pub user_agent: String,
     pub created_at: Timestamp,
-}
-
-/// Purpose of a durable OIDC browser transaction in `mcp.auth_transactions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, EnumString)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum AuthTransactionPurpose {
-    Login,
-    Invite,
-    Link,
-    Reauth,
-}
-
-impl AuthTransactionPurpose {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        raw.parse().ok()
-    }
 }
 
 /// Durable OIDC PKCE / invite / link / reauth transaction stored in `mcp.auth_transactions`.
@@ -420,7 +396,7 @@ pub(crate) async fn redeem_invite(
         "SELECT user_id, username, display_name
          FROM mcp.redeem_invite($1, $2, $3, $4, $5)",
     )
-    .bind(token_hash)
+    .bind(token_hash.to_bytes())
     .bind(issuer)
     .bind(subject)
     .bind(email)
@@ -522,7 +498,7 @@ pub async fn create_web_session(
            absolute_expires_at, revoked_at, user_agent, created_at",
     )
     .bind(session.id.as_uuid())
-    .bind(session.token_hash)
+    .bind(session.token_hash.to_bytes())
     .bind(session.user_id.as_uuid())
     .bind(session.identity_issuer.as_str())
     .bind(session.identity_subject.as_str())
@@ -553,7 +529,7 @@ pub(crate) async fn lookup_web_session_by_hash(
          FROM mcp.web_sessions
          WHERE token_hash = $1",
     )
-    .bind(token_hash)
+    .bind(token_hash.to_bytes())
     .fetch_optional(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -676,14 +652,14 @@ pub(crate) async fn create_auth_transaction(
            expires_at, consumed_at",
     )
     .bind(tx.id.as_uuid())
-    .bind(tx.tx_hash)
+    .bind(tx.tx_hash.to_bytes())
     .bind(tx.purpose.as_str())
     .bind(tx.provider_id.as_str())
-    .bind(tx.state_hash)
+    .bind(tx.state_hash.to_bytes())
     .bind(&tx.nonce)
     .bind(&tx.pkce_verifier)
     .bind(&tx.return_to)
-    .bind(tx.invite_token_hash)
+    .bind(tx.invite_token_hash.map(TokenHash::to_bytes))
     .bind(tx.link_user_id.map(UserId::into_uuid))
     .bind(tx.require_fresh_auth)
     .bind(tx.expires_at.to_sqlx())
@@ -713,8 +689,8 @@ pub(crate) async fn consume_auth_transaction(
            invite_token_hash, link_user_id, require_fresh_auth, created_at,
            expires_at, consumed_at",
     )
-    .bind(tx_hash)
-    .bind(state_hash)
+    .bind(tx_hash.to_bytes())
+    .bind(state_hash.to_bytes())
     .fetch_optional(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -825,7 +801,9 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
         nonce: row.get("nonce"),
         pkce_verifier: row.get("pkce_verifier"),
         return_to: row.get("return_to"),
-        invite_token_hash: row.try_get("invite_token_hash")?,
+        invite_token_hash: row
+            .try_get::<Option<[u8; 32]>, _>("invite_token_hash")?
+            .map(TokenHash::from),
         link_user_id,
         require_fresh_auth: row.get("require_fresh_auth"),
         created_at: row.timestamp("created_at"),

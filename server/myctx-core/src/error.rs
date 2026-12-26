@@ -5,18 +5,17 @@ use myctx_types::{
     DocumentTitleError, DocumentUuidError, EmailDomainError, EmbeddingProfileError,
     ExternalKeyError, FileUuidError, GenerationCommitmentError, ImapFolderError, ImapUidError,
     ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError, LinkRelationError,
-    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, S3BucketError,
-    S3PrefixError, S3RegionError, SecretFieldKeyError, SecretRequestUuidError, SessionUuidError,
-    Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError,
-    SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
-    TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
+    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, QuotaResource,
+    S3BucketError, S3PrefixError, S3RegionError, SecretFieldKeyError, SecretRequestUuidError,
+    SessionUuidError, Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError,
+    SourceUuidError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
+    StoredOidcIssuerError, TagError, UploadFilenameError, UploadUuidError, UserIdError,
+    UsernameError, ValidationError,
 };
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::postgres::PgDatabaseError;
 use strum::{IntoStaticStr, VariantArray};
-
-use crate::types::QuotaResource;
 
 /// Machine-readable error codes returned in server error JSON payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, IntoStaticStr, VariantArray)]
