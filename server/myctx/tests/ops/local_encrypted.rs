@@ -11,9 +11,8 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use myctx::blobs_cli::{
-    KeysInitOutcome, RecoverBlobFromStoreOptions, VerifyBlobsOptions,
-    build_backup_manifest_with_env, run_keys_init_encrypted, run_keys_rotate_gen_init_encrypted,
-    run_recover_blob_from_store, run_verify_blobs_encrypted,
+    KeysInitOutcome, RecoverBlobFromStoreOptions, VerifyBlobsOptions, run_keys_init_encrypted,
+    run_keys_rotate_gen_init_encrypted, run_recover_blob_from_store, run_verify_blobs_encrypted,
     validate_all_referenced_encrypted_stores,
 };
 use myctx_blobs::MockS3Server;
@@ -22,6 +21,7 @@ use myctx_blobs::{
     BlobStore, EncryptedStore, LocalEncryptedBlobStore, ParsedIdentities, StoreRegistry,
 };
 use myctx_config::{Config, StoreSecrets};
+use myctx_database_tests::replace_db_and_creds;
 use myctx_files::{
     GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
@@ -644,7 +644,7 @@ async fn restore_snapshot(
             let mut lock = fs::File::options();
             #[cfg(unix)]
             {
-                // The manifest archives the store contents, so tar creates their parent.
+                // The manifest archives the store contents, so restic creates their parent.
                 fs::set_permissions(&local.blob_dir, fs::Permissions::from_mode(0o700))?;
                 tmp.mode(0o700);
                 lock.mode(0o600);
@@ -682,51 +682,76 @@ async fn restore_snapshot(
         .await
 }
 
+/// Back up with the example script, then restore the files and the database.
 fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTempDir> {
-    [source, target].into_iter().try_for_each(|name| {
-        let id = name
-            .strip_prefix("lc_e2e_")
-            .context("expected an E2E database")?;
-        anyhow::ensure!(
-            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid database name"
-        );
-        anyhow::Ok(())
-    })?;
-    anyhow::ensure!(source != target, "restore requires a separate database");
     let root = TestTempDir::new("recovery")?;
     #[cfg(unix)]
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     let config = root.join("config.toml");
     fs::write(&config, toml)?;
-    let manifest = build_backup_manifest_with_env(&config, &[])?;
-    manifest.write_null_delimited(fs::File::create(root.join("paths"))?)?;
+    let staging = root.join("staging");
+    let lock = root.join("backup.lock");
 
-    let run = |program: &str, args: &[&str]| -> Result<()> {
-        let status = Command::new(program)
-            .args(args)
-            .current_dir(root.path())
-            .status()?;
-        anyhow::ensure!(status.success(), "{program} {args:?} failed: {status}");
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = project.join("examples/integrations/restic/backup.sh");
+    let admin = std::env::var("MYCTX_TEST_ADMIN_URL").context("set MYCTX_TEST_ADMIN_URL")?;
+    let database = replace_db_and_creds(&admin, None, None, source)?;
+    let command = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+            .env("HOME", root.path())
+            .env("RESTIC_REPOSITORY", root.join("repository"))
+            .env("RESTIC_PASSWORD", "test")
+            .env("PGDATABASE", &database)
+            .env("BACKUP_STAGING_DIR", &staging)
+            .env("BACKUP_LOCK_FILE", &lock)
+            .env("CONFIG_FILE", &config)
+            .env("MYCTX_BIN", env!("CARGO_BIN_EXE_myctx"))
+            .current_dir(root.path());
+        command
+    };
+    let run = |command: &mut Command| -> Result<()> {
+        let status = command.status().with_context(|| format!("{command:?}"))?;
+        anyhow::ensure!(status.success(), "{command:?} failed: {status}");
         Ok(())
     };
-    // Exercise backup-manifest --null with real tar path handling.
-    run("tar", &["-cf", "store.tar", "--null", "-T", "paths"])?;
-    run(
-        "bash",
-        &[
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../.github/release/restore_pg.sh"
-            ),
-            &std::env::var("MYCTX_TEST_POSTGRES_CONTAINER")
+    run(command("restic").arg("init"))?;
+
+    // The documented way to run maintenance holds the same lock, so there must be no backup.
+    let during_maintenance = command("flock")
+        .arg("-n")
+        .arg(&lock)
+        .arg("bash")
+        .arg(&script)
+        .output()?;
+    let error = String::from_utf8_lossy(&during_maintenance.stderr);
+    anyhow::ensure!(
+        !during_maintenance.status.success() && error.contains("refusing to run concurrently"),
+        "backed up during maintenance: {error}"
+    );
+    anyhow::ensure!(
+        !staging.join("context.dump").exists(),
+        "dumped during maintenance"
+    );
+
+    run(command("bash").arg(&script))?;
+    let restored = root.join("restored");
+    run(command("restic")
+        .args(["restore", "latest", "--target"])
+        .arg(&restored))?;
+    let dump = restored
+        .join(staging.strip_prefix("/")?)
+        .join("context.dump");
+    run(Command::new("bash")
+        .arg(project.join(".github/release/restore_pg.sh"))
+        .arg(
+            std::env::var_os("MYCTX_TEST_POSTGRES_CONTAINER")
                 .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,
-            source,
-            target,
-        ],
-    )?;
-    fs::create_dir(root.join("restored"))?;
-    run("tar", &["-C", "restored", "-xf", "store.tar"])?;
+        )
+        .arg(target)
+        .stdin(fs::File::open(dump)?))?;
     Ok(root)
 }
 

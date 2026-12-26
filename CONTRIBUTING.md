@@ -63,7 +63,7 @@ cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p
 - To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-database-tests --test postgres 05_sharing`.
 - The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-database-tests --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
-- To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx --test operations -- --ignored`. The cluster must ask for passwords, as the project's image does. The backup and restore test also needs `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
+- To test administration commands such as `myctx db bootstrap`, run `cargo test --locked -p myctx --test operations -- --ignored`. The cluster must ask for passwords, as the project's image does. The backup and restore test also needs `restic`, `flock`, `pg_dump` 18 and `MYCTX_TEST_POSTGRES_CONTAINER`, set to the cluster's container ID.
 - To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).
 
 <a name="23-web-console"></a>

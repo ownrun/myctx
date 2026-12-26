@@ -56,7 +56,7 @@ SQL
 myctx "$old" installed migrate
 sql installed -v seed=true < .github/release/persistence.sql
 sql recovered -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent'
-bash .github/release/restore_pg.sh "$pg" installed recovered
+docker exec "$pg" pg_dump -U postgres -Fc installed | bash .github/release/restore_pg.sh "$pg" recovered
 
 for db in installed recovered; do
   echo "Upgrading the $db database"

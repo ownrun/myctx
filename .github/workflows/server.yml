@@ -88,6 +88,9 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install restic for the backup test
+        run: sudo apt-get update && sudo apt-get install --yes restic
+
       # Cargo builds one dependency graph and runs integration binaries in sequence.
       - name: Test the server with PostgreSQL
         env:
