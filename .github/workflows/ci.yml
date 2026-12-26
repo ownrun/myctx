@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly Monday 06:00 UTC supply-chain, RustSec advisory, and release build verification
+    # Weekly Monday 06:00 UTC supply-chain, RustSec advisory, and package verification
     - cron: "0 6 * * 1"
 
 permissions:
@@ -24,8 +24,8 @@ jobs:
     name: Choose what to run
     runs-on: ubuntu-26.04
     outputs:
-      # Outside of pull requests the release build always runs.
-      release_build: ${{ steps.changes.outputs.release_build || 'true' }}
+      # Outside of pull requests the package is always built.
+      package: ${{ steps.changes.outputs.package || 'true' }}
       candidate: ${{ steps.release.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
 
@@ -36,18 +36,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The release build is slow. Every other job runs for each pull request.
-      - name: Check if the pull request needs the release build
+      # Building the package is slow. Every other job runs for each pull request.
+      - name: Check if the pull request needs a package
         id: changes
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           token: "" # Compare the local checkout, which also lists the old path of a moved file.
           filters: |
-            release_build:
+            package:
               - .dockerignore
               - server.json
-              - .github/workflows/release-build.yml
+              - .github/workflows/package.yml
               - .github/workflows/release.yml
               - .github/actions/setup-grype/**
               - .github/release/**
@@ -98,17 +98,17 @@ jobs:
     with:
       postgres_image: ${{ needs.plan.outputs.postgres_image }}
 
-  release-build:
-    name: Release build
+  package:
+    name: Package
     needs: plan
-    if: needs.plan.outputs.release_build == 'true'
-    uses: ./.github/workflows/release-build.yml
+    if: needs.plan.outputs.package == 'true'
+    uses: ./.github/workflows/package.yml
     with:
       candidate: ${{ needs.plan.outputs.candidate == 'true' }}
 
   ci:
     name: All checks passed
-    needs: [plan, lint, database, server, frontend, release-build]
+    needs: [plan, lint, database, server, frontend, package]
     # A skipped job was not needed. Without always(), this check would be skipped after a failure and count as passed.
     if: always()
     runs-on: ubuntu-26.04

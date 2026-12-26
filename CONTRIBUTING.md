@@ -24,7 +24,7 @@ cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. Every pull request runs all of them. Only the release build starts just for the files listed there.
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. Every pull request runs all of them. Only Package starts just for the files listed there.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
 | `webapp/`, `server/` or `domain/` | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
-| `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Release build](.github/workflows/release-build.yml) | Nothing. CI runs these for you |
+| `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](.github/workflows/package.yml) | Nothing. CI runs these for you |
 | A demo in `examples/` | Browser demo, Agent demo and Offline page in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
 
 Some checks run differently on your machine:
@@ -113,6 +113,6 @@ AI tools and agents are welcome. They may write code and guides, and open issues
 
 Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
 
-[Release build](.github/workflows/release-build.yml) builds the production Dockerfile natively and extracts the Linux downloads from the tested images. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. [Tests](.github/release/image_test.py) install each image with Docker Compose, and the last release is upgraded with each download. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
 Restrict the GitHub `release` environment to `main`. To retry, rerun the failed jobs. A retry replaces an unfinished draft, but never a published version.

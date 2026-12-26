@@ -1,4 +1,4 @@
-name: Release build
+name: Package
 
 # CI calls this file. Release publishes what it built, without building again.
 on:
@@ -41,8 +41,10 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-26.04
+            download: myctx-linux-x86_64
           - arch: arm64
             runner: ubuntu-26.04-arm
+            download: myctx-linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,16 +74,18 @@ jobs:
             --label org.opencontainers.image.licenses=Apache-2.0 \
             --tag "myctx:$TAG" --output "type=docker,dest=$image" .
           gzip -n "$image"
-      - name: Test the archive and extract the standalone download
-        run: bash .github/release/smoke.sh "${{ matrix.arch }}" "$TAG"
+      - name: Load the image and copy the Linux download out of it
+        run: |
+          docker load --input "dist/myctx-image-linux-${{ matrix.arch }}.tar.gz"
+          container=$(docker create "myctx:$TAG")
+          docker cp "$container:/usr/local/bin/myctx" "dist/${{ matrix.download }}"
+          docker rm "$container"
+      - name: Test the image with the Compose files
+        run: MYCTX_IMAGE="myctx:$TAG" python3 -B .github/release/image_test.py
       - name: Upgrade the last release with the Linux download
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/release/verify_upgrade.sh dist/myctx-linux-*
-      - name: Verify production Compose installation, storage and restart
-        run: bash .github/release/verify_compose.sh "myctx:$TAG"
-      - name: Verify one-click bootstrap, TLS routing and restart
-        run: bash one-click-deploy/tests/verify_compose.sh "myctx:$TAG"
+        run: bash .github/release/verify_upgrade.sh "dist/${{ matrix.download }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}

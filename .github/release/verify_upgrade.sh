@@ -3,7 +3,7 @@
 # in place, and after restoring a backup. The Rust tests cover older versions.
 set -euo pipefail
 binary=$(realpath "${1:?pass the myctx binary}")
-# The oldest supported glibc.
+# The oldest supported glibc. A program that needs a newer one does not start here.
 debian=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 postgres=postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 scratch=$(mktemp -d)
