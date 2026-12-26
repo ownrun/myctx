@@ -77,7 +77,7 @@ impl DocumentBody {
     pub const MAX_CHARS: usize = 250_000;
 
     fn validate(s: &str) -> Result<(), DocumentBodyError> {
-        if s.len() > Self::MAX_CHARS && s.chars().count() > Self::MAX_CHARS {
+        if s.chars().count() > Self::MAX_CHARS {
             return Err(DocumentBodyError::TooLong {
                 max: Self::MAX_CHARS,
             });
