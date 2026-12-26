@@ -85,12 +85,12 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             target: UploadLinkTarget::AttachNew,
             reason: AuditReason::try_optional(Some("Upload"))?,
         };
-        for bad in [
+        [
             "bad\ntext".to_string(),
             "x".repeat(ShortDescription::MAX_CHARS + 1),
-        ] {
-            assert!(ShortDescription::try_new(bad).is_err());
-        }
+        ]
+        .into_iter()
+        .for_each(|bad| assert!(ShortDescription::try_new(bad).is_err()));
         let mut console = request.clone();
         console.scopes = EffectiveScopes::console_full();
         let (console_token, _) = caps.mint_upload(console).await?;
