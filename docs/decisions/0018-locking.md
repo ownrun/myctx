@@ -11,8 +11,7 @@ The one that does not fit is `.maintenance.lock`, a file in every encrypted loca
 store. Every upload, import and copy into such a store holds it until the database
 has saved the file, and `gc-blobs` holds it alone while it deletes. So the code for
 uploads, imports and web pages has to know how one kind of store works.
-During a clean-up, uploads wait, and fail if it takes too long. The disk must support
-file locks, which some network drives do not.
+During a clean-up, uploads wait, and fail if it takes too long.
 Plain local stores and S3 have no such lock and lose nothing.
 
 ## 2. Decision
@@ -77,8 +76,8 @@ New keys and new stores need no lock. Their files are published only if none exi
   saved the file, so the lock would end too early to help.
 - **Use a database lock for the clean-up.** Each upload would hold a connection until its
   contents are written.
-- **Lock the `keys` folder.** The lock ends by itself when a command crashes, but it
-  still needs a disk with file locks.
+- **Lock the `keys` folder.** The lock ends by itself when a command crashes, but it is
+  a second kind of lock for a case that almost never happens.
 
 ## 4. Consequences
 
