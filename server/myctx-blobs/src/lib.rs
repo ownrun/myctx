@@ -7,9 +7,9 @@
 //! Design boundary (keep it so the crate can later be extracted and published as an independent
 //! open-source crate):
 //! - Zero `unsafe` code.
-//! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds; CI enforces
-//!   this with a `cargo tree` forbidden-dependency check (`axum` is allowed only behind the
-//!   `test-util` feature for the mock S3 server).
+//! - Zero `axum`/`sqlx`/database coupling and no HTTP server framework in normal builds. `deny.toml`
+//!   rejects `sqlx` and `myctx-core`. It cannot check that `axum` stays behind the `test-util`
+//!   feature, which the mock S3 server needs.
 //! - Depends only on the leaf `myctx-types` and `myctx-config` crates; never on
 //!   `myctx-core` or any app/HTTP crate.
 //! - Public types and errors stay app-agnostic: no RLS, user, session, or MCP concepts, and no

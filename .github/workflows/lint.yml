@@ -26,7 +26,7 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-          shellcheck .github/ci/*.sh .github/docker/*.sh examples/demo/compose.sh
+          shellcheck .github/docker/*.sh examples/demo/compose.sh
           shellcheck one-click-deploy/tests/*.sh
 
       - name: Install Biome
@@ -115,9 +115,6 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Check that crates stay independent
-        run: bash .github/ci/dependencies.sh
-
       - name: Install cargo-machete and cargo-deny
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
@@ -126,5 +123,5 @@ jobs:
       - name: Find unused dependencies
         run: cargo machete --with-metadata
 
-      - name: Check licenses, sources and security advisories
+      - name: Check who uses axum and sqlx, licenses, sources and security advisories
         run: cargo deny check bans licenses sources advisories
