@@ -23,13 +23,13 @@ a version that the person never saw
 
 ## 2. Decision
 
-The table `vault.items` replaces the tables `vault.files`, `vault.secrets` and
-`vault.secret_versions`. An item is a file or a field, and one row is one version of it.
+The table `vault.entries` replaces the tables `vault.files`, `vault.secrets` and
+`vault.secret_versions`. An entry is a file or a field, and one row is one version of it.
 
 | Column | Meaning |
 | --- | --- |
 | `id`, `document_id`, `kind` | `kind` is `file` or `field` |
-| `series_id`, `revision` | The versions of one item, counted from 1 |
+| `series_id`, `revision` | The versions of one entry, counted from 1 |
 | `name`, `description`, `is_secret` | A field is always secret |
 | `replaced`, `archived_at` | A newer version exists. Not current since then |
 | `created_by`, `created_at` | Who added this version, and when |
@@ -42,12 +42,12 @@ The table `vault.items` replaces the tables `vault.files`, `vault.secrets` and
   Links and approvals use the ID. A trigger refuses any change to the kind, the value,
   the checksum and the name of a field, also in old versions. Today the server cannot
   write to the history of fields at all, so this needs its own test.
-- **A save names the version it replaces**, or says that the item is new. If that is no
+- **A save names the version it replaces**, or says that the entry is new. If that is no
   longer true, the save is refused with a conflict. A form with several fields saves all
   of them or none.
 - **Saving the same value again changes nothing**, so approvals stay. The server decrypts
   and compares, as today.
-- **Removing an item archives it.** Its approvals end. It can be restored, unless another
+- **Removing an entry archives it.** Its approvals end. It can be restored, unless another
   current field has its name.
 - **A save locks the document** (`FOR NO KEY UPDATE`). Other saves, new shares and
   requests of assistants wait for it. This keeps the limits on fields exact, and a request
@@ -57,24 +57,24 @@ The table `vault.items` replaces the tables `vault.files`, `vault.secrets` and
   field that exists, as today.
 - **The role on the document decides**, as today. Nothing here gives a person or an
   assistant a new right, except in [2.4](#24-what-changes-for-people).
-- **One row rule protects secret items**: only the console opens them. An assistant
+- **One row rule protects secret entries**: only the console opens them. An assistant
   needs an approval, which one function checks. A field gets the rules that a secret
   file has today.
-- **Opening a secret item in the console is recorded.** Today only fields are. A viewer
+- **Opening a secret entry in the console is recorded.** Today only fields are. A viewer
   loads one file with many requests, so only the first one of a person in a short period
   counts. The route in the console records it before it sends the file, not the shared
   code that also reads files for search.
 
 ### 2.2 How code for files stays away from fields
 
-`vault.files` stays as a view of the items that are files, with the column names of today.
+`vault.files` stays as a view of the entries that are files, with the column names of today.
 It applies the row rules of the person who asks. Everything that is only about files keeps
 using it: lists, counts, uploads, downloads, page text, embeddings, quotas and
-`gc-blobs`. Only code for fields and the shared rules use `vault.items`. Without the view,
+`gc-blobs`. Only code for fields and the shared rules use `vault.entries`. Without the view,
 each of these places could show a field as a file.
 
-The audit log records named columns of an item, never `value`. Each rule for reading the
-log gets a case for `vault.items` and a test that denies access, because some of them allow
+The audit log records named columns of an entry, never `value`. Each rule for reading the
+log gets a case for `vault.entries` and a test that denies access, because some of them allow
 a table that they do not know.
 
 ### 2.3 What stays different
@@ -108,11 +108,12 @@ a table that they do not know.
 
 | Word | Meaning |
 | --- | --- |
-| Owner | Has the role `owner` on the document, and so controls its items |
+| Entry | A file or a field. Not "item": old records of the audit log use `item_id` for a document |
+| Owner | Has the role `owner` on the document, and so controls its entries |
 | Creator | Added this version. Never changes, and gives no rights |
-| Payer | Whose quota an item counts against. Starts as the creator |
+| Payer | Whose quota an entry counts against. Starts as the creator |
 
-An item has no owner of its own. The payer stays in `context.quota_objects`, because it
+An entry has no owner of its own. The payer stays in `context.quota_objects`, because it
 moves when two accounts are merged
 ([#218](https://github.com/ownrun/myctx/issues/218)) and the creator does not.
 
@@ -122,7 +123,7 @@ One migration, while the server is stopped:
 
 1. **Stop if a value is not encrypted**, and say to run `db encrypt-secrets` of v0.1.10
    first. Nothing is changed.
-2. **Rename `vault.files` to `vault.items` and add the missing columns.** The rows keep
+2. **Rename `vault.files` to `vault.entries` and add the missing columns.** The rows keep
    their IDs, so links, approvals, page text and search data stay valid.
 3. **Turn each change of a field into a row.** `changed_fields` names the fields of a
    save. The encrypted text cannot be compared, because `db encrypt-secrets` wrote
@@ -131,10 +132,10 @@ One migration, while the server is stopped:
    decrypted under another name. The stricter rules for file names do not apply to them.
 4. **Point each "Always allow" to the row of its field.** Open requests and one-time
    approvals are deleted. They last only minutes, and the server is stopped.
-5. **Replace `from_secret_version` with the date of access.** The rules for old entries of
+5. **Replace `from_secret_version` with the date of access.** The rules for old records of
    the audit log already need that date too.
 6. **Check, then drop the old tables.** The current fields must be equal, each approval
-   must have its item, and each earlier version must have the same fields as before.
+   must have its entry, and each earlier version must have the same fields as before.
    Otherwise the migration stops and changes nothing.
 
 No value is decrypted, so the migration needs no key: a value is bound to its document
@@ -178,7 +179,7 @@ version number of the whole document disappears from all of them.
 - One set of row rules, one approval target, one history and one save. Functions that
   compare encrypted text, count document versions of secrets and copy all fields go away.
 - A save stores only what changed. Today it stores every field again.
-- Old entries of the audit log keep the names `vault.files` and `vault.secrets`. The rules
+- Old records of the audit log keep the names `vault.files` and `vault.secrets`. The rules
   still have a case for them.
 - A field that is renamed needs a new value, because the old one is bound to its name.
 - An older console does not work with the new API. It is part of the server, so a reload
