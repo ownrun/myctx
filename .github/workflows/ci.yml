@@ -43,7 +43,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
-          token: '' # Compare the local checkout, which also lists the old path of a moved file.
+          token: "" # Compare the local checkout, which also lists the old path of a moved file.
           filters: .github/ci/paths.yml
 
       - name: Check release notes and whether this commit can be released

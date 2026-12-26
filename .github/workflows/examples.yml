@@ -3,21 +3,21 @@ name: Examples
 on:
   pull_request:
     paths:
-      - '.github/workflows/examples.yml'
+      - ".github/workflows/examples.yml"
       # The demo Dockerfile copies the workspace members by name.
-      - 'Cargo.toml'
-      - 'examples/**'
+      - "Cargo.toml"
+      - "examples/**"
       # The demos create their databases from these files.
-      - 'postgres/migrations/**'
-      - 'server/myctx/sql/**'
+      - "postgres/migrations/**"
+      - "server/myctx/sql/**"
   push:
     branches: [main]
     paths:
-      - '.github/workflows/examples.yml'
-      - 'Cargo.toml'
-      - 'examples/**'
-      - 'postgres/migrations/**'
-      - 'server/myctx/sql/**'
+      - ".github/workflows/examples.yml"
+      - "Cargo.toml"
+      - "examples/**"
+      - "postgres/migrations/**"
+      - "server/myctx/sql/**"
   schedule:
     # Weekly, for other server changes
     - cron: "0 7 * * 1"
