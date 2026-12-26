@@ -1,6 +1,5 @@
-"""Regression tests for CI routing, packaging work and release retries."""
+"""Tests for the migration, packaging and release scripts."""
 import gzip
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,186 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import changes
 import history
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github"))
 import release
-
-
-def path_cases():
-    server = changes.SERVER
-    return [
-        ("docs/setup.md", set()),
-        ("rustfmt.toml", {"lint"}),
-        ("dylint.toml", {"lint"}),
-        ("server/myctx/src/main.rs", server | {"lint"}),
-        ("webapp/myctx-web/src/main.rs", {"lint", "webapp", "demo"}),
-        (".rumdl.toml", set()),
-        (".github/ci/changes.py", changes.SUITES - {"package"}),
-        (".github/ci/history.py", changes.SUITES - {"package"}),
-        ("deny.toml", {"dependencies"}),
-        ("server.json", {"mcp", "package"}),
-        (".github/workflows/publish-mcp.yml", {"mcp"}),
-        (".github/actions/validate-mcp/action.yml", {"mcp"}),
-        (".github/ci/dependencies.sh", {"dependencies"}),
-        ("CHANGELOG.md", {"mcp"}),
-        ("examples/demo/preview/template.html", {"preview"}),
-        ("examples/demo/stories.sql", {"demo", "preview"}),
-        ("examples/demo/home-policy.pdf", {"demo", "pdf", "preview"}),
-        ("postgres/tests/example file.sql", {"sql"}),
-        ("server/myctx/assets/icon.svg", server),
-        (".github/actions/build-web/action.yml", {"webapp", "demo"}),
-        ("examples/demo/compose.yaml", {"demo"}),
-        ("examples/demo/demo.toml", {"demo", "rust"}),
-        ("examples/integrations/rauthy-external-as/myctx.toml", {"agent", "rust"}),
-        ("examples/integrations/rauthy-external-as/bootstrap/scopes.json", {"agent", "rust"}),
-        ("examples/integrations/pdf/extract.py", {"pdf"}),
-        (".github/workflows/demo.yml", {"preview"}),
-        (".dockerignore", changes.SUITES),
-        ("examples/integrations/docker/Dockerfile", {"package"}),
-        ("examples/integrations/docker/init-db.sh", {"package"}),
-        ("server/myctx/src/admin_cli/provision.rs", server | {"lint", "package", "agent"}),
-        ("examples/compose.postgres.yaml", server | {"demo", "agent", "preview", "package"}),
-        ("one-click-deploy/compose.yaml", {"package"}),
-        ("one-click-deploy/tests/verify_compose.sh", {"package"}),
-        ("one-click-deploy/templates/render.py", {"package"}),
-        ("one-click-deploy/providers/railway/railway.ts", {"package"}),
-        ("one-click-deploy/README.md", set()),
-        ("examples/demo/Dockerfile", {"demo", "agent"}),
-        ("postgres/migrations/new.up.sql", server | {"demo", "agent", "preview", "package"}),
-        (".github/docker/verify_bootstrap.sh", {"package"}),
-        (".github/docker/verify_compose.sh", {"package"}),
-        (".github/docker/verify_upgrade.sh", {"package"}),
-        ("server/myctx/src/admin_cli/mod.rs", server | {"lint", "package"}),
-        ("server/myctx-config/src/files.rs", server | {"lint", "package"}),
-        (".github/docker/restore_pg.sh", {"rust", "operations", "package"}),
-        (".github/release.py", {"mcp", "package"}),
-        ("server/myctx/src/pdf.rs", server | {"lint", "package"}),
-        ("webapp/myctx-browser-tests/Cargo.toml", server | {"lint", "dependencies", "webapp", "demo"}),
-        ("webapp/myctx-browser-tests/src/lib.rs", {"lint", "demo", "webapp"}),
-        (".github/docker/verify_registry.sh", {"package"}),
-        (".github/docker/fixtures/persistence.sql", {"package"}),
-        ("examples/demo/records.sql", {"preview"}),
-        ("webapp/myctx-browser-tests/tests/demo.rs", {"lint", "demo"}),
-        ("webapp/myctx-browser-tests/tests/wasm.rs", {"lint", "webapp"}),
-        ("webapp/myctx-browser-tests/tests/wasm/feed.rs", {"lint", "webapp"}),
-        ("postgres/migrations/invalid.md", {"sql"}),
-        ("postgres/tests/permissions.sql", {"sql"}),
-        ("postgres/benchmarks/search_previews.sql", set()),
-        ("postgres/tests/postgres.rs", {"lint", "rust", "sql"}),
-        ("postgres/src/lib.rs", server | {"lint"}),
-        ("server/myctx-api-tests/tests/http/main.rs", {"lint", "rust", "api"}),
-        ("server/myctx-api-tests/src/lib.rs", {"lint", "rust", "api"}),
-        ("server/myctx-test-support/src/fixtures.rs", {"lint", "rust", "api", "operations"}),
-        ("server/myctx/tests/ops/admin.rs", {"lint", "rust", "operations"}),
-        ("server/myctx-store/tests/indexing/main.rs", {"lint", "rust", "components"}),
-        ("server/myctx-files/tests/links.rs", {"lint", "rust", "components"}),
-        ("server/myctx-sources/tests/drafts.rs", {"lint", "rust", "components"}),
-        ("webapp/myctx-web/styles/00-tokens.css", {"webapp", "demo"}),
-        ("webapp/myctx-web/src/app.rs", {"lint", "webapp", "demo"}),
-        ("webapp/myctx-web/Trunk.toml", {"webapp", "demo"}),
-        ("domain/myctx-types/src/lib.rs", server | {"lint", "webapp", "demo"}),
-        ("Cargo.toml", changes.SUITES - {"package"}),
-        ("webapp/myctx-web/Cargo.toml", server | {"lint", "dependencies", "webapp", "demo"}),
-    ]
-
-
-def fixtures(root):
-    root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=alice", "-c", "user.email=alice@example.com",
-                    "-c", "commit.gpgsign=false", "commit", "-qm", "fixtures", "--allow-empty"],
-                   cwd=root, check=True)
-    for path, _ in path_cases():
-        file = root / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.touch()
-    subprocess.run(["git", "add", "-f", "."], cwd=root, check=True)
-
-
-class Routing(unittest.TestCase):
-    @unittest.skipUnless("FILTER_RESULTS" in os.environ, "requires the paths-filter fixture step")
-    def test_paths(self):
-        outputs = json.loads(os.environ["FILTER_RESULTS"])
-        groups = {key.removesuffix("_files"): json.loads(value)
-                  for key, value in outputs.items() if key.endswith("_files")}
-        for path, expected in path_cases():
-            with self.subTest(path=path):
-                matches = [key for key, files in groups.items() if path in files]
-                self.assertIn("changed", matches)
-                self.assertEqual(changes.plan(json.dumps(matches)), expected)
-
-    def test_package_already_renders_preview(self):
-        flags = {suite: "false" for suite in changes.SUITES | {"candidate"}}
-        flags.update(package="true", preview="true")
-        needs = {job: {"result": "skipped"} for job in changes.JOBS}
-        needs["checks"] = {"result": "success", "outputs": flags}
-        needs["package"]["result"] = "success"
-        with patch("builtins.print"), patch.dict(os.environ, GITHUB_STEP_SUMMARY=os.devnull):
-            changes.check(needs)
-            needs["demo"]["result"] = "success"
-            with self.assertRaises(SystemExit):
-                changes.check(needs)
-
-    def test_fallback_and_rename(self):
-        for filters in (None, "", "[]"):
-            self.assertEqual(changes.plan(filters), changes.SUITES)
-        self.assertEqual(changes.plan('["changed","server","lint"]'), changes.SERVER | {"lint"})
-        self.assertEqual(changes.plan('["changed","full"]'), changes.SUITES - {"package"})
-        self.assertEqual(changes.plan('["changed","full","package"]'), changes.SUITES)
-
-    @patch("release.version", return_value="v1.0.0")
-    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
-    def test_release_inputs(self, version):
-        main = "refs/heads/main"
-        with patch("subprocess.check_output", return_value=""), patch.object(
-            Path, "read_text", return_value="## v1.0.0\n\nNotes"
-        ):
-            for event in ("push", "workflow_dispatch"):
-                self.assertTrue(release.ci_preflight(event, main, True))
-                self.assertFalse(release.ci_preflight(event, main, False))
-                self.assertFalse(release.ci_preflight(event, "refs/heads/other", True))
-            self.assertFalse(release.ci_preflight("schedule", main, True))
-            self.assertFalse(release.ci_preflight("pull_request", main, True))
-        with patch("subprocess.check_output", return_value="v1.0.0"):
-            self.assertFalse(release.ci_preflight("push", main, True))
-
-    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
-    def test_version_bump_cannot_merge_without_notes(self):
-        for log in ("## Unreleased", "## v1.1.0\n\n## v1.0.0\n\nEarlier"):
-            with self.subTest(log=log), patch("release.version", side_effect=["v1.1.0", "v1.0.0"]), \
-                    patch("subprocess.check_output", return_value=""), patch.object(Path, "read_text", return_value=log):
-                with self.assertRaisesRegex(SystemExit, "CHANGELOG"):
-                    release.ci_preflight("pull_request", "refs/pull/1/merge", True)
-
-    def test_registry_uses_workspace_version(self):
-        with patch.object(Path, "read_text", return_value='{"version":"old","name":"com.example/demo"}'):
-            self.assertEqual(release.registry_metadata("v1.2.3"), {"version": "1.2.3", "name": "com.example/demo"})
-
-    @patch("builtins.print")
-    @patch.dict(os.environ, GITHUB_STEP_SUMMARY=os.devnull)
-    def test_skipped_required_job(self, _print):
-        flags = {suite: "false" for suite in changes.SUITES | {"candidate"}}
-        needs = {job: {"result": "skipped"} for job in changes.JOBS}
-        needs["checks"] = {"result": "success", "outputs": flags}
-        changes.check(needs)
-        for suite in changes.SUITES:
-            with self.subTest(suite=suite):
-                flags[suite] = "true"
-                job = "postgres" if suite in changes.LIVE else {
-                    "preview": "demo", "agent": "demo"
-                }.get(suite, suite)
-                with self.assertRaises(SystemExit):
-                    changes.check(needs)
-                needs[job]["result"] = "success"
-                changes.check(needs)
-                needs[job]["result"] = "skipped"
-                flags[suite] = "false"
-        flags["candidate"] = "true"
-        with self.assertRaises(SystemExit):
-            changes.check(needs)
 
 
 class RepositoryChecks(unittest.TestCase):
@@ -298,6 +122,33 @@ test "$arch" != amd64
 
 
 class Release(unittest.TestCase):
+    @patch("release.version", return_value="v1.0.0")
+    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
+    def test_release_inputs(self, version):
+        main = "refs/heads/main"
+        with patch("subprocess.check_output", return_value=""), patch.object(
+            Path, "read_text", return_value="## v1.0.0\n\nNotes"
+        ):
+            for event in ("push", "workflow_dispatch"):
+                self.assertTrue(release.ci_preflight(event, main))
+                self.assertFalse(release.ci_preflight(event, "refs/heads/other"))
+            self.assertFalse(release.ci_preflight("schedule", main))
+            self.assertFalse(release.ci_preflight("pull_request", main))
+        with patch("subprocess.check_output", return_value="v1.0.0"):
+            self.assertFalse(release.ci_preflight("push", main))
+
+    @patch.dict(os.environ, GITHUB_REPOSITORY="example/myctx", GITHUB_SHA="abc", BASE_SHA="base")
+    def test_version_bump_cannot_merge_without_notes(self):
+        for log in ("## Unreleased", "## v1.1.0\n\n## v1.0.0\n\nEarlier"):
+            with self.subTest(log=log), patch("release.version", side_effect=["v1.1.0", "v1.0.0"]), \
+                    patch("subprocess.check_output", return_value=""), patch.object(Path, "read_text", return_value=log):
+                with self.assertRaisesRegex(SystemExit, "CHANGELOG"):
+                    release.ci_preflight("pull_request", "refs/pull/1/merge")
+
+    def test_registry_uses_workspace_version(self):
+        with patch.object(Path, "read_text", return_value='{"version":"old","name":"com.example/demo"}'):
+            self.assertEqual(release.registry_metadata("v1.2.3"), {"version": "1.2.3", "name": "com.example/demo"})
+
     def test_registry_retry_never_replaces_a_version(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -408,10 +259,3 @@ esac
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args_list[0].args[0][:3], ["gh", "release", "create"])
         self.assertEqual(run.call_args_list[1].args[0][:3], ["gh", "release", "upload"])
-
-
-if __name__ == "__main__":
-    if sys.argv[1:2] == ["--fixtures"]:
-        fixtures(Path(sys.argv[2]))
-    else:
-        unittest.main()

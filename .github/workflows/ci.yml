@@ -30,21 +30,16 @@ jobs:
     name: Repository
     runs-on: ubuntu-26.04
     outputs:
-      lint: ${{ steps.changes.outputs.lint }}
-      rust: ${{ steps.changes.outputs.rust }}
-      dependencies: ${{ steps.changes.outputs.dependencies }}
-      webapp: ${{ steps.changes.outputs.webapp }}
-      sql: ${{ steps.changes.outputs.sql }}
-      api: ${{ steps.changes.outputs.api }}
-      operations: ${{ steps.changes.outputs.operations }}
-      components: ${{ steps.changes.outputs.components }}
-      package: ${{ steps.changes.outputs.package }}
-      mcp: ${{ steps.changes.outputs.mcp }}
-      preview: ${{ steps.changes.outputs.preview }}
-      agent: ${{ steps.changes.outputs.agent }}
-      demo: ${{ steps.changes.outputs.demo }}
-      pdf: ${{ steps.changes.outputs.pdf }}
-      candidate: ${{ steps.changes.outputs.candidate }}
+      # The filter runs only on pull requests. Without its answer, every job runs.
+      rust: ${{ steps.changes.outputs.rust || 'true' }}
+      dependencies: ${{ steps.changes.outputs.dependencies || 'true' }}
+      mcp: ${{ steps.changes.outputs.mcp || 'true' }}
+      backend: ${{ steps.changes.outputs.backend || 'true' }}
+      frontend: ${{ steps.changes.outputs.frontend || 'true' }}
+      demo: ${{ steps.changes.outputs.demo || 'true' }}
+      packages: ${{ steps.changes.outputs.packages || 'true' }}
+      pdf: ${{ steps.changes.outputs.pdf || 'true' }}
+      candidate: ${{ steps.release.outputs.candidate }}
       postgres_image: ${{ steps.database.outputs.image }}
 
     steps:
@@ -54,21 +49,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Detect both sides of file moves using the local checkout
-        id: diff
+      - name: Find which jobs the pull request needs
+        id: changes
         if: github.event_name == 'pull_request'
-        uses: &paths_filter dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
-          token: ''
-          predicate-quantifier: some-with-excludes
+          token: '' # Compare the local checkout, which also lists the old path of a moved file.
           filters: .github/ci/paths.yml
 
-      - name: Select suites and check release eligibility
-        id: changes
+      - name: Check release notes and whether this commit can be released
+        id: release
         env:
-          MATCHED_FILTERS: ${{ steps.diff.outputs.changes }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 -B .github/ci/changes.py >> "$GITHUB_OUTPUT"
+        run: |
+          candidate=$(python3 -B .github/release.py candidate)
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
 
       - name: Resolve the PostgreSQL image
         id: database
@@ -81,23 +76,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 -B .github/ci/history.py
 
-      - name: Prepare an isolated Git diff for routing tests
-        run: python3 -B .github/ci/test_ci.py --fixtures "$RUNNER_TEMP/path-tests"
-
-      - name: Exercise the real path filters on test files
-        id: fixtures
-        uses: *paths_filter
-        with:
-          token: ''
-          base: HEAD
-          working-directory: ${{ runner.temp }}/path-tests
-          predicate-quantifier: some-with-excludes
-          filters: ${{ github.workspace }}/.github/ci/paths.yml
-          list-files: json
-
-      - name: Test workflow decisions and release guardrails
-        env:
-          FILTER_RESULTS: ${{ toJSON(steps.fixtures.outputs) }}
+      - name: Test migration, packaging and release scripts
         run: python3 -B -m unittest discover -s .github/ci
 
       - name: Check workflows and packaging scripts
@@ -157,7 +136,7 @@ jobs:
   lint:
     name: Format and project rules
     needs: checks
-    if: needs.checks.outputs.lint == 'true'
+    if: needs.checks.outputs.rust == 'true'
     runs-on: ubuntu-26.04
     env:
       # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
@@ -194,7 +173,7 @@ jobs:
   rust:
     name: Backend
     needs: checks
-    if: needs.checks.outputs.rust == 'true'
+    if: needs.checks.outputs.backend == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -235,7 +214,7 @@ jobs:
   webapp:
     name: Frontend
     needs: checks
-    if: needs.checks.outputs.webapp == 'true'
+    if: needs.checks.outputs.frontend == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -293,9 +272,7 @@ jobs:
   postgres:
     name: Backend (database)
     needs: checks
-    if: >-
-      needs.checks.outputs.sql == 'true' || needs.checks.outputs.api == 'true' ||
-      needs.checks.outputs.operations == 'true' || needs.checks.outputs.components == 'true'
+    if: needs.checks.outputs.backend == 'true'
     runs-on: ubuntu-26.04
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
@@ -334,13 +311,7 @@ jobs:
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: >-
-          cargo test --locked
-          ${{ needs.checks.outputs.sql == 'true' && '-p myctx-postgres-tests' || '' }}
-          ${{ needs.checks.outputs.api == 'true' && '-p myctx-api-tests' || '' }}
-          ${{ needs.checks.outputs.components == 'true' && '-p myctx-files -p myctx-sources -p myctx-store' || '' }}
-          ${{ needs.checks.outputs.operations == 'true' && '-p myctx' || '' }}
-          --test '*' -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx -p myctx-postgres-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored --nocapture
 
   mcp:
     name: MCP registry
@@ -361,7 +332,7 @@ jobs:
   package:
     name: Packages
     needs: checks
-    if: needs.checks.outputs.package == 'true'
+    if: needs.checks.outputs.packages == 'true'
     uses: ./.github/workflows/package.yml
     with:
       candidate: ${{ needs.checks.outputs.candidate == 'true' }}
@@ -369,7 +340,7 @@ jobs:
   demo:
     name: Demo
     needs: checks
-    if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true') || (needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true')
+    if: needs.checks.outputs.demo == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -378,9 +349,7 @@ jobs:
           persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: (needs.checks.outputs.demo == 'true' || needs.checks.outputs.agent == 'true')
       - name: Start the agent demo
-        if: needs.checks.outputs.agent == 'true'
         working-directory: examples/integrations/rauthy-external-as
         run: |
           docker compose config -q
@@ -394,22 +363,18 @@ jobs:
           docker compose up -d --no-build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
       - name: Setup Rust toolchain for browser demo tests
-        if: needs.checks.outputs.demo == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
       - name: Cache Cargo artifacts for browser demo tests
-        if: needs.checks.outputs.demo == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-debug-demo
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/build-web
-        if: needs.checks.outputs.demo == 'true'
       - name: Test the browser demo
-        if: needs.checks.outputs.demo == 'true'
         working-directory: examples/demo
         run: |
           DOCKER_DEFAULT_PLATFORM=linux/arm64 ./compose.sh config -q
@@ -421,10 +386,9 @@ jobs:
           curl -fsS http://127.0.0.1:8091/healthz
           cargo test --locked -p myctx-browser-tests --test demo -- --ignored
       - name: Render the offline demo
-        if: needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'pull_request' && needs.checks.outputs.preview == 'true' && needs.checks.outputs.package != 'true'
+        if: github.event_name == 'pull_request'
         with:
           name: myctx-demo
           path: ${{ runner.temp }}/myctx-demo.html
@@ -455,13 +419,13 @@ jobs:
 
   ci:
     needs: [checks, dependencies, lint, rust, webapp, postgres, mcp, package, demo, pdf]
+    # A skipped job was not needed. Without always(), this check would be skipped after a failure and count as passed.
     if: always()
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify requested jobs ran successfully
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 -B .github/ci/changes.py --check
+      - name: Fail if any job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - name: Announce the release bundle
+        if: needs.checks.outputs.candidate == 'true'
+        run: echo "Release bundle verified. Dispatch Release while this commit is current on main." >> "$GITHUB_STEP_SUMMARY"

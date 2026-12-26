@@ -1,115 +1,85 @@
-# Used with paths-filter's some-with-excludes. A negative glob vetoes a match.
-# Keep the catch-all so empty diffs and checks-only edits remain distinct.
-changed: '**'
-full:
-  - Cargo.toml
-  - Cargo.lock
-  - .dockerignore
-  - .github/actionlint.yaml
+# Which files start which CI jobs on a pull request. Pushes to main and manual runs start every job.
+# A file in no list starts only the Repository job, so add new folders here.
+rust:
   - .github/workflows/ci.yml
-  - .github/ci/{changes.py,paths.yml,history.py}
-
-# Unknown paths retain backend coverage. Narrower rules below are additive.
-server:
-  - '**'
-  - '!**/*.[mM][dD]'
-  - '!docs/assets/**'
-  - '!{.rumdl.toml,LICENSE,deny.toml,dylint.toml,rustfmt.toml,server.json}'
-  - '!.github/{ci,docker,actions}/**'
-  - '!.github/workflows/{demo,release,package,publish-mcp,providers}.yml'
-  - '!.github/release.py'
-  - '!examples/{demo,integrations/{docker,caddy,pdf,rauthy-external-as}}/**'
-  - '!one-click-deploy/**'
-  - '!server/{myctx-api-tests,myctx-test-support}/**'
-  - '!server/{myctx,myctx-files,myctx-sources,myctx-store}/tests/**'
-  - '!postgres/{tests,benchmarks}/**'
-  - '!webapp/**'
-manifest: '**/Cargo.toml'
-lint:
-  - dylint.toml
+  - '**/Cargo.toml'
+  - Cargo.lock
+  - clippy.toml
   - '**/*.rs'
+  - dylint.toml
   - rustfmt.toml
+
 dependencies:
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
   - deny.toml
   - .github/ci/dependencies.sh
-webapp:
-  - .github/actions/build-web/**
-  - 'webapp/**'
-  - '!webapp/myctx-browser-tests/tests/demo.rs'
-  - 'domain/**'
-  - '!**/*.[mM][dD]'
-rust:
-  - 'postgres/tests/*.rs'
-  - examples/demo/demo.toml
-  - 'examples/integrations/rauthy-external-as/{myctx.toml,bootstrap/**}'
-sql:
-  - 'postgres/migrations/**'
-  - 'postgres/tests/**'
-api:
-  - 'server/myctx-api-tests/**'
-  - 'server/myctx-test-support/**'
-  - '!**/*.[mM][dD]'
-components:
-  - 'server/{myctx-files,myctx-sources,myctx-store}/tests/**'
-  - '!**/*.[mM][dD]'
-operations:
-  - 'server/myctx/tests/**'
-  - 'server/myctx-test-support/**'
-  - .github/docker/restore_pg.sh
-  - '!**/*.[mM][dD]'
+
 mcp:
+  - .github/workflows/ci.yml
+  - Cargo.toml
   - server.json
-  - CHANGELOG.md
   - .github/release.py
   - .github/actions/validate-mcp/**
-  - '.github/workflows/{publish-mcp,release}.yml'
-package:
+  - .github/workflows/publish-mcp.yml
+
+backend:
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
+  - clippy.toml
+  - domain/**
+  - server/**
+  - postgres/**
+  # Tests read the example configs, demo data and backup script.
+  - examples/**
+  - .github/docker/restore_pg.sh
+
+frontend:
+  - .github/workflows/ci.yml
+  - '**/Cargo.toml'
+  - Cargo.lock
+  - clippy.toml
+  - domain/**
+  - webapp/**
+  - .github/actions/build-web/**
+
+demo:
+  - .github/workflows/ci.yml
+  - Cargo.toml
+  - Cargo.lock
+  - domain/**
+  - webapp/**
+  - server/myctx-http/**
+  - postgres/migrations/**
+  - server/myctx/sql/**
+  - examples/compose.postgres.yaml
+  - examples/config/**
+  - examples/demo/**
+  - examples/integrations/rauthy-external-as/**
+  - .github/actions/build-web/**
+
+packages:
   - .dockerignore
   - server.json
   - .github/release.py
-  - '.github/workflows/{package,release}.yml'
+  - .github/workflows/package.yml
+  - .github/workflows/release.yml
   - .github/actions/setup-grype/**
   - .github/docker/**
-  - '!.github/docker/scan-providers.sh'
+  - postgres/migrations/**
+  - server/myctx/sql/**
+  - examples/compose.postgres.yaml
+  - server/myctx/src/admin_cli/**
   - server/myctx/src/pdf.rs
-  - 'server/myctx/src/admin_cli/**'
-  - 'server/myctx-config/src/**'
-  - 'one-click-deploy/**'
-  - 'examples/integrations/{docker,caddy}/**'
-  - &config examples/config/config.toml
-  - &database ['postgres/migrations/**', 'server/myctx/sql/roles.sql', 'examples/compose.postgres.yaml']
-  - '!**/*.[mM][dD]'
-demo:
-  - .github/actions/build-web/**
-  - 'webapp/myctx-web/**'
-  - 'webapp/myctx-text/**'
-  - 'domain/**'
-  - webapp/myctx-browser-tests/Cargo.toml
-  - 'webapp/myctx-browser-tests/src/**'
-  - webapp/myctx-browser-tests/tests/demo.rs
-  - 'server/myctx-http/src/**'
-  - *database
-  - *config
-  - examples/demo/**
-  - '!examples/demo/preview/**'
-  - '!examples/demo/run.sh'
-  - '!examples/demo/records.sql'
-  - '!**/*.[mM][dD]'
-agent:
-  - *database
-  - server/myctx/src/admin_cli/provision.rs
-  - *config
-  - examples/demo/Dockerfile
-  - examples/demo/Dockerfile.dockerignore
-  - examples/integrations/rauthy-external-as/**
-  - '!**/*.[mM][dD]'
-preview:
-  - *database
-  - .github/workflows/demo.yml
-  - examples/demo/preview/**
-  - 'examples/demo/{run.sh,records.sql,stories.sql,approval.sql,home-policy.pdf}'
-  - '!**/*.[mM][dD]'
+  - server/myctx-config/src/**
+  - examples/config/**
+  - examples/integrations/docker/**
+  - examples/integrations/caddy/**
+  - one-click-deploy/**
+
 pdf:
-  - examples/demo/home-policy.pdf
+  - .github/workflows/ci.yml
   - examples/integrations/pdf/**
-  - '!**/*.[mM][dD]'
+  - examples/demo/home-policy.pdf
