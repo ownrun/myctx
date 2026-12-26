@@ -74,15 +74,15 @@ async fn cli_lifecycle() -> Result<()> {
             .await?;
         let other_version = "not the ones of this myctx version";
         check_failure(other_version)?;
-        for command in [
+        [
             &["gc-blobs", "--all-stores"][..],
             &["users", "list"],
             &["ownership", "orphans"],
             &["embeddings"],
             &["search-languages"],
-        ] {
-            cli(db, command, Some(other_version))?;
-        }
+        ]
+        .into_iter()
+        .try_for_each(|command| cli(db, command, Some(other_version)).map(drop))?;
         run(&["db", "migrate"])?;
         run(&["users", "list"])?;
 
