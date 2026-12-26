@@ -13,7 +13,7 @@ jiff = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true, features = ["schemars"] }
 myctx-files = { workspace = true }
-myctx-sources = { workspace = true, features = ["schemars"] }
+myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
 myctx-types = { workspace = true, features = ["schemars"] }
 rmcp = { workspace = true }
