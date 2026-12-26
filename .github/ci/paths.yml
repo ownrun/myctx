@@ -27,6 +27,8 @@ mcp:
 # Also starts the Database job, whose tests run the server's migration commands.
 server:
   - .github/workflows/ci.yml
+  - .github/workflows/database.yml
+  - .github/workflows/server.yml
   - '**/Cargo.toml'
   - Cargo.lock
   - clippy.toml
@@ -39,6 +41,7 @@ server:
 
 frontend:
   - .github/workflows/ci.yml
+  - .github/workflows/frontend.yml
   - '**/Cargo.toml'
   - Cargo.lock
   - clippy.toml

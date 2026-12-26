@@ -59,7 +59,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 | PostgreSQL roles and SQL schemas | `server/myctx/sql/roles.sql` and `postgres/migrations/` | Explain conceptual boundaries; avoid full role or table inventories |
 | Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse the cast across examples |
 | Project rules | `AGENTS.md` | `CONTRIBUTING.md` links here instead of repeating them |
-| Verification commands | `.github/workflows/ci.yml` | Link to its jobs; do not copy the commands |
+| Verification commands | `.github/workflows/ci.yml` and the files it calls | Link to their jobs; do not copy the commands |
 | Design proposals, local setup, pull requests and releases | `CONTRIBUTING.md` | `AGENTS.md` links here |
 
 ## MCP tools
@@ -72,4 +72,4 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 ## Verification Commands
 
-[CI](.github/workflows/ci.yml) is the list of commands. Its jobs are named after the parts of the project, and each step is one check. Run the steps of the jobs that [match your change](CONTRIBUTING.md#build-and-test).
+[CI](.github/workflows/ci.yml) and the files it calls are the list of commands. They are named after the parts of the project, and each step is one check. Run the steps of the jobs that [match your change](CONTRIBUTING.md#build-and-test).
