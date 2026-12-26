@@ -20,7 +20,7 @@ use myctx_wire::content::{
 pub(in crate::pages::documents) use self::model::extract_secret_entries;
 use self::model::{
     MAX_KEY_CHARS, MAX_SECRET_FIELDS, SECRET_AUTOHIDE, SecretFieldRow, granted_agents_by_field,
-    secret_data_to_rows, validate_secret_rows,
+    restored_message, saved_message, secret_data_to_rows, validate_secret_rows,
 };
 use self::reads::SecretReads;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -399,10 +399,8 @@ pub fn SecretPanel(
                     let _ = set_edit_rows.try_set(Vec::new());
                     let _ = set_reason.try_set(String::new());
                     let _ = set_save_error.try_set(None);
-                    let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Saved vault secret (v{}).",
-                        resp.version
-                    )));
+                    let _ = on_flash
+                        .try_run(FlashMessage::ok(saved_message(resp.outcome, resp.version)));
                     let _ = on_reload_doc.try_run(());
                     load_versions();
                 }
@@ -494,9 +492,10 @@ pub fn SecretPanel(
                 Ok(resp) => {
                     reveal_gen.bump();
                     clear_revealed();
-                    let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Restored vault secret from v{ver} as v{}.",
-                        resp.version
+                    let _ = on_flash.try_run(FlashMessage::ok(restored_message(
+                        resp.outcome,
+                        ver,
+                        resp.version,
                     )));
                     let _ = on_reload_doc.try_run(());
                     load_versions();

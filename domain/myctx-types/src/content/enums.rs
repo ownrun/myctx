@@ -187,3 +187,32 @@ impl ListingMode {
         self.into()
     }
 }
+
+/// What saving the secret fields of a document did.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case", ascii_case_insensitive)]
+pub enum SecretUpsertOutcome {
+    Created,
+    Updated,
+    /// The values were the same, so there is no new version.
+    Unchanged,
+}
+
+impl SecretUpsertOutcome {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+}

@@ -12,7 +12,7 @@ use myctx_types::{AgentName, DocumentUuid, FileUuid, SecretFieldKey, Username};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
     PutSecretRequest, PutSecretResponse, SecretReadTarget, SecretReadView, SecretReader,
-    SecretRevealRequest, SecretVersionSummary, SecretVersionsResponse,
+    SecretRevealRequest, SecretUpsertOutcome, SecretVersionSummary, SecretVersionsResponse,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
@@ -277,6 +277,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
                 RouteAction::json(PutSecretResponse {
                     document_id: doc_id,
                     version: 3,
+                    outcome: SecretUpsertOutcome::Updated,
                     updated_by: "alice".to_string(),
                     updated_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 11, 0, 0),
                 })
@@ -485,6 +486,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
                     return RouteAction::json(PutSecretResponse {
                         document_id: doc_id,
                         version: 1,
+                        outcome: SecretUpsertOutcome::Created,
                         updated_by: "alice".to_string(),
                         updated_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
                     });
@@ -525,7 +527,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     page.get_by_role("button", Some(NameMatch::exact("Save secret")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex("Saved vault secret"))
+    page.get_by_text(NameMatch::regex("Added vault secret"))
         .wait_for()
         .await?;
     let recorded = secret_puts.lock().await.clone();

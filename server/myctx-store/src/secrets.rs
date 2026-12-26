@@ -13,7 +13,8 @@ pub use myctx_core::types::ApprovalDecision as SecretApprovalDecision;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
     AgentId, AgentName, ApprovalUuid, AuthScope, ConnectionId, DocumentUuid, FileUuid,
-    SecretFieldId, SecretFieldKey, SecretRequestUuid, SpaceName, StoredOidcIssuer,
+    SecretFieldId, SecretFieldKey, SecretRequestUuid, SecretUpsertOutcome, SpaceName,
+    StoredOidcIssuer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -94,34 +95,12 @@ impl fmt::Debug for UpsertSecretParams {
     }
 }
 
-/// Outcome of a `vault.secrets` upsert operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SecretUpsertOutcome {
-    Created,
-    Updated,
-    Unchanged,
-}
-
-impl SecretUpsertOutcome {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Updated => "updated",
-            Self::Unchanged => "unchanged",
-        }
-    }
-}
-
 /// Metadata-only outcome of `upsert_secret` (never returns secret values).
 #[derive(Debug, Clone)]
 pub struct UpsertSecretResult {
     pub document_id: DocumentUuid,
     pub version: i32,
     pub outcome: SecretUpsertOutcome,
-    pub changed: bool,
-    pub keys: Vec<String>,
-    pub merge: bool,
     pub updated_at: Timestamp,
     pub updated_by: String,
 }
@@ -569,7 +548,6 @@ pub async fn upsert_secret(
                             $conflict,
                             " RETURNING version, updated_at,
                                context.person_name(updated_by) AS updated_by,
-                               ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys,
                                EXISTS (SELECT FROM jsonb_object_keys(data) AS k
                                        WHERE NOT (coalesce(old.data, '{}'::jsonb) ? k)) AS added_key"
                         )
@@ -606,19 +584,16 @@ pub async fn upsert_secret(
                 };
 
                 let new_version: i32 = row.get("version");
-                let (outcome, changed) = match existing_version {
-                    None => (SecretUpsertOutcome::Created, true),
-                    Some(prev) if new_version > prev => (SecretUpsertOutcome::Updated, true),
-                    Some(_) => (SecretUpsertOutcome::Unchanged, false),
+                let outcome = match existing_version {
+                    None => SecretUpsertOutcome::Created,
+                    Some(prev) if new_version > prev => SecretUpsertOutcome::Updated,
+                    Some(_) => SecretUpsertOutcome::Unchanged,
                 };
 
                 Ok((UpsertSecretResult {
                     document_id: params.document_id,
                     version: new_version,
                     outcome,
-                    changed,
-                    keys: row.get("keys"),
-                    merge: params.merge,
                     updated_at: row.timestamp("updated_at"),
                     updated_by: row.get("updated_by"),
                 }, row.get::<bool, _>("added_key")))
@@ -1317,22 +1292,6 @@ mod tests {
 
     const HEX_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const HEX_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-
-    #[test]
-    fn secret_upsert_outcome_strings_and_serde() -> anyhow::Result<()> {
-        assert_eq!(SecretUpsertOutcome::Created.as_str(), "created");
-        assert_eq!(SecretUpsertOutcome::Updated.as_str(), "updated");
-        assert_eq!(SecretUpsertOutcome::Unchanged.as_str(), "unchanged");
-        assert_eq!(
-            serde_json::to_value(SecretUpsertOutcome::Created)?,
-            serde_json::json!("created")
-        );
-        assert_eq!(
-            serde_json::from_value::<SecretUpsertOutcome>(serde_json::json!("unchanged"))?,
-            SecretUpsertOutcome::Unchanged
-        );
-        Ok(())
-    }
 
     #[test]
     fn secret_approval_entry_decodes_nullable_fields_and_omits_absent_reported_name()

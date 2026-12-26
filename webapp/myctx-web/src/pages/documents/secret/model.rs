@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+use myctx_wire::content::SecretUpsertOutcome;
 
 pub(super) const MAX_SECRET_FIELDS: usize = 64;
 pub(super) const MAX_KEY_CHARS: usize = 128;
@@ -171,4 +172,27 @@ pub(super) fn granted_agents_by_field(
         }
     });
     map
+}
+
+/// What to tell a person after they save the secret.
+pub(super) fn saved_message(outcome: SecretUpsertOutcome, version: i32) -> String {
+    match outcome {
+        SecretUpsertOutcome::Created => format!("Added vault secret (v{version})."),
+        SecretUpsertOutcome::Updated => format!("Saved vault secret (v{version})."),
+        SecretUpsertOutcome::Unchanged => {
+            format!("Nothing changed. The vault secret is still v{version}.")
+        }
+    }
+}
+
+/// What to tell a person after they restore version `from`.
+pub(super) fn restored_message(outcome: SecretUpsertOutcome, from: i32, version: i32) -> String {
+    match outcome {
+        SecretUpsertOutcome::Created | SecretUpsertOutcome::Updated => {
+            format!("Restored vault secret from v{from} as v{version}.")
+        }
+        SecretUpsertOutcome::Unchanged => {
+            format!("Nothing changed. v{version} already has the values of v{from}.")
+        }
+    }
 }
