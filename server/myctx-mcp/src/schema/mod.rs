@@ -65,13 +65,11 @@ pub fn parse_opt_uuid<T: std::str::FromStr>(
 }
 
 /// Normalize a target member role name (reuses `Username` rules: lowercase identifier, never system or `space_*` role).
-pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<String, AppError> {
-    Username::parse_normalized(raw)
-        .map(Username::into_inner)
-        .map_err(|err| {
-            AppError::tool(
-                ErrorCode::InvalidInput,
-                format!("Invalid `{field_name}`: {err}."),
-            )
-        })
+pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<Username, AppError> {
+    Username::parse_normalized(raw).map_err(|err| {
+        AppError::tool(
+            ErrorCode::InvalidInput,
+            format!("Invalid `{field_name}`: {err}."),
+        )
+    })
 }

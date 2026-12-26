@@ -173,7 +173,10 @@ fn search_files_rejects_misspelled_filters() -> anyhow::Result<()> {
 #[case::rejects_empty(" ", None)]
 fn normalize_member_role_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
     assert_eq!(
-        normalize_member_role(raw, "member").ok().as_deref(),
+        normalize_member_role(raw, "member")
+            .ok()
+            .as_ref()
+            .map(myctx_types::Username::as_str),
         expected
     );
 }

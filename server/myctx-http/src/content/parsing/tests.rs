@@ -92,7 +92,15 @@ fn documents_query_clamping_and_defaults() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.tags, vec!["школа", "travel", "kid1"]);
     assert_eq!(clamped_hi.origin, Some(OriginFilter::Email));
     assert_eq!(
-        clamped_hi.source_prefix.as_deref(),
+        clamped_hi.source_prefix.as_ref().map(SourcePrefix::as_str),
+        Some("019a2b3c4d5e")
+    );
+    assert_eq!(
+        clamped_hi
+            .source_prefix
+            .as_ref()
+            .map(SourcePrefix::email_external_key_prefix)
+            .as_deref(),
         Some("email:019a2b3c4d5e:")
     );
     assert_eq!(clamped_hi.expiring_days, Some(3650));
@@ -167,13 +175,23 @@ fn documents_query_rejects_invalid_tags_origin_and_source_prefix() -> anyhow::Re
             );
         });
     // Valid 8-char and 32-char hex prefixes accepted
+    let prefix8 = parse_source_prefix(Some("deadbeef"))?;
+    assert_eq!(prefix8.as_ref().map(SourcePrefix::as_str), Some("deadbeef"));
     assert_eq!(
-        parse_source_prefix(Some("deadbeef"))?.as_deref(),
+        prefix8
+            .as_ref()
+            .map(SourcePrefix::email_external_key_prefix)
+            .as_deref(),
         Some("email:deadbeef:")
     );
     let hex32 = "0123456789abcdef0123456789abcdef";
+    let prefix32 = parse_source_prefix(Some(hex32))?;
+    assert_eq!(prefix32.as_ref().map(SourcePrefix::as_str), Some(hex32));
     assert_eq!(
-        parse_source_prefix(Some(hex32))?.as_deref(),
+        prefix32
+            .as_ref()
+            .map(SourcePrefix::email_external_key_prefix)
+            .as_deref(),
         Some(format!("email:{hex32}:").as_str())
     );
     Ok(())

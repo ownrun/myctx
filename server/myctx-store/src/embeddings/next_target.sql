@@ -23,5 +23,5 @@ WITH docs AS MATERIALIZED (
         AND e.page_no=t.page_no AND e.extractor=t.extractor)
     ORDER BY t.file_id,t.label,t.extractor,t.page_no LIMIT 1
 )
-SELECT c.*,coalesce(p.body,'') FROM candidate c LEFT JOIN vault.file_pages p
+SELECT c.*,coalesce(p.body,'') AS body FROM candidate c LEFT JOIN vault.file_pages p
 ON p.file_id=c.file_id AND p.checksum=c.checksum AND p.extractor=c.extractor AND p.page_no=c.page_no

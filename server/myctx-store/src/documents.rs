@@ -13,11 +13,10 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 pub use myctx_core::types::DocumentSortOrder;
 use myctx_core::types::{AclRole, OriginFilter, SearchMatch, SecretFileRef};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
-use myctx_types::{DocumentUuid, FileUuid, LinkRelation, SpaceName};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_types::{DocumentUuid, FileUuid, LinkRelation, SourcePrefix, SpaceName};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, RawFileRow, VaultSecretPrivileges,
@@ -95,7 +94,7 @@ pub struct SearchDocumentsQuery {
     pub sql_limit: i32,
     pub expiring: Option<ExpiringSearchFilter>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<String>,
+    pub source_prefix: Option<SourcePrefix>,
     pub sort: DocumentSortOrder,
 }
 
@@ -107,7 +106,7 @@ pub struct ExpiringDocumentsQuery<'a> {
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<&'a str>,
+    pub source_prefix: Option<&'a SourcePrefix>,
     pub sort: DocumentSortOrder,
     pub limit: i64,
     pub offset: i64,
@@ -119,7 +118,7 @@ pub struct BrowseDocumentsQuery<'a> {
     pub space: Option<&'a str>,
     pub tags: Option<&'a [String]>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<&'a str>,
+    pub source_prefix: Option<&'a SourcePrefix>,
     pub sort: DocumentSortOrder,
     pub limit: i64,
     pub offset: i64,
@@ -544,7 +543,11 @@ async fn lexical_with_timing(
         .bind(include_overdue)
         .bind(console_window)
         .bind(q.origin.map(OriginFilter::as_str))
-        .bind(q.source_prefix.as_deref())
+        .bind(
+            q.source_prefix
+                .as_ref()
+                .map(SourcePrefix::email_external_key_prefix),
+        )
         .bind(crate::FILE_EXTRACTOR_VERSION)
         .bind(plain)
         .bind(q.sort.as_str())
@@ -713,7 +716,7 @@ pub async fn query_expiring_documents(
         .bind(q.space)
         .bind(q.tags)
         .bind(q.origin.map(OriginFilter::as_str))
-        .bind(q.source_prefix)
+        .bind(q.source_prefix.map(SourcePrefix::email_external_key_prefix))
         .bind(q.limit)
         .bind(q.offset)
         .fetch_all(&mut **tx)
@@ -783,7 +786,7 @@ pub async fn query_browse_documents(
         .bind(q.space)
         .bind(q.tags)
         .bind(q.origin.map(OriginFilter::as_str))
-        .bind(q.source_prefix)
+        .bind(q.source_prefix.map(SourcePrefix::email_external_key_prefix))
         .bind(q.limit)
         .bind(q.offset)
         .fetch_all(&mut **tx)
@@ -969,16 +972,16 @@ pub async fn load_documents_vault_counts(
     };
 
     // Existence-only check via SECURITY DEFINER helper (works even without `vault:read`).
-    let raw_secret_ids = sqlx::query_scalar::<_, Uuid>(
+    let secret_ids = sqlx::query(
         "SELECT id FROM unnest($1::uuid[]) AS id WHERE context.document_has_secret(id)",
     )
     .bind(&raw_ids)
     .fetch_all(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
-    let secret_ids = collect_entity_uuids::<DocumentUuid>(raw_secret_ids)?
-        .into_iter()
-        .collect();
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|r| r.entity_uuid("id"))
+    .collect::<Result<HashSet<_>, AppError>>()?;
 
     Ok(DocumentsVaultCounts {
         file_counts,
@@ -1438,7 +1441,7 @@ pub async fn bulk_archive_documents(
 
                 let archived_set: HashSet<DocumentUuid> = if !to_archive.is_empty() {
                     // Lock and archive strictly active caller-owned candidates in canonical `id ASC` order.
-                    let raw_updated = sqlx::query_scalar::<_, Uuid>(
+                    let updated: HashSet<DocumentUuid> = sqlx::query(
                         "WITH locked AS (
                            SELECT id
                            FROM context.documents
@@ -1457,11 +1460,10 @@ pub async fn bulk_archive_documents(
                     .bind(to_raw_uuids(&to_archive))
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
-                    let updated: HashSet<DocumentUuid> =
-                        collect_entity_uuids::<DocumentUuid>(raw_updated)?
-                            .into_iter()
-                            .collect();
+                    .map_err(AppError::from_sqlx)?
+                    .into_iter()
+                    .map(|r| r.entity_uuid("id"))
+                    .collect::<Result<HashSet<_>, AppError>>()?;
 
                     // Re-classify any candidate missed due to a concurrent archive or ownership change.
                     let missed: Vec<DocumentUuid> = to_archive
@@ -1469,7 +1471,7 @@ pub async fn bulk_archive_documents(
                         .filter(|id| !updated.contains(id))
                         .collect();
                     if !missed.is_empty() {
-                        let raw_recheck: Vec<Uuid> = sqlx::query_scalar(
+                        let recheck = sqlx::query(
                             "SELECT id
                              FROM context.documents
                              WHERE id = ANY($1::uuid[])
@@ -1479,9 +1481,11 @@ pub async fn bulk_archive_documents(
                         .bind(to_raw_uuids(&missed))
                         .fetch_all(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?;
-                        already_archived_set
-                            .extend(collect_entity_uuids::<DocumentUuid>(raw_recheck)?);
+                        .map_err(AppError::from_sqlx)?
+                        .into_iter()
+                        .map(|r| r.entity_uuid::<DocumentUuid>("id"))
+                        .collect::<Result<Vec<_>, AppError>>()?;
+                        already_archived_set.extend(recheck);
                     }
 
                     updated

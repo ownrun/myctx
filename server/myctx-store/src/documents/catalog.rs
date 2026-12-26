@@ -7,7 +7,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 pub use myctx_core::types::{ListingMode, OriginFilter};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{DocumentUuid, SpaceName};
+use myctx_types::{DocumentUuid, SourcePrefix, SpaceName};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
@@ -54,7 +54,7 @@ pub struct ListingParams {
     pub space: Option<String>,
     pub tags: Vec<String>,
     pub origin: Option<OriginFilter>,
-    pub source_prefix: Option<String>,
+    pub source_prefix: Option<SourcePrefix>,
     pub expiring_days: Option<i32>,
     pub include_archived: bool,
     pub sort: Option<SortOrder>,
@@ -230,7 +230,7 @@ async fn load_related_tags(
     space: Option<&str>,
     tags: Option<&[String]>,
     origin: Option<OriginFilter>,
-    source_prefix: Option<&str>,
+    source_prefix: Option<&SourcePrefix>,
 ) -> Result<Vec<TagSummary>, AppError> {
     let sql = if expiring_days.is_some() {
         "WITH matched AS (
@@ -305,7 +305,7 @@ async fn load_related_tags(
         .bind(space)
         .bind(tags)
         .bind(origin.map(OriginFilter::as_str))
-        .bind(source_prefix)
+        .bind(source_prefix.map(SourcePrefix::email_external_key_prefix))
         .bind(RELATED_TAGS_SLICE_LIMIT)
         .bind(RELATED_TAGS_LIMIT)
         .fetch_all(&mut **tx)
@@ -442,7 +442,7 @@ pub async fn list(
             Box::pin(async move {
                 let space = params.space.as_deref();
                 let tags = tags.as_deref();
-                let source_prefix = params.source_prefix.as_deref();
+                let source_prefix = params.source_prefix.as_ref();
                 let (mode, sort, rows) = if let Some(days) = params.expiring_days {
                     let sort = match params.sort {
                         None | Some(SortOrder::Expiring | SortOrder::Relevance) => {
@@ -509,7 +509,7 @@ pub async fn list(
 /// One tag of one space in `context.catalog`.
 #[derive(Debug)]
 pub struct CatalogRow {
-    pub space: String,
+    pub space: SpaceName,
     pub tag: String,
     pub document_count: i64,
     pub latest_update: Option<Timestamp>,
@@ -519,7 +519,7 @@ pub struct CatalogRow {
 #[derive(Debug)]
 pub struct RecentDocumentRow {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
@@ -531,7 +531,7 @@ pub struct RecentDocumentRow {
 #[derive(Debug)]
 pub struct ExpiringDocumentRow {
     pub id: DocumentUuid,
-    pub space: String,
+    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
@@ -562,14 +562,16 @@ pub async fn load_catalog(
     let catalog = rows
         .into_iter()
         .take(limit as usize)
-        .map(|r| CatalogRow {
-            space: r.get("space"),
-            tag: r.get("tag"),
-            document_count: r.get("document_count"),
-            latest_update: r.opt_timestamp("latest_update"),
-            next_expiry: r.opt_timestamp("next_expiry"),
+        .map(|r| {
+            Ok(CatalogRow {
+                space: r.validated("space")?,
+                tag: r.get("tag"),
+                document_count: r.get("document_count"),
+                latest_update: r.opt_timestamp("latest_update"),
+                next_expiry: r.opt_timestamp("next_expiry"),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, AppError>>()?;
     Ok((catalog, has_more))
 }
 
@@ -604,7 +606,7 @@ pub async fn load_recent_documents(
     .map(|r| {
         Ok(RecentDocumentRow {
             id: r.entity_uuid("id")?,
-            space: r.get("space"),
+            space: r.validated("space")?,
             title: r.get("title"),
             tags: r.get("tags"),
             external_key: r.get("external_key"),
@@ -649,7 +651,7 @@ pub async fn load_expiring_soon(
         .map(|r| {
             Ok(ExpiringDocumentRow {
                 id: r.entity_uuid("id")?,
-                space: r.get("space"),
+                space: r.validated("space")?,
                 title: r.get("title"),
                 tags: r.get("tags"),
                 starts_on: r.opt_timestamp("starts_on"),

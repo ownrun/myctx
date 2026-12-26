@@ -3,8 +3,8 @@
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp};
-use myctx_types::{DocumentUuid, FileUuid};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{DocumentUuid, FileUuid, SpaceName};
 use sqlx::Row;
 
 use crate::{lock_active_document_for_share, require_vault_read};
@@ -36,7 +36,7 @@ pub struct ReplacedFile {
 
 #[derive(Debug)]
 pub struct UploadDocument {
-    pub space: String,
+    pub space: SpaceName,
     /// Only with `context:read`.
     pub title: Option<String>,
     pub replacing: Option<ReplacedFile>,
@@ -285,7 +285,7 @@ pub async fn check_upload_document(
                     ));
                 }
 
-                let space: String = meta_row.get("space");
+                let space: SpaceName = meta_row.validated("space")?;
                 let title: Option<String> = if has_context_read {
                     sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1::uuid")
                         .bind(document_id.as_uuid())
