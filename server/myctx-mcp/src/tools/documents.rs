@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 use myctx_core::db::TxContext;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, MAX_QUERY_CHARS};
 use myctx_files::resolve_file_size;
 use myctx_sources::query_source_import_stats;
@@ -239,7 +239,7 @@ pub async fn search_documents(
         && q.chars().count() > MAX_QUERY_CHARS
     {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("`query` exceeds maximum length of {MAX_QUERY_CHARS} characters."),
         ));
     }
@@ -257,7 +257,7 @@ pub async fn search_documents(
         && !(1..=MAX_EXPIRING_FILTER_DAYS).contains(&days)
     {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("`expiring_within_days` must be between 1 and {MAX_EXPIRING_FILTER_DAYS}."),
         ));
     }
@@ -265,7 +265,7 @@ pub async fn search_documents(
     let limit = input.limit.unwrap_or(10);
     if !(1..=30).contains(&limit) {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`limit` must be between 1 and 30.",
         ));
     }
@@ -384,7 +384,7 @@ pub async fn get_document(
         (None, Some(sp), Some(ext)) => {
             if input.include_archived == Some(true) {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "`include_archived` is only supported when looking up by `id`.",
                 ));
             }
@@ -395,7 +395,7 @@ pub async fn get_document(
         }
         _ => {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Provide either `id`, or both `space` and `external_key`.",
             ));
         }
@@ -406,7 +406,7 @@ pub async fn get_document(
     let max_body_chars = input.max_body_chars.unwrap_or(DEFAULT_GET_BODY_CHARS);
     if !(MIN_GET_BODY_CHARS..=MAX_GET_BODY_CHARS).contains(&max_body_chars) {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!(
                 "`max_body_chars` must be between {MIN_GET_BODY_CHARS} and {MAX_GET_BODY_CHARS}."
             ),
@@ -417,7 +417,7 @@ pub async fn get_document(
         && ver < 1
     {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`version` must be >= 1.",
         ));
     }
@@ -550,7 +550,7 @@ pub async fn save_document(
         && body.chars().count() > MAX_BODY_CHARS
     {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("`body` exceeds maximum length of {MAX_BODY_CHARS} characters."),
         ));
     }
@@ -619,25 +619,25 @@ async fn update_existing_document(
 ) -> Result<CallToolResult, AppError> {
     if input.space.is_some() {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`space` cannot be changed via `save_document`; call `manage_document` with `action: \"move_space\"` instead.",
         ));
     }
     if input.circles.is_some() || input.co_owners.is_some() {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`circles` and `co_owners` are only valid when creating a new document; use `manage_document_access` to modify sharing on an existing document.",
         ));
     }
     let expected_version = input.expected_version.ok_or_else(|| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`expected_version` is required when updating an existing document (call `get_document` first).",
         )
     })?;
     if expected_version < 1 {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`expected_version` must be >= 1.",
         ));
     }
@@ -652,7 +652,7 @@ async fn update_existing_document(
         || (clear_external_key && fields.external_key.is_some())
     {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "A field cannot be both set and included in `clear_fields`.",
         ));
     }
@@ -667,7 +667,7 @@ async fn update_existing_document(
         || !clear.is_empty();
     if !has_mutation {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide at least one field to update or include `clear_fields`.",
         ));
     }
@@ -699,7 +699,7 @@ fn parse_create_circles(
     };
     if raw.len() > MAX_CREATE_CIRCLES {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("Too many `circles`: maximum is {MAX_CREATE_CIRCLES}."),
         ));
     }
@@ -709,7 +709,7 @@ fn parse_create_circles(
             let circle_name = SpaceName::try_new(&link.circle)?.into_inner();
             if !seen.insert(circle_name.clone()) {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     format!("Duplicate circle `{circle_name}` in `circles`."),
                 ));
             }
@@ -729,7 +729,7 @@ fn parse_create_co_owners(
     };
     if raw.len() > MAX_CREATE_CO_OWNERS {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("Too many `co_owners`: maximum is {MAX_CREATE_CO_OWNERS}."),
         ));
     }
@@ -753,13 +753,13 @@ async fn create_or_upsert_document(
 ) -> Result<CallToolResult, AppError> {
     if input.expected_version.is_some() {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`expected_version` is only valid when updating an existing `id`.",
         ));
     }
     if input.clear_fields.as_ref().is_some_and(|v| !v.is_empty()) {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`clear_fields` is only valid when updating an existing `id`.",
         ));
     }
@@ -786,7 +786,7 @@ async fn create_or_upsert_document(
 
     let Some(title) = title else {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`title` is required when creating a new document.",
         ));
     };
@@ -916,7 +916,7 @@ async fn move_document_space(
 ) -> Result<CallToolResult, AppError> {
     if input.expected_version < 1 {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`expected_version` must be >= 1.",
         ));
     }
@@ -971,13 +971,13 @@ async fn archive_document(
     if let Some(raw_ids) = input.ids {
         if input.id.is_some() || input.file_id.is_some() || input.expected_version.is_some() {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "`ids` cannot be combined with `id`, `file_id`, or `expected_version`.",
             ));
         }
         if raw_ids.is_empty() || raw_ids.len() > MAX_BULK_ARCHIVE_IDS {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} document UUIDs."),
             ));
         }
@@ -1002,7 +1002,7 @@ async fn archive_document(
     if let Some(file_id) = parse_opt_uuid::<FileUuid>(input.file_id.as_deref(), "file_id")? {
         if input.expected_version.is_some() {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Omit `expected_version` when archiving a file via `file_id`.",
             ));
         }
@@ -1026,19 +1026,19 @@ async fn archive_document(
     // Document archive path (`id` + `expected_version` required)
     let document_id = parse_opt_uuid(input.id.as_deref(), "id")?.ok_or_else(|| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide (`id` + `expected_version`), `ids` (1..=50 document UUIDs), or `file_id`.",
         )
     })?;
     let expected_version = input.expected_version.ok_or_else(|| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`expected_version` is required when archiving a document.",
         )
     })?;
     if expected_version < 1 {
         return Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "`expected_version` must be >= 1.",
         ));
     }
@@ -1080,13 +1080,13 @@ async fn restore_document(
 
     match (opt_document_id, opt_file_id) {
         (Some(_), Some(_)) | (None, None) => Err(AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             "Provide either (`id` + `expected_version`) to restore a document, or `file_id` to restore a file (not both).",
         )),
         (None, Some(file_id)) => {
             if input.expected_version.is_some() {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "Omit `expected_version` when restoring a file via `file_id`.",
                 ));
             }
@@ -1107,13 +1107,13 @@ async fn restore_document(
         (Some(document_id), None) => {
             let expected_version = input.expected_version.ok_or_else(|| {
                 AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "`expected_version` is required when restoring a document.",
                 )
             })?;
             if expected_version < 1 {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "`expected_version` must be >= 1.",
                 ));
             }

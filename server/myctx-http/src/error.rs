@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use myctx_core::error::{AppError, McpErrorCode, UploadErrorKind};
+use myctx_core::error::{AppError, ErrorCode, UploadErrorKind};
 use serde_json::Value;
 
 use crate::http_util::apply_json_security_headers;
@@ -15,34 +15,32 @@ impl HttpError for AppError {
     fn status_code(&self) -> StatusCode {
         match self {
             Self::Tool { code, .. } => match code {
-                McpErrorCode::NotFound => StatusCode::NOT_FOUND,
-                McpErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
-                McpErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
-                McpErrorCode::SpaceAccessDenied
-                | McpErrorCode::VaultAccessDenied
-                | McpErrorCode::WriteAccessDenied
-                | McpErrorCode::OwnerAccessRequired
-                | McpErrorCode::CannotModifyCoOwner
-                | McpErrorCode::InsufficientScope
-                | McpErrorCode::FreshAuthRequired
-                | McpErrorCode::InviteIssuerMismatch
-                | McpErrorCode::InviteEmailMismatch
-                | McpErrorCode::UserDisabled => StatusCode::FORBIDDEN,
-                McpErrorCode::VersionConflict
-                | McpErrorCode::DocumentArchived
-                | McpErrorCode::ExternalKeyConflict
-                | McpErrorCode::LastOwnerProtected
-                | McpErrorCode::InviteLimitExceeded
-                | McpErrorCode::IdentityAlreadyLinked
-                | McpErrorCode::VerifiedEmailExists
-                | McpErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
-                McpErrorCode::InvalidInput
-                | McpErrorCode::InviteInvalidOrExpired
-                | McpErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
-                McpErrorCode::QueryTimeout | McpErrorCode::LockTimeout => {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-                McpErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                ErrorCode::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
+                ErrorCode::EligibilityRecheckRequired => StatusCode::UNAUTHORIZED,
+                ErrorCode::SpaceAccessDenied
+                | ErrorCode::VaultAccessDenied
+                | ErrorCode::WriteAccessDenied
+                | ErrorCode::OwnerAccessRequired
+                | ErrorCode::CannotModifyCoOwner
+                | ErrorCode::InsufficientScope
+                | ErrorCode::FreshAuthRequired
+                | ErrorCode::InviteIssuerMismatch
+                | ErrorCode::InviteEmailMismatch
+                | ErrorCode::UserDisabled => StatusCode::FORBIDDEN,
+                ErrorCode::VersionConflict
+                | ErrorCode::DocumentArchived
+                | ErrorCode::ExternalKeyConflict
+                | ErrorCode::LastOwnerProtected
+                | ErrorCode::InviteLimitExceeded
+                | ErrorCode::IdentityAlreadyLinked
+                | ErrorCode::VerifiedEmailExists
+                | ErrorCode::SecretShareConfirmationRequired => StatusCode::CONFLICT,
+                ErrorCode::InvalidInput
+                | ErrorCode::InviteInvalidOrExpired
+                | ErrorCode::LastIdentityProtected => StatusCode::BAD_REQUEST,
+                ErrorCode::QueryTimeout | ErrorCode::LockTimeout => StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             },
             Self::Validation(_) | Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
@@ -152,25 +150,25 @@ mod tests {
                 InvalidPartNumber,
                 "INVALID_PART_NUMBER",
                 StatusCode::BAD_REQUEST,
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
             ),
             (
                 PartInFlight,
                 "PART_IN_FLIGHT",
                 StatusCode::CONFLICT,
-                McpErrorCode::ExternalKeyConflict,
+                ErrorCode::ExternalKeyConflict,
             ),
             (
                 ChecksumMismatch,
                 "CHECKSUM_MISMATCH",
                 StatusCode::UNPROCESSABLE_ENTITY,
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
             ),
             (
                 TooManyOpenUploads,
                 "TOO_MANY_OPEN_UPLOADS",
                 StatusCode::TOO_MANY_REQUESTS,
-                McpErrorCode::LockTimeout,
+                ErrorCode::LockTimeout,
             ),
         ] {
             let err = AppError::upload(code, "test");
@@ -234,7 +232,7 @@ mod tests {
         assert_eq!(unproc.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             unproc.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
+            ErrorCode::InvalidInput
         );
         Ok(())
     }
@@ -243,77 +241,77 @@ mod tests {
     fn acl_error_codes_serialize_and_map_http_status_codes() -> anyhow::Result<()> {
         let cases = [
             (
-                McpErrorCode::WriteAccessDenied,
+                ErrorCode::WriteAccessDenied,
                 "WRITE_ACCESS_DENIED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::OwnerAccessRequired,
+                ErrorCode::OwnerAccessRequired,
                 "OWNER_ACCESS_REQUIRED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::CannotModifyCoOwner,
+                ErrorCode::CannotModifyCoOwner,
                 "CANNOT_MODIFY_CO_OWNER",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::LastOwnerProtected,
+                ErrorCode::LastOwnerProtected,
                 "LAST_OWNER_PROTECTED",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::InsufficientScope,
+                ErrorCode::InsufficientScope,
                 "INSUFFICIENT_SCOPE",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::FreshAuthRequired,
+                ErrorCode::FreshAuthRequired,
                 "FRESH_AUTH_REQUIRED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::EligibilityRecheckRequired,
+                ErrorCode::EligibilityRecheckRequired,
                 "ELIGIBILITY_RECHECK_REQUIRED",
                 StatusCode::UNAUTHORIZED,
             ),
             (
-                McpErrorCode::UserDisabled,
+                ErrorCode::UserDisabled,
                 "USER_DISABLED",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::InviteInvalidOrExpired,
+                ErrorCode::InviteInvalidOrExpired,
                 "INVITE_INVALID_OR_EXPIRED",
                 StatusCode::BAD_REQUEST,
             ),
             (
-                McpErrorCode::InviteIssuerMismatch,
+                ErrorCode::InviteIssuerMismatch,
                 "INVITE_ISSUER_MISMATCH",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::InviteEmailMismatch,
+                ErrorCode::InviteEmailMismatch,
                 "INVITE_EMAIL_MISMATCH",
                 StatusCode::FORBIDDEN,
             ),
             (
-                McpErrorCode::InviteLimitExceeded,
+                ErrorCode::InviteLimitExceeded,
                 "INVITE_LIMIT_EXCEEDED",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::IdentityAlreadyLinked,
+                ErrorCode::IdentityAlreadyLinked,
                 "IDENTITY_ALREADY_LINKED",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::VerifiedEmailExists,
+                ErrorCode::VerifiedEmailExists,
                 "VERIFIED_EMAIL_EXISTS",
                 StatusCode::CONFLICT,
             ),
             (
-                McpErrorCode::LastIdentityProtected,
+                ErrorCode::LastIdentityProtected,
                 "LAST_IDENTITY_PROTECTED",
                 StatusCode::BAD_REQUEST,
             ),
@@ -336,7 +334,7 @@ mod tests {
         let err: AppError = UsernameError::Reserved("postgres".to_string()).into();
         assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
         let payload = err.mcp_error_payload();
-        assert_eq!(payload.error.code, McpErrorCode::InvalidInput);
+        assert_eq!(payload.error.code, ErrorCode::InvalidInput);
         assert!(payload.error.message.contains("postgres"));
         Ok(())
     }
@@ -348,7 +346,7 @@ mod tests {
         assert_eq!(bad_req.status_code(), StatusCode::BAD_REQUEST);
         assert_eq!(
             bad_req.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
+            ErrorCode::InvalidInput
         );
 
         let forbidden: AppError = BlobError::Forbidden("store read-only".to_string()).into();
@@ -356,7 +354,7 @@ mod tests {
         assert_eq!(forbidden.status_code(), StatusCode::FORBIDDEN);
         assert_eq!(
             forbidden.mcp_error_payload().error.code,
-            McpErrorCode::SpaceAccessDenied
+            ErrorCode::SpaceAccessDenied
         );
 
         let not_found: AppError = BlobError::NotFound("blob missing".to_string()).into();
@@ -364,7 +362,7 @@ mod tests {
         assert_eq!(not_found.status_code(), StatusCode::NOT_FOUND);
         assert_eq!(
             not_found.mcp_error_payload().error.code,
-            McpErrorCode::NotFound
+            ErrorCode::NotFound
         );
 
         let too_large: AppError = BlobError::PayloadTooLarge("exceeds limit".to_string()).into();
@@ -372,7 +370,7 @@ mod tests {
         assert_eq!(too_large.status_code(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(
             too_large.mcp_error_payload().error.code,
-            McpErrorCode::InvalidInput
+            ErrorCode::InvalidInput
         );
 
         let io_err: AppError = BlobError::Io(std::io::Error::other("disk error")).into();
@@ -380,7 +378,7 @@ mod tests {
         assert_eq!(io_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             io_err.mcp_error_payload().error.code,
-            McpErrorCode::InternalError
+            ErrorCode::InternalError
         );
 
         let internal: AppError = BlobError::Internal(anyhow::anyhow!("lcb2 auth failed")).into();
@@ -388,7 +386,7 @@ mod tests {
         assert_eq!(internal.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             internal.mcp_error_payload().error.code,
-            McpErrorCode::InternalError
+            ErrorCode::InternalError
         );
 
         let parse_err: AppError = "paperless:doc/42"

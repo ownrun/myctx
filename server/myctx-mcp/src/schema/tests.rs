@@ -109,12 +109,12 @@ fn reason_and_external_key_validation() -> anyhow::Result<()> {
 #[rstest]
 #[case::zero(0, Ok(0))]
 #[case::max_allowed(MAX_BODY_CHARS as u32, Ok(MAX_BODY_CHARS as i32))]
-#[case::one_past_max(MAX_BODY_CHARS as u32 + 1, Err(McpErrorCode::InvalidInput))]
-#[case::i32_overflow(i32::MAX as u32 + 1, Err(McpErrorCode::InvalidInput))]
-#[case::u32_max(u32::MAX, Err(McpErrorCode::InvalidInput))]
+#[case::one_past_max(MAX_BODY_CHARS as u32 + 1, Err(ErrorCode::InvalidInput))]
+#[case::i32_overflow(i32::MAX as u32 + 1, Err(ErrorCode::InvalidInput))]
+#[case::u32_max(u32::MAX, Err(ErrorCode::InvalidInput))]
 fn validate_body_offset_cases(
     #[case] offset: u32,
-    #[case] expected: Result<i32, McpErrorCode>,
+    #[case] expected: Result<i32, ErrorCode>,
 ) -> anyhow::Result<()> {
     match expected {
         Ok(v) => assert_eq!(validate_body_offset(offset)?, v),

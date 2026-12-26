@@ -5,7 +5,7 @@ use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
+use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
@@ -101,7 +101,7 @@ pub async fn verify_upload_preflight(
     .map_err(AppError::from_sqlx)?;
     if !allowed {
         return Err(AppError::tool(
-            McpErrorCode::VaultAccessDenied,
+            ErrorCode::VaultAccessDenied,
             "Token lacks required vault write scope or permission to attach files.",
         ));
     }
@@ -123,7 +123,7 @@ pub async fn verify_upload_preflight(
             .map_err(AppError::from_sqlx)?;
         if readable.is_some() {
             return Err(AppError::tool(
-                McpErrorCode::WriteAccessDenied,
+                ErrorCode::WriteAccessDenied,
                 "You have read-only access to this document and cannot attach files.",
             ));
         }
@@ -134,7 +134,7 @@ pub async fn verify_upload_preflight(
 
     if archived {
         return Err(AppError::tool(
-            McpErrorCode::DocumentArchived,
+            ErrorCode::DocumentArchived,
             "Cannot attach files to an archived document.",
         ));
     }
@@ -153,7 +153,7 @@ pub async fn verify_upload_preflight(
                     "The file being replaced was already archived or not found.".to_string(),
                 ),
                 ReplaceMissingBehavior::NotFound => AppError::tool(
-                    McpErrorCode::NotFound,
+                    ErrorCode::NotFound,
                     "Replacement target `replace_file_id` was not found on this document.",
                 ),
             });
@@ -196,7 +196,7 @@ pub async fn lock_active_writable_document(
                         .map_err(AppError::from_sqlx)?;
                 if readable.is_some() {
                     return Err(AppError::tool(
-                        McpErrorCode::WriteAccessDenied,
+                        ErrorCode::WriteAccessDenied,
                         "You have read-only access to this document and cannot attach files.",
                     ));
                 }
@@ -206,7 +206,7 @@ pub async fn lock_active_writable_document(
             };
             if row.get::<bool, _>("is_archived") {
                 return Err(AppError::tool(
-                    McpErrorCode::DocumentArchived,
+                    ErrorCode::DocumentArchived,
                     "Target document was archived before upload finished.",
                 ));
             }

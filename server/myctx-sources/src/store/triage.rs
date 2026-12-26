@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
@@ -113,13 +113,13 @@ impl TriageTarget {
         Ok(match (kind, self) {
             (SourceKind::Imap, Self::Paperless(_)) => {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "Source is not a Paperless-ngx connector.",
                 ));
             }
             (SourceKind::Paperless, Self::Email(_)) => {
                 return Err(AppError::tool(
-                    McpErrorCode::InvalidInput,
+                    ErrorCode::InvalidInput,
                     "Source is not an IMAP email connector.",
                 ));
             }
@@ -154,9 +154,7 @@ pub async fn set_triage_with_audit(
         .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?
-        .ok_or_else(|| {
-            AppError::tool(McpErrorCode::NotFound, "Source not found in your account.")
-        })?;
+        .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
     let external_key = target.into_key(source_id, super::types::parse_db_source_kind(&kind)?)?;
     let (sql, action) = if dismiss {
         (DISMISS_TRIAGE_SQL, SourceAuditAction::EmailDismissed)

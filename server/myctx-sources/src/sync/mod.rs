@@ -18,7 +18,7 @@ pub use management::ConnectionTest;
 use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext, TxMode};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, BoxFuture};
 use myctx_types::{DocumentUuid, EffectiveScopes, SourceUuid, UserId};
 use tokio::sync::Notify;
@@ -337,15 +337,15 @@ impl SourceSyncEngine {
     ) -> Result<SourceRecord, AppError> {
         let Some(source) = get_user_source(&self.pools, &self.read_ctx(auth), source_id).await?
         else {
-            return Err(AppError::tool(McpErrorCode::NotFound, not_found_msg));
+            return Err(AppError::tool(ErrorCode::NotFound, not_found_msg));
         };
         if source.kind != expected_kind {
-            return Err(AppError::tool(McpErrorCode::InvalidInput, wrong_kind_msg));
+            return Err(AppError::tool(ErrorCode::InvalidInput, wrong_kind_msg));
         }
         if let Some(msg) = disabled_msg
             && !source.enabled
         {
-            return Err(AppError::tool(McpErrorCode::InvalidInput, msg));
+            return Err(AppError::tool(ErrorCode::InvalidInput, msg));
         }
         Ok(source)
     }
@@ -367,7 +367,7 @@ impl SourceSyncEngine {
             .await?;
         let Some(imap_cfg) = source.imap_config().cloned() else {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 "Source is not an IMAP email connector.",
             ));
         };

@@ -8,7 +8,7 @@ use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 #[cfg(any(test, feature = "test-util"))]
-use myctx_core::error::McpErrorCode;
+use myctx_core::error::ErrorCode;
 use myctx_core::types::AuthAuditAction;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
@@ -832,7 +832,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         {
             if !existing.user.enabled {
                 return Err(AppError::tool(
-                    McpErrorCode::UserDisabled,
+                    ErrorCode::UserDisabled,
                     "User account is disabled.",
                 ));
             }
@@ -850,7 +850,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             });
             if dup {
                 return Err(AppError::tool(
-                    McpErrorCode::VerifiedEmailExists,
+                    ErrorCode::VerifiedEmailExists,
                     "An account with this verified email already exists.",
                 ));
             }
@@ -1078,7 +1078,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .any(|u| u.issuer.as_str() == issuer && u.subject.as_str() == subject)
         {
             return Err(AppError::tool(
-                McpErrorCode::IdentityAlreadyLinked,
+                ErrorCode::IdentityAlreadyLinked,
                 "This OIDC identity is already linked to another user account.",
             ));
         }
@@ -1088,19 +1088,19 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .find(|i| &i.token_hash == token_hash)
         else {
             return Err(AppError::tool(
-                McpErrorCode::InviteInvalidOrExpired,
+                ErrorCode::InviteInvalidOrExpired,
                 "Invite link is invalid, expired, revoked, or already redeemed.",
             ));
         };
         if inv.revoked_at.is_some() || inv.redeemed_at.is_some() || inv.expires_at <= now {
             return Err(AppError::tool(
-                McpErrorCode::InviteInvalidOrExpired,
+                ErrorCode::InviteInvalidOrExpired,
                 "Invite link is invalid, expired, revoked, or already redeemed.",
             ));
         }
         if !inv.enabled {
             return Err(AppError::tool(
-                McpErrorCode::UserDisabled,
+                ErrorCode::UserDisabled,
                 "User account is disabled.",
             ));
         }
@@ -1108,7 +1108,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             && allowed_iss.trim_end_matches('/') != issuer.trim_end_matches('/')
         {
             return Err(AppError::tool(
-                McpErrorCode::InviteIssuerMismatch,
+                ErrorCode::InviteIssuerMismatch,
                 "This invite link is restricted to a different identity provider.",
             ));
         }
@@ -1116,7 +1116,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             && (!email_verified || !email.trim().eq_ignore_ascii_case(expected.trim()))
         {
             return Err(AppError::tool(
-                McpErrorCode::InviteEmailMismatch,
+                ErrorCode::InviteEmailMismatch,
                 "This invite link requires a matching verified email address.",
             ));
         }
@@ -1168,13 +1168,13 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .map(|u| u.user.clone())
         else {
             return Err(AppError::tool(
-                McpErrorCode::UserDisabled,
+                ErrorCode::UserDisabled,
                 "User account is disabled.",
             ));
         };
         if !existing_user.enabled {
             return Err(AppError::tool(
-                McpErrorCode::UserDisabled,
+                ErrorCode::UserDisabled,
                 "User account is disabled.",
             ));
         }
@@ -1184,7 +1184,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 && u.user.user_id != user_id
         }) {
             return Err(AppError::tool(
-                McpErrorCode::IdentityAlreadyLinked,
+                ErrorCode::IdentityAlreadyLinked,
                 "This OIDC identity is already linked to another user account.",
             ));
         }
@@ -1198,7 +1198,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             })
         {
             return Err(AppError::tool(
-                McpErrorCode::VerifiedEmailExists,
+                ErrorCode::VerifiedEmailExists,
                 "An account with this verified email already exists.",
             ));
         }
@@ -1240,7 +1240,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
             .count();
         if count <= 1 {
             return Err(AppError::tool(
-                McpErrorCode::LastIdentityProtected,
+                ErrorCode::LastIdentityProtected,
                 "Cannot unlink your last remaining identity; link another identity first.",
             ));
         }
@@ -1251,10 +1251,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
                 && u.subject.as_str() == subject)
         });
         if store.users.len() == before {
-            return Err(AppError::tool(
-                McpErrorCode::NotFound,
-                "Identity not found.",
-            ));
+            return Err(AppError::tool(ErrorCode::NotFound, "Identity not found."));
         }
         store
             .sessions

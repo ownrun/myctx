@@ -1,4 +1,4 @@
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_files::ApprovedDownload;
 use myctx_store::secrets::{
@@ -19,7 +19,7 @@ pub async fn get_secret(
 ) -> Result<CallToolResult, AppError> {
     if !deps.config.server.allow_secrets {
         return Err(AppError::tool(
-            McpErrorCode::VaultAccessDenied,
+            ErrorCode::VaultAccessDenied,
             "Vault secret tools are disabled on this server.",
         ));
     }

@@ -14,7 +14,7 @@ use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::broker::{self, TestInvite};
@@ -1673,7 +1673,7 @@ fresh_auth_ttl = "5m"
     assert!(matches!(
         last_err,
         AppError::Tool {
-            code: McpErrorCode::LastIdentityProtected,
+            code: ErrorCode::LastIdentityProtected,
             ..
         }
     ));

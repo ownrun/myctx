@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use myctx_blobs::BlobStore;
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_types::{AuthScope, EffectiveScopes, UserId};
 use sqlx::postgres::PgPoolOptions;
@@ -92,7 +92,7 @@ fn auth_with_scopes(scopes: &[AuthScope]) -> anyhow::Result<AuthUser> {
 
 fn assert_insufficient_scope(err: AppError, expected: &[&str]) -> anyhow::Result<()> {
     let payload = err.mcp_error_payload();
-    assert_eq!(payload.error.code, McpErrorCode::InsufficientScope);
+    assert_eq!(payload.error.code, ErrorCode::InsufficientScope);
     let details = payload
         .error
         .details
@@ -449,7 +449,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .context("get_secret disabled must fail")?;
     assert_eq!(
         err.mcp_error_payload().error.code,
-        McpErrorCode::VaultAccessDenied
+        ErrorCode::VaultAccessDenied
     );
 
     let err = get_secret(

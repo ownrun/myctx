@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::http::{StatusCode, header};
 use myctx_core::config::Config;
 use myctx_core::error::AppError;
-use myctx_core::error::McpErrorCode;
+use myctx_core::error::ErrorCode;
 use myctx_sources::sync::SourceSyncEngine;
 use uuid::Uuid;
 
@@ -156,7 +156,7 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
 
     // Verify `app_error_response` preserves `details` (e.g. `has_secret: true`) on 409 confirmation errors.
     let confirm_resp = app_error_response(AppError::tool_with_details(
-        McpErrorCode::SecretShareConfirmationRequired,
+        ErrorCode::SecretShareConfirmationRequired,
         "Confirm sharing secret.",
         serde_json::json!({
             "document_id": document_id,
@@ -180,7 +180,7 @@ async fn secret_and_space_routes_require_auth_and_error_details_serialize() -> a
 
     // Verify `VersionConflict` maps to 409 `version_conflict` without stray `details`.
     let conflict_resp = app_error_response(AppError::tool(
-        McpErrorCode::VersionConflict,
+        ErrorCode::VersionConflict,
         "Secret was modified concurrently; refresh and try again.",
     ));
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);

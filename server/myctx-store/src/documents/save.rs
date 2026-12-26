@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::CircleAccess;
 use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{DocumentTitle, DocumentUuid, ExternalKey};
@@ -245,7 +245,7 @@ async fn apply_create_only_acls(
             .map_err(AppError::from_sqlx)?;
         let Some(co_owner_id) = co_owner_id else {
             return Err(AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 format!("Co-owner `{co_owner}` does not exist or is disabled."),
             ));
         };
@@ -322,7 +322,7 @@ async fn document_to_update(
     let members: Vec<String> = members.into_iter().map(|m| m.member.into_inner()).collect();
     let circles: Vec<String> = circles.into_iter().map(|c| c.circle.into_inner()).collect();
     Err(AppError::tool_with_details(
-        McpErrorCode::ExternalKeyConflict,
+        ErrorCode::ExternalKeyConflict,
         format!(
             "Nothing was saved. In `{space}`, this external_key already names document {id}, which others can read. If you can edit it and want to write there, update it by `id` and pass `external_key` to use the key yourself. Otherwise choose another key."
         ),
@@ -387,7 +387,7 @@ pub async fn upsert_document(
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| {
                         AppError::tool(
-                            McpErrorCode::ExternalKeyConflict,
+                            ErrorCode::ExternalKeyConflict,
                             "The document under this external_key was moved or archived during the save. Retry.",
                         )
                     })?;

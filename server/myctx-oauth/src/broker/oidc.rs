@@ -15,7 +15,7 @@ use myctx_core::config::{
     ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
     sanitize_actor,
 };
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::net::is_non_public_ip;
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_types::{
@@ -470,7 +470,7 @@ pub async fn verify_access_token_detailed(
             let provisioned = match state.repo.provision_oidc_user(&params).await {
                 Ok(p) => p,
                 Err(AppError::Tool {
-                    code: McpErrorCode::UserDisabled,
+                    code: ErrorCode::UserDisabled,
                     ..
                 }) => {
                     return Err(AccessTokenVerifyError::AccessDenied {
@@ -479,7 +479,7 @@ pub async fn verify_access_token_detailed(
                     });
                 }
                 Err(AppError::Tool {
-                    code: McpErrorCode::VerifiedEmailExists,
+                    code: ErrorCode::VerifiedEmailExists,
                     message,
                     ..
                 }) => {

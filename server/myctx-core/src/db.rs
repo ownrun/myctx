@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
-use crate::error::{AppError, McpErrorCode};
+use crate::error::{AppError, ErrorCode};
 use crate::types::BoxFuture;
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
@@ -346,7 +346,7 @@ impl DbPools {
             .await;
         match result {
             Err(AppError::Tool {
-                code: McpErrorCode::QuotaExceeded,
+                code: ErrorCode::QuotaExceeded,
                 ..
             }) => Ok(false),
             other => other,

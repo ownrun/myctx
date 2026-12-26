@@ -7,7 +7,7 @@ use myctx_core::config::{
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
-use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
+use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_types::{
     AgeRecipient, EffectiveScopes, S3Bucket, S3Prefix, S3Region, StoreId, UserId, Username,
 };
@@ -213,18 +213,18 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         "archived".to_string()
     )));
     assert!(is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::DocumentArchived,
+        ErrorCode::DocumentArchived,
         "archived"
     )));
     assert!(!is_definite_business_rejection(
         &AppError::ServiceUnavailable("busy".to_string())
     ));
     assert!(!is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::QueryTimeout,
+        ErrorCode::QueryTimeout,
         "timeout"
     )));
     assert!(!is_definite_business_rejection(&AppError::tool(
-        McpErrorCode::LockTimeout,
+        ErrorCode::LockTimeout,
         "lock"
     )));
     assert!(!is_definite_business_rejection(&AppError::Internal(

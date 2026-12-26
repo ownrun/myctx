@@ -8,7 +8,7 @@ pub use cipher::SecretCipher;
 use jiff::Timestamp;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 pub use myctx_core::types::ApprovalDecision as SecretApprovalDecision;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use myctx_types::{
@@ -130,7 +130,7 @@ pub async fn reveal_secret(
                     || (requested_version.is_some() && !privs.can_select_versions)
                 {
                     return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
+                        ErrorCode::VaultAccessDenied,
                         "Your account lacks `vault.secrets` read privilege or scope.",
                     ));
                 }
@@ -166,7 +166,7 @@ pub async fn reveal_secret(
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| {
                         AppError::tool(
-                            McpErrorCode::NotFound,
+                            ErrorCode::NotFound,
                             "Secret not found for this document.",
                         )
                     })?;
@@ -239,7 +239,7 @@ pub async fn reveal_secret(
                     .await
                     .map_err(AppError::from_sqlx)?
                     .ok_or_else(|| {
-                        AppError::tool(McpErrorCode::NotFound, "Requested secret version not found.")
+                        AppError::tool(ErrorCode::NotFound, "Requested secret version not found.")
                     })?;
 
                     RevealedSecret {
@@ -331,7 +331,7 @@ pub async fn list_secret_versions(
                 let privs = vault_secret_privileges(tx).await?;
                 if !privs.can_select_versions || !privs.can_select_secrets {
                     return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
+                        ErrorCode::VaultAccessDenied,
                         "Your account lacks vault secret read privilege.",
                     ));
                 }
@@ -344,10 +344,7 @@ pub async fn list_secret_versions(
                 .await
                 .map_err(AppError::from_sqlx)?;
                 if exists.is_none() {
-                    return Err(AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Document not found.",
-                    ));
+                    return Err(AppError::tool(ErrorCode::NotFound, "Document not found."));
                 }
 
                 let latest_version: Option<i32> = sqlx::query_scalar(
@@ -412,12 +409,9 @@ pub async fn secret_reads(
                     .await
                     .map_err(AppError::from_sqlx)?;
                 match access {
-                    0 => Err(AppError::tool(
-                        McpErrorCode::NotFound,
-                        "Document not found.",
-                    )),
+                    0 => Err(AppError::tool(ErrorCode::NotFound, "Document not found.")),
                     1 | 2 => Err(AppError::tool(
-                        McpErrorCode::OwnerAccessRequired,
+                        ErrorCode::OwnerAccessRequired,
                         "Only a document owner can see who read its secrets.",
                     )),
                     _ => Ok(sqlx::query("SELECT * FROM vault.secret_reads($1,$2)")
@@ -478,7 +472,7 @@ pub async fn upsert_secret(
                 let privs = vault_secret_privileges(tx).await?;
                 if !privs.can_write_secrets {
                     return Err(AppError::tool(
-                        McpErrorCode::VaultAccessDenied,
+                        ErrorCode::VaultAccessDenied,
                         "Your account lacks required `vault.secrets` write privileges or scope.",
                     ));
                 }
@@ -506,16 +500,16 @@ pub async fn upsert_secret(
                         .map_err(AppError::from_sqlx)?;
                         if readable.is_some() {
                             return Err(AppError::tool(
-                                McpErrorCode::WriteAccessDenied,
+                                ErrorCode::WriteAccessDenied,
                                 "You only have read access to this document and cannot modify its vault secret.",
                             ));
                         }
-                        return Err(AppError::tool(McpErrorCode::NotFound, "Document not found."));
+                        return Err(AppError::tool(ErrorCode::NotFound, "Document not found."));
                     }
                     Some(row) => {
                         if row.get::<bool, _>("is_archived") {
                             return Err(AppError::tool(
-                                McpErrorCode::DocumentArchived,
+                                ErrorCode::DocumentArchived,
                                 "Cannot modify secrets on an archived document.",
                             ));
                         }
@@ -555,7 +549,7 @@ pub async fn upsert_secret(
                             )
                         };
                         return Err(AppError::tool_with_details(
-                            McpErrorCode::VersionConflict,
+                            ErrorCode::VersionConflict,
                             msg,
                             json!({
                                 "expected_version": expected,
@@ -596,7 +590,7 @@ pub async fn upsert_secret(
                                 && db_err.code().as_deref() == Some("23505")
                             {
                                 return AppError::tool(
-                                    McpErrorCode::VersionConflict,
+                                    ErrorCode::VersionConflict,
                                     "Secret was modified concurrently; refresh and try again.",
                                 );
                             }

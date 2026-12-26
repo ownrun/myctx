@@ -9,7 +9,7 @@ mod tests;
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use myctx_core::error::{AppError, McpErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::Username;
 
 // ============================================================================
@@ -28,7 +28,7 @@ pub fn parse_iso_timestamp(raw: &str, field_name: &str) -> Result<Timestamp, App
         return Ok(ts);
     }
     Err(AppError::tool(
-        McpErrorCode::InvalidInput,
+        ErrorCode::InvalidInput,
         format!(
             "Invalid `{field_name}`: expected ISO-8601 date (`YYYY-MM-DD`) or RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) before 9999-12-31. Leave it out for no date."
         ),
@@ -48,7 +48,7 @@ pub fn parse_opt_timestamp(
 pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T, AppError> {
     raw.trim().parse::<T>().map_err(|_not_a_uuid| {
         AppError::tool(
-            McpErrorCode::InvalidInput,
+            ErrorCode::InvalidInput,
             format!("Invalid UUID for `{field_name}`."),
         )
     })
@@ -70,7 +70,7 @@ pub fn normalize_member_role(raw: &str, field_name: &str) -> Result<String, AppE
         .map(Username::into_inner)
         .map_err(|err| {
             AppError::tool(
-                McpErrorCode::InvalidInput,
+                ErrorCode::InvalidInput,
                 format!("Invalid `{field_name}`: {err}."),
             )
         })
