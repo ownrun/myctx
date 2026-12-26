@@ -55,6 +55,8 @@ Secret values, including their earlier versions, are now encrypted in the databa
 
 `myctx healthcheck` no longer goes through a proxy set with `HTTP_PROXY`.
 
+`myctx users merge` no longer lets an assistant token work again that was revoked before the merge. If you merged an account after signing it out everywhere or disabling it, run `myctx users revoke-sessions` for the account you merged it into. `revoke-sessions` and `disable` now refuse an account that was merged into another one. Before, they reported success without ending any access.
+
 Text files that are not UTF-8 are now indexed as far as they can be read. A file that cannot be read at all, such as a damaged PDF, is tried again once a day instead of every minute.
 
 The space menus on Documents and Files offer the spaces of documents that others shared directly with you, also when you are in no circle. The filter on Files keeps its focus when you clear it.

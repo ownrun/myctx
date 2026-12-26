@@ -15,9 +15,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::auth::{
-    UserIdentityListItem, UsersIdentitiesArgs, UsersInviteArgs, UsersLinkArgs,
+    SessionsOf, UserIdentityListItem, UsersIdentitiesArgs, UsersInviteArgs, UsersLinkArgs,
     UsersRevokeSessionsArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
-    list_user_identities, revoke_user_sessions, unlink_user_identity,
+    list_user_identities, next_token_cutoff_sql, revoke_user_sessions, revoke_web_sessions,
+    unlink_user_identity,
 };
 use super::bootstrap::{assert_owner_role, connect, resolve_owner_database_url};
 
@@ -585,36 +586,23 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         .await?;
 
     let target = resolve_user(&mut *tx, raw_user, true).await?;
+    if let Some(merged_into) = target.merged_into_user_id {
+        anyhow::bail!(
+            "cannot disable retired user {:?}: account was merged into {merged_into}",
+            target.username
+        );
+    }
 
-    sqlx::query(
-        "UPDATE context.users
-         SET enabled = FALSE,
-             tokens_valid_after = GREATEST(
-               date_trunc('second', now()) + interval '1 second',
-               CASE
-                 WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
-                 ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
-               END
-             )
-         WHERE id = $1",
-    )
+    sqlx::query(concat!(
+        "UPDATE context.users SET enabled = FALSE, tokens_valid_after = ",
+        next_token_cutoff_sql!(),
+        " WHERE id = $1"
+    ))
     .bind(target.id.as_uuid())
     .execute(&mut *tx)
     .await?;
 
-    let revoked_sessions: i64 = sqlx::query_scalar(
-        "WITH revoked AS (
-           UPDATE mcp.web_sessions
-           SET revoked_at = now()
-           WHERE user_id = $1 AND revoked_at IS NULL
-           RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-         )
-         SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
-    )
-    .bind(target.id.as_uuid())
-    .fetch_one(&mut *tx)
-    .await?;
-    let revoked_sessions = revoked_sessions.max(0) as u64;
+    let revoked_sessions = revoke_web_sessions(&mut tx, SessionsOf::User(target.id)).await?;
 
     let revoked_invites = sqlx::query(
         "UPDATE mcp.user_invites
@@ -1359,12 +1347,20 @@ async fn apply_merge_documents_sources_and_identities(
         })?;
     }
 
-    // Reparent `mcp.user_identities`.
-    sqlx::query("UPDATE mcp.user_identities SET user_id = $2 WHERE user_id = $1")
-        .bind(src.id.as_uuid())
-        .bind(dst.id.as_uuid())
-        .execute(&mut **tx)
-        .await?;
+    // Move the sign-ins and keep the token cutoff of `src` on them. Tokens are checked against the
+    // new account from now on, so a token that was revoked before the merge would work again.
+    sqlx::query(
+        "UPDATE mcp.user_identities i
+         SET user_id = $2,
+             tokens_valid_after =
+               GREATEST(i.tokens_valid_after, NULLIF(u.tokens_valid_after, '-infinity'))
+         FROM context.users u
+         WHERE u.id = $1 AND i.user_id = u.id",
+    )
+    .bind(src.id.as_uuid())
+    .bind(dst.id.as_uuid())
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -1378,19 +1374,7 @@ async fn retire_merged_source_user_and_audit(
     sources_reassigned: usize,
 ) -> Result<(u64, usize)> {
     // Revoke all `src` sessions & pending invites, advance `tokens_valid_after`, and retire `src`.
-    let web_sessions_revoked: i64 = sqlx::query_scalar(
-        "WITH revoked AS (
-           UPDATE mcp.web_sessions
-           SET revoked_at = now()
-           WHERE user_id = $1 AND revoked_at IS NULL
-           RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-         )
-         SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
-    )
-    .bind(src.id.as_uuid())
-    .fetch_one(&mut **tx)
-    .await?;
-    let web_sessions_revoked = web_sessions_revoked.max(0) as u64;
+    let web_sessions_revoked = revoke_web_sessions(tx, SessionsOf::User(src.id)).await?;
 
     let revoked_invites: i64 = sqlx::query_scalar(
         "WITH revoked AS (
@@ -1406,19 +1390,12 @@ async fn retire_merged_source_user_and_audit(
     .await?;
     let invites_revoked = revoked_invites.max(0) as usize;
 
-    sqlx::query(
+    sqlx::query(concat!(
         "UPDATE context.users
-         SET enabled = FALSE,
-             merged_into_user_id = $2,
-             tokens_valid_after = GREATEST(
-               date_trunc('second', now()) + interval '1 second',
-               CASE
-                 WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
-                 ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
-               END
-             )
-         WHERE id = $1",
-    )
+         SET enabled = FALSE, merged_into_user_id = $2, tokens_valid_after = ",
+        next_token_cutoff_sql!(),
+        " WHERE id = $1"
+    ))
     .bind(src.id.as_uuid())
     .bind(dst.id.as_uuid())
     .execute(&mut **tx)

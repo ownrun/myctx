@@ -12,8 +12,11 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx::config::Config;
 use myctx::files::{FilesState, run_gc_blobs};
 use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
-use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
+use myctx::{
+    MergePersonalDocumentsPolicy, UsersAddArgs, UsersMergeArgs, add_user, merge_users,
+    revoke_user_sessions,
+};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
 use myctx_test_support::fixtures::{
@@ -609,20 +612,59 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and capability links.
     let owner = myctx::connect(&env.context_url).await?;
     let revoked = revoke_user_sessions(&owner, Some(&jit_username)).await?;
-    owner.close().await;
     assert_eq!(revoked.users_updated, 1);
 
     let after_revoke_cap = program().await?;
     assert_eq!(after_revoke_cap.status(), StatusCode::NOT_FOUND);
 
-    let after_revoke_mcp = srv
-        .http
-        .post(srv.mcp_url())
-        .bearer_auth(&jit_read)
-        .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
-        .send()
+    let list_tools = async |token: &str| {
+        srv.http
+            .post(srv.mcp_url())
+            .bearer_auth(token)
+            .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .send()
+            .await
+            .map(|response| response.status())
+    };
+    assert_eq!(list_tools(&jit_read).await?, StatusCode::UNAUTHORIZED);
+
+    // Merging the account must not bring the revoked token back. A token from after the
+    // revocation keeps working on the new account.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let after_revocation = srv.idp.sign_access_token(
+        &srv.mcp_url(),
+        jit_sub,
+        "jit@example.com",
+        "context:read",
+        &["myctx"],
+    )?;
+    add_user(
+        &owner,
+        &UsersAddArgs {
+            username: "merged_owner".to_string(),
+            display_name: String::new(),
+            oidc_issuer: None,
+            oidc_sub: None,
+        },
+    )
+    .await?;
+    merge_users(
+        &owner,
+        &UsersMergeArgs {
+            from: jit_username,
+            into: "merged_owner".to_string(),
+            personal_documents: MergePersonalDocumentsPolicy::Move,
+            dry_run: false,
+        },
+        None,
+    )
+    .await?;
+    owner.close().await;
+    assert_eq!(list_tools(&jit_read).await?, StatusCode::UNAUTHORIZED);
+    let orient = srv
+        .call_tool(&after_revocation, "orient", json!({}))
         .await?;
-    assert_eq!(after_revoke_mcp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(orient["payload"]["db_user"], "merged_owner");
 
     // 8. `gc-blobs` preserves the referenced blob.
     let gc = run_gc_blobs(&srv.config, &env.context_url).await?;

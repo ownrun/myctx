@@ -11,7 +11,7 @@ use myctx_types::{CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject
 use rand::Rng as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use super::bootstrap::assert_owner_role;
@@ -141,6 +141,69 @@ fn generate_invite_token() -> (String, [u8; 32]) {
     (token, hash)
 }
 
+/// SQL for the `tokens_valid_after` that refuses the tokens issued so far: the next whole
+/// second, and always later than the previous value. It is SQL text so that each `UPDATE` can
+/// include it. Disabling an account then stays one `UPDATE` with one audit entry.
+macro_rules! next_token_cutoff_sql {
+    () => {
+        "GREATEST(
+           date_trunc('second', now()) + interval '1 second',
+           CASE
+             WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
+             ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
+           END
+         )"
+    };
+}
+pub(super) use next_token_cutoff_sql;
+
+/// Whose browser sessions to end.
+#[derive(Clone, Copy)]
+pub(super) enum SessionsOf<'a> {
+    Everyone,
+    User(UserId),
+    /// Only the sessions that this user started with one sign-in.
+    Identity {
+        user: UserId,
+        issuer: &'a str,
+        subject: &'a str,
+    },
+}
+
+/// End browser sessions. Returns how many were still active.
+pub(super) async fn revoke_web_sessions(
+    conn: &mut PgConnection,
+    whose: SessionsOf<'_>,
+) -> Result<u64> {
+    let (user, issuer, subject) = match whose {
+        SessionsOf::Everyone => (None, None, None),
+        SessionsOf::User(user) => (Some(user), None, None),
+        SessionsOf::Identity {
+            user,
+            issuer,
+            subject,
+        } => (Some(user), Some(issuer), Some(subject)),
+    };
+    let active: i64 = sqlx::query_scalar(
+        "WITH revoked AS (
+           UPDATE mcp.web_sessions
+           SET revoked_at = now()
+           WHERE revoked_at IS NULL
+             AND ($1::uuid IS NULL OR user_id = $1)
+             AND ($2::text IS NULL OR identity_issuer = $2)
+             AND ($3::text IS NULL OR identity_subject = $3)
+           RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
+         )
+         SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
+    )
+    .bind(user.map(|user| user.as_uuid()))
+    .bind(issuer)
+    .bind(subject)
+    .fetch_one(conn)
+    .await?;
+    Ok(active.max(0) as u64)
+}
+
 /// Advance `tokens_valid_after` (whole-second precision) and revoke active `mcp.web_sessions`
 /// for either one user or all users (requires a login as `context`).
 pub async fn revoke_user_sessions(
@@ -157,71 +220,36 @@ pub async fn revoke_user_sessions(
         .execute(&mut *tx)
         .await?;
 
-    let outcome = if let Some(raw) = target_user {
-        let user = resolve_user(&mut *tx, raw, true).await?;
-        sqlx::query(
-            "UPDATE context.users
-             SET tokens_valid_after = GREATEST(
-               date_trunc('second', now()) + interval '1 second',
-               CASE
-                 WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
-                 ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
-               END
-             )
-             WHERE id = $1",
-        )
-        .bind(user.id.as_uuid())
-        .execute(&mut *tx)
-        .await?;
-        let revoked: i64 = sqlx::query_scalar(
-            "WITH revoked AS (
-               UPDATE mcp.web_sessions
-               SET revoked_at = now()
-               WHERE user_id = $1 AND revoked_at IS NULL
-               RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-             )
-             SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
-        )
-        .bind(user.id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await?;
-        RevokeSessionsOutcome {
-            users_updated: 1,
-            web_sessions_revoked: revoked.max(0) as u64,
+    let user = match target_user {
+        Some(raw_user) => {
+            let target = resolve_user(&mut *tx, raw_user, true).await?;
+            if let Some(merged_into) = target.merged_into_user_id {
+                anyhow::bail!(
+                    "cannot revoke sessions of retired user {:?}: account was merged into {merged_into}",
+                    target.username
+                );
+            }
+            Some(target.id)
         }
-    } else {
-        let updated = sqlx::query(
-            "UPDATE context.users
-             SET tokens_valid_after = GREATEST(
-               date_trunc('second', now()) + interval '1 second',
-               CASE
-                 WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
-                 ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
-               END
-             )",
-        )
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        let revoked: i64 = sqlx::query_scalar(
-            "WITH revoked AS (
-               UPDATE mcp.web_sessions
-               SET revoked_at = now()
-               WHERE revoked_at IS NULL
-               RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-             )
-             SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        RevokeSessionsOutcome {
-            users_updated: updated,
-            web_sessions_revoked: revoked.max(0) as u64,
-        }
+        None => None,
     };
+    let users_updated = sqlx::query(concat!(
+        "UPDATE context.users SET tokens_valid_after = ",
+        next_token_cutoff_sql!(),
+        " WHERE $1::uuid IS NULL OR id = $1"
+    ))
+    .bind(user.map(|user| user.as_uuid()))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let web_sessions_revoked =
+        revoke_web_sessions(&mut tx, user.map_or(SessionsOf::Everyone, SessionsOf::User)).await?;
 
     tx.commit().await?;
-    Ok(outcome)
+    Ok(RevokeSessionsOutcome {
+        users_updated,
+        web_sessions_revoked,
+    })
 }
 
 pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result<CreatedInvite> {
@@ -265,7 +293,8 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
         .execute(&mut *tx)
         .await?;
 
-    let target = resolve_user(&mut *tx, &args.user, false).await?;
+    // The row lock makes this wait for a `disable` that is still running, which ends all invites.
+    let target = resolve_user(&mut *tx, &args.user, true).await?;
     if !target.enabled {
         anyhow::bail!(
             "cannot create invite for disabled user {:?}",
@@ -542,24 +571,15 @@ pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Resu
         );
     }
 
-    let revoked_sessions: i64 = sqlx::query_scalar(
-        "WITH revoked AS (
-           UPDATE mcp.web_sessions
-           SET revoked_at = now()
-           WHERE user_id = $1
-             AND identity_issuer = $2
-             AND identity_subject = $3
-             AND revoked_at IS NULL
-           RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-         )
-         SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
+    let revoked_sessions = revoke_web_sessions(
+        &mut tx,
+        SessionsOf::Identity {
+            user: target.id,
+            issuer: &issuer,
+            subject: &subject,
+        },
     )
-    .bind(target.id.as_uuid())
-    .bind(&issuer)
-    .bind(&subject)
-    .fetch_one(&mut *tx)
     .await?;
-    let revoked_sessions = revoked_sessions.max(0) as u64;
 
     sqlx::query(
         "INSERT INTO context.audit_log (
