@@ -1,4 +1,6 @@
-name: Package
+name: Release build
+
+# CI calls this file. Release publishes what it built, without building again.
 on:
   workflow_call:
     inputs:
@@ -11,6 +13,7 @@ permissions:
 
 jobs:
   web:
+    name: Web console
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +84,7 @@ jobs:
 
   bundle:
     needs: linux
+    name: Bundle
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

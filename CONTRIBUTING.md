@@ -24,19 +24,19 @@ cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. [This list](.github/ci/paths.yml) decides which jobs a pull request starts.
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy. Rules always runs. [This list](.github/ci/paths.yml) decides what else a pull request starts.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
-| Docs or workflows | Repository checks | `rumdl`, Python 3.11+ and `uv` |
-| Any Rust code | Rust: format and project rules | rustup, which installs the nightly toolchains these checks use |
+| Docs or workflows | [Rules](.github/workflows/rules.yml) / Docs, workflows and scripts | `rumdl`, Python 3.11+ and `uv` |
+| Any Rust code | Rules / Rust formatting and lints | rustup, which installs the nightly toolchains these checks use |
 | `postgres/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
 | | Server / API and storage tests | [PostgreSQL](#postgresql) |
 | `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
 | `webapp/`, `server/` or `domain/` | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
-| `Cargo.toml` or `Cargo.lock` | Dependencies and licenses | `cargo-machete` and `cargo-deny` |
-| `server.json`, Docker or release files | MCP registry metadata and Release packages | Nothing. CI runs these for you |
+| `Cargo.toml` or `Cargo.lock` | Rules / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
+| `server.json`, Docker or release files | Rules / MCP registry entry and [Release build](.github/workflows/release-build.yml) | Nothing. CI runs these for you |
 | A demo or the PDF service in `examples/` | Browser demo, Agent demo, Offline page and PDF service in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
 
 Four checks run differently on your machine:
@@ -94,8 +94,8 @@ This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules),
 
 ## 4. Publish a release
 
-Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [MCP Registry publication](.github/workflows/publish-mcp.yml). Prereleases skip the registry and leave `latest` unchanged.
+Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
 
-[Package](.github/workflows/package.yml) builds the production Dockerfile natively and extracts the Linux downloads from the tested images. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+[Release build](.github/workflows/release-build.yml) builds the production Dockerfile natively and extracts the Linux downloads from the tested images. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
 Restrict the GitHub `release` environment to `main`. On the first public release, check the GHCR package visibility after staging. If anonymous pulls fail, make the package public and rerun the failed release job. Reuse the original run for retries. The workflow checks existing asset digests and refuses to replace conflicting versions.
