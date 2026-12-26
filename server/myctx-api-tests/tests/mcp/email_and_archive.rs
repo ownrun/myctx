@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::StatusCode;
-use myctx::sources::store::list_sources_to_sync;
+use myctx_sources::store::list_sources_to_sync;
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
 use reqwest::Method;
 use serde_json::{Value, json};

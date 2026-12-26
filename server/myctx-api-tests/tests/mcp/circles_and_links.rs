@@ -1024,7 +1024,7 @@ pub async fn mcp_uploads(
     // Count distinct prepared statements on the same connection. Full read scope
     // must not add a document title lookup to the privilege and parent checks.
     {
-        use myctx::files::upload::{ReplaceMissingBehavior, verify_upload_preflight};
+        use myctx_files::upload::{ReplaceMissingBehavior, verify_upload_preflight};
         use sqlx::Connection as _;
 
         let mut tx = env.begin_vault_tx(env.alice_id).await?;

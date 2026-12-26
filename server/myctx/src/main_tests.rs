@@ -935,8 +935,8 @@ fn rfc0008_local_encrypted_cli_subcommands_parse_and_enforce_conflicts() -> anyh
 
 #[test]
 fn gc_blobs_report_has_failures_detects_tmp_orphan_failures() -> anyhow::Result<()> {
-    use myctx::files::{GcStats, StoreGcReport};
     use myctx_blobs::TmpSweepStats;
+    use myctx_files::{GcStats, StoreGcReport};
 
     let clean = GcBlobsReport {
         dry_run: false,

@@ -939,7 +939,7 @@ async fn run_flow_15c_secret_reveal(
          LIMIT 1",
     )
     .bind(sec_uuid)
-    .bind(myctx::sources::store::AUDIT_ACTOR_UI)
+    .bind(myctx_sources::store::AUDIT_ACTOR_UI)
     .fetch_optional(&env.ephemeral_admin_pool)
     .await?
     .context("expected READ audit_log row with web console actor_app after secret reveal")?;
@@ -950,7 +950,7 @@ async fn run_flow_15c_secret_reveal(
     let old_txt: String = sqlx::Row::get(&audit_row, "old_txt");
     let new_txt: String = sqlx::Row::get(&audit_row, "new_txt");
     assert_eq!(changed_by, env.alice_role);
-    assert_eq!(actor_app, myctx::sources::store::AUDIT_ACTOR_UI);
+    assert_eq!(actor_app, myctx_sources::store::AUDIT_ACTOR_UI);
     assert_eq!(
         change_reason.as_deref(),
         Some("e2e web console secret reveal")

@@ -2,12 +2,11 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
 use myctx_blobs::EncryptedStore;
+use myctx_core::config::FilesConfig;
 use myctx_core::owner::assert_owner;
+use myctx_core::types::BlobRef;
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
-
-use crate::config::FilesConfig;
-use crate::types::BlobRef;
 
 /// Options for `myctx-mcp verify-blobs`.
 #[derive(Debug, Clone, Default)]

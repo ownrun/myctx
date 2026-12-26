@@ -204,7 +204,7 @@ pub async fn requests_skip_old_history(env: &TestServer) -> Result<()> {
     let ask = json!({ "id": id, "key": "pin", "reason": "test" });
     env.tool_ok(&jwt, "get_secret", ask).await?;
 
-    let query = myctx::store::secrets::APPROVALS.replace("$1", "NULL");
+    let query = myctx_store::secrets::APPROVALS.replace("$1", "NULL");
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "EXPLAIN (ANALYZE, FORMAT JSON) {query}"

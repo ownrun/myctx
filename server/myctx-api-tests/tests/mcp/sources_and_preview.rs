@@ -9,11 +9,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use myctx::db::TxContext;
-use myctx::files::FilesState;
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::store::{get_user_source, list_sources_to_sync};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
+use myctx_core::db::TxContext;
+use myctx_files::FilesState;
+use myctx_sources::store::{get_user_source, list_sources_to_sync};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
@@ -933,8 +933,8 @@ pub async fn sources_ui_and_sync(
         let details_text: String = sqlx::Row::get(row, "details_text");
 
         if [
-            myctx::sources::store::AUDIT_ACTOR_CLI,
-            myctx::sources::store::AUDIT_ACTOR_SCHEDULER,
+            myctx_sources::store::AUDIT_ACTOR_CLI,
+            myctx_sources::store::AUDIT_ACTOR_SCHEDULER,
         ]
         .contains(&actor.as_str())
         {
@@ -1096,11 +1096,11 @@ async fn verify_content_preview_api(
     sqlx::query("SELECT set_config('myctx.scopes','vault:read',true)")
         .execute(&mut *tx)
         .await?;
-    let filter = |q: &str| myctx::store::FileSearch::new(Some(q.into()), None, None, None, 10);
-    let visible = myctx::store::browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
+    let filter = |q: &str| myctx_store::FileSearch::new(Some(q.into()), None, None, None, 10);
+    let visible = myctx_store::browse_files(&mut tx, filter("family-dossier.pdf")?).await?;
     assert_eq!(visible.files.len(), 1);
     assert!(visible.files[0].title.is_none());
-    let hidden = myctx::store::browse_files(&mut tx, filter("Expiring Dossier")?).await?;
+    let hidden = myctx_store::browse_files(&mut tx, filter("Expiring Dossier")?).await?;
     assert!(hidden.files.is_empty());
     tx.rollback().await?;
 
@@ -1203,7 +1203,7 @@ async fn verify_content_preview_api(
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
-        .bind(file_id).bind(myctx::store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+        .bind(file_id).bind(myctx_store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let page_query = "/api/content/documents?q=verificationphrase";
     [
@@ -1236,7 +1236,7 @@ async fn verify_content_preview_api(
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 3, 'longproof ' || repeat('filler ', 4000) || 'sectionproof of the longproof'
                  FROM vault.active_files WHERE id = $1")
-        .bind(file_id).bind(myctx::store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+        .bind(file_id).bind(myctx_store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let query = "q=longproof+sectionproof";
     let documents = alice
@@ -1565,9 +1565,9 @@ async fn verify_successive_edits(
     path: &str,
     version: i64,
 ) -> Result<()> {
-    use myctx::db::DbPools;
-    use myctx::files::FileTransfers;
-    use myctx::http::{self as myctx_http, ConsoleState};
+    use myctx_core::db::DbPools;
+    use myctx_files::FileTransfers;
+    use myctx_http::ConsoleState;
     use sqlx::postgres::PgPoolOptions;
     use tokio::sync::{Notify, Semaphore};
 
@@ -3178,7 +3178,7 @@ async fn verify_preview_disabled_sources_and_triage_check(
         .connect_lazy_with((*env.pools.main_pool().connect_options()).clone());
     let disabled_app = build_app(ServerComponents {
         config: env.config.clone(),
-        pools: myctx::db::DbPools::from_pools(
+        pools: myctx_core::db::DbPools::from_pools(
             console_pool.clone(),
             console_pool.clone(),
             env.pools.default_statement_timeout(),
@@ -3340,7 +3340,7 @@ fn alice_ctx(env: &TestServer) -> TxContext {
 }
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
-    use myctx::sources::store::{advance_imap_cursor, get_imap_cursor};
+    use myctx_sources::store::{advance_imap_cursor, get_imap_cursor};
     use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice_ctx(env));

@@ -10,10 +10,10 @@ use myctx::admin_cli::users::{
     merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
     ownership_transfer_document, update_user,
 };
-use myctx::db::TxContext;
-use myctx::oauth::hash_token;
-use myctx::sources::store::{SourceChange, SourceOwner, create_source_with_limit};
-use myctx::sources::{
+use myctx_core::db::TxContext;
+use myctx_oauth::hash_token;
+use myctx_sources::store::{SourceChange, SourceOwner, create_source_with_limit};
+use myctx_sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
 };

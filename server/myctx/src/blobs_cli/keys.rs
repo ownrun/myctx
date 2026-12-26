@@ -10,16 +10,15 @@ use myctx_blobs::{
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
     validate_pre_create_local_store_dirfd_overlaps,
 };
+use myctx_core::config::{
+    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
+    RecipientPolicy,
+};
 use myctx_types::{AgeRecipient, GenerationCommitment, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
-
-use crate::config::{
-    EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
-    RecipientPolicy,
-};
 
 /// Render the exact copy-paste TOML snippet for `[files.stores.<name>.encryption]`.
 pub fn render_encryption_toml_snippet(

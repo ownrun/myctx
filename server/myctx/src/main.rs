@@ -21,29 +21,29 @@ use myctx::blobs_cli::{
     run_recover_blob_from_store, run_recover_blob_offline, run_verify_blobs_encrypted,
     validate_all_referenced_encrypted_stores,
 };
-use myctx::config::{Config, DbRole, resolve_config_path};
-use myctx::db::{DbPools, TxContext};
 use myctx::doctor::{format_zero_users_hint, run_doctor};
-use myctx::files::{
+use myctx::self_check::boot_self_check;
+use myctx::server::{ServerComponents, build_app};
+use myctx_blobs::{
+    BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
+    run_s3_provider_qualification,
+};
+use myctx_core::config::{Config, DbRole, resolve_config_path};
+use myctx_core::db::{DbPools, TxContext};
+use myctx_files::{
     DEFAULT_MIGRATE_CONCURRENCY, DEFAULT_ROTATE_GEN_CONCURRENCY, FilesState, GcBlobsOptions,
     GcBlobsReport, MigrateBlobsOptions, RotateGenReencryptOptions, open_registry_for_migrate_blobs,
     run_gc_blobs_with_options, run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted,
     run_migrate_blobs,
 };
-use myctx::oauth::OAuthState;
-use myctx::self_check::boot_self_check;
-use myctx::server::{ServerComponents, build_app};
-use myctx::sources::store::{
+use myctx_oauth::OAuthState;
+use myctx_sources::store::{
     SourceChange, SourceOwner, create_source_with_limit, list_user_sources, update_source_tx,
 };
-use myctx::sources::{
+use myctx_sources::{
     CredentialUpdate, EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode,
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
     SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
-};
-use myctx_blobs::{
-    BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
-    run_s3_provider_qualification,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
 use tokio::sync::watch;
@@ -659,7 +659,7 @@ impl StartupArgs {
     clippy::disallowed_methods,
     reason = "the schema version belongs to no person"
 )]
-async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::DbUser>)> {
+async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx_core::db::DbUser>)> {
     let pools = DbPools::connect(config).await?;
     myctx_database::check_version(pools.main_pool()).await?;
     let enabled_users = boot_self_check(&pools).await?;
@@ -670,7 +670,7 @@ async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::Db
 struct Runtime {
     config: Arc<Config>,
     pools: DbPools,
-    enabled_users: Vec<myctx::db::DbUser>,
+    enabled_users: Vec<myctx_core::db::DbUser>,
     blobs: Arc<dyn BlobStore>,
     oauth: Arc<OAuthState>,
     files: Arc<FilesState>,
@@ -731,7 +731,7 @@ impl Runtime {
     #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
         let Self { config, pools, .. } = self;
-        let embeddings_on = config.embeddings.mode != myctx::config::EmbeddingMode::Off;
+        let embeddings_on = config.embeddings.mode != myctx_core::config::EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
         if let Some(extractor) = myctx::pdf::Extractor::configured(embeddings_on)? {
             jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
