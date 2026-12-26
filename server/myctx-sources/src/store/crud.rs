@@ -5,10 +5,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::audit::{AuditEvent, SourceAuditAction, SourceAuditMeta, insert_audit_event_in_tx};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, RowTimestamp};
-use myctx_types::{SourceUuid, UserId};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, UserId};
 use sqlx::Row;
-use uuid::Uuid;
 
 use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
@@ -23,12 +22,9 @@ pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
 fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
-    let raw_owner_id: Uuid = row.get("owner_user_id");
-    let owner_user_id =
-        UserId::from_non_nil(raw_owner_id).map_err(|e| AppError::Internal(e.into()))?;
+    let owner_user_id: UserId = row.entity_uuid("owner_user_id")?;
     let aad_owner: String = row.get("aad_owner");
-    let raw_kind: String = row.get("kind");
-    let kind = super::types::parse_db_source_kind(&raw_kind)?;
+    let kind: SourceKind = row.validated("kind")?;
     let raw_key_version: i16 = row.get("key_version");
     let key_version =
         CredentialKeyVersion::try_from(raw_key_version).map_err(AppError::Internal)?;
@@ -39,7 +35,7 @@ fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError
         id: row.entity_uuid("id")?,
         owner_user_id,
         aad_owner,
-        name: row.get("name"),
+        name: row.validated("name")?,
         kind,
         config,
         credentials_enc: row.get("credentials_enc"),
@@ -131,8 +127,7 @@ pub async fn list_sources_to_sync(pools: &DbPools) -> Result<Vec<SyncTarget>, Ap
         .map(|row| {
             Ok(SyncTarget {
                 source_id: row.entity_uuid("source_id")?,
-                owner_user_id: UserId::from_non_nil(row.get("owner_user_id"))
-                    .map_err(|e| AppError::Internal(e.into()))?,
+                owner_user_id: row.entity_uuid("owner_user_id")?,
                 revision: row.timestamp("revision"),
                 due: row.get("due"),
             })
@@ -149,12 +144,13 @@ macro_rules! source_returning_cols {
     };
 }
 
-fn map_source_name_conflict(name: &str, err: sqlx::Error) -> AppError {
+fn map_source_name_conflict(name: &SourceName, err: sqlx::Error) -> AppError {
     if let sqlx::Error::Database(ref db_err) = err
         && db_err.constraint() == Some("uq_ingest_sources_owner_name")
     {
         return AppError::Conflict(format!(
-            "A source named {name:?} already exists for your account."
+            "A source named {:?} already exists for your account.",
+            name.as_str()
         ));
     }
     AppError::from_sqlx(err)
@@ -211,7 +207,7 @@ pub async fn insert_source_audit_in_tx(
         tx,
         &AuditEvent {
             owner_user_id: Some(owner.id),
-            owner_role: owner.username,
+            owner_role: owner.username.as_str(),
             source_id: Some(source_id),
             action,
             actor: audit_meta.actor,
@@ -284,7 +280,7 @@ pub async fn create_source_with_limit(
         .bind(id.as_uuid())
         .bind(owner.id.as_uuid())
         .bind(&aad_owner)
-        .bind(&name)
+        .bind(name.as_str())
         .bind(config.kind().as_str())
         .bind(config_json)
         .bind(&creds.ciphertext)
@@ -347,8 +343,7 @@ pub async fn update_source_tx(
     };
 
     let existing_aad_owner: String = existing_row.get("aad_owner");
-    let existing_kind_raw: String = existing_row.get("kind");
-    let existing_kind = super::types::parse_db_source_kind(&existing_kind_raw)?;
+    let existing_kind: SourceKind = existing_row.validated("kind")?;
     if existing_kind != effective_config.kind() {
         return Err(AppError::BadRequest(
             "Cannot change a source's connector kind.".to_string(),
@@ -537,7 +532,7 @@ pub async fn update_source_tx(
         source_returning_cols!()
     ))
     .bind(source_id.as_uuid())
-    .bind(&name)
+    .bind(name.as_str())
     .bind(config_json)
     .bind(new_creds.as_ref().map(|c| c.ciphertext.as_slice()))
     .bind(new_creds.as_ref().map(|c| c.nonce.as_slice()))
@@ -722,7 +717,7 @@ pub async fn get_imap_cursor(
     pools: &DbPools,
     ctx: &TxContext,
     source_id: SourceUuid,
-    folder: &str,
+    folder: &ImapFolder,
 ) -> Result<Option<ImapCursor>, AppError> {
     let mut tx = pools.begin_user_tx(ctx).await?;
     let row = sqlx::query(
@@ -731,7 +726,7 @@ pub async fn get_imap_cursor(
          WHERE source_id = $1 AND folder = $2",
     )
     .bind(source_id.as_uuid())
-    .bind(folder)
+    .bind(folder.as_str())
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -744,9 +739,9 @@ pub async fn get_imap_cursor(
         };
         Ok(ImapCursor {
             source_id: r.entity_uuid("source_id")?,
-            folder: r.try_get("folder")?,
-            uidvalidity: watermark("uidvalidity")?,
-            last_uid: watermark("last_uid")?,
+            folder: r.validated("folder")?,
+            uidvalidity: ImapUidValidity::new(watermark("uidvalidity")?),
+            last_uid: ImapUid::new(watermark("last_uid")?),
         })
     })
     .transpose()
@@ -768,10 +763,10 @@ pub async fn advance_imap_cursor(
     pools: &DbPools,
     ctx: &TxContext,
     source: &SourceRecord,
-    folder: &str,
+    folder: &ImapFolder,
     previous: Option<&ImapCursor>,
-    uidvalidity: u32,
-    last_uid: u32,
+    uidvalidity: Option<ImapUidValidity>,
+    last_uid: Option<ImapUid>,
 ) -> Result<ImapCursor, AppError> {
     let mut tx = pools.begin_user_tx(ctx).await?;
     let current = sqlx::query(
@@ -782,6 +777,8 @@ pub async fn advance_imap_cursor(
     .fetch_optional(&mut *tx)
     .await?;
     require_current_source(current.is_some())?;
+    let uidvalidity_i64 = uidvalidity.map_or(0i64, i64::from);
+    let last_uid_i64 = last_uid.map_or(0i64, i64::from);
     let result = if let Some(cursor) = previous {
         sqlx::query(
             "UPDATE ingest.imap_cursors SET uidvalidity=$3,last_uid=$4,updated_at=now()
@@ -789,11 +786,11 @@ pub async fn advance_imap_cursor(
               AND (uidvalidity<>$3 OR last_uid<=$4)",
         )
         .bind(source.id.as_uuid())
-        .bind(folder)
-        .bind(i64::from(uidvalidity))
-        .bind(i64::from(last_uid))
-        .bind(i64::from(cursor.uidvalidity))
-        .bind(i64::from(cursor.last_uid))
+        .bind(folder.as_str())
+        .bind(uidvalidity_i64)
+        .bind(last_uid_i64)
+        .bind(cursor.uidvalidity.map_or(0i64, i64::from))
+        .bind(cursor.last_uid.map_or(0i64, i64::from))
         .execute(&mut *tx)
         .await?
     } else {
@@ -802,9 +799,9 @@ pub async fn advance_imap_cursor(
             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
         )
         .bind(source.id.as_uuid())
-        .bind(folder)
-        .bind(i64::from(uidvalidity))
-        .bind(i64::from(last_uid))
+        .bind(folder.as_str())
+        .bind(uidvalidity_i64)
+        .bind(last_uid_i64)
         .execute(&mut *tx)
         .await?
     };
@@ -812,7 +809,7 @@ pub async fn advance_imap_cursor(
     tx.commit().await?;
     Ok(ImapCursor {
         source_id: source.id,
-        folder: folder.to_owned(),
+        folder: folder.clone(),
         uidvalidity,
         last_uid,
     })

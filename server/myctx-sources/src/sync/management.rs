@@ -1,6 +1,6 @@
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-use myctx_types::SourceUuid;
+use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
 use crate::crypto::{EndpointBinding, PaperlessEndpointBinding};
@@ -185,7 +185,7 @@ impl SourceSyncEngine {
         target: store::TriageTarget,
         dismiss: bool,
         audit: SourceAuditMeta<'_>,
-    ) -> Result<(String, EmailImportStatus), AppError> {
+    ) -> Result<(ExternalKey, EmailImportStatus), AppError> {
         let external_key = store::set_triage_with_audit(
             &self.pools,
             &self.write_ctx(auth),
@@ -197,7 +197,7 @@ impl SourceSyncEngine {
         )
         .await?;
         let status = self
-            .resolve_single_email_status(auth, &external_key)
+            .resolve_single_email_status(auth, external_key.as_str())
             .await?;
         Ok((external_key, status))
     }

@@ -4,14 +4,21 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{
     EmailImportStatus, ImportEmailStatus, SourceKind, SourceStatusFilter, SyncMode,
 };
-use myctx_sources::sync::ImportThreadMessageInput;
-use myctx_types::{DocumentUuid, SourceUuid};
+use myctx_types::{
+    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
+/// Raw MCP thread-message reference. Validated after caller scope checks.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub struct ImportThreadMessageInput {
+    pub folder: String,
+    pub uid: u32,
+    pub uidvalidity: u32,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -36,16 +43,16 @@ pub struct SearchSourcesInput {
 
 #[derive(Debug, Serialize)]
 pub struct EmailSearchThreadMember {
-    pub uid: u32,
-    pub uidvalidity: u32,
-    pub folder: String,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
+    pub folder: ImapFolder,
     pub from: String,
     pub subject: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<Timestamp>,
     pub has_attachments: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<DocumentUuid>,
@@ -57,10 +64,10 @@ pub struct EmailSearchThreadMember {
 #[derive(Debug, Serialize)]
 pub struct SourceSearchHit {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub kind: SourceKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_document_id: Option<DocumentUuid>,
@@ -70,11 +77,11 @@ pub struct SourceSearchHit {
     pub date: Option<Timestamp>,
     // IMAP fields
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
+    pub folder: Option<ImapFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<u32>,
+    pub uidvalidity: Option<ImapUidValidity>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uid: Option<u32>,
+    pub uid: Option<ImapUid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,12 +124,12 @@ pub struct SourceSearchHit {
 #[derive(Debug, Serialize)]
 pub struct SearchSourceStatus {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub kind: SourceKind,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub folder: String,
-    #[serde(skip_serializing_if = "is_zero_u32")]
-    pub uidvalidity: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<ImapFolder>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -135,11 +142,11 @@ pub struct SearchSourcesOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<SourceUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_name: Option<String>,
+    pub source_name: Option<SourceName>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
+    pub folder: Option<ImapFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<u32>,
+    pub uidvalidity: Option<ImapUidValidity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_matches: Option<usize>,
     pub returned: usize,
@@ -174,9 +181,9 @@ pub struct EmailAttachmentSummary {
 #[derive(Debug, Serialize)]
 pub struct GetSourceDocumentOutput {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub kind: SourceKind,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub body: String,
     pub body_total_chars: usize,
     pub body_truncated: bool,
@@ -187,11 +194,11 @@ pub struct GetSourceDocumentOutput {
     pub existing_space: Option<String>,
     // IMAP fields
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
+    pub folder: Option<ImapFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uid: Option<u32>,
+    pub uid: Option<ImapUid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uidvalidity: Option<u32>,
+    pub uidvalidity: Option<ImapUidValidity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,7 +265,7 @@ pub struct ImportSourceDocumentOutput {
     pub document_id: DocumentUuid,
     pub space: String,
     pub title: String,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -320,7 +327,7 @@ pub struct ManageSourceSetupLinkOutput {
 pub struct ManageSourceSyncOutput {
     pub action: &'static str,
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub target_space: String,
     pub fetched_messages: u32,
     pub imported_documents: u32,
@@ -334,7 +341,7 @@ pub struct ManageSourceUpdateOutput {
     pub action: &'static str,
     pub source_id: SourceUuid,
     pub kind: SourceKind,
-    pub name: String,
+    pub name: SourceName,
     pub sync_mode: SyncMode,
     pub enabled: bool,
 }
@@ -343,7 +350,7 @@ pub struct ManageSourceUpdateOutput {
 pub struct ManageSourceTriageOutput {
     pub action: &'static str,
     pub source_id: SourceUuid,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub import_status: EmailImportStatus,
 }
 

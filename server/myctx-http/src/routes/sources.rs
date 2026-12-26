@@ -12,7 +12,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post, put};
-use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
@@ -24,7 +23,7 @@ use myctx_sources::store::{
 use myctx_sources::sync::{
     ConnectionTest, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext, SyncOutcome,
 };
-use myctx_types::{EffectiveScopes, ExternalKey, UserId};
+use myctx_types::{EffectiveScopes, UserId};
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
     DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse, SourceDraftView,
@@ -135,12 +134,12 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
         SourceConfig::Imap(cfg) => SourceView {
             id: src.id,
             kind: SourceKind::Imap,
-            name: src.name.clone(),
+            name: src.name.as_str().to_string(),
             host: cfg.host.clone(),
             port: cfg.port,
             tls_mode: cfg.tls_mode,
             username,
-            folders: cfg.folders.clone(),
+            folders: cfg.folders.iter().map(|f| f.as_str().to_string()).collect(),
             default_tags: cfg.default_tags.clone(),
             sender_rules_text: cfg.format_rules_lines(),
             only_matching_rules: cfg.only_matching_rules,
@@ -162,7 +161,7 @@ fn source_view(src: &SourceRecord, username: String) -> SourceView {
         SourceConfig::Paperless(cfg) => SourceView {
             id: src.id,
             kind: SourceKind::Paperless,
-            name: src.name.clone(),
+            name: src.name.as_str().to_string(),
             host: String::new(),
             port: 0,
             tls_mode: ImapTlsMode::Implicit,
@@ -215,7 +214,7 @@ fn source_draft_view(draft: SourceDraft) -> SourceDraftView {
 
 fn sync_outcome_view(o: &SyncOutcome) -> SyncOutcomeView {
     SyncOutcomeView {
-        source_name: o.source_name.clone(),
+        source_name: o.source_name.as_str().to_string(),
         owner_role: o.owner_role.clone(),
         fetched_messages: o.fetched_messages,
         imported_documents: o.imported_documents,
@@ -688,13 +687,11 @@ async fn handle_email_triage_mutation(
         .set_dismissed(
             &auth,
             source_id,
-            TriageTarget::Email(payload.external_key.into_inner()),
+            TriageTarget::Email(payload.external_key),
             dismiss,
             ui_audit(&auth),
         )
         .await?;
-    let external_key =
-        ExternalKey::try_new(external_key).map_err(|err| AppError::Internal(err.into()))?;
     Ok(api_json(
         StatusCode::OK,
         &EmailTriageResponse {

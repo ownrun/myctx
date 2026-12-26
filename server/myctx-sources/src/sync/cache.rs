@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use myctx_types::{DocumentUuid, SourceUuid, SpaceName, UserId};
+use myctx_types::{
+    DocumentUuid, ExternalKey, ImapFolder, ImapUidValidity, SourceName, SourceUuid, SpaceName,
+    UserId,
+};
 
 use super::types::EmailFeedSourceStatus;
 use crate::imap::ImapSearchHit;
@@ -20,7 +23,7 @@ pub struct FeedCacheKey {
     pub owner_user_id: UserId,
     pub source_id: Option<SourceUuid>,
     pub kind: Option<SourceKind>,
-    pub folder: Option<String>,
+    pub folder: Option<ImapFolder>,
     pub query: Option<String>,
     pub from: Option<String>,
     pub subject: Option<String>,
@@ -40,18 +43,18 @@ pub struct ExistingDocumentInfo {
 
 #[derive(Debug, Clone)]
 pub struct RawImapMember {
-    pub folder: String,
-    pub uidvalidity: u32,
+    pub folder: ImapFolder,
+    pub uidvalidity: ImapUidValidity,
     pub hit: ImapSearchHit,
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub matched: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum RawFeedHitPayload {
     Imap {
-        folder: String,
-        uidvalidity: u32,
+        folder: ImapFolder,
+        uidvalidity: ImapUidValidity,
         hit: ImapSearchHit,
     },
     ImapThread {
@@ -68,9 +71,9 @@ pub enum RawFeedHitPayload {
 #[derive(Debug, Clone)]
 pub struct RawFeedHit {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub payload: RawFeedHitPayload,
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
 }
 
 impl RawFeedHit {
@@ -86,9 +89,9 @@ impl RawFeedHit {
 
     pub fn sort_id(&self) -> u64 {
         match &self.payload {
-            RawFeedHitPayload::Imap { hit, .. } => u64::from(hit.uid),
+            RawFeedHitPayload::Imap { hit, .. } => u64::from(hit.uid.get()),
             RawFeedHitPayload::ImapThread { members, .. } => {
-                members.last().map(|m| u64::from(m.hit.uid)).unwrap_or(0)
+                members.last().map_or(0, |m| u64::from(m.hit.uid.get()))
             }
             RawFeedHitPayload::Paperless(doc) => doc.doc_id.get(),
         }
@@ -98,9 +101,9 @@ impl RawFeedHit {
         match &self.payload {
             RawFeedHitPayload::Imap { .. } | RawFeedHitPayload::Paperless(_) => {
                 if let Some(ref k) = self.external_key
-                    && seen.insert(k.clone())
+                    && seen.insert(k.as_str().to_owned())
                 {
-                    out.push(k.clone());
+                    out.push(k.as_str().to_owned());
                 }
             }
             RawFeedHitPayload::ImapThread {
@@ -111,9 +114,9 @@ impl RawFeedHit {
                 }
                 members.iter().for_each(|m| {
                     if let Some(ref k) = m.external_key
-                        && seen.insert(k.clone())
+                        && seen.insert(k.as_str().to_owned())
                     {
-                        out.push(k.clone());
+                        out.push(k.as_str().to_owned());
                     }
                 });
             }

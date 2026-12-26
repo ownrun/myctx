@@ -6,7 +6,10 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_types::{DocumentUuid, PaperlessDocId, SourceUuid, SpaceName, UserId};
+use myctx_types::{
+    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceName,
+    SourceUuid, SpaceName, UserId,
+};
 use uuid::Uuid;
 
 use super::cache::{
@@ -126,14 +129,16 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
     assert!(trunc_ru);
 
     // resolve_search_folder honors explicit folder, else first configured folder, else INBOX
-    let configured = vec!["[Gmail]/All Mail".to_string(), "INBOX".to_string()];
-    assert_eq!(resolve_search_folder("", &configured), "[Gmail]/All Mail");
+    let all_mail = ImapFolder::try_new("[Gmail]/All Mail")?;
+    let inbox = ImapFolder::try_new("INBOX")?;
+    let receipts = ImapFolder::try_new("Receipts")?;
+    let configured = vec![all_mail.clone(), inbox.clone()];
+    assert_eq!(resolve_search_folder(None, &configured), Some(all_mail));
     assert_eq!(
-        resolve_search_folder("   ", &configured),
-        "[Gmail]/All Mail"
+        resolve_search_folder(Some(&receipts), &configured),
+        Some(receipts)
     );
-    assert_eq!(resolve_search_folder("Receipts", &configured), "Receipts");
-    assert_eq!(resolve_search_folder("", &[]), "INBOX");
+    assert_eq!(resolve_search_folder(None, &[]), Some(inbox));
 
     // 100-char lower bound matches MCP get_email(max_body_chars: 100)
     let long_body = "x".repeat(250);
@@ -145,20 +150,20 @@ fn preview_body_truncation_and_search_folder_selection_work() -> anyhow::Result<
     Ok(())
 }
 
-fn dummy_cached_payload(tag: &str) -> CachedFeedPayload {
-    CachedFeedPayload {
+fn dummy_cached_payload(tag: &str) -> Result<CachedFeedPayload> {
+    Ok(CachedFeedPayload {
         sources: vec![EmailFeedSourceStatus::ok(
             SourceUuid::now_v7(),
-            tag.to_string(),
+            SourceName::try_new(tag)?,
             SourceKind::Imap,
-            "INBOX".to_string(),
-            1,
+            Some(ImapFolder::try_new("INBOX")?),
+            Some(ImapUidValidity::try_new(1)?),
             0,
         )],
         hits: Vec::new(),
         any_source_has_more: false,
         truncated_by_limit: false,
-    }
+    })
 }
 
 fn test_owner_id(tag: u128) -> Result<UserId> {
@@ -200,15 +205,15 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     // 1. Tenant isolation: identical query for alice vs bob never collides
     let alice_k = feed_key(alice, Some("invoice"), 30);
     let bob_k = feed_key(bob, Some("invoice"), 30);
-    cache.insert(alice_k.clone(), dummy_cached_payload("alice-src"), t0);
-    cache.insert(bob_k.clone(), dummy_cached_payload("bob-src"), t0);
+    cache.insert(alice_k.clone(), dummy_cached_payload("alice-src")?, t0);
+    cache.insert(bob_k.clone(), dummy_cached_payload("bob-src")?, t0);
 
     let mut edited = alice_k.clone();
     edited
         .revisions
         .push((SourceUuid::now_v7(), Timestamp::now()));
     assert!(cache.get(&edited, t0).is_none());
-    cache.insert(edited.clone(), dummy_cached_payload("new mailbox"), t0);
+    cache.insert(edited.clone(), dummy_cached_payload("new mailbox")?, t0);
     let later = edited.revisions[0].1 + jiff::SignedDuration::from_secs(1);
     edited.revisions[0].1 = later;
     assert!(cache.get(&edited, t0).is_none());
@@ -229,16 +234,17 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     // 3. Per-owner cap (<= 16): filling alice's 17th entry evicts alice's LRU ONLY, never bob's!
     let t1 = t0 + Duration::from_secs(50);
     let bob_keep = feed_key(bob, Some("keep"), 30);
-    cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep"), t1);
-    (0..16).for_each(|i| {
+    cache.insert(bob_keep.clone(), dummy_cached_payload("bob-keep")?, t1);
+    (0..16).try_for_each(|i| -> Result<()> {
         let k = feed_key(alice, Some(&format!("q{i}")), 30);
-        cache.insert(k, dummy_cached_payload(&format!("a{i}")), t1);
-    });
+        cache.insert(k, dummy_cached_payload(&format!("a{i}"))?, t1);
+        Ok(())
+    })?;
     // Touch q0 so q1 becomes Alice's LRU
     assert!(cache.get(&feed_key(alice, Some("q0"), 30), t1).is_some());
     cache.insert(
         feed_key(alice, Some("q16"), 30),
-        dummy_cached_payload("a16"),
+        dummy_cached_payload("a16")?,
         t1,
     );
 
@@ -264,23 +270,23 @@ fn feed_header_cache_enforces_tenant_isolation_ttl_caps_and_invalidation() -> Re
     // 5. Global cap (<= 64): evicts expired entries first, then global LRU
     let mut small = FeedHeaderCache::new(ttl, 3, 2);
     let k_exp = feed_key(u1, Some("old"), 30);
-    small.insert(k_exp.clone(), dummy_cached_payload("old"), t0);
+    small.insert(k_exp.clone(), dummy_cached_payload("old")?, t0);
     let k_u2 = feed_key(u2, Some("a"), 30);
     let k_u3 = feed_key(u3, Some("a"), 30);
     let t_fresh = t0 + Duration::from_secs(40);
-    small.insert(k_u2.clone(), dummy_cached_payload("u2"), t_fresh);
-    small.insert(k_u3.clone(), dummy_cached_payload("u3"), t_fresh);
+    small.insert(k_u2.clone(), dummy_cached_payload("u2")?, t_fresh);
+    small.insert(k_u3.clone(), dummy_cached_payload("u3")?, t_fresh);
     // At t0 + 46s, k_exp is expired; inserting k_u4 must purge k_exp and keep k_u2 & k_u3!
     let k_u4 = feed_key(u4, Some("a"), 30);
     let t_after_exp = t0 + Duration::from_secs(46);
-    small.insert(k_u4.clone(), dummy_cached_payload("u4"), t_after_exp);
+    small.insert(k_u4.clone(), dummy_cached_payload("u4")?, t_after_exp);
     assert!(small.get(&k_exp, t_after_exp).is_none());
     assert!(small.get(&k_u2, t_after_exp).is_some());
     assert!(small.get(&k_u3, t_after_exp).is_some());
     assert!(small.get(&k_u4, t_after_exp).is_some());
     // Inserting k_u5 with all 3 fresh evicts global LRU (k_u2 was touched above before k_u3/k_u4)
     let k_u5 = feed_key(u5, Some("a"), 30);
-    small.insert(k_u5.clone(), dummy_cached_payload("u5"), t_after_exp);
+    small.insert(k_u5.clone(), dummy_cached_payload("u5")?, t_after_exp);
     assert_eq!(small.len(), 3);
     assert!(small.get(&k_u2, t_after_exp).is_none());
     assert!(small.get(&k_u5, t_after_exp).is_some());
@@ -405,11 +411,11 @@ fn sanitize_feed_source_error_never_leaks_secrets_ips_or_sql() {
 }
 
 #[test]
-fn email_feed_request_debug_redacts_query_from_and_subject() {
+fn email_feed_request_debug_redacts_query_from_and_subject() -> Result<()> {
     let req = EmailFeedRequest {
         source_id: None,
         kind: None,
-        folder: Some("INBOX".to_string()),
+        folder: Some(ImapFolder::try_new("INBOX")?),
         query: Some("secret-passport-number".to_string()),
         from: Some("doctor@clinic.example".to_string()),
         subject: Some("Confidential lab results".to_string()),
@@ -426,6 +432,7 @@ fn email_feed_request_debug_redacts_query_from_and_subject() {
     assert!(dbg.contains("[REDACTED]"));
     assert!(dbg.contains("INBOX"));
     assert!(dbg.contains("unseen_only: true"));
+    Ok(())
 }
 
 fn make_raw_hit(
@@ -438,12 +445,12 @@ fn make_raw_hit(
     let dt = format!("2026-12-{day:02}T12:00:00Z").parse::<Timestamp>()?;
     Ok(RawFeedHit {
         source_id,
-        source_name: source_name.to_string(),
+        source_name: SourceName::try_new(source_name)?,
         payload: RawFeedHitPayload::Imap {
-            folder: "INBOX".to_string(),
-            uidvalidity: 100,
+            folder: ImapFolder::try_new("INBOX")?,
+            uidvalidity: ImapUidValidity::try_new(100)?,
             hit: ImapSearchHit {
-                uid,
+                uid: ImapUid::try_new(uid)?,
                 from: "sender@example.com".to_string(),
                 to: "alice@example.com".to_string(),
                 subject: format!("{source_name} msg {uid}"),
@@ -456,7 +463,7 @@ fn make_raw_hit(
                 has_attachments: false,
             },
         },
-        external_key: Some(ext_key.to_string()),
+        external_key: Some(ExternalKey::try_new(ext_key)?),
     })
 }
 
@@ -520,18 +527,18 @@ fn fair_per_source_quota_preserves_quiet_mailbox_and_computes_accurate_new_count
     let initial_sources = vec![
         EmailFeedSourceStatus::ok(
             noisy_id,
-            "Work".to_string(),
+            SourceName::try_new("Work")?,
             SourceKind::Imap,
-            "INBOX".to_string(),
-            100,
+            Some(ImapFolder::try_new("INBOX")?),
+            Some(ImapUidValidity::try_new(100)?),
             20,
         ),
         EmailFeedSourceStatus::ok(
             quiet_id,
-            "Family".to_string(),
+            SourceName::try_new("Family")?,
             SourceKind::Imap,
-            "INBOX".to_string(),
-            100,
+            Some(ImapFolder::try_new("INBOX")?),
+            Some(ImapUidValidity::try_new(100)?),
             2,
         ),
     ];
@@ -713,7 +720,7 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
     let imap_hit = make_raw_hit(imap_id, "Personal Gmail", 5, 18, "imap-key-5")?;
     let pl_hit = RawFeedHit {
         source_id: pl_id,
-        source_name: "Home Paperless".to_string(),
+        source_name: SourceName::try_new("Home Paperless")?,
         payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
             doc_id: pl_doc_id,
             title: "2025 Federal Tax Return".to_string(),
@@ -724,25 +731,25 @@ fn unified_feed_merges_and_annotates_imap_and_paperless_hits() -> Result<()> {
             archive_serial_number: Some(1042),
             original_file_name: Some("form_1040.pdf".to_string()),
         }),
-        external_key: Some(pl_key.clone()),
+        external_key: Some(ExternalKey::try_new(&pl_key)?),
     };
 
     let (merged, _) = merge_feed_hits_with_fair_quota(vec![vec![imap_hit], vec![pl_hit]], 10, true);
     let sources = vec![
         EmailFeedSourceStatus::ok(
             imap_id,
-            "Personal Gmail".to_string(),
+            SourceName::try_new("Personal Gmail")?,
             SourceKind::Imap,
-            "INBOX".to_string(),
-            100,
+            Some(ImapFolder::try_new("INBOX")?),
+            Some(ImapUidValidity::try_new(100)?),
             1,
         ),
         EmailFeedSourceStatus::ok(
             pl_id,
-            "Home Paperless".to_string(),
+            SourceName::try_new("Home Paperless")?,
             SourceKind::Paperless,
-            String::new(),
-            0,
+            None,
+            None,
             1,
         ),
     ];
@@ -799,15 +806,18 @@ fn make_threaded_raw_hit(
         references,
     } = headers;
     let dt = date_rfc3339.parse::<Timestamp>()?;
-    let external_key = message_id.and_then(|m| compute_external_key_from_message_id(source_id, m));
+    let external_key = message_id
+        .and_then(|m| compute_external_key_from_message_id(source_id, m))
+        .map(ExternalKey::try_new)
+        .transpose()?;
     Ok(RawFeedHit {
         source_id,
-        source_name: source_name.to_string(),
+        source_name: SourceName::try_new(source_name)?,
         payload: RawFeedHitPayload::Imap {
-            folder: "INBOX".to_string(),
-            uidvalidity: 9001,
+            folder: ImapFolder::try_new("INBOX")?,
+            uidvalidity: ImapUidValidity::try_new(9001)?,
             hit: ImapSearchHit {
-                uid,
+                uid: ImapUid::try_new(uid)?,
                 from: from.to_string(),
                 to: "Alice <alice@example.com>".to_string(),
                 subject: subject.to_string(),
@@ -1000,7 +1010,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     let pl_doc_99 = PaperlessDocId::try_new(99)?;
     let pl_hit = RawFeedHit {
         source_id: pl_id,
-        source_name: "Paperless".to_string(),
+        source_name: SourceName::try_new("Paperless")?,
         payload: RawFeedHitPayload::Paperless(PaperlessDocumentSummary {
             doc_id: pl_doc_99,
             title: "Well-Visit Summary".to_string(),
@@ -1011,7 +1021,9 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
             archive_serial_number: None,
             original_file_name: Some("visit.pdf".to_string()),
         }),
-        external_key: Some(format_paperless_external_key(pl_id, pl_doc_99)),
+        external_key: Some(ExternalKey::try_new(format_paperless_external_key(
+            pl_id, pl_doc_99,
+        ))?),
     };
 
     let grouped = group_email_threads(
@@ -1036,26 +1048,26 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
     let sources = vec![
         EmailFeedSourceStatus::ok(
             src_a,
-            "Gmail A".to_string(),
+            SourceName::try_new("Gmail A")?,
             SourceKind::Imap,
-            "INBOX".to_string(),
-            9001,
+            Some(ImapFolder::try_new("INBOX")?),
+            Some(ImapUidValidity::try_new(9001)?),
             0,
         ),
         EmailFeedSourceStatus::ok(
             src_b,
-            "Gmail B".to_string(),
+            SourceName::try_new("Gmail B")?,
             SourceKind::Imap,
-            "INBOX".to_string(),
-            9001,
+            Some(ImapFolder::try_new("INBOX")?),
+            Some(ImapUidValidity::try_new(9001)?),
             0,
         ),
         EmailFeedSourceStatus::ok(
             pl_id,
-            "Paperless".to_string(),
+            SourceName::try_new("Paperless")?,
             SourceKind::Paperless,
-            String::new(),
-            0,
+            None,
+            None,
             0,
         ),
     ];
@@ -1075,12 +1087,20 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
             .as_deref()
             .is_some_and(|id| id.starts_with(&format!("thread:{}:", src_a.as_uuid().simple())))
     );
-    assert_eq!(well_visit.uid, 30, "lead row must use latest message UID");
+    assert_eq!(
+        well_visit.uid,
+        ImapUid::new(30),
+        "lead row must use latest message UID"
+    );
     assert_eq!(
         well_visit.thread_participants,
         vec!["Dr. Elena Rossi", "Lee"]
     );
-    let member_uids: Vec<u32> = well_visit.thread_messages.iter().map(|m| m.uid).collect();
+    let member_uids: Vec<u32> = well_visit
+        .thread_messages
+        .iter()
+        .map(|m| m.uid.get())
+        .collect();
     assert_eq!(
         member_uids,
         vec![10, 20, 30],
@@ -1104,7 +1124,7 @@ fn union_find_groups_multi_reply_chains_and_subject_fallbacks_within_source_only
         lease
             .thread_messages
             .iter()
-            .map(|m| m.uid)
+            .map(|m| m.uid.get())
             .collect::<Vec<_>>(),
         vec![40, 41]
     );
@@ -1212,16 +1232,16 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
     let match_flags: Vec<(u32, bool)> = hits[0]
         .thread_messages
         .iter()
-        .map(|m| (m.uid, m.matched))
+        .map(|m| (m.uid.get(), m.matched))
         .collect();
     assert_eq!(match_flags, vec![(1, false), (2, true), (3, false)]);
 
     // A body match is retained even if no header matches the query.
     let body_matched = vec![RawImapMember {
-        folder: "INBOX".to_string(),
-        uidvalidity: 9001,
+        folder: ImapFolder::try_new("INBOX")?,
+        uidvalidity: ImapUidValidity::try_new(9001)?,
         hit: ImapSearchHit {
-            uid: 2,
+            uid: ImapUid::try_new(2)?,
             from: "Lee <lee@example.com>".to_string(),
             to: "elena@clinic.example".to_string(),
             subject: "Re: Annual Pediatric Well-Visit".to_string(),
@@ -1233,11 +1253,19 @@ fn search_as_chains_keeps_sibling_context_with_matched_flags() -> Result<()> {
             unseen: false,
             has_attachments: false,
         },
-        external_key: compute_external_key_from_message_id(src_id, "visit-2@example.com"),
+        external_key: compute_external_key_from_message_id(src_id, "visit-2@example.com")
+            .map(ExternalKey::try_new)
+            .transpose()?,
         matched: true,
     }];
-    let body_grouped =
-        group_source_imap_members(src_id, "Gmail", body_matched, Some("body-only-term"), true);
+    let gmail_name = SourceName::try_new("Gmail")?;
+    let body_grouped = group_source_imap_members(
+        src_id,
+        &gmail_name,
+        body_matched,
+        Some("body-only-term"),
+        true,
+    );
     let (_, _, body_hits) =
         annotate_feed_payload(vec![], body_grouped, &HashMap::new(), &HashSet::new());
     assert_eq!(body_hits.len(), 1);
@@ -1415,12 +1443,8 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)]
         .into_iter()
         .try_for_each(|(folder, uid, uidvalidity)| {
-            let input = ImportThreadMessageInput {
-                folder: folder.into(),
-                uid,
-                uidvalidity,
-            };
-            let Err(error) = ThreadMessages::parse(&[input]) else {
+            let Err(error) = crate::imap::ImapMessageFetchRef::try_new(folder, uid, uidvalidity)
+            else {
                 anyhow::bail!("accepted invalid message reference");
             };
             assert_eq!(
@@ -1430,13 +1454,18 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
             anyhow::Ok(())
         })?;
 
+    let inbox = ImapFolder::try_new("INBOX")?;
+    let uv9001 = ImapUidValidity::try_new(9001)?;
+    let uv9002 = ImapUidValidity::try_new(9002)?;
     let over: Vec<ImportThreadMessageInput> = (1..=u32::try_from(MAX_THREAD_IMPORT_MESSAGES)? + 1)
-        .map(|uid| ImportThreadMessageInput {
-            folder: "INBOX".to_string(),
-            uid,
-            uidvalidity: 9001,
+        .map(|uid| {
+            Ok(ImportThreadMessageInput {
+                folder: inbox.clone(),
+                uid: ImapUid::try_new(uid)?,
+                uidvalidity: uv9001,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     assert_eq!(
         ThreadMessages::parse(&over[..MAX_THREAD_IMPORT_MESSAGES])?
             .as_slice()
@@ -1454,19 +1483,19 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     // Deduplicates exact duplicates and normalizes "inbox" -> "INBOX"
     let deduped = ThreadMessages::parse(&[
         ImportThreadMessageInput {
-            folder: "inbox".to_string(),
-            uid: 10,
-            uidvalidity: 9001,
+            folder: ImapFolder::try_new("inbox")?,
+            uid: ImapUid::try_new(10)?,
+            uidvalidity: uv9001,
         },
         ImportThreadMessageInput {
-            folder: "INBOX".to_string(),
-            uid: 10,
-            uidvalidity: 9001,
+            folder: inbox.clone(),
+            uid: ImapUid::try_new(10)?,
+            uidvalidity: uv9001,
         },
         ImportThreadMessageInput {
-            folder: "INBOX".to_string(),
-            uid: 11,
-            uidvalidity: 9001,
+            folder: inbox.clone(),
+            uid: ImapUid::try_new(11)?,
+            uidvalidity: uv9001,
         },
     ])?;
     let deduped = deduped.as_slice();
@@ -1478,14 +1507,14 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     // Conflicting uidvalidity for same (folder, uid) is rejected
     let Err(conflict_err) = ThreadMessages::parse(&[
         ImportThreadMessageInput {
-            folder: "INBOX".to_string(),
-            uid: 10,
-            uidvalidity: 9001,
+            folder: inbox.clone(),
+            uid: ImapUid::try_new(10)?,
+            uidvalidity: uv9001,
         },
         ImportThreadMessageInput {
-            folder: "INBOX".to_string(),
-            uid: 10,
-            uidvalidity: 9002,
+            folder: inbox,
+            uid: ImapUid::try_new(10)?,
+            uidvalidity: uv9002,
         },
     ]) else {
         anyhow::bail!("expected invalid input for conflicting uidvalidity");

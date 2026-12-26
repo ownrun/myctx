@@ -11,7 +11,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowEntityUuid;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, SourceUuid, UserId, Username};
+use myctx_types::{
+    AuthScope, DocumentUuid, EffectiveScopes, ExternalKey, ImapFolder, SourceUuid, UserId, Username,
+};
 use tokio::sync::watch;
 
 use super::import::{
@@ -483,16 +485,15 @@ impl SourceSyncEngine {
 
             let mut last_committed_uid = cursor
                 .as_ref()
-                .filter(|c| c.uidvalidity == fetched.uidvalidity && fetched.uidvalidity > 0)
-                .map(|c| c.last_uid)
-                .unwrap_or(0);
+                .filter(|c| c.uidvalidity == fetched.uidvalidity && fetched.uidvalidity.is_some())
+                .and_then(|c| c.last_uid);
 
             for msg in fetched.messages {
                 if shutdown.is_some_and(|s| *s.borrow()) {
                     tracing::info!(
                         source_id = %source.id,
                         folder = %folder,
-                        uid = msg.uid,
+                        uid = %msg.uid,
                         "stopping email source sync early mid-folder due to shutdown"
                     );
                     interrupted = true;
@@ -533,8 +534,9 @@ impl SourceSyncEngine {
                             .await
                             .with_context(|| {
                                 format!(
-                                    "failed saving email UID {} from folder {folder:?}",
-                                    msg.uid
+                                    "failed saving email UID {} from folder {:?}",
+                                    msg.uid,
+                                    folder.as_str()
                                 )
                             })?;
                         if upsert.inserted {
@@ -551,13 +553,13 @@ impl SourceSyncEngine {
                         source_id = %source.id,
                         owner_user_id = %source.owner_user_id,
                         folder = %folder,
-                        uid = msg.uid,
+                        uid = %msg.uid,
                         bytes = raw_len,
                         "skipping unparseable RFC 5322 email message"
                     );
                 }
 
-                last_committed_uid = last_committed_uid.max(msg.uid);
+                last_committed_uid = last_committed_uid.max(Some(msg.uid));
                 cursor = Some(
                     advance_imap_cursor(
                         &self.pools,
@@ -622,12 +624,12 @@ impl SourceSyncEngine {
         &self,
         ctx: &TxContext,
         source: &SourceRecord,
-        owner_username: &str,
-        folder: &str,
+        owner_username: &Username,
+        folder: &ImapFolder,
         cursor: Option<&ImapCursor>,
         mut document: PreparedEmailDocument,
     ) -> Result<UpsertEmailResult> {
-        let target_space = owner_username.to_string();
+        let target_space = owner_username.as_str().to_string();
         let reason = format!("Synced email from {} ({folder})", source.name);
         let has_attachments = !document.attachments.is_empty();
 
@@ -652,7 +654,7 @@ impl SourceSyncEngine {
                          )",
                     )
                     .bind(&preflight_space)
-                    .bind(&preflight_key)
+                    .bind(preflight_key.as_str())
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -709,8 +711,13 @@ impl SourceSyncEngine {
 
         let source_id = source.id;
         let revision = source.updated_at;
-        let folder = folder.to_owned();
-        let previous = cursor.map(|c| (i64::from(c.uidvalidity), i64::from(c.last_uid)));
+        let folder = folder.as_str().to_owned();
+        let previous = cursor.map(|c| {
+            (
+                c.uidvalidity.map_or(0i64, i64::from),
+                c.last_uid.map_or(0i64, i64::from),
+            )
+        });
         let outcome = self
             .run_write_tx(
                 SyncActor::Scheduler {
@@ -761,7 +768,7 @@ struct AtomicEmailInsert {
     body: String,
     tags: Vec<String>,
     starts_on: Option<jiff::Timestamp>,
-    external_key: String,
+    external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
 }
 
@@ -778,7 +785,7 @@ async fn insert_email_and_attachments_in_tx(
          )",
     )
     .bind(&payload.target_space)
-    .bind(&payload.external_key)
+    .bind(payload.external_key.as_str())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -802,7 +809,7 @@ async fn insert_email_and_attachments_in_tx(
     .bind(&payload.body)
     .bind(&payload.tags)
     .bind(payload.starts_on.map(ToSqlx::to_sqlx))
-    .bind(&payload.external_key)
+    .bind(payload.external_key.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

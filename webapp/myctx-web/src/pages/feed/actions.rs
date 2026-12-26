@@ -171,12 +171,6 @@ impl FeedState {
         let Some((expected_seq, preview_gen_arc)) = self.preview_gen.current_token() else {
             return;
         };
-        let Ok(folder) = ImapFolder::try_new(&member.folder) else {
-            self.set_thread_errors.update(|m| {
-                m.insert(m_key, "Missing IMAP folder on feed item.".to_string());
-            });
-            return;
-        };
         self.set_thread_loading.update(|s| {
             s.insert(m_key.clone());
         });
@@ -184,7 +178,7 @@ impl FeedState {
             m.remove(&m_key);
         });
         let req = EmailPreviewPayload {
-            folder,
+            folder: member.folder,
             uid: member.uid,
             uidvalidity: member.uidvalidity,
             max_body_chars: Some(DEFAULT_PREVIEW_BODY_CHARS),
@@ -340,16 +334,12 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let (Some(uid), Some(uidvalidity)) = (hit.uid, hit.uidvalidity) else {
+        let (Some(folder), Some(uid), Some(uidvalidity)) = (hit.folder, hit.uid, hit.uidvalidity)
+        else {
             self.set_preview_loading.set(false);
-            self.set_preview_error
-                .set(Some("Missing IMAP message UID on feed item.".to_string()));
-            return;
-        };
-        let Ok(folder) = ImapFolder::try_new(&hit.folder) else {
-            self.set_preview_loading.set(false);
-            self.set_preview_error
-                .set(Some("Missing IMAP folder on feed item.".to_string()));
+            self.set_preview_error.set(Some(
+                "Missing IMAP folder or message UID on feed item.".to_string(),
+            ));
             return;
         };
         self.set_preview_loading.set(true);
@@ -587,44 +577,30 @@ impl FeedState {
                     )),
                 }
             } else if is_chain {
-                let messages: Result<Vec<ThreadMessageInput>, _> = hit
+                let messages: Vec<ThreadMessageInput> = hit
                     .thread_messages
                     .iter()
                     .take(MAX_THREAD_IMPORT_MESSAGES)
-                    .map(|m| {
-                        Ok::<_, myctx_types::ImapFolderError>(ThreadMessageInput {
-                            folder: ImapFolder::try_new(&m.folder)?,
-                            uid: m.uid,
-                            uidvalidity: m.uidvalidity,
-                        })
+                    .map(|m| ThreadMessageInput {
+                        folder: m.folder.clone(),
+                        uid: m.uid,
+                        uidvalidity: m.uidvalidity,
                     })
                     .collect();
-                match messages {
-                    Ok(messages) => {
-                        let req = EmailThreadImportPayload {
-                            messages,
-                            space: custom.space,
-                            title: custom.title,
-                            tags: custom.tags,
-                            save_attachments: Some(true),
-                            link_to_id: custom.link_to_id,
-                            link_relation: custom.link_relation,
-                            link_note: custom.link_note,
-                            reason: McpAuditReason::try_new("Email chain import via web console")
-                                .ok(),
-                        };
-                        client.import_source_email_thread(hit.source_id, &req).await
-                    }
-                    Err(_) => Err(ApiClientError::local(
-                        "Missing IMAP folder on thread message.",
-                    )),
-                }
+                let req = EmailThreadImportPayload {
+                    messages,
+                    space: custom.space,
+                    title: custom.title,
+                    tags: custom.tags,
+                    save_attachments: Some(true),
+                    link_to_id: custom.link_to_id,
+                    link_relation: custom.link_relation,
+                    link_note: custom.link_note,
+                    reason: McpAuditReason::try_new("Email chain import via web console").ok(),
+                };
+                client.import_source_email_thread(hit.source_id, &req).await
             } else {
-                match (
-                    ImapFolder::try_new(&hit.folder).ok(),
-                    hit.uid,
-                    hit.uidvalidity,
-                ) {
+                match (hit.folder.clone(), hit.uid, hit.uidvalidity) {
                     (Some(folder), Some(uid), Some(uidvalidity)) => {
                         let save_attachments = match &selected_att {
                             Some(v) => Some(!v.is_empty()),
@@ -747,13 +723,8 @@ impl FeedState {
         let m_key = member_preview_key(hit.source_id, &member);
         let space = Some(self.import_space.get_untracked());
         let active_link = self.link_target_id.get_untracked();
-        let Ok(folder) = ImapFolder::try_new(&member.folder) else {
-            self.set_action_error
-                .set(Some("Missing IMAP folder on feed item.".to_string()));
-            return;
-        };
         let req = EmailImportPayload {
-            folder,
+            folder: member.folder,
             uid: member.uid,
             uidvalidity: member.uidvalidity,
             space,
@@ -968,14 +939,8 @@ impl FeedState {
                         None => match cache_snapshot.get(&m_key).map(|p| p.external_key.clone()) {
                             Some(k) => k,
                             None => {
-                                let Ok(folder) = ImapFolder::try_new(&m.folder) else {
-                                    err_out = Some(ApiClientError::local(
-                                        "Missing IMAP folder on feed item.",
-                                    ));
-                                    break;
-                                };
                                 let prev_req = EmailPreviewPayload {
-                                    folder,
+                                    folder: m.folder.clone(),
                                     uid: m.uid,
                                     uidvalidity: m.uidvalidity,
                                     max_body_chars: Some(256),
@@ -1026,11 +991,7 @@ impl FeedState {
                     &cache_snapshot,
                 ) {
                     Some(k) => Ok(k),
-                    None => match (
-                        ImapFolder::try_new(&hit.folder).ok(),
-                        hit.uid,
-                        hit.uidvalidity,
-                    ) {
+                    None => match (hit.folder.clone(), hit.uid, hit.uidvalidity) {
                         (Some(folder), Some(uid), Some(uidvalidity)) => {
                             let prev_req = EmailPreviewPayload {
                                 folder,
@@ -1307,22 +1268,16 @@ impl FeedState {
                             )
                             .await
                     } else if is_chain {
-                        let Ok(messages) = hit
+                        let messages: Vec<ThreadMessageInput> = hit
                             .thread_messages
                             .iter()
                             .take(MAX_THREAD_IMPORT_MESSAGES)
-                            .map(|m| {
-                                Ok::<_, myctx_types::ImapFolderError>(ThreadMessageInput {
-                                    folder: ImapFolder::try_new(&m.folder)?,
-                                    uid: m.uid,
-                                    uidvalidity: m.uidvalidity,
-                                })
+                            .map(|m| ThreadMessageInput {
+                                folder: m.folder.clone(),
+                                uid: m.uid,
+                                uidvalidity: m.uidvalidity,
                             })
-                            .collect::<Result<Vec<_>, _>>()
-                        else {
-                            failed += 1;
-                            continue;
-                        };
+                            .collect();
                         client
                             .import_source_email_thread(
                                 hit.source_id,
@@ -1343,8 +1298,8 @@ impl FeedState {
                             )
                             .await
                     } else {
-                        let (Ok(folder), Some(uid), Some(uidvalidity)) =
-                            (ImapFolder::try_new(&hit.folder), hit.uid, hit.uidvalidity)
+                        let (Some(folder), Some(uid), Some(uidvalidity)) =
+                            (hit.folder.clone(), hit.uid, hit.uidvalidity)
                         else {
                             failed += 1;
                             continue;

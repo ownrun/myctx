@@ -17,7 +17,7 @@ use myctx_sources::{
     PaperlessDownloadedPdf, PaperlessListResult, PaperlessSourceConfig, PaperlessTestResult,
     PaperlessTransport,
 };
-use myctx_types::PaperlessDocId;
+use myctx_types::{ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -81,7 +81,7 @@ impl ImapTransport for MockImapTransport {
         &'a self,
         _cfg: &'a ImapSourceConfig,
         creds: &'a ImapCredentials,
-        _folder: &'a str,
+        _folder: &'a ImapFolder,
         cursor: Option<&'a ImapCursor>,
         _max_message_bytes: usize,
         _allowed_private_hosts: &'a [String],
@@ -91,13 +91,14 @@ impl ImapTransport for MockImapTransport {
                 check_mock_imap_creds(creds),
                 "unexpected mock IMAP credentials"
             );
-            let uidvalidity = 9001u32;
-            let already_synced =
-                cursor.is_some_and(|c| c.uidvalidity == uidvalidity && c.last_uid >= 101);
+            let uidvalidity = ImapUidValidity::try_new(9001)?;
+            let uid_101 = ImapUid::try_new(101)?;
+            let already_synced = cursor
+                .is_some_and(|c| c.uidvalidity == Some(uidvalidity) && c.last_uid >= Some(uid_101));
             if already_synced {
                 return Ok(FolderFetchResult {
-                    uidvalidity,
-                    highest_seen_uid: 101,
+                    uidvalidity: Some(uidvalidity),
+                    highest_seen_uid: Some(uid_101),
                     messages: Vec::new(),
                     skipped_oversized: 0,
                 });
@@ -124,10 +125,10 @@ impl ImapTransport for MockImapTransport {
                 "--E2EBOUND--\r\n"
             );
             Ok(FolderFetchResult {
-                uidvalidity,
-                highest_seen_uid: 101,
+                uidvalidity: Some(uidvalidity),
+                highest_seen_uid: Some(uid_101),
                 messages: vec![FetchedMessage {
-                    uid: 101,
+                    uid: uid_101,
                     raw_rfc822: raw.as_bytes().to_vec(),
                 }],
                 skipped_oversized: 0,
@@ -148,10 +149,9 @@ impl ImapTransport for MockImapTransport {
                     "unexpected mock IMAP credentials"
                 )));
             }
-            let folder = if req.folder.trim().is_empty() {
-                "INBOX".to_string()
-            } else {
-                req.folder.clone()
+            let folder = match &req.folder {
+                Some(folder) => folder.clone(),
+                None => ImapFolder::parse_or_inbox("")?,
             };
             let from = "USCIS <no-reply@uscis.dhs.gov>";
             let subject = "I-485 Receipt Notice";
@@ -175,7 +175,7 @@ impl ImapTransport for MockImapTransport {
             let mut messages = Vec::new();
             if matches_query && matches_from && matches_subject {
                 messages.push(ImapSearchHit {
-                    uid: 202,
+                    uid: ImapUid::try_new(202)?,
                     from: from.to_string(),
                     to: "Alice <alice@gmail.com>".to_string(),
                     subject: subject.to_string(),
@@ -194,7 +194,7 @@ impl ImapTransport for MockImapTransport {
             }
             Ok(ImapSearchResult {
                 folder,
-                uidvalidity: 9001,
+                uidvalidity: Some(ImapUidValidity::try_new(9001)?),
                 total_matches,
                 messages,
             })
@@ -215,16 +215,14 @@ impl ImapTransport for MockImapTransport {
                     "unexpected mock IMAP credentials"
                 )));
             }
-            let folder = message.folder.as_str();
-            let uid = message.uid.get();
-            let expected_uidvalidity = message.uidvalidity.get();
-            let server_uidvalidity = 9001u32;
-            if expected_uidvalidity != server_uidvalidity {
+            let server_uidvalidity = ImapUidValidity::try_new(9001)?;
+            if message.uidvalidity != server_uidvalidity {
                 return Err(AppError::Conflict(format!(
-                    "IMAP mailbox UIDVALIDITY changed (expected {expected_uidvalidity}, server {server_uidvalidity}). Re-run search_emails."
+                    "IMAP mailbox UIDVALIDITY changed (expected {}, server {server_uidvalidity}). Re-run search_emails.",
+                    message.uidvalidity
                 )));
             }
-            let raw = match uid {
+            let raw = match message.uid.get() {
                 202 => concat!(
                     "From: USCIS <no-reply@uscis.dhs.gov>\r\n",
                     "To: Alice <alice@gmail.com>\r\n",
@@ -280,13 +278,18 @@ impl ImapTransport for MockImapTransport {
                     "\r\n",
                     "PRIVATE-REPLY-205\r\n"
                 ),
-                _ => return Err(AppError::NotFound(format!("Message UID {uid} not found."))),
+                _ => {
+                    return Err(AppError::NotFound(format!(
+                        "Message UID {} not found.",
+                        message.uid
+                    )));
+                }
             };
             let raw_bytes = raw.as_bytes().to_vec();
             let size_bytes = raw_bytes.len();
             Ok(FetchedSingleMessage {
-                folder: folder.to_string(),
-                uid,
+                folder: message.folder.clone(),
+                uid: message.uid,
                 uidvalidity: server_uidvalidity,
                 size_bytes,
                 raw_rfc822: raw_bytes,

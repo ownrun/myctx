@@ -201,7 +201,7 @@ impl Error for FeedImportError {
 pub enum FeedItemKey {
     Imap {
         source_id: SourceUuid,
-        folder: String,
+        folder: Option<ImapFolder>,
         uidvalidity: Option<ImapUidValidity>,
         uid: Option<ImapUid>,
     },
@@ -259,7 +259,7 @@ pub fn hit_key(hit: &EmailFeedHitView) -> FeedItemKey {
 pub fn member_preview_key(source_id: SourceUuid, member: &EmailThreadMemberView) -> FeedItemKey {
     FeedItemKey::Imap {
         source_id,
-        folder: member.folder.clone(),
+        folder: Some(member.folder.clone()),
         uidvalidity: Some(member.uidvalidity),
         uid: Some(member.uid),
     }
@@ -268,7 +268,7 @@ pub fn member_preview_key(source_id: SourceUuid, member: &EmailThreadMemberView)
 pub fn email_preview_key(preview: &GetEmailOutcomeView) -> FeedItemKey {
     FeedItemKey::Imap {
         source_id: preview.source_id,
-        folder: preview.folder.clone(),
+        folder: Some(preview.folder.clone()),
         uidvalidity: Some(preview.uidvalidity),
         uid: Some(preview.uid),
     }
@@ -628,13 +628,8 @@ pub(super) async fn dismiss_hit_on_server(
                 None => match cache.get(&m_key).map(|p| p.external_key.clone()) {
                     Some(k) => k,
                     None => {
-                        let Ok(folder) = ImapFolder::try_new(&m.folder) else {
-                            out.error =
-                                Some(ApiClientError::local("Missing IMAP folder on feed item."));
-                            break;
-                        };
                         let prev_req = EmailPreviewPayload {
-                            folder,
+                            folder: m.folder.clone(),
                             uid: m.uid,
                             uidvalidity: m.uidvalidity,
                             max_body_chars: Some(256),
@@ -684,14 +679,12 @@ pub(super) async fn dismiss_hit_on_server(
     let ext_key = match resolve_cached_external_key(hit, active_preview, cache) {
         Some(k) => k,
         None => {
-            let (Some(uid), Some(uidvalidity)) = (hit.uid, hit.uidvalidity) else {
+            let (Some(folder), Some(uid), Some(uidvalidity)) =
+                (hit.folder.clone(), hit.uid, hit.uidvalidity)
+            else {
                 out.error = Some(ApiClientError::local(
-                    "Missing IMAP message UID on feed item.",
+                    "Missing IMAP folder or message UID on feed item.",
                 ));
-                return out;
-            };
-            let Ok(folder) = ImapFolder::try_new(&hit.folder) else {
-                out.error = Some(ApiClientError::local("Missing IMAP folder on feed item."));
                 return out;
             };
             let prev_req = EmailPreviewPayload {

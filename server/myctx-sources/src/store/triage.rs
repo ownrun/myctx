@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
+use myctx_core::RowValidated as _;
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_types::{PaperlessDocId, SourceUuid};
+use myctx_types::{ExternalKey, PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
 use super::crud::insert_source_audit_in_tx;
@@ -103,13 +104,13 @@ const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
 
 /// Console routes constrain the connector. MCP accepts either source-bound key.
 pub enum TriageTarget {
-    Email(String),
+    Email(ExternalKey),
     Paperless(PaperlessDocId),
     ExternalKey(String),
 }
 
 impl TriageTarget {
-    fn into_key(self, source_id: SourceUuid, kind: SourceKind) -> Result<String, AppError> {
+    fn into_key(self, source_id: SourceUuid, kind: SourceKind) -> Result<ExternalKey, AppError> {
         Ok(match (kind, self) {
             (SourceKind::Imap, Self::Paperless(_)) => {
                 return Err(AppError::tool(
@@ -124,15 +125,20 @@ impl TriageTarget {
                 ));
             }
             (SourceKind::Paperless, Self::Paperless(doc_id)) => {
-                format_paperless_external_key(source_id, doc_id)
+                ExternalKey::try_new(format_paperless_external_key(source_id, doc_id))
+                    .map_err(|err| AppError::Internal(err.into()))?
             }
-            (SourceKind::Imap, Self::Email(key) | Self::ExternalKey(key)) => {
-                validate_email_external_key(source_id, &key)?;
+            (SourceKind::Imap, Self::Email(key)) => {
+                validate_email_external_key(source_id, key.as_str())?;
                 key
+            }
+            (SourceKind::Imap, Self::ExternalKey(key)) => {
+                validate_email_external_key(source_id, &key)?;
+                ExternalKey::try_new(key).map_err(|err| AppError::Internal(err.into()))?
             }
             (SourceKind::Paperless, Self::ExternalKey(key)) => {
                 validate_paperless_external_key(source_id, &key)?;
-                key
+                ExternalKey::try_new(key).map_err(|err| AppError::Internal(err.into()))?
             }
         })
     }
@@ -147,15 +153,16 @@ pub async fn set_triage_with_audit(
     target: TriageTarget,
     dismiss: bool,
     audit_meta: SourceAuditMeta<'_>,
-) -> Result<String, AppError> {
+) -> Result<ExternalKey, AppError> {
     let mut tx = pools.begin_user_tx(ctx).await?;
-    let kind: String = sqlx::query_scalar("SELECT kind FROM ingest.sources WHERE id = $1")
+    let row = sqlx::query("SELECT kind FROM ingest.sources WHERE id = $1")
         .bind(source_id.as_uuid())
         .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
-    let external_key = target.into_key(source_id, super::types::parse_db_source_kind(&kind)?)?;
+    let kind: SourceKind = row.validated("kind")?;
+    let external_key = target.into_key(source_id, kind)?;
     let (sql, action) = if dismiss {
         (DISMISS_TRIAGE_SQL, SourceAuditAction::EmailDismissed)
     } else {
@@ -163,7 +170,7 @@ pub async fn set_triage_with_audit(
     };
     sqlx::query(sql)
         .bind(source_id.as_uuid())
-        .bind(&external_key)
+        .bind(external_key.as_str())
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;

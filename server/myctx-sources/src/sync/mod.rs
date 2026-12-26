@@ -266,7 +266,7 @@ impl SourceSyncEngine {
             &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
         ) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        let timeout_ms = if use_file_pool {
+        let statement_timeout = if use_file_pool {
             self.pools.file_statement_timeout()
         } else {
             self.pools.default_statement_timeout()
@@ -277,12 +277,16 @@ impl SourceSyncEngine {
                 auth.scopes.clone(),
                 auth.actor.clone(),
                 Some(reason),
-                timeout_ms,
+                statement_timeout,
             )
             .with_credential_id(auth.credential_id.clone()),
-            SyncActor::Scheduler { owner, scopes } => {
-                TxContext::read_write(owner, scopes, "email-sync".into(), Some(reason), timeout_ms)
-            }
+            SyncActor::Scheduler { owner, scopes } => TxContext::read_write(
+                owner,
+                scopes,
+                "email-sync".into(),
+                Some(reason),
+                statement_timeout,
+            ),
         };
         if use_file_pool {
             self.pools.with_file_user_tx(&ctx, f).await
@@ -307,15 +311,16 @@ impl SourceSyncEngine {
         .await
     }
 
-    async fn clear_dismissed_triage_keys(
+    async fn clear_dismissed_triage_keys<S: AsRef<str>>(
         &self,
         ctx: &TxContext,
         source_id: SourceUuid,
-        keys: &[String],
+        keys: &[S],
         warn_context: &'static str,
     ) {
         for key in keys {
-            if let Err(err) = undismiss_triage_key(&self.pools, ctx, source_id, key).await {
+            if let Err(err) = undismiss_triage_key(&self.pools, ctx, source_id, key.as_ref()).await
+            {
                 tracing::warn!(
                     source_id = %source_id,
                     owner_user_id = %ctx.user_id,

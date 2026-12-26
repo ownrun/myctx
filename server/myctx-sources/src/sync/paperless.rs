@@ -1,8 +1,9 @@
 use jiff::Timestamp;
+use myctx_core::RowEntityUuid as _;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
-use myctx_types::{PaperlessDocId, SourceUuid};
-use uuid::Uuid;
+use myctx_types::{ExternalKey, FileUuid, PaperlessDocId, SourceUuid, SpaceName};
+use sqlx::Row as _;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};
 use super::import::{
@@ -68,12 +69,14 @@ impl SourceSyncEngine {
             )
             .await?;
 
-        let external_key = format_paperless_external_key(source.id, doc.doc_id);
+        let external_key =
+            ExternalKey::try_new(format_paperless_external_key(source.id, doc.doc_id))
+                .map_err(|err| AppError::Internal(err.into()))?;
         let external_uri = format_paperless_external_uri(doc.doc_id);
-        let keys = [external_key.clone()];
+        let keys = [external_key.as_str().to_owned()];
         let (existing_map, dismissed_set) = resolve_email_statuses(self, auth, &keys).await?;
         let (import_status, existing_document_id, existing_space) =
-            classify_email_status(Some(&external_key), &existing_map, &dismissed_set);
+            classify_email_status(Some(external_key.as_str()), &existing_map, &dismissed_set);
 
         let limit_chars = max_body_chars.clamp(100, 50_000);
         let (content, content_total_chars, content_truncated) =
@@ -119,7 +122,7 @@ impl SourceSyncEngine {
             link,
             reason,
         } = req.options;
-        let common = CommonImportParams::new(auth, space, link, reason);
+        let common = CommonImportParams::new(auth, space, link, reason)?;
 
         let (source, pl_cfg, creds) = self
             .load_enabled_paperless_source(auth, req.source_id)
@@ -169,7 +172,12 @@ impl SourceSyncEngine {
             }),
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = self
-                    .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .upsert_document_link_if_requested(
+                        auth,
+                        id,
+                        common.link_spec,
+                        common.reason.into_inner(),
+                    )
                     .await?;
                 self.clear_dismissed_triage_keys(
                     &self.write_ctx(auth),
@@ -228,7 +236,7 @@ impl SourceSyncEngine {
                 let outcome = self
                     .run_write_tx(
                         SyncActor::User(auth),
-                        common.reason,
+                        common.reason.into_inner(),
                         has_inline_pdf,
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
                     )
@@ -276,12 +284,12 @@ impl SourceSyncEngine {
 
 struct OnDemandPaperlessInsert {
     ocr: String,
-    target_space: String,
+    target_space: SpaceName,
     title: String,
     body: String,
     tags: Vec<String>,
     starts_on: Option<Timestamp>,
-    external_key: String,
+    external_key: ExternalKey,
     external_uri: String,
     filename: String,
     can_access_vault: bool,
@@ -347,7 +355,7 @@ async fn insert_on_demand_paperless_in_tx(
         } else {
             "Paperless-ngx document reference"
         };
-        let inserted = sqlx::query_as::<_, (Uuid, String)>(
+        let inserted = sqlx::query(
             "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, data)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (document_id, external_uri)
@@ -363,13 +371,15 @@ async fn insert_on_demand_paperless_in_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-        if let Some((file, checksum)) = inserted {
+        if let Some(row) = inserted {
+            let file: FileUuid = row.entity_uuid("id")?;
+            let checksum: String = row.try_get("checksum").map_err(AppError::from_sqlx)?;
             if !payload.ocr.is_empty() {
                 sqlx::query(
                     "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
                              VALUES ($1,$2,$3,1,$4)",
                 )
-                .bind(file)
+                .bind(file.as_uuid())
                 .bind(checksum)
                 .bind(IMPORTED_OCR_VERSION)
                 .bind(payload.ocr)

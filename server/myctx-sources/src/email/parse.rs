@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use mail_parser::{AddressList, MessageParser, PartRole};
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
-use myctx_types::{DocumentTitle, SourceUuid, Tag, ValidationError};
+use myctx_types::{DocumentTitle, ExternalKey, SourceUuid, Tag, ValidationError};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -83,7 +83,7 @@ pub struct ParsedEmail {
 /// Ready-to-upsert document derived from a `ParsedEmail` and source config.
 #[derive(Debug, Clone)]
 pub struct PreparedEmailDocument {
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub title: String,
     pub body: String,
     pub tags: Vec<String>,
@@ -345,7 +345,7 @@ pub fn prepare_email_document(
     }
     let tags = merge_email_tags(config, rules, &[])?;
 
-    let external_key = compute_external_key(source.id, &parsed);
+    let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))?;
     let body = format_email_markdown(source, folder, &parsed);
 
     Ok(Some(PreparedEmailDocument {
@@ -371,7 +371,7 @@ pub fn prepare_email_document_for_import(
 ) -> Result<PreparedEmailDocument, ValidationError> {
     let tags = merge_email_tags(config, matching_rules(config, &parsed), extra_tags)?;
 
-    let external_key = compute_external_key(source.id, &parsed);
+    let external_key = ExternalKey::try_new(compute_external_key(source.id, &parsed))?;
     let body = format_email_markdown(source, folder, &parsed);
     let title = title_override
         .map(DocumentTitle::into_inner)

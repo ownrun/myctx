@@ -9,7 +9,7 @@ use myctx_sources::store::{
 };
 use myctx_sources::sync::{
     EmailFeedRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportLink, ImportOptions,
-    ImportPaperlessRequest, ImportThreadMessageInput, ThreadMessages,
+    ImportPaperlessRequest, ThreadMessages,
 };
 use myctx_types::{
     DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, PaperlessDocId, ShortDescription,
@@ -62,11 +62,7 @@ fn validate_email_search_term(
 pub fn parse_email_search_payload(
     payload: &EmailSearchPayload,
 ) -> Result<ImapSearchRequest, AppError> {
-    let folder = payload
-        .folder
-        .as_ref()
-        .map(|f| f.as_str().to_string())
-        .unwrap_or_default();
+    let folder = payload.folder.clone();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let from = validate_email_search_term(payload.from.as_deref(), "from")?;
     let subject = validate_email_search_term(payload.subject.as_deref(), "subject")?;
@@ -98,7 +94,7 @@ pub fn parse_email_search_payload(
 
 pub fn parse_email_feed_payload(payload: &EmailFeedPayload) -> Result<EmailFeedRequest, AppError> {
     let kind = payload.kind;
-    let folder = payload.folder.as_ref().map(|f| f.as_str().to_string());
+    let folder = payload.folder.clone();
     let query = validate_email_search_term(payload.query.as_deref(), "query")?;
     let before = payload.before;
     let limit = payload
@@ -152,14 +148,11 @@ fn parse_import_options(
     link_note: Option<&ShortDescription>,
     reason: McpAuditReason,
 ) -> Result<ImportOptions, AppError> {
-    let note = link_note
-        .map(ShortDescription::as_str)
-        .filter(|s| !s.is_empty());
     Ok(ImportOptions {
         space,
         title,
         tags: Tag::normalize_document_tags(tags)?,
-        link: ImportLink::parse(link_to_id, link_relation.map(LinkRelation::as_str), note)?,
+        link: ImportLink::from_parts(link_to_id, link_relation.cloned(), link_note.cloned())?,
         reason,
     })
 }
@@ -214,16 +207,12 @@ pub fn parse_email_thread_import_payload(
     source_id: SourceUuid,
     payload: &EmailThreadImportPayload,
 ) -> Result<ImportEmailThreadRequest, AppError> {
-    let message_inputs: Vec<ImportThreadMessageInput> = payload
-        .messages
-        .iter()
-        .map(|m| ImportThreadMessageInput {
-            folder: m.folder.as_str().to_string(),
-            uid: m.uid.get(),
-            uidvalidity: m.uidvalidity.get(),
-        })
-        .collect();
-    let messages = ThreadMessages::parse(&message_inputs)?;
+    let messages =
+        ThreadMessages::from_refs(payload.messages.iter().map(|m| ImapMessageFetchRef {
+            folder: m.folder.clone(),
+            uid: m.uid,
+            uidvalidity: m.uidvalidity,
+        }))?;
 
     let options = parse_import_options(
         payload.space.clone(),
@@ -274,7 +263,7 @@ pub fn parse_source_payload(
     require_secret: bool,
     default_sync_mode: SyncMode,
 ) -> Result<SourceChange, AppError> {
-    let name = payload.name.as_str().to_string();
+    let name = payload.name.clone();
     let kind = payload.kind.unwrap_or(SourceKind::Imap);
     let sync_mode = payload.sync_mode.unwrap_or(default_sync_mode);
 
@@ -294,11 +283,7 @@ pub fn parse_source_payload(
                 host: payload.host.clone(),
                 port: payload.port,
                 tls_mode,
-                folders: payload
-                    .folders
-                    .iter()
-                    .map(|f| f.as_str().to_string())
-                    .collect(),
+                folders: payload.folders.clone(),
                 default_tags: payload
                     .default_tags
                     .iter()

@@ -5,7 +5,9 @@ use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
-use myctx_types::{ImapFolder, SourceUuid, Tag, UserId};
+use myctx_types::{
+    ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, Tag, UserId, Username,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{
@@ -14,38 +16,30 @@ use crate::crypto::{
 };
 use crate::paperless::validate_and_normalize_base_url;
 
-pub const SOURCE_KIND_IMAP: &str = "imap";
-pub const SOURCE_KIND_PAPERLESS: &str = "paperless";
 pub const MAX_PAPERLESS_DOC_ID: u64 = 999_999_999_999;
 const MAX_FOLDERS: usize = 20;
 pub const MAX_TAGS: usize = 20;
 const MAX_SENDER_RULES: usize = 50;
 
-pub fn parse_db_source_kind(raw: &str) -> Result<SourceKind, AppError> {
-    raw.parse::<SourceKind>().map_err(|_err| {
-        AppError::Internal(anyhow::anyhow!("unsupported ingest source kind {raw:?}"))
-    })
-}
-
 /// A source belongs to an immutable user ID. Audit records also carry the current username.
 #[derive(Clone, Copy)]
 pub struct SourceOwner<'a> {
     pub id: UserId,
-    pub username: &'a str,
+    pub username: &'a Username,
 }
 
 impl<'a> From<&'a AuthUser> for SourceOwner<'a> {
     fn from(auth: &'a AuthUser) -> Self {
         Self {
             id: auth.user_id,
-            username: auth.db_role.as_str(),
+            username: &auth.db_role,
         }
     }
 }
 
 /// The store accepts encrypted credentials on create and an explicit mutation on update.
 pub struct SourceChange<C = CredentialUpdate> {
-    pub name: String,
+    pub name: SourceName,
     pub config: SourceConfig,
     pub credentials: C,
     pub enabled: bool,
@@ -133,7 +127,7 @@ pub struct ImapSourceConfig {
     #[serde(default)]
     pub tls_mode: ImapTlsMode,
     #[serde(default = "default_folders")]
-    pub folders: Vec<String>,
+    pub folders: Vec<ImapFolder>,
     #[serde(default = "default_tags")]
     pub default_tags: Vec<String>,
     #[serde(default)]
@@ -158,8 +152,8 @@ pub struct ImapSourceConfig {
 fn default_imap_port() -> u16 {
     993
 }
-fn default_folders() -> Vec<String> {
-    vec!["INBOX".to_string()]
+fn default_folders() -> Vec<ImapFolder> {
+    ImapFolder::try_new("INBOX").into_iter().collect()
 }
 fn default_tags() -> Vec<String> {
     vec!["email".to_string()]
@@ -205,19 +199,14 @@ impl ImapSourceConfig {
         }
 
         let mut seen_folders = BTreeSet::new();
-        let mut clean_folders = Vec::new();
-        self.folders.iter().try_for_each(|raw| {
-            if raw.trim().is_empty() {
-                return Ok::<_, AppError>(());
-            }
-            let canonical = ImapFolder::try_new(raw)?.into_inner();
-            if seen_folders.insert(canonical.clone()) {
-                clean_folders.push(canonical);
-            }
-            Ok::<_, AppError>(())
-        })?;
+        let mut clean_folders: Vec<ImapFolder> = self
+            .folders
+            .iter()
+            .filter(|folder| seen_folders.insert((*folder).clone()))
+            .cloned()
+            .collect();
         if clean_folders.is_empty() {
-            clean_folders.push("INBOX".to_string());
+            clean_folders.push(ImapFolder::try_new("INBOX")?);
         }
         if clean_folders.len() > MAX_FOLDERS {
             return Err(AppError::BadRequest(format!(
@@ -489,7 +478,7 @@ pub struct SourceRecord {
     /// preserves legacy pre-migration username slugs (e.g. `'alice'`) or `owner_user_id.to_string()`
     /// for newly created sources so ciphertexts decrypt seamlessly across username renames.
     pub aad_owner: String,
-    pub name: String,
+    pub name: SourceName,
     pub kind: SourceKind,
     pub config: SourceConfig,
     pub credentials_enc: Vec<u8>,
@@ -578,7 +567,7 @@ impl SourceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapCursor {
     pub source_id: SourceUuid,
-    pub folder: String,
-    pub uidvalidity: u32,
-    pub last_uid: u32,
+    pub folder: ImapFolder,
+    pub uidvalidity: Option<ImapUidValidity>,
+    pub last_uid: Option<ImapUid>,
 }

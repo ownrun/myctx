@@ -587,22 +587,26 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
 
 #[test]
 fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow::Result<()> {
+    use myctx_types::{ExternalKey, ImapFolder, ImapUid, ImapUidValidity, SourceName};
+
     let src_id = myctx_types::SourceUuid::now_v7();
+    let inbox = ImapFolder::try_new("INBOX")?;
+    let uv9001 = ImapUidValidity::try_new(9001)?;
     let standalone = SourceSearchHit {
         source_id: src_id,
-        source_name: "Gmail".to_string(),
+        source_name: SourceName::try_new("Gmail")?,
         kind: myctx_core::types::SourceKind::Imap,
-        external_key: Some(format!(
+        external_key: Some(ExternalKey::try_new(format!(
             "email:{}:000000000000000000000001",
             src_id.as_uuid().simple()
-        )),
+        ))?),
         import_status: myctx_sources::EmailImportStatus::New,
         existing_document_id: None,
         existing_space: None,
         date: Some("2026-12-12T10:00:00Z".parse()?),
-        folder: Some("INBOX".to_string()),
-        uidvalidity: Some(9001),
-        uid: Some(10),
+        folder: Some(inbox.clone()),
+        uidvalidity: Some(uv9001),
+        uid: Some(ImapUid::try_new(10)?),
         from: Some("Alice <alice@example.com>".to_string()),
         subject: Some("Standalone".to_string()),
         message_id: Some("m1@example.com".to_string()),
@@ -637,34 +641,34 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
         thread_participants: vec!["Dr. Elena Rossi".to_string(), "Lee".to_string()],
         thread_messages: vec![
             EmailSearchThreadMember {
-                uid: 9,
-                uidvalidity: 9001,
-                folder: "INBOX".to_string(),
+                uid: ImapUid::try_new(9)?,
+                uidvalidity: uv9001,
+                folder: inbox.clone(),
                 from: "Dr. Elena Rossi <elena@clinic.example>".to_string(),
                 subject: "Well-Visit".to_string(),
                 date: Some("2026-12-10T09:00:00Z".parse()?),
                 has_attachments: true,
-                external_key: Some(format!(
+                external_key: Some(ExternalKey::try_new(format!(
                     "email:{}:000000000000000000000001",
                     src_id.as_uuid().simple()
-                )),
+                ))?),
                 import_status: myctx_sources::EmailImportStatus::Imported,
                 existing_document_id: Some(myctx_types::DocumentUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
             EmailSearchThreadMember {
-                uid: 10,
-                uidvalidity: 9001,
-                folder: "INBOX".to_string(),
+                uid: ImapUid::try_new(10)?,
+                uidvalidity: uv9001,
+                folder: inbox,
                 from: "Lee <lee@example.com>".to_string(),
                 subject: "Re: Well-Visit".to_string(),
                 date: Some("2026-12-12T10:00:00Z".parse()?),
                 has_attachments: false,
-                external_key: Some(format!(
+                external_key: Some(ExternalKey::try_new(format!(
                     "email:{}:000000000000000000000002",
                     src_id.as_uuid().simple()
-                )),
+                ))?),
                 import_status: myctx_sources::EmailImportStatus::New,
                 existing_document_id: None,
                 existing_space: None,

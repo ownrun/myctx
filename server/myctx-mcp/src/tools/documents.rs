@@ -202,7 +202,7 @@ pub async fn orient(
                 OrientSourceSummary {
                     id: src.id,
                     kind: src.kind,
-                    name: src.name,
+                    name: src.name.into_inner(),
                     sync_mode: src.config.sync_mode(),
                     enabled: src.enabled,
                     imported_count,

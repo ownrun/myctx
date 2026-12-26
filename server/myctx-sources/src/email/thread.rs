@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
 use myctx_core::format_ts;
-use myctx_types::{DocumentTitle, SourceUuid, ValidationError};
+use myctx_types::{DocumentTitle, ExternalKey, ImapFolder, ImapUid, SourceUuid, ValidationError};
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
@@ -34,7 +34,7 @@ pub struct ThreadIdMember<'a> {
     pub references: &'a [String],
     pub external_key: Option<&'a str>,
     pub subject: &'a str,
-    pub uid: u32,
+    pub uid: ImapUid,
 }
 
 /// Normalize an RFC 5322 `Message-ID` / `In-Reply-To` / `References` token:
@@ -217,7 +217,7 @@ pub fn compute_thread_id_for_sorted_members(
             let subj = first
                 .map(|m| normalize_thread_subject(&clean_single_line(m.subject, KEY_SUBJECT_CHARS)))
                 .unwrap_or_default();
-            let uid = first.map(|m| m.uid).unwrap_or(0);
+            let uid = first.map_or(0, |m| m.uid.get());
             format!("fallback:{subj}:{uid}")
         });
     compute_thread_external_key(source_id, &seed)
@@ -244,7 +244,7 @@ pub fn parse_thread_message_keys_from_header(header_snippet: &str) -> HashSet<St
 pub fn prepare_email_thread_document_for_import(
     source: EmailSource<'_>,
     config: &ImapSourceConfig,
-    messages_oldest_first: Vec<(String, u32, ParsedEmail)>,
+    messages_oldest_first: Vec<(ImapFolder, ImapUid, ParsedEmail)>,
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> Result<PreparedEmailThreadDocument, ValidationError> {
@@ -317,7 +317,7 @@ pub fn prepare_email_thread_document_for_import(
 
     Ok(PreparedEmailThreadDocument {
         document: PreparedEmailDocument {
-            external_key: thread_external_key,
+            external_key: ExternalKey::try_new(thread_external_key)?,
             title,
             body,
             tags,
@@ -335,7 +335,7 @@ fn format_email_thread_markdown(
     thread_external_key: &str,
     member_external_keys: &[String],
     deduped_attachments: &[EmailAttachment],
-    messages_oldest_first: &[(String, u32, ParsedEmail)],
+    messages_oldest_first: &[(ImapFolder, ImapUid, ParsedEmail)],
 ) -> String {
     let mut out = String::new();
     let count = messages_oldest_first.len();

@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use myctx_types::{DocumentTitle, SourceUuid, Tag, TagError, ValidationError};
+use myctx_types::{DocumentTitle, ImapFolder, ImapUid, SourceUuid, Tag, TagError, ValidationError};
 
 use super::parse::{MAX_ATTACHMENTS_PER_EMAIL, MAX_BODY_CHARS};
 use super::*;
@@ -59,7 +59,7 @@ fn parses_plain_email_with_pdf_attachment_and_rules() -> anyhow::Result<()> {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![ImapFolder::try_new("INBOX")?],
         default_tags: vec!["email".to_string(), "personal".to_string()],
         sender_rules: vec![SenderRule {
             from_contains: "school-portal.example".to_string(),
@@ -172,7 +172,7 @@ fn long_subjects_use_the_document_limit_without_changing_fallback_keys() -> anyh
             account_username: "lee",
         },
         &cfg,
-        vec![("INBOX".into(), 1, parsed)],
+        vec![(ImapFolder::try_new("INBOX")?, ImapUid::try_new(1)?, parsed)],
         None,
         &[],
     )?;
@@ -238,6 +238,9 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
         Err(ValidationError::Tag(TagError::ControlCharacters))
     ));
 
+    let inbox = ImapFolder::try_new("INBOX")?;
+    let uid1 = ImapUid::try_new(1)?;
+    let uid2 = ImapUid::try_new(2)?;
     let thread = |tags: &[String]| {
         prepare_email_thread_document_for_import(
             EmailSource {
@@ -247,8 +250,8 @@ fn email_imports_reject_invalid_and_excess_merged_tags() -> anyhow::Result<()> {
             },
             &cfg,
             vec![
-                ("INBOX".into(), 1, parsed.clone()),
-                ("INBOX".into(), 2, parsed.clone()),
+                (inbox.clone(), uid1, parsed.clone()),
+                (inbox.clone(), uid2, parsed.clone()),
             ],
             None,
             tags,
@@ -286,7 +289,7 @@ fn only_matching_rules_filters_out_non_matching_email() -> anyhow::Result<()> {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![ImapFolder::try_new("INBOX")?],
         default_tags: vec!["email".to_string()],
         sender_rules: vec![SenderRule {
             from_contains: "school-portal.example".to_string(),
@@ -469,11 +472,12 @@ fn external_key_fallback_and_distinct_for_close_uuidv7_sources() -> anyhow::Resu
 
 #[test]
 fn matches_subject_only_cyrillic_and_list_id_rules() -> anyhow::Result<()> {
+    let inbox = ImapFolder::try_new("INBOX")?;
     let base_cfg = |rules: Vec<SenderRule>| ImapSourceConfig {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![inbox.clone()],
         default_tags: vec!["email".to_string()],
         sender_rules: rules,
         only_matching_rules: true,
@@ -676,7 +680,7 @@ fn filters_oversized_disallowed_and_excess_attachments_and_truncates_80k_body() 
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![ImapFolder::try_new("INBOX")?],
         default_tags: vec!["email".to_string()],
         sender_rules: vec![],
         only_matching_rules: false,
@@ -1028,11 +1032,12 @@ fn normalize_thread_subject_strips_reply_forward_and_list_prefixes() {
 fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachments()
 -> anyhow::Result<()> {
     let src_id = SourceUuid::now_v7();
+    let inbox = ImapFolder::try_new("INBOX")?;
     let cfg = ImapSourceConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![inbox.clone()],
         default_tags: vec!["personal".to_string()],
         sender_rules: vec![SenderRule {
             from_contains: "clinic.example".to_string(),
@@ -1112,9 +1117,9 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
         },
         &cfg,
         vec![
-            ("INBOX".to_string(), 101, m1),
-            ("INBOX".to_string(), 102, m2),
-            ("INBOX".to_string(), 103, m3),
+            (inbox.clone(), ImapUid::try_new(101)?, m1),
+            (inbox.clone(), ImapUid::try_new(102)?, m2),
+            (inbox.clone(), ImapUid::try_new(103)?, m3),
         ],
         None,
         &["pediatrics".to_string()],
@@ -1175,9 +1180,9 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
                 bytes: raw_pdf.into_bytes(),
                 is_inline: false,
             };
-            (
-                "INBOX".to_string(),
-                u32::from(i) + 1,
+            Ok((
+                inbox.clone(),
+                ImapUid::try_new(u32::from(i) + 1)?,
                 ParsedEmail {
                     message_id: Some(format!("cap-{i}@example.com")),
                     in_reply_to: vec![],
@@ -1194,9 +1199,9 @@ fn prepare_email_thread_composes_chronological_markdown_and_deduplicates_attachm
                     body_text: format!("Part {i}"),
                     attachments: vec![att],
                 },
-            )
+            ))
         })
-        .collect();
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let capped = prepare_email_thread_document_for_import(
         EmailSource {
             id: src_id,

@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use myctx_types::{SourceUuid, UserId};
+use myctx_types::{ImapFolder, SourceName, SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::types::MAX_TAGS;
@@ -31,7 +31,10 @@ teacher@school.edu
         host: "IMAP.GMAIL.COM".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec![" INBOX ".to_string(), "INBOX".to_string()],
+        folders: vec![
+            ImapFolder::try_new(" INBOX ")?,
+            ImapFolder::try_new("INBOX")?,
+        ],
         default_tags: vec!["Personal".to_string()],
         sender_rules: rules,
         only_matching_rules: false,
@@ -42,7 +45,7 @@ teacher@school.edu
     };
     cfg.validate_and_normalize(100)?;
     assert_eq!(cfg.host, "imap.gmail.com");
-    assert_eq!(cfg.folders, vec!["INBOX"]);
+    assert_eq!(cfg.folders, vec![ImapFolder::try_new("INBOX")?]);
     assert_eq!(cfg.default_tags, vec!["email", "personal"]);
     assert_eq!(cfg.max_initial_messages, 100);
     assert_eq!(cfg.poll_interval, std::time::Duration::from_secs(60));
@@ -95,10 +98,10 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
         folders: vec![
-            "inbox".to_string(),
-            "INBOX".to_string(),
-            "InBoX".to_string(),
-            "Archive".to_string(),
+            ImapFolder::try_new("inbox")?,
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("InBoX")?,
+            ImapFolder::try_new("Archive")?,
         ],
         default_tags: vec!["Школа".to_string(), "школа".to_string()],
         sender_rules: vec![SenderRule {
@@ -113,7 +116,13 @@ fn config_deduplicates_inbox_case_insensitively_enforces_max_tags_and_folds_unic
         sync_mode: SyncMode::Auto,
     };
     cfg.validate_and_normalize(50)?;
-    assert_eq!(cfg.folders, vec!["INBOX", "Archive"]);
+    assert_eq!(
+        cfg.folders,
+        vec![
+            ImapFolder::try_new("INBOX")?,
+            ImapFolder::try_new("Archive")?
+        ]
+    );
     assert_eq!(cfg.default_tags, vec!["email", "школа"]);
     assert_eq!(cfg.sender_rules[0].from_contains, "отправитель");
     assert_eq!(
@@ -317,7 +326,7 @@ fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyho
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![ImapFolder::try_new("INBOX")?],
         default_tags: vec!["email".to_string()],
         sender_rules: Vec::new(),
         only_matching_rules: false,
@@ -344,7 +353,7 @@ fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyho
         id: legacy_id,
         owner_user_id,
         aad_owner: "alice".to_string(),
-        name: "Legacy Mailbox".to_string(),
+        name: SourceName::try_new("Legacy Mailbox")?,
         kind: SourceKind::Imap,
         config: SourceConfig::Imap(imap_cfg),
         credentials_enc: enc_legacy.ciphertext,
@@ -397,7 +406,7 @@ fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyho
         id: new_id,
         owner_user_id,
         aad_owner: uuid_aad.clone(),
-        name: "Home Paperless".to_string(),
+        name: SourceName::try_new("Home Paperless")?,
         kind: SourceKind::Paperless,
         config: SourceConfig::Paperless(pl_cfg),
         credentials_enc: enc_pl.ciphertext,

@@ -3324,21 +3324,48 @@ fn alice_ctx(env: &TestServer) -> TxContext {
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
     use myctx::sources::store::{advance_imap_cursor, get_imap_cursor};
+    use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice_ctx(env));
     let source = get_user_source(pools, ctx, source_uuid)
         .await?
         .context("new mailbox")?;
-    let folder = "test-folder";
-    let first = advance_imap_cursor(pools, ctx, &source, folder, None, 5, 17).await?;
-    let next = advance_imap_cursor(pools, ctx, &source, folder, Some(&first), 6, 1).await?;
+    let folder = ImapFolder::try_new("test-folder")?;
+    let first = advance_imap_cursor(
+        pools,
+        ctx,
+        &source,
+        &folder,
+        None,
+        ImapUidValidity::new(5),
+        ImapUid::new(17),
+    )
+    .await?;
+    let next = advance_imap_cursor(
+        pools,
+        ctx,
+        &source,
+        &folder,
+        Some(&first),
+        ImapUidValidity::new(6),
+        ImapUid::new(1),
+    )
+    .await?;
     assert!(
-        advance_imap_cursor(pools, ctx, &source, folder, Some(&first), 5, 18)
-            .await
-            .is_err()
+        advance_imap_cursor(
+            pools,
+            ctx,
+            &source,
+            &folder,
+            Some(&first),
+            ImapUidValidity::new(5),
+            ImapUid::new(18),
+        )
+        .await
+        .is_err()
     );
     assert_eq!(
-        get_imap_cursor(pools, ctx, source_uuid, folder).await?,
+        get_imap_cursor(pools, ctx, source_uuid, &folder).await?,
         Some(next)
     );
     // Simulate a source reset on another replica, including losing the cursor.
@@ -3348,16 +3375,24 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
         .await?;
     sqlx::query("DELETE FROM ingest.imap_cursors WHERE source_id=$1 AND folder=$2")
         .bind(source_id)
-        .bind(folder)
+        .bind(folder.as_str())
         .execute(&env.ephemeral_admin_pool)
         .await?;
     assert!(
-        advance_imap_cursor(pools, ctx, &source, folder, None, 5, 19)
-            .await
-            .is_err()
+        advance_imap_cursor(
+            pools,
+            ctx,
+            &source,
+            &folder,
+            None,
+            ImapUidValidity::new(5),
+            ImapUid::new(19),
+        )
+        .await
+        .is_err()
     );
     assert!(
-        get_imap_cursor(pools, ctx, source_uuid, folder)
+        get_imap_cursor(pools, ctx, source_uuid, &folder)
             .await?
             .is_none()
     );
