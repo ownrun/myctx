@@ -148,7 +148,12 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
             replace(&mut saving, current).await?;
             anyhow::Ok(saving.commit().await?)
         },
-        protect_file(&env.pools, &console, FileUuid::from_non_nil(current)?, false)
+        protect_file(
+            &env.pools,
+            &console,
+            FileUuid::from_non_nil(current)?,
+            false
+        )
     );
     saved.context("saving and the change of protection waited for each other")?;
     assert!(matches!(opened, Err(AppError::Conflict(_))), "{opened:?}");
