@@ -59,7 +59,7 @@ impl FilesState {
     }
 
     /// Construct `FilesState` backed by a concrete [`StoreRegistry`] so `/u/{tok}/multipart/*`,
-    /// progressive chunked browser uploads, and per-operation `LocalEncrypted` write locks are
+    /// progressive chunked browser uploads, and per-operation write locks of local stores are
     /// enabled automatically.
     pub fn with_registry(
         config: Arc<Config>,

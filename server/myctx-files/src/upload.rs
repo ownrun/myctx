@@ -447,7 +447,7 @@ async fn publish_upload(
 /// Store a direct (in-memory) file upload for the MCP `upload_file` tool.
 ///
 /// Prefer [`store_direct_upload_with_registry`] whenever a [`StoreRegistry`] is available so
-/// `LocalEncrypted` default stores hold the shared `.maintenance.lock` from staging through
+/// local default stores hold the shared `.maintenance.lock` from staging through
 /// PostgreSQL commit (RFC 0008 Section 5.5).
 pub async fn store_direct_upload(
     pools: &DbPools,
@@ -460,7 +460,7 @@ pub async fn store_direct_upload(
 }
 
 /// Store a direct (in-memory) file upload using a concrete [`StoreRegistry`], holding the shared
-/// `.maintenance.lock` on `LocalEncrypted` default stores from `BlobStore::put` through
+/// `.maintenance.lock` on local default stores from `BlobStore::put` through
 /// PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
 pub async fn store_direct_upload_with_registry(
     pools: &DbPools,

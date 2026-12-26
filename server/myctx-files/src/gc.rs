@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
-use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
+use myctx_blobs::safe_fs::{StoreLockGuard, StoreLockMode, validate_local_store_dirfd_overlaps};
 use myctx_core::RowEntityUuid;
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::owner::assert_owner;
@@ -198,9 +198,9 @@ impl PreparedGcStore {
 /// 2. Opens all targeted GC handles BEFORE connecting to PostgreSQL (validating
 ///    `.myctx-store` `store_id` AND strict `initial_store_name == configured store_name` on
 ///    every `LocalEncrypted` store, with zero `age` private identities required).
-/// 3. Acquires exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
-///    deterministic ascending `StoreName` order BEFORE capturing `cutoff_now` or taking the
-///    PostgreSQL snapshot.
+/// 3. Acquires exclusive `.maintenance.lock` on all targeted local stores (a dry run does not
+///    lock `LocalPlaintext`) in deterministic ascending `StoreName` order BEFORE capturing
+///    `cutoff_now` or taking the PostgreSQL snapshot.
 /// 4. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
 ///    snapshot transaction (asserting `current_user == "context"`).
 /// 5. Fails closed if any `vault.blobs` `store:*` URI or non-terminal `mcp.blob_uploads` row is
@@ -315,16 +315,24 @@ pub async fn run_gc_blobs_with_options(
             .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
     }
 
-    // 2. Acquire exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
-    //    deterministic ascending `StoreName` order BEFORE taking `cutoff_now` or DB snapshot.
+    // 2. Acquire exclusive `.maintenance.lock` on all targeted local stores in deterministic
+    //    ascending `StoreName` order BEFORE taking `cutoff_now` or DB snapshot.
     let mut exclusive_locks: HashMap<StoreName, StoreLockGuard> = HashMap::new();
     for (store_name, gc_store) in &prepared {
-        if let PreparedGcStore::LocalEncrypted(local_enc) = gc_store {
-            let guard = local_enc.acquire_exclusive_lock().await.with_context(|| {
-                format!("gc-blobs failed acquiring exclusive maintenance lock for {store_name:?}")
-            })?;
-            exclusive_locks.insert(store_name.clone(), guard);
+        let guard = match gc_store {
+            PreparedGcStore::LocalPlaintext(local) if !opts.dry_run => {
+                local.lock(store_name, StoreLockMode::Exclusive).await
+            }
+            PreparedGcStore::LocalEncrypted(local_enc) => local_enc.acquire_exclusive_lock().await,
+            PreparedGcStore::LocalPlaintext(_) | PreparedGcStore::S3Encrypted(_) => continue,
         }
+        .with_context(|| {
+            format!(
+                "gc-blobs failed acquiring exclusive maintenance lock for {store_name:?}; \
+                 the server creates the lock file when it starts"
+            )
+        })?;
+        exclusive_locks.insert(store_name.clone(), guard);
     }
 
     // 3. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.

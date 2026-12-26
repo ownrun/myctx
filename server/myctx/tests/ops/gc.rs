@@ -5,12 +5,15 @@ use anyhow::{Context, Result};
 use myctx::files::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
-use myctx_blobs::StoreRegistry;
+use myctx_blobs::{BlobStore as _, StoreRegistry};
 use myctx_database_tests::store_blob;
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
+use myctx_test_support::fixtures::{
+    TestServer, VaultBlob, insert_vault_file_owner, json_arr, json_str, json_uuid,
+};
 use myctx_types::StoreName;
 use serde_json::json;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 pub async fn local_gc(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
@@ -124,8 +127,53 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         "soft-archived referenced blob must be preserved"
     );
 
-    // Move contents that an older version kept in the database into the store.
+    // A cleanup waits for an upload that reuses contents no file uses yet.
+    let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
+    let store = &env.config.files.default_store;
+    let upload = || registry.put(Box::pin(&b"left behind"[..]), 1024);
+    let reused = upload().await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let write_lock = registry.acquire_write_lock(store).await?;
+    upload().await?;
+    let (swept, saved_file) = tokio::join!(
+        run_gc_blobs_with_options(
+            &env.config,
+            &env.context_url,
+            GcBlobsOptions {
+                all_stores: true,
+                store: None,
+                grace_period: Some(Duration::ZERO),
+                allow_short_grace: true,
+                dry_run: false,
+            },
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            insert_vault_file_owner(
+                &owner,
+                Uuid::now_v7(),
+                json_uuid(&saved, "id")?,
+                "reused.txt",
+                "text/plain",
+                VaultBlob::from(&reused),
+                false,
+            )
+            .await?;
+            drop(write_lock);
+            anyhow::Ok(())
+        }
+    );
+    saved_file?;
+    assert_eq!(swept?.totals.deleted, 0);
+    assert!(blob_path(reused.sha256_hex.as_str()).exists());
+
+    // Move contents that an older version kept in the database into the store. The size of the
+    // file was not known.
     let old = store_blob(&env.ephemeral_admin_pool, "kept in the database").await?;
+    sqlx::query("UPDATE vault.blobs SET size_bytes = NULL WHERE sha256 = $1")
+        .bind(&old)
+        .execute(&owner)
+        .await?;
     sqlx::query(
         "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
          VALUES ($1,'old.txt','text/plain',$2)",
@@ -134,7 +182,6 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     .bind(&old)
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
     let options = MigrateBlobsOptions::new(
         StoreName::parse_strict("database")?,
         env.config.files.default_store.clone(),
@@ -142,8 +189,19 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     let report = run_migrate_blobs(&registry, &env.config, &owner, options.clone()).await?;
     assert_eq!((report.migrated, report.failed), (1, 0));
     assert_eq!(std::fs::read(blob_path(&old))?, b"kept in the database");
+    assert_eq!(file_size(&owner, &old).await?, Some(20));
     let again = run_migrate_blobs(&registry, &env.config, &owner, options).await?;
     assert_eq!(again.total_candidates, 0);
 
     Ok(())
+}
+
+/// The size recorded on the file with these contents.
+pub async fn file_size(owner: &PgPool, sha256: &str) -> Result<Option<i64>> {
+    Ok(
+        sqlx::query_scalar("SELECT size_bytes FROM vault.files WHERE blob_sha256 = $1")
+            .bind(sha256)
+            .fetch_one(owner)
+            .await?,
+    )
 }

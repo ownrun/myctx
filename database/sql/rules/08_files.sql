@@ -176,7 +176,10 @@ BEGIN
     NEW.created_at  := OLD.created_at;
     -- New contents are a new version of the attachment, with a row of its own.
     NEW.checksum    := OLD.checksum;
-    NEW.size_bytes  := OLD.size_bytes;
+    -- migrate-blobs and rotate-gen find out sizes that old files did not record.
+    IF OLD.size_bytes IS NOT NULL OR NOT context.is_operator() THEN
+      NEW.size_bytes := OLD.size_bytes;
+    END IF;
   END IF;
   RETURN NEW;
 END;
@@ -199,7 +202,8 @@ FOR EACH ROW EXECUTE FUNCTION vault.set_file_size();
 CREATE FUNCTION vault.clear_file_pages() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
-  DELETE FROM vault.file_pages WHERE file_id = OLD.id;
+  -- The server reads a restored file again. It cannot recreate imported text (extractor 2).
+  DELETE FROM vault.file_pages WHERE file_id = OLD.id AND (extractor <> 2 OR NEW.superseded);
   RETURN NEW;
 END;
 $$;

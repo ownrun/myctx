@@ -8,6 +8,8 @@ use myctx_types::{StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
 
+use crate::migrate::record_file_sizes;
+
 /// Default bounded concurrent row workers for `keys rotate-gen --from <X> --to <Y>`.
 pub const DEFAULT_ROTATE_GEN_CONCURRENCY: usize = 4;
 
@@ -179,6 +181,9 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         .buffer_unordered(opts.concurrency)
         .collect()
         .await;
+    if !dry_run {
+        record_file_sizes(pool).await?;
+    }
 
     let mut matched_from_gen = 0u64;
     let mut reencrypted = 0u64;

@@ -415,6 +415,8 @@ pub async fn run_migrate_blobs(
         .collect()
         .await;
 
+    record_file_sizes(pool).await?;
+
     let mut migrated = 0u64;
     let mut skipped_already_migrated = 0u64;
     let mut failed = 0u64;
@@ -460,6 +462,19 @@ pub async fn run_migrate_blobs(
         bytes_copied,
         failures,
     })
+}
+
+/// Give files without a known size the size that a copy has just found. This also counts them
+/// against the quota.
+pub(crate) async fn record_file_sizes(pool: &PgPool) -> Result<()> {
+    sqlx::query(
+        "UPDATE vault.files f SET size_bytes = b.size_bytes FROM vault.blobs b
+         WHERE b.sha256 = f.blob_sha256 AND f.size_bytes IS NULL AND b.size_bytes IS NOT NULL",
+    )
+    .execute(pool)
+    .await
+    .context("failed recording file sizes in vault.files")?;
+    Ok(())
 }
 
 async fn migrate_one_row(

@@ -9,7 +9,11 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - Importing an email thread again does not add a secret attachment as an ordinary file ([#294](https://github.com/ownrun/myctx/issues/294)).
 - A document can have several files with the same contents. Before, unencrypted local storage refused the second one.
 - New uploads always go to a file store. `files.inline_threshold_bytes` has no effect.
-- Moving a secret file to another store no longer ends the approvals to open it.
+- Moving a secret file to another store no longer ends the approvals to open it ([#219](https://github.com/ownrun/myctx/issues/219)).
+- `migrate-blobs` and `keys rotate-gen` record the size of old files that had none. These files then count against the quota.
+- Text imported from Paperless-ngx is still there after a file is archived and restored. Before, it was lost if myctx could not read the text from the file itself.
+- `gc-blobs` cannot delete contents that an upload to an unencrypted local store is about to use ([#227](https://github.com/ownrun/myctx/issues/227)). The server now creates `.maintenance.lock` in every local store when it starts, so start the new version once before you run `gc-blobs`. The file system must support file locks.
+- Reading a whole file from an unencrypted local store fails if its contents were damaged on disk. `gc-blobs` no longer scans such a store again for every 1000 files ([#228](https://github.com/ownrun/myctx/issues/228)).
 - File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow. A shortened name keeps its extension.
 - The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.

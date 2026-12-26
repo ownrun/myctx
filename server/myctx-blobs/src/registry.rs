@@ -13,7 +13,7 @@ use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextB
 use crate::encrypted_store::EncryptedStore;
 use crate::local_encrypted_store::LocalEncryptedBlobStore;
 use crate::s3_store::S3EncryptedBlobStore;
-use crate::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
+use crate::safe_fs::{StoreLockGuard, StoreLockMode, validate_local_store_dirfd_overlaps};
 
 /// Concrete backend entry managed by [`StoreRegistry`].
 #[derive(Clone, Debug)]
@@ -386,10 +386,10 @@ impl StoreRegistry {
 
     /// Acquire the per-operation shared write lock for `store` (RFC 0008 Section 5.5).
     ///
-    /// - For `LocalEncrypted`: acquires a shared flock on `<blob_dir>/.maintenance.lock` via
+    /// - For local stores: acquires a shared flock on `<blob_dir>/.maintenance.lock` via
     ///   bounded async retry (MUST be acquired BEFORE `BlobStore::put` and held until AFTER the
     ///   PostgreSQL `vault.files` transaction commits).
-    /// - For `LocalPlaintext` and `S3Encrypted`: returns `Ok(None)`.
+    /// - For `S3Encrypted`: returns `Ok(None)`.
     pub async fn acquire_write_lock(
         &self,
         store: &StoreName,
@@ -399,7 +399,10 @@ impl StoreRegistry {
                 let guard = local_enc.acquire_write_lock().await?;
                 Ok(Some(guard))
             }
-            Some(ManagedStore::LocalPlaintext(_) | ManagedStore::S3Encrypted(_)) => Ok(None),
+            Some(ManagedStore::LocalPlaintext(local)) => {
+                local.lock(store, StoreLockMode::Shared).await.map(Some)
+            }
+            Some(ManagedStore::S3Encrypted(_)) => Ok(None),
             None => Err(BlobError::BadRequest(format!(
                 "Blob store {store:?} is not registered on this server."
             ))),
@@ -735,12 +738,12 @@ mod tests {
         assert!(registry.encrypted_store(&enc_fx.store_name).is_some());
         assert!(registry.encrypted_store(&s3_fx.store_name).is_some());
 
-        // Write lock returns Some for LocalEncrypted, None for LocalPlaintext and S3Encrypted
+        // Local stores have a write lock, S3 does not
         assert!(
             registry
                 .acquire_write_lock(&local_plaintext_name)
                 .await?
-                .is_none()
+                .is_some()
         );
         assert!(
             registry
