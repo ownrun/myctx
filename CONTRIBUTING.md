@@ -93,6 +93,17 @@ Open a focused pull request against `main`. Include regression tests and updated
 
 This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules), including commit messages and PR descriptions.
 
+<a name="use-of-ai"></a>
+
+### Use of AI
+
+AI tools and agents are welcome. They may write code and guides, and open issues and pull requests for you. You are responsible for everything submitted in your name:
+
+- Make sure it is correct and tested. Claim only checks that really ran.
+- Be ready to explain it and answer review questions.
+- Confirm that a bug or vulnerability is real before it is reported.
+- Submit only work you have the right to contribute under the [license](LICENSE).
+
 ## 4. Publish a release
 
 Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
