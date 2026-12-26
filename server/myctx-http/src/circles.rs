@@ -7,13 +7,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_oauth::WebSessionUser;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
+use myctx_types::{CircleName, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use anyhow::{Context as _, Result};
 #[cfg(unix)]
-use myctx_types::validated::StoreName;
+use myctx_types::StoreName;
 
 #[cfg(unix)]
 use super::dir::{DirIdentity, SafeDir, safe_dir_ancestor_identities};

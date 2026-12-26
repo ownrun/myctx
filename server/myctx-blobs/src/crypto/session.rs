@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use myctx_types::blob::LCB2_MAX_PLAINTEXT_BYTES;
-use myctx_types::validated::{BlobId, StoreId};
+use myctx_types::{BlobId, StoreId};
 use rand::Rng as _;
 use sha2::Sha256;
 use sha2::digest::common::hazmat::{SerializableState, SerializedState};

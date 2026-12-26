@@ -6,8 +6,8 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, DocumentUuid, SourceUuid, SpaceName, UserId};
 use myctx_core::{RowEntityUuid as _, RowValidated as _};
+use myctx_types::{AuthScope, DocumentUuid, SourceUuid, SpaceName, UserId};
 use sqlx::Row;
 
 use super::SourceSyncEngine;

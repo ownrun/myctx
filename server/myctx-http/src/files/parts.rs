@@ -3,10 +3,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use myctx_core::error::AppError;
-use myctx_core::validated::UploadUuid;
 use myctx_files::{
     FileTransfers, MultipartCaller, MultipartPartResponse, UploadCompletion, format_bytes,
 };
+use myctx_types::UploadUuid;
 
 use crate::error::HttpError as _;
 

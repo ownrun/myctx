@@ -3,9 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 pub use myctx_types::ProviderRegistrationMode;
-use myctx_types::validated::{
-    AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, is_loopback_url,
-};
+use myctx_types::{AuthScope, EffectiveScopes, OidcIssuer, OidcProviderId, is_loopback_url};
 use serde::{Deserialize, Deserializer};
 use url::Url;
 

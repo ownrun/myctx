@@ -1,8 +1,7 @@
 use jiff::Timestamp;
 use mail_parser::{AddressList, MessageParser, PartRole};
-use myctx_core::validated::SourceUuid;
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
-use myctx_types::validated::{DocumentTitle, Tag, ValidationError};
+use myctx_types::{DocumentTitle, SourceUuid, Tag, ValidationError};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 

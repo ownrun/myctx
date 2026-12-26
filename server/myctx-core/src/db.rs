@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
+use myctx_types::{DisplayName, DocumentUuid, EffectiveScopes, UserId};
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
@@ -13,7 +14,6 @@ use crate::RowTimestamp;
 use crate::config::{Config, DbRole};
 use crate::error::{AppError, McpErrorCode};
 use crate::types::BoxFuture;
-use crate::validated::{DisplayName, DocumentUuid, EffectiveScopes, UserId};
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,7 +576,7 @@ async fn begin_user_tx(
             .map(|v| v.expose_secret())
             .unwrap_or_default(),
     )
-    .bind(ctx.scopes.agent_id().map(crate::validated::AgentId::as_str))
+    .bind(ctx.scopes.agent_id().map(myctx_types::AgentId::as_str))
     .bind(if ctx.scopes.is_background() {
         "background"
     } else {

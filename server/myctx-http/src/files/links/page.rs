@@ -5,9 +5,9 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use jiff::{SignedDuration, Timestamp};
 use myctx_core::error::AppError;
-use myctx_core::validated::ShortDescription;
 use myctx_files::capability::generate_nonce_128;
 use myctx_files::{UploadLinkTarget, UploadState, format_bytes};
+use myctx_types::ShortDescription;
 
 use super::{FilesState, apply_interstitial_headers, html_error_page, upload_error_response};
 use crate::error::HttpError as _;

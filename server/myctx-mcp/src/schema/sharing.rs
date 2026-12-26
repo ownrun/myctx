@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 pub use myctx_core::types::{AclRole, CircleAccess as CircleLinkAccess};
-use myctx_core::validated::DocumentUuid;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
+use myctx_types::DocumentUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

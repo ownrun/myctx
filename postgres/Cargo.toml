@@ -19,6 +19,7 @@ uuid = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx = { workspace = true }
+myctx-types = { workspace = true }
 percent-encoding = { workspace = true }
 
 [lints]

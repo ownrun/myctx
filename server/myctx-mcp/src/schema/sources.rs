@@ -4,8 +4,8 @@ use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{
     EmailImportStatus, ImportEmailStatus, SourceKind, SourceStatusFilter, SyncMode,
 };
-use myctx_core::validated::{DocumentUuid, SourceUuid};
 use myctx_sources::sync::ImportThreadMessageInput;
+use myctx_types::{DocumentUuid, SourceUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

@@ -7,7 +7,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, McpErrorCode};
-use myctx_core::validated::{AuditReason, DocumentUuid};
+use myctx_types::{AuditReason, DocumentUuid};
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;

@@ -18,13 +18,13 @@ use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
-use myctx_core::validated::{EffectiveScopes, FileUuid, UploadUuid};
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_files::upload::{
     CommitUploadParams, ReplaceMissingBehavior, StagedUpload, UploadDestination,
     UploadedFileResult, commit_staged_upload,
 };
 use myctx_oauth::WebSessionUser;
+use myctx_types::{EffectiveScopes, FileUuid, UploadUuid};
 use serde::Deserialize;
 
 use crate::ConsoleState;
@@ -165,7 +165,7 @@ async fn post_api_content_document_file_multipart_init(
     let expected_sha256 = match req.expected_sha256.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             let norm = raw.trim().to_ascii_lowercase();
-            let sha = myctx_core::validated::Sha256Hex::try_new(&norm).map_err(|_invalid| {
+            let sha = myctx_types::Sha256Hex::try_new(&norm).map_err(|_invalid| {
                 AppError::BadRequest(
                     "Invalid expected_sha256 (expected 64 lowercase hexadecimal characters)."
                         .to_string(),

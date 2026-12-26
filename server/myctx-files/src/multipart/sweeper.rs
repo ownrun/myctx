@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_core::error::AppError;
-use myctx_core::validated::UploadUuid;
-use myctx_types::MultipartUploadStatus;
+use myctx_types::{MultipartUploadStatus, UploadUuid};
 use sqlx::Row as _;
 use uuid::Uuid;
 

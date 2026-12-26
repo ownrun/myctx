@@ -1,7 +1,7 @@
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::validated::FileUuid;
+use myctx_types::FileUuid;
 use sqlx::Row;
 
 use crate::{FilesState, TransferSlot};

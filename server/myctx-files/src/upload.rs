@@ -7,10 +7,10 @@ use myctx_core::config::FilesConfig;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode, UploadErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
-use myctx_core::validated::{
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{
     AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName, UploadFilename,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -700,7 +700,7 @@ mod tests {
     use myctx_blobs::LocalPlaintextBlobStore;
     use myctx_blobs::test_helpers::test_runtime_secrets;
     use myctx_core::config::{Config, DbRole};
-    use myctx_core::validated::{AuthScope, EffectiveScopes};
+    use myctx_types::{AuthScope, EffectiveScopes};
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
@@ -753,11 +753,9 @@ max_direct_upload_bytes = 1024
         let secrets = test_runtime_secrets(HashMap::new());
         let files_config = Config::from_toml_and_secrets(&toml, secrets)?.files;
         let auth = AuthUser {
-            user_id: myctx_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
-            subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
-            issuer: myctx_core::validated::StoredOidcIssuer::try_new(
-                "https://id.ts.example.com/auth/v1",
-            )?,
+            user_id: myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
+            subject: myctx_types::OidcSubject::try_new("sub-alice")?,
+            issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
             db_role: DbRole::parse("alice")?,
             client_id: "claude-myctx".to_string(),
             secret_client: None,

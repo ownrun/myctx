@@ -23,6 +23,7 @@ myctx-mcp = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-store = { workspace = true }
+myctx-types = { workspace = true }
 pbkdf2 = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

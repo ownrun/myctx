@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use myctx::audit::list_user_auth_audit_log;
-use myctx::validated::UserId;
 use myctx::{RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages};
 use myctx_postgres_tests::exclusive;
+use myctx_types::UserId;
 use sqlx::Executor;
 use uuid::Uuid;
 

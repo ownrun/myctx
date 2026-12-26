@@ -1,6 +1,5 @@
 use anyhow::Context as _;
-use myctx_core::validated::SourceUuid;
-use myctx_types::validated::{DocumentTitle, Tag, TagError, ValidationError};
+use myctx_types::{DocumentTitle, SourceUuid, Tag, TagError, ValidationError};
 
 use super::parse::{MAX_ATTACHMENTS_PER_EMAIL, MAX_BODY_CHARS};
 use super::*;

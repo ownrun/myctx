@@ -10,12 +10,12 @@ use futures_util::stream::{self, StreamExt};
 use myctx_blobs::BlobStore;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AclRole;
-use myctx_core::validated::{DocumentTitle, DocumentUuid, FileUuid, Tag};
 use myctx_files::upload::resolve_file_size;
 use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams,
 };
 use myctx_store::{MemberOrder, RawFileRow, compute_body_pagination};
+use myctx_types::{DocumentTitle, DocumentUuid, FileUuid, Tag};
 
 use super::dto::{
     ContentDocumentDetailResponse, ContentFileView, DocumentDetailQuery,

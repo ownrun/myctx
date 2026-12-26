@@ -1,8 +1,8 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
 use myctx_core::error::AppError;
-use myctx_core::validated::{DocumentUuid, SpaceName};
 use myctx_core::{RowTimestamp, RowValidated};
+use myctx_types::{DocumentUuid, SpaceName};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 

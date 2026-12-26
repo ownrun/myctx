@@ -14,7 +14,6 @@ use axum::response::Response;
 use axum::routing::{get, post, put};
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{EffectiveScopes, ExternalKey, UserId};
 use myctx_oauth::WebSessionUser;
 use myctx_sources::draft::SourceDraft;
 use myctx_sources::store::{
@@ -25,6 +24,7 @@ use myctx_sources::store::{
 use myctx_sources::sync::{
     ConnectionTest, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext, SyncOutcome,
 };
+use myctx_types::{EffectiveScopes, ExternalKey, UserId};
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
     DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse, SourceDraftView,

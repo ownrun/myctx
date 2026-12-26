@@ -7,7 +7,7 @@ use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 pub use myctx_core::types::generate_random_token as generate_token_256;
-use myctx_core::validated::{
+use myctx_types::{
     AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid,
     ShortDescription, UserId,
 };

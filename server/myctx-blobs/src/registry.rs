@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use myctx_config::{Config, RecipientPolicy, StoreConfig, StoreEncryptionConfig};
+use myctx_types::StoreName;
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::validated::StoreName;
 use tokio::io::AsyncRead;
 
 use crate::blob_store::{BlobRangeStream, BlobStore, BlobStoreGc, LocalPlaintextBlobStore};

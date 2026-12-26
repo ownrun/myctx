@@ -11,9 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use jiff::Timestamp;
 use myctx_config::{MAX_IDENTITIES_BYTES, MAX_STORE_RECIPIENTS, RecipientPolicy};
-use myctx_types::validated::{
-    AgeRecipient, GenerationCommitment, GenerationCommitmentError, StoreId,
-};
+use myctx_types::{AgeRecipient, GenerationCommitment, GenerationCommitmentError, StoreId};
 use rand::Rng as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};

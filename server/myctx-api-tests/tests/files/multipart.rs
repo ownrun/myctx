@@ -17,7 +17,6 @@ use myctx::files::{
 use myctx::oauth::OAuthState;
 use myctx::server::{ServerComponents, build_app};
 use myctx::types::{BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx::validated::{EffectiveScopes, StoreName};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_test_support::fixtures::with_fixture;
@@ -25,6 +24,7 @@ use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
     sha256_hex,
 };
+use myctx_types::{EffectiveScopes, StoreName};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -219,7 +219,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 async fn console_session(
     env: &TestServer,
     server: &LiveS3Server,
-    user_id: myctx::validated::UserId,
+    user_id: myctx_types::UserId,
     sub: &str,
 ) -> Result<(String, String, Value)> {
     let cookie = mint_web_cookie(&env.pools, user_id, TEST_OIDC_ISSUER, sub).await?;
@@ -1737,7 +1737,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         CommitUploadParams {
             is_secret: false,
             destination: myctx::files::UploadDestination::Existing(
-                myctx::validated::DocumentUuid::from_non_nil(bob_document)?,
+                myctx_types::DocumentUuid::from_non_nil(bob_document)?,
             ),
             filename: "bob-sweeper-first.pdf".to_string(),
             description: String::new(),
@@ -1747,10 +1747,10 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         },
         StagedUpload::Blob {
             blob_ref: BlobRef::parse(&uri_5b).context("invalid uri_5b")?,
-            sha256_hex: myctx::validated::Sha256Hex::try_new(sha_5b)?,
+            sha256_hex: myctx_types::Sha256Hex::try_new(sha_5b)?,
             size_bytes: payload_5b.len() as u64,
         },
-        Some(myctx::validated::FileUuid::from_non_nil(file_5b_id)?),
+        Some(myctx_types::FileUuid::from_non_nil(file_5b_id)?),
     )
     .await;
     match late_res {
@@ -2502,12 +2502,12 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let up_r2 = Uuid::parse_str(init_r2["upload_id"].as_str().context("up_r2")?)?;
     let alice_caller = MultipartCaller {
         user_id: env.alice_id,
-        username: myctx::validated::Username::parse(&env.alice_role)?,
+        username: myctx_types::Username::parse(&env.alice_role)?,
         actor: "console".to_string(),
         scopes: EffectiveScopes::console_full(),
         capability_token_hash: None,
     };
-    let up_r2_typed = myctx::validated::UploadUuid::from_non_nil(up_r2)?;
+    let up_r2_typed = myctx_types::UploadUuid::from_non_nil(up_r2)?;
     // Cancel as soon as the lease is visible, which can be before the handler sees its commit.
     for _ in 0..20 {
         let lease_visible = async {

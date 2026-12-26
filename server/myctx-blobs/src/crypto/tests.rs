@@ -5,7 +5,7 @@ use std::io::Cursor;
 use anyhow::{Context, Result};
 use myctx_config::{MAX_IDENTITIES_BYTES, RecipientPolicy};
 use myctx_types::blob::{LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx_types::validated::{
+use myctx_types::{
     AgeRecipient, BlobId, StoreId, test_classical_age_recipient, test_encode_bech32,
 };
 use rstest::rstest;

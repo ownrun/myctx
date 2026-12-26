@@ -2,11 +2,9 @@ use anyhow::{Context, Result};
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::validated::{
-    AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, UserId,
-};
 use myctx_files::{FileLinks, MintUploadRequest, UploadLinkTarget};
 use myctx_postgres_tests::isolated;
+use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, UserId};
 use sqlx::PgPool;
 
 async fn replica(url: &str) -> Result<DbPools> {

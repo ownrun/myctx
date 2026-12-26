@@ -34,8 +34,8 @@ pub use files::{
     MIN_MULTIPART_CHUNKS_PER_PART, MIN_MULTIPART_SESSION_TTL, RecipientPolicy, S3SseMode,
     S3StoreBootstrapConfig, S3StoreCliConfig, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
 };
-use myctx_types::validated::StoreName;
-pub use myctx_types::validated::{DbRole, Username};
+use myctx_types::StoreName;
+pub use myctx_types::{DbRole, Username};
 pub use prereqs::{
     check_local_encrypted_no_cas_artifacts, check_local_plaintext_no_encrypted_artifacts,
     check_owner_only_file_mode, verify_s3_credentials_file_modes,

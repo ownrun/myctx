@@ -15,12 +15,12 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::types::BlobPutResult;
-use myctx_core::validated::{StoreId, StoreName, UserId};
 use myctx_files::FilesState;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token, hash_token};
 use myctx_postgres_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_sources::{SourceCipher, SourceSyncEngine};
+use myctx_types::{StoreId, StoreName, UserId};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -200,11 +200,11 @@ pub async fn mint_web_cookie(
     create_web_session(
         pools,
         &NewWebSession {
-            id: myctx_core::validated::SessionUuid::now_v7(),
+            id: myctx_types::SessionUuid::now_v7(),
             token_hash,
             user_id,
-            identity_issuer: myctx_core::validated::StoredOidcIssuer::try_new(issuer)?,
-            identity_subject: myctx_core::validated::OidcSubject::try_new(sub)?,
+            identity_issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
+            identity_subject: myctx_types::OidcSubject::try_new(sub)?,
             upstream_sid: None,
             csrf_secret: hash_token(&generate_random_token()),
             authenticated_at: now,

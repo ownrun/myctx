@@ -107,7 +107,7 @@ impl HttpError for AppError {
 mod tests {
     use axum::http::{HeaderValue, StatusCode, header};
     use myctx_core::error::{BlobError, UploadErrorCode};
-    use myctx_core::validated::UsernameError;
+    use myctx_types::UsernameError;
 
     use super::*;
 

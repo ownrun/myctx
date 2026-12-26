@@ -3,7 +3,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::generate_random_token;
-use myctx_core::validated::{SourceUuid, UserId};
+use myctx_types::{SourceUuid, UserId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, types::Json};

@@ -3,8 +3,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use axum::http::StatusCode;
 use jiff::civil::date;
-use myctx_core::validated::{DocumentTitle, ImapUid, ImapUidValidity, LinkRelation, SpaceName};
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
+use myctx_types::{DocumentTitle, ImapUid, ImapUidValidity, LinkRelation, SpaceName};
 
 use super::*;
 use crate::error::HttpError as _;

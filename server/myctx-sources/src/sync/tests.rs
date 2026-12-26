@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use jiff::civil::date;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::{DocumentUuid, PaperlessDocId, SourceUuid, SpaceName, UserId};
+use myctx_types::{DocumentUuid, PaperlessDocId, SourceUuid, SpaceName, UserId};
 use uuid::Uuid;
 
 use super::cache::{

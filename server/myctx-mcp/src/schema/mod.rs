@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, McpErrorCode};
-use myctx_core::validated::Username;
+use myctx_types::Username;
 
 // ============================================================================
 // Shared Validation & Normalization Helpers

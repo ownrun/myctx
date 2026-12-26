@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, IMPORTED_OCR_VERSION};
-use myctx_core::validated::{PaperlessDocId, SourceUuid};
+use myctx_types::{PaperlessDocId, SourceUuid};
 use uuid::Uuid;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};

@@ -11,9 +11,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowEntityUuid;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::validated::{
-    AuthScope, DocumentUuid, EffectiveScopes, SourceUuid, UserId, Username,
-};
+use myctx_types::{AuthScope, DocumentUuid, EffectiveScopes, SourceUuid, UserId, Username};
 use tokio::sync::watch;
 
 use super::import::{

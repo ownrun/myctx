@@ -8,8 +8,8 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::config::parse_32_byte_key;
 use myctx_core::format_ts;
-use myctx_core::validated::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use myctx_sources::{CredentialKeyVersion, SourceCipher, SourceConfig, SourceKind, SourceRecord};
+use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -706,7 +706,7 @@ fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
     let config =
         SourceConfig::from_kind_and_json(kind, config_val).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(SourceRecord {
-        id: myctx_core::validated::SourceUuid::from_non_nil(row.get::<Uuid, _>("id"))?,
+        id: myctx_types::SourceUuid::from_non_nil(row.get::<Uuid, _>("id"))?,
         owner_user_id,
         aad_owner: row.get("aad_owner"),
         name: row.get("name"),

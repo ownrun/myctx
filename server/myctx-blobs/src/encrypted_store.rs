@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use myctx_config::{RecipientPolicy, S3StoreConfig, StoreEncryptionConfig};
 use myctx_types::blob::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture};
-use myctx_types::validated::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, StoreId, StoreName};
 use tokio::io::AsyncRead;
 use zeroize::Zeroizing;
 

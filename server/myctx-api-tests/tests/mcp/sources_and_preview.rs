@@ -14,12 +14,12 @@ use myctx::files::FilesState;
 use myctx::self_check::verify_ingest_schema;
 use myctx::server::{ServerComponents, build_app};
 use myctx::sources::store::{get_user_source, list_sources_to_sync};
-use myctx::validated::EffectiveScopes;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
+use myctx_types::EffectiveScopes;
 use reqwest::Method;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -381,7 +381,7 @@ pub async fn sources_ui_and_sync(
     let queued = get_user_source(
         &env.pools,
         &alice_ctx(env),
-        myctx::validated::SourceUuid::from_non_nil(source_id)?,
+        myctx_types::SourceUuid::from_non_nil(source_id)?,
     )
     .await?
     .context("mailbox before sync")?;
@@ -461,7 +461,7 @@ pub async fn sources_ui_and_sync(
         .bind("auto")
         .execute(&env.ephemeral_admin_pool)
         .await?;
-    let source_uuid = myctx::validated::SourceUuid::from_non_nil(source_id)?;
+    let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let find_due = async || {
         let targets = list_sources_to_sync(&env.pools).await?;
         targets.into_iter().find(|t| t.due).context("due mailbox")
@@ -3324,7 +3324,7 @@ fn alice_ctx(env: &TestServer) -> TxContext {
 
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
     use myctx::sources::store::{advance_imap_cursor, get_imap_cursor};
-    let source_uuid = myctx::validated::SourceUuid::from_non_nil(source_id)?;
+    let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice_ctx(env));
     let source = get_user_source(pools, ctx, source_uuid)
         .await?

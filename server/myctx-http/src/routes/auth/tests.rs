@@ -5,8 +5,8 @@ use axum::http::header;
 use jiff::Timestamp;
 use myctx_core::config::DbRole;
 use myctx_core::types::AuthAuditRow;
-use myctx_core::validated::UserId;
 use myctx_oauth::WebSessionUser;
+use myctx_types::UserId;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -54,15 +54,13 @@ fn activity_uses_document_keys_for_old_and_current_events() {
 fn verify_csrf_cases(#[case] candidate: &str, #[case] expected: bool) -> anyhow::Result<()> {
     let now = Timestamp::now();
     let session = WebSessionUser {
-        session_id: myctx_core::validated::SessionUuid::now_v7(),
+        session_id: myctx_types::SessionUuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
-        display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
-        provider_id: Some(myctx_core::validated::OidcProviderId::try_new("rauthy")?),
-        oidc_issuer: myctx_core::validated::StoredOidcIssuer::try_new(
-            "https://id.ts.example.com/auth/v1",
-        )?,
-        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+        display_name: myctx_types::DisplayName::try_new("Alice")?,
+        provider_id: Some(myctx_types::OidcProviderId::try_new("rauthy")?),
+        oidc_issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
+        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         csrf_token: "token-abc-123".to_string(),
         authenticated_at: now,
         eligibility_checked_at: now,
@@ -81,15 +79,13 @@ async fn require_fresh_auth_returns_403_reauth_json_when_stale() -> anyhow::Resu
     let state = test_state(test_config()?)?;
     let now = Timestamp::now();
     let fresh_session = WebSessionUser {
-        session_id: myctx_core::validated::SessionUuid::now_v7(),
+        session_id: myctx_types::SessionUuid::now_v7(),
         user_id: UserId::from_non_nil(Uuid::now_v7())?,
         db_role: DbRole::parse("alice")?,
-        display_name: myctx_core::validated::DisplayName::try_new("Alice")?,
-        provider_id: Some(myctx_core::validated::OidcProviderId::try_new("rauthy")?),
-        oidc_issuer: myctx_core::validated::StoredOidcIssuer::try_new(
-            "https://id.ts.example.com/auth/v1",
-        )?,
-        subject: myctx_core::validated::OidcSubject::try_new("sub-alice")?,
+        display_name: myctx_types::DisplayName::try_new("Alice")?,
+        provider_id: Some(myctx_types::OidcProviderId::try_new("rauthy")?),
+        oidc_issuer: myctx_types::StoredOidcIssuer::try_new("https://id.ts.example.com/auth/v1")?,
+        subject: myctx_types::OidcSubject::try_new("sub-alice")?,
         csrf_token: "tok".to_string(),
         authenticated_at: now,
         eligibility_checked_at: now,
@@ -125,7 +121,7 @@ async fn single_shot_upload_route_auth_and_capabilities() -> anyhow::Result<()> 
     use myctx_core::config::{
         EncryptionMode, LocalEncryptedConfig, RecipientPolicy, StoreConfig, StoreEncryptionConfig,
     };
-    use myctx_core::validated::{StoreId, StoreName};
+    use myctx_types::{StoreId, StoreName};
     use tower::ServiceExt as _;
 
     let state = Arc::new(test_state(test_config()?)?);

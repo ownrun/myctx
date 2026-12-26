@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
 pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
-use myctx_core::validated::{
+use myctx_types::{
     DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, PaperlessDocId, ShortDescription,
     SourceUuid, SpaceName, UserId, Username,
 };

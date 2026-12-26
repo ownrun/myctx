@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
-use myctx_types::validated::{DocumentTitle, PaperlessDocId, SourceUuid, Tag, UploadFilename};
+use myctx_types::{DocumentTitle, PaperlessDocId, SourceUuid, Tag, UploadFilename};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -906,7 +906,7 @@ pub fn prepare_paperless_document_for_import(
 #[cfg(test)]
 mod tests {
     use anyhow::Context as _;
-    use myctx_types::validated::{TagError, ValidationError};
+    use myctx_types::{TagError, ValidationError};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

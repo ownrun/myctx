@@ -6,7 +6,7 @@ use myctx_blobs::blob_store::{BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::{Config, StoreConfig};
 use myctx_core::types::{BlobPutResult, BlobRef, is_valid_sha256_hex};
-use myctx_core::validated::StoreName;
+use myctx_types::StoreName;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row as _};
@@ -840,7 +840,7 @@ mod tests {
     use myctx_blobs::test_helpers::TestS3Fixture;
     use myctx_core::config::RecipientPolicy;
     use myctx_core::types::BlobError;
-    use myctx_core::validated::StoreName;
+    use myctx_types::StoreName;
 
     use super::*;
 

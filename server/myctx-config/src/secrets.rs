@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use myctx_types::validated::StoreName;
+use myctx_types::StoreName;
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 

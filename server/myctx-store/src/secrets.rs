@@ -10,11 +10,11 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, McpErrorCode};
 pub use myctx_core::types::ApprovalDecision as SecretApprovalDecision;
-use myctx_core::validated::{
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
+use myctx_types::{
     AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
     SecretFieldKey, SecretRequestUuid, SpaceName, StoredOidcIssuer,
 };
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
@@ -388,12 +388,12 @@ pub async fn list_secret_versions(
 
 pub struct SecretRead {
     pub read_at: Timestamp,
-    pub person: myctx_core::validated::Username,
+    pub person: myctx_types::Username,
     /// Missing for a file.
     pub keys: Option<Vec<String>>,
     pub filename: Option<String>,
     pub in_console: bool,
-    pub agent_id: Option<myctx_core::validated::AgentId>,
+    pub agent_id: Option<myctx_types::AgentId>,
     pub agent_name: Option<String>,
 }
 
@@ -430,21 +430,20 @@ pub async fn secret_reads(
                         .map(|row| {
                             let agent_id = row
                                 .get::<Option<String>, _>("agent_id")
-                                .map(myctx_core::validated::AgentId::try_new)
+                                .map(myctx_types::AgentId::try_new)
                                 .transpose()
                                 .map_err(|err| {
                                     AppError::Internal(anyhow::anyhow!(
                                         "invalid agent_id in vault.secret_reads: {err}"
                                     ))
                                 })?;
-                            let person = myctx_core::validated::Username::try_new(
-                                row.get::<String, _>("person"),
-                            )
-                            .map_err(|err| {
-                                AppError::Internal(anyhow::anyhow!(
-                                    "invalid person in vault.secret_reads: {err}"
-                                ))
-                            })?;
+                            let person =
+                                myctx_types::Username::try_new(row.get::<String, _>("person"))
+                                    .map_err(|err| {
+                                        AppError::Internal(anyhow::anyhow!(
+                                            "invalid person in vault.secret_reads: {err}"
+                                        ))
+                                    })?;
                             Ok(SecretRead {
                                 read_at: row.timestamp("read_at"),
                                 person,

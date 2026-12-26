@@ -3,13 +3,13 @@ use anyhow::{Context, Result};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_core::validated::EffectiveScopes;
 use myctx_postgres_tests::{allow_temporary_objects, enroll_embeddings};
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
     query_lexical_in_tx,
 };
 use myctx_store::{FileSearch, browse_files};
+use myctx_types::EffectiveScopes;
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;

@@ -1130,7 +1130,7 @@ mod tests {
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
         RecipientPolicy, S3Credentials, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
     };
-    use myctx_types::validated::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
+    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId};
     use secrecy::SecretString;
 
     use super::*;

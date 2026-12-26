@@ -1,8 +1,8 @@
 use jiff::Timestamp;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AclRole, SearchMatch, SecretFileRef, SourceKind, SyncMode};
-use myctx_core::validated::{DocumentUuid, FileUuid, SourceUuid};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
+use myctx_types::{DocumentUuid, FileUuid, SourceUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

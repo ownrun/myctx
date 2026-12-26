@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use myctx_core::config::Config;
-use myctx_core::validated::DocumentUuid;
+use myctx_types::DocumentUuid;
 use rand::RngExt as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};

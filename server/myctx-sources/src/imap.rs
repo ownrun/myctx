@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
-use myctx_core::validated::{ImapFolder, ImapUid, ImapUidValidity};
+use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
@@ -1800,7 +1800,7 @@ mod tests {
 
         // The next pass starts at UID 2, gathers nothing and reports the failure.
         let cursor = ImapCursor {
-            source_id: myctx_core::validated::SourceUuid::now_v7(),
+            source_id: myctx_types::SourceUuid::now_v7(),
             folder: "INBOX".to_string(),
             uidvalidity: res.uidvalidity,
             last_uid: res.highest_seen_uid,

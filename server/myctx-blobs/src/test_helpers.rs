@@ -9,7 +9,7 @@ use myctx_config::{
     GenerationConfig, LocalEncryptedConfig, RecipientPolicy, RuntimeSecrets, S3Credentials,
     S3SseMode, S3StoreConfig, StoreEncryptionConfig, StoreSecrets,
 };
-use myctx_types::validated::{
+use myctx_types::{
     AgeRecipient, GenerationCommitment, S3Bucket, S3Prefix, S3Region, StoreId, StoreName,
 };
 use secrecy::SecretString;

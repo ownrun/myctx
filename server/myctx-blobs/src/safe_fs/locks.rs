@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use anyhow::Result;
+use myctx_types::StoreName;
 use myctx_types::blob::BlobError;
-use myctx_types::validated::StoreName;
 
 #[cfg(unix)]
 use super::dir::SafeDir;

@@ -3,15 +3,15 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
-use myctx_core::validated::{
-    AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, UploadFilename,
-};
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, UploadLinkTarget, resolve_file_size,
     store_direct_upload, store_direct_upload_with_registry,
 };
 use myctx_store::files::{UploadDocument, check_upload_document, load_small_inline_file};
 use myctx_store::{FileSearch, browse_files, classify_file_storage, load_active_file_meta};
+use myctx_types::{
+    AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription, UploadFilename,
+};
 use rmcp::model::{CallToolResult, ContentBlock};
 use tokio::io::AsyncReadExt;
 

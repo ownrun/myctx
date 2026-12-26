@@ -2,8 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
 use myctx_core::format_ts;
-use myctx_core::validated::SourceUuid;
-use myctx_types::validated::{DocumentTitle, ValidationError};
+use myctx_types::{DocumentTitle, SourceUuid, ValidationError};
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;

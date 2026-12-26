@@ -15,6 +15,7 @@ myctx-core = { workspace = true, features = ["schemars"] }
 myctx-files = { workspace = true }
 myctx-sources = { workspace = true, features = ["schemars"] }
 myctx-store = { workspace = true }
+myctx-types = { workspace = true, features = ["schemars"] }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 secrecy = { workspace = true }

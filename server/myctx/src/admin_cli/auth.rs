@@ -7,9 +7,7 @@ use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
-use myctx_core::validated::{
-    CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId,
-};
+use myctx_types::{CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId};
 use rand::Rng as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};

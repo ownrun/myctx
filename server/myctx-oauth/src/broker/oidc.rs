@@ -18,7 +18,7 @@ use myctx_core::config::{
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::net::is_non_public_ip;
 use myctx_core::types::{AuthAuditAction, AuthUser};
-use myctx_core::validated::{
+use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, Username, is_loopback_url,
 };

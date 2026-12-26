@@ -17,10 +17,10 @@ use myctx_blobs::BlobStore;
 use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::validated::{EffectiveScopes, UserId};
 use myctx_files::FileTransfers;
 use myctx_oauth::OAuthState;
 use myctx_sources::SourcesHandle;
+use myctx_types::{EffectiveScopes, UserId};
 pub use routes::router;
 
 /// Shared state for the root web Console (`/`), content preview, auth, and optional IMAP sources.

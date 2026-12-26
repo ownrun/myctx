@@ -7,8 +7,8 @@ use myctx_blobs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, McpErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::validated::{AuthScope, DocumentUuid, McpAuditReason, SourceUuid, SpaceName};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{AuthScope, DocumentUuid, McpAuditReason, SourceUuid, SpaceName};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 

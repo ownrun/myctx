@@ -13,9 +13,9 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
-use myctx_core::validated::EffectiveScopes;
 use myctx_files::StagedUpload;
 use myctx_files::security::resolve_and_enforce_upload_policy;
+use myctx_types::EffectiveScopes;
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -780,7 +780,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
         Duration::from_secs(30),
     );
     let write_ctx = TxContext::read_write(
-        myctx_core::validated::UserId::from_non_nil(Uuid::now_v7())?,
+        myctx_types::UserId::from_non_nil(Uuid::now_v7())?,
         EffectiveScopes::console_full(),
         AUDIT_ACTOR_UI.to_string(),
         Some(parsed_for_commit_err.reason.clone()),
@@ -790,7 +790,7 @@ async fn single_shot_encrypted_local_store_write_lock_and_inline_bypass() -> any
     let commit_err = commit_single_shot_upload(
         failing_pools,
         write_ctx,
-        myctx_files::UploadDestination::Existing(myctx_core::validated::DocumentUuid::now_v7()),
+        myctx_files::UploadDestination::Existing(myctx_types::DocumentUuid::now_v7()),
         None,
         false,
         parsed_for_commit_err,

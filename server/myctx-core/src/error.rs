@@ -1,9 +1,5 @@
 pub use myctx_types::blob::BlobError;
-use serde::Serialize;
-use serde_json::Value;
-use sqlx::postgres::PgDatabaseError;
-
-use crate::validated::{
+use myctx_types::{
     AgeRecipientError, AgentNameError, AllowedEmailError, ApprovalUuidError, AuditReasonError,
     AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentTitleError,
     DocumentUuidError, EmailDomainError, ExternalKeyError, FileUuidError,
@@ -15,6 +11,9 @@ use crate::validated::{
     SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
     TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
 };
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::postgres::PgDatabaseError;
 
 /// Machine-readable error codes returned inside MCP tool error JSON payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

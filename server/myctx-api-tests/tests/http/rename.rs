@@ -65,7 +65,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
             .context("missing sources key")?,
     )?;
 
-    let legacy_source_id = myctx::validated::SourceUuid::now_v7();
+    let legacy_source_id = myctx_types::SourceUuid::now_v7();
     let legacy_enc = cipher.encrypt_for_endpoint(
         &EndpointBinding {
             owner_role: &env.alice_role,
@@ -105,7 +105,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     .execute(&env.ephemeral_admin_pool)
     .await?;
 
-    let legacy_pl_id = myctx::validated::SourceUuid::now_v7();
+    let legacy_pl_id = myctx_types::SourceUuid::now_v7();
     let legacy_pl_enc = cipher.encrypt_paperless_for_endpoint(
         &PaperlessEndpointBinding {
             owner_role: &env.alice_role,

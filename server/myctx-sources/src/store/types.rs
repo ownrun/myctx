@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
-use myctx_core::validated::{ImapFolder, SourceUuid, Tag, UserId};
+use myctx_types::{ImapFolder, SourceUuid, Tag, UserId};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{

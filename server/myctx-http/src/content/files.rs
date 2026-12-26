@@ -11,13 +11,13 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{BlobRef, is_valid_sha256_hex};
-use myctx_core::validated::{EffectiveScopes, FileUuid};
 use myctx_files::download::{
     load_inline_file_preview, load_inline_file_version, load_legacy_inline_file_bytes,
 };
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
 use myctx_store::{file_history, load_active_file_meta};
+use myctx_types::{EffectiveScopes, FileUuid};
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};

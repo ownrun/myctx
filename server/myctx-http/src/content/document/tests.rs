@@ -435,8 +435,8 @@ async fn file_sizes_skip_known_lengths_and_bound_ordered_legacy_lookups() {
     });
     let rows = (0..10)
         .map(|idx| RawFileRow {
-            id: myctx_core::validated::FileUuid::now_v7(),
-            document_id: myctx_core::validated::DocumentUuid::now_v7(),
+            id: myctx_types::FileUuid::now_v7(),
+            document_id: myctx_types::DocumentUuid::now_v7(),
             filename: idx.to_string(),
             description: String::new(),
             revision: 1,

@@ -7,9 +7,9 @@ use axum::response::{IntoResponse, Response};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::BlobRef;
-use myctx_core::validated::FileUuid;
 use myctx_files::DownloadCap;
 use myctx_files::download::load_legacy_inline_file_bytes;
+use myctx_types::FileUuid;
 
 use super::FilesState;
 use crate::error::HttpError;

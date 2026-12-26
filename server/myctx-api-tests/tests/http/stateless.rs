@@ -11,10 +11,10 @@ use myctx::files::{
     hash_capability_token,
 };
 use myctx::http::file_links::router;
-use myctx::validated::{AgentId, AuthScope, EffectiveScopes};
 use myctx_api_tests::with_server;
 use myctx_blobs::LocalPlaintextBlobStore;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
+use myctx_types::{AgentId, AuthScope, EffectiveScopes};
 use rstest::rstest;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -62,10 +62,10 @@ async fn busy_secret_download_keeps_one_redemption_available(
     state: &Arc<FilesState>,
 ) -> anyhow::Result<()> {
     let caps = state.links();
-    let grant = myctx::validated::ApprovalUuid::now_v7();
+    let grant = myctx_types::ApprovalUuid::now_v7();
     let (token, _) = caps
         .mint_download(
-            myctx::validated::FileUuid::now_v7(),
+            myctx_types::FileUuid::now_v7(),
             env.alice_id,
             DbRole::parse("alice")?,
             "test".into(),
@@ -107,15 +107,15 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     let caps = state.links();
 
     let request = MintUploadRequest {
-        document_id: myctx::validated::DocumentUuid::now_v7(),
+        document_id: myctx_types::DocumentUuid::now_v7(),
         document_title: "Passport".to_string(),
         space: "alice".to_string(),
         user_id: env.alice_id,
         db_role: DbRole::parse("alice")?,
         actor: "claude-mcp".to_string(),
-        scopes: myctx::validated::EffectiveScopes::from_scopes([
-            myctx::validated::AuthScope::VaultRead,
-            myctx::validated::AuthScope::VaultWrite,
+        scopes: myctx_types::EffectiveScopes::from_scopes([
+            myctx_types::AuthScope::VaultRead,
+            myctx_types::AuthScope::VaultWrite,
         ])?,
         description: "Scan".to_string(),
         target: UploadLinkTarget::AttachNew,
@@ -215,7 +215,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
     // Even a control character beyond the limit must fail before acquiring the link.
     let invalid = format!(
         "{}\tmore",
-        "a".repeat(myctx::validated::ShortDescription::MAX_CHARS)
+        "a".repeat(myctx_types::ShortDescription::MAX_CHARS)
     );
     let bad_desc = app
         .clone()
@@ -276,15 +276,15 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     let caps = state.links();
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
-            document_id: myctx::validated::DocumentUuid::now_v7(),
+            document_id: myctx_types::DocumentUuid::now_v7(),
             document_title: "Video".to_string(),
             space: "alice".to_string(),
             user_id: env.alice_id,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
-            scopes: myctx::validated::EffectiveScopes::from_scopes([
-                myctx::validated::AuthScope::VaultRead,
-                myctx::validated::AuthScope::VaultWrite,
+            scopes: myctx_types::EffectiveScopes::from_scopes([
+                myctx_types::AuthScope::VaultRead,
+                myctx_types::AuthScope::VaultWrite,
             ])?,
             description: "Clip".to_string(),
             target: UploadLinkTarget::AttachNew,
@@ -587,7 +587,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let (download, _) = issuer
         .links()
         .mint_download(
-            myctx::validated::FileUuid::from_non_nil(id)?,
+            myctx_types::FileUuid::from_non_nil(id)?,
             owner,
             DbRole::parse(&env.alice_space)?,
             "e2e".into(),

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use jiff::Timestamp;
 use myctx_config::LOCAL_STORE_MARKER_FILE;
-use myctx_types::validated::{GenerationCommitment, StoreId, StoreName};
+use myctx_types::{GenerationCommitment, StoreId, StoreName};
 use rustix::io::Errno;
 use serde::Serialize;
 use uuid::Uuid;
