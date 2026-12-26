@@ -3,6 +3,46 @@ all-features = true
 
 [bans]
 multiple-versions = "allow"
+# Only the listed crates may use these three directly. The crates for the browser need no rule:
+# neither axum, sqlx nor the server crates that use them compile for it.
+deny = [
+  { crate = "axum", reason = "HTTP belongs in myctx-http. myctx-blobs and myctx-store use axum only in tests", wrappers = [
+    "myctx",
+    "myctx-api-tests",
+    "myctx-blobs",
+    "myctx-browser-tests",
+    "myctx-http",
+    "myctx-store",
+    "myctx-test-support",
+  ] },
+  { crate = "sqlx", reason = "myctx-blobs and myctx-config do not know the database", wrappers = [
+    "jiff-sqlx",
+    "myctx",
+    "myctx-api-tests",
+    "myctx-core",
+    "myctx-database",
+    "myctx-database-tests",
+    "myctx-files",
+    "myctx-http",
+    "myctx-mcp",
+    "myctx-oauth",
+    "myctx-sources",
+    "myctx-store",
+    "myctx-test-support",
+  ] },
+  { crate = "myctx-core", reason = "myctx-blobs stays usable without the rest of the server", wrappers = [
+    "myctx",
+    "myctx-api-tests",
+    "myctx-database-tests",
+    "myctx-files",
+    "myctx-http",
+    "myctx-mcp",
+    "myctx-oauth",
+    "myctx-sources",
+    "myctx-store",
+    "myctx-test-support",
+  ] },
+]
 
 [bans.workspace-dependencies]
 duplicates = "deny"
