@@ -551,9 +551,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let expiry = future_expiry(3_600);
 
-    let me = signed_in_me_builder()
-        .with_sources_enabled(true)
-        .build()?;
+    let me = signed_in_me_builder().with_sources_enabled(true).build()?;
     page.route_json("**/api/me", me).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
@@ -652,6 +650,13 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
         .await?;
     page.route_json("**/api/agents", Vec::<AgentView>::new())
         .await?;
+    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
+        .await?;
+    page.route_json(
+        "**/api/secret-agents/inactive",
+        Vec::<InactiveAgentView>::new(),
+    )
+    .await?;
     let saved = Arc::new(AtomicBool::new(false));
     let saved_route = Arc::clone(&saved);
     page.route("**/api/agent-defaults", move |req| {

@@ -98,11 +98,7 @@ async fn report(conn: &mut PgConnection, detailed: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn run_models(
-    pool: &PgPool,
-    action: &ModelAction,
-    profiles: &Profiles,
-) -> Result<()> {
+pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles) -> Result<()> {
     assert_owner(pool).await?;
     let mut tx = pool.begin().await?;
     if !matches!(action, ModelAction::List | ModelAction::Status) {

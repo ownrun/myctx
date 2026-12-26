@@ -387,8 +387,7 @@ pub fn DocumentReaderView(
                 }
             }
             DocumentFocusTarget::SecretField(key) => {
-                if (doc.can_manage_secret || doc.can_reveal_secret)
-                    && open_panel(DocPanel::Secret)
+                if (doc.can_manage_secret || doc.can_reveal_secret) && open_panel(DocPanel::Secret)
                 {
                     set_highlighted_secret_key.set(Some(key));
                 }

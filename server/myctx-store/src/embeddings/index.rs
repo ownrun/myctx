@@ -403,12 +403,7 @@ pub async fn run_indexer(
 ) {
     let mut workers = tokio::task::JoinSet::new();
     profiles.into_iter().for_each(|(name, provider)| {
-        workers.spawn(run_profile(
-            name,
-            provider,
-            pools.clone(),
-            shutdown.clone(),
-        ));
+        workers.spawn(run_profile(name, provider, pools.clone(), shutdown.clone()));
     });
     while let Some(result) = workers.join_next().await {
         if let Err(err) = result {

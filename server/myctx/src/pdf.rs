@@ -59,10 +59,7 @@ impl Extractor {
             .no_proxy()
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(Some(Self {
-            endpoint,
-            client,
-        }))
+        Ok(Some(Self { endpoint, client }))
     }
 
     /// `None` means that another try soon with the same content is pointless.
