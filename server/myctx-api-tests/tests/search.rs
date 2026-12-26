@@ -570,7 +570,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     // Raw SQL seeds bypass application signals. Only the extractor can
     // wake the embedding worker when its page inserts commit.
     let (_shutdown, stop) = watch::channel(false);
-    let extractor = Extractor::configured(true)?.context("text extractor")?;
+    let extractor = Extractor::configured(true)?;
     let blobs = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     run_until(
         env,
@@ -1001,7 +1001,7 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     .await?;
     tx.commit().await?;
 
-    let extractor = Extractor::configured(true)?.context("text extractor")?;
+    let extractor = Extractor::configured(true)?;
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;
@@ -1035,6 +1035,77 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
             .await?
     );
     Ok(())
+}
+
+async fn readable_text_files(env: &TestServer) -> Result<()> {
+    let admin = &env.ephemeral_admin_pool;
+    let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
+    let database = myctx_database_tests::store_blob(admin, "in the database").await?;
+    let folder = blobs
+        .put(Box::pin("in the folder".as_bytes()), 1024)
+        .await?;
+    sqlx::query(
+        "WITH document AS (
+           INSERT INTO context.documents(space,title) VALUES ($4,'Records') RETURNING id
+         ), stored AS (
+           INSERT INTO vault.blobs(sha256,size_bytes,uri) VALUES
+             ($2,13,$3), (repeat('e',64),9,'store:main/v1/'||gen_random_uuid())
+         )
+         INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
+         SELECT id, name, 'text/plain', sha256, secret FROM document, (VALUES
+           ('database.txt',$1,false), ('folder.txt',$2,false),
+           ('secret.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
+         ) file(name,sha256,secret)",
+    )
+    .bind(database)
+    .bind(folder.sha256_hex.as_str())
+    .bind(folder.blob_ref.to_uri())
+    .bind(&env.alice_space)
+    .execute(admin)
+    .await?;
+    let read_all = async |embeddings: bool| -> Result<(Vec<String>, usize)> {
+        let extractor = Extractor::configured(embeddings)?;
+        let (mut cursor, mut unreadable, mut failed) = (None, UnreadableFiles::new(), 0);
+        loop {
+            match extractor
+                .index_one(
+                    &env.pools,
+                    &blobs,
+                    env.alice_id,
+                    &mut cursor,
+                    &mut unreadable,
+                )
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => failed += 1,
+            }
+        }
+        let read = sqlx::query_scalar(
+            "SELECT f.filename FROM vault.file_pages p JOIN vault.files f ON f.id = p.file_id
+             ORDER BY f.filename",
+        )
+        .fetch_all(admin)
+        .await?;
+        Ok((read, failed))
+    };
+
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let unencrypted = names(&["database.txt", "folder.txt"]);
+    assert_eq!(read_all(false).await?, (unencrypted.clone(), 0));
+    // Semantic search is off on the server, so being enrolled changes nothing.
+    enroll_embeddings(admin, env.alice_id.as_uuid()).await?;
+    assert_eq!(read_all(false).await?, (unencrypted, 0));
+    // The worker also tries the encrypted file. Its store does not exist here, so that fails.
+    let all_but_encrypted = names(&["database.txt", "folder.txt", "secret.txt"]);
+    assert_eq!(read_all(true).await?, (all_but_encrypted, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_unencrypted_text_is_read_without_other_services() -> Result<()> {
+    with_server(readable_text_files).await
 }
 
 #[tokio::test]

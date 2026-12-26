@@ -25,8 +25,22 @@ pub type UnreadableFiles = HashSet<(FileUuid, String)>;
 
 type FileCandidate = (Uuid, String, String);
 
+/// Whether the worker may read the text file `f`. The text is saved unencrypted, so the contents
+/// of an encrypted store and secret files need a choice of the operator: the PDF service ($1), or
+/// semantic search ($2) with files.
+macro_rules! may_read_text {
+    () => {
+        "($1
+          OR ($2 AND EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
+            AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
+          OR (NOT f.is_secret AND EXISTS (SELECT FROM vault.blobs b WHERE b.sha256=f.blob_sha256
+            AND (b.uri IS NULL OR b.uri LIKE 'blob:%'))))"
+    };
+}
+
 pub struct Extractor {
     endpoint: Option<Url>,
+    embeddings: bool,
     client: Client,
 }
 
@@ -46,19 +60,20 @@ impl Extractor {
         Ok(endpoint)
     }
 
-    pub fn configured(index_text: bool) -> Result<Option<Self>> {
+    pub fn configured(embeddings: bool) -> Result<Self> {
         let endpoint = std::env::var_os("MYCTX_PDF_EXTRACTOR_URL")
             .map(Self::local_endpoint)
             .transpose()?;
-        if endpoint.is_none() && !index_text {
-            return Ok(None);
-        }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(Some(Self { endpoint, client }))
+        Ok(Self {
+            endpoint,
+            embeddings,
+            client,
+        })
     }
 
     /// `None` means that another try soon with the same content is pointless.
@@ -120,6 +135,7 @@ impl Extractor {
     ) -> Result<bool> {
         let scopes = EffectiveScopes::console_full().for_background();
         let pdf = self.endpoint.is_some();
+        let embeddings = self.embeddings;
         let ctx = TxContext::read_only(
             user,
             scopes.clone(),
@@ -135,29 +151,32 @@ impl Extractor {
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
                     sqlx::query_as::<_, FileCandidate>(
-                    "SELECT f.id, f.checksum, f.mime_type
-                     FROM vault.active_files f
+                        concat!(
+                            "SELECT f.id, f.checksum, f.mime_type
+                     FROM vault.files f
                      CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
-                     WHERE m.archived_at IS NULL
-                       AND (($4 AND f.mime_type='application/pdf') OR (
+                     WHERE f.archived_at IS NULL AND m.archived_at IS NULL
+                       AND (($1 AND f.mime_type='application/pdf') OR (
                          (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
-                         AND COALESCE(f.size_bytes,0)<=$5
-                         AND ($4 OR EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
-                           AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
-                       ))
-                       AND ($1::uuid IS NULL OR f.id > $1)
-                       AND f.checksum <> '' AND COALESCE(f.size_bytes, 0) <= $2
+                         AND COALESCE(f.size_bytes,0)<=$3
+                         AND ",
+                            may_read_text!(),
+                            "))
+                       AND ($4::uuid IS NULL OR f.id > $4)
+                       AND f.checksum <> '' AND COALESCE(f.size_bytes, 0) <= $5
                        AND NOT EXISTS (SELECT FROM vault.file_pages p WHERE p.file_id = f.id
-                           AND p.checksum = f.checksum AND p.extractor = $3)
-                       AND NOT EXISTS (SELECT FROM unnest($6::uuid[], $7::text[]) AS skip(id, checksum)
+                           AND p.checksum = f.checksum AND p.extractor = $6)
+                       AND NOT EXISTS (SELECT FROM unnest($7::uuid[], $8::text[]) AS skip(id, checksum)
                            WHERE skip.id = f.id AND skip.checksum = f.checksum)
                      ORDER BY f.id LIMIT 1",
+                        ),
                     )
+                    .bind(pdf)
+                    .bind(embeddings)
+                    .bind(MAX_TEXT as i64)
                     .bind(after)
                     .bind(MAX_BYTES as i64)
                     .bind(FILE_EXTRACTOR_VERSION)
-                    .bind(pdf)
-                    .bind(MAX_TEXT as i64)
                     .bind(skip_ids)
                     .bind(skip_checksums)
                     .fetch_optional(&mut **tx)
@@ -195,27 +214,28 @@ impl Extractor {
                 Box::pin(async move {
                     // Lock and recheck the same file, version, active parent and current write grant.
                     // The insert policy independently enforces the live checks for every page.
-                    let result = sqlx::query(
+                    let result = sqlx::query(concat!(
                         "WITH source AS (
                     SELECT f.id, f.checksum FROM vault.files f
                     CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
-                    WHERE f.id = $1 AND f.checksum = $2 AND f.archived_at IS NULL
-                      AND m.archived_at IS NULL AND f.mime_type = $5
-                      AND ($6 OR EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
-                           AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
+                    WHERE f.id = $3 AND f.checksum = $4 AND f.archived_at IS NULL
+                      AND m.archived_at IS NULL AND f.mime_type = $5 AND ",
+                        may_read_text!(),
+                        "
                     FOR SHARE OF f
                  )
                  INSERT INTO vault.file_pages(file_id, checksum, extractor, page_no, body)
-                 SELECT s.id, s.checksum, $3, p.n::integer, p.body FROM source s
-                 CROSS JOIN unnest($4::text[]) WITH ORDINALITY AS p(body,n)
+                 SELECT s.id, s.checksum, $6, p.n::integer, p.body FROM source s
+                 CROSS JOIN unnest($7::text[]) WITH ORDINALITY AS p(body,n)
                  ON CONFLICT DO NOTHING",
-                    )
+                    ))
+                    .bind(pdf)
+                    .bind(embeddings)
                     .bind(id.as_uuid())
                     .bind(checksum)
+                    .bind(mime)
                     .bind(FILE_EXTRACTOR_VERSION)
                     .bind(pages)
-                    .bind(mime)
-                    .bind(pdf)
                     .execute(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -310,6 +330,7 @@ mod tests {
     async fn text_is_bounded_utf8_and_never_needs_a_sidecar() -> Result<()> {
         let worker = Extractor {
             endpoint: None,
+            embeddings: false,
             client: Client::new(),
         };
         let bytes = "résumé".as_bytes().to_vec();
@@ -341,6 +362,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let worker = Extractor {
                 endpoint: Some(format!("http://{}/extract", listener.local_addr()?).parse()?),
+                embeddings: false,
                 client: Client::builder().no_proxy().build()?,
             };
             let sidecar = async {

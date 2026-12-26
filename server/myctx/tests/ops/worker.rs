@@ -47,8 +47,6 @@ blob_dir = "{}"
         .env_clear()
         .env("MYCTX_CONFIG_TOML", config)
         .env("MYCTX_DB_URL", database)
-        // Makes the worker read files. Only PDFs are sent to this address.
-        .env("MYCTX_PDF_EXTRACTOR_URL", "http://127.0.0.1:1/extract")
         .current_dir(dir)
         .args(args)
         .stdout(File::create(&log)?)
