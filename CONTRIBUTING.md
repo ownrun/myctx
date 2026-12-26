@@ -59,6 +59,7 @@ export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgr
 cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored
 ```
 
+- To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-database-tests --test postgres 05_sharing`.
 - The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-database-tests --test postgres`.
 - The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
 - For backup and restore, set `MYCTX_TEST_POSTGRES_CONTAINER` to the cluster's container ID and run `cargo test --locked -p myctx --test operations -- --ignored`.

@@ -3000,6 +3000,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "percent-encoding",
+ "rstest",
  "sqlx",
  "tokio",
  "url",

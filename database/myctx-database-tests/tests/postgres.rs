@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use myctx_database_tests::{
     allow_temporary_objects, begin_role_tx, exclusive, irreversible, isolated, replace_db_and_creds,
 };
 use percent_encoding::percent_decode_str;
+use rstest::rstest;
 use sqlx::migrate::Migration;
 use sqlx::{Connection, Executor, PgConnection};
 use url::Url;
@@ -65,62 +66,22 @@ async fn cleanup_failure_preserves_test_error() -> Result<()> {
     Ok(())
 }
 
-/// The files in a folder that have this extension, in order.
-fn list(folder: &Path, extension: &str) -> Result<Vec<PathBuf>> {
-    let mut paths = fs::read_dir(folder)
-        .with_context(|| format!("reading {}", folder.display()))?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.retain(|path| path.extension().is_some_and(|ext| ext == extension));
-    paths.sort();
-    Ok(paths)
-}
-
 /// `rules/05_sharing.sql` has its tests in `rules/05_sharing.tests/`.
-fn sql_suites() -> Result<Vec<PathBuf>> {
-    let sql = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql");
-    let suites = ["rules", "tables"]
-        .into_iter()
-        .map(|folder| list(&sql.join(folder), "tests"))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .map(|tests| {
-            anyhow::ensure!(
-                tests.with_extension("sql").is_file(),
-                "{} has no SQL file of the same name",
-                tests.display()
-            );
-            list(&tests, "sql")
-        })
-        .collect::<Result<Vec<_>>>()?
-        .concat();
-    list(&sql.join("rules"), "sql")?
-        .into_iter()
-        .filter(|rules| !rules.ends_with("00_reset.sql"))
-        .try_for_each(|rules| {
-            let tests = rules.with_extension("tests");
-            anyhow::ensure!(
-                suites.iter().any(|suite| suite.starts_with(&tests)),
-                "{} has no tests in {}",
-                rules.display(),
-                tests.display()
-            );
-            Ok(())
-        })?;
-    Ok(suites)
+#[rstest]
+fn rules_have_tests(#[files("../sql/rules/*.sql")] rules: PathBuf) -> Result<()> {
+    if rules.ends_with("00_reset.sql") {
+        return Ok(());
+    }
+    let folder = rules.with_extension("tests");
+    let tests = fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?;
+    anyhow::ensure!(tests.count() > 0, "{} is empty", folder.display());
+    Ok(())
 }
 
 #[tokio::test]
-async fn transactional_sql() -> Result<()> {
-    let suites = sql_suites()?;
-
-    exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
-        let owner = myctx::connect(&db.owner_url).await?;
-        myctx::cmd_migrate(&owner).await?;
-        owner.close().await;
-
+async fn runtime_roles_cannot_create_temporary_objects() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
         // A temporary type can shadow a built-in one inside a SECURITY DEFINER function
         // and run its CHECK as the owner.
         let temporary: bool = sqlx::query_scalar(
@@ -130,40 +91,52 @@ async fn transactional_sql() -> Result<()> {
         .fetch_one(&db.admin)
         .await?;
         anyhow::ensure!(!temporary, "a runtime role can create temporary objects");
+        Ok(())
+    })
+    .await
+}
+
+#[rstest]
+#[tokio::test]
+async fn sql(#[files("../sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
+    let tested = file
+        .parent()
+        .context("tests are in a folder")?
+        .with_extension("sql");
+    anyhow::ensure!(tested.is_file(), "{} does not exist", tested.display());
+
+    isolated(async |db| {
+        db.prepare().await?;
         allow_temporary_objects(&db.admin).await?;
 
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
-        suites.into_iter().try_for_each(|suite| {
-            let output = Command::new("psql")
-                .env_clear()
-                .env("PATH", env::var_os("PATH").context("PATH")?)
-                .env("PGHOST", url.host_str().context("expected a TCP host")?)
-                .env("PGPORT", url.port().unwrap_or(5432).to_string())
-                .env(
-                    "PGUSER",
-                    percent_decode_str(url.username()).decode_utf8()?.as_ref(),
-                )
-                .env(
-                    "PGPASSWORD",
-                    percent_decode_str(url.password().unwrap_or_default())
-                        .decode_utf8()?
-                        .as_ref(),
-                )
-                .env("PGDATABASE", &db.name)
-                // Most suites use ordinary scopes without an assistant.
-                .env("PGOPTIONS", "-c myctx.caller=background")
-                .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
-                .arg(&suite)
-                .output()
-                .with_context(|| format!("running psql on {}", suite.display()))?;
-            anyhow::ensure!(
-                output.status.success(),
-                "{}: {}",
-                suite.display(),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            anyhow::Ok(())
-        })?;
+        let output = Command::new("psql")
+            .env_clear()
+            .env("PATH", env::var_os("PATH").context("PATH")?)
+            .env("PGHOST", url.host_str().context("expected a TCP host")?)
+            .env("PGPORT", url.port().unwrap_or(5432).to_string())
+            .env(
+                "PGUSER",
+                percent_decode_str(url.username()).decode_utf8()?.as_ref(),
+            )
+            .env(
+                "PGPASSWORD",
+                percent_decode_str(url.password().unwrap_or_default())
+                    .decode_utf8()?
+                    .as_ref(),
+            )
+            .env("PGDATABASE", &db.name)
+            // Most suites use ordinary scopes without an assistant.
+            .env("PGOPTIONS", "-c myctx.caller=background")
+            .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
+            .arg(&file)
+            .output()
+            .context("running psql")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         Ok(())
     })
     .await
