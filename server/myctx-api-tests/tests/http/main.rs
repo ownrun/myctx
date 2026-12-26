@@ -1,4 +1,5 @@
 mod discovery;
+mod mcp_client;
 mod quotas;
 mod rename;
 mod stateless;

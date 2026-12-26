@@ -25,6 +25,7 @@ myctx-core = { workspace = true }
 myctx-postgres-tests = { workspace = true }
 myctx-types = { workspace = true }
 reqwest = { workspace = true }
+rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }
 secrecy = { workspace = true }
 serde_json = { workspace = true }
