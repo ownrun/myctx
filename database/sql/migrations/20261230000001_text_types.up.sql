@@ -169,3 +169,35 @@ ALTER COLUMN reported_name TYPE context.agent_name;
 ALTER TABLE vault.secret_versions
 ALTER COLUMN change_reason TYPE context.audit_reason,
 ALTER COLUMN space TYPE context.space_name;
+
+-- A new column type drops the statistics of the column, and autovacuum does not collect them again.
+ANALYZE
+context.audit_log,
+context.circle_members,
+context.circles,
+context.document_circles,
+context.document_keys,
+context.document_links,
+context.document_members,
+context.documents,
+context.embedding_circles,
+context.users,
+ingest.email_triage,
+ingest.sources,
+mcp.auth_audit_log,
+mcp.auth_transactions,
+mcp.blob_uploads,
+mcp.logout_token_jtis,
+mcp.user_identities,
+mcp.user_invites,
+mcp.web_sessions,
+vault.agent_circles,
+vault.agent_documents,
+vault.agent_hints,
+vault.agent_scopes,
+vault.agents,
+vault.blobs,
+vault.file_pages,
+vault.files,
+vault.secret_approvals,
+vault.secret_versions;
