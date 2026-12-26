@@ -265,9 +265,25 @@ jobs:
         if: matrix.suite == 'browser'
         uses: ./.github/actions/build-web
 
-      - name: Test the console in Chrome
+      - name: Test the console in Chrome without a server
         if: matrix.suite == 'browser'
         run: cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: matrix.suite == 'browser'
+
+      - name: Test the console with a real server, PostgreSQL and sign-in
+        if: matrix.suite == 'browser'
+        working-directory: examples/demo
+        run: |
+          DOCKER_DEFAULT_PLATFORM=linux/arm64 ./compose.sh config -q
+          trap './compose.sh down -v' EXIT
+          ./compose.sh up -d --build --wait --wait-timeout 120 || {
+            ./compose.sh logs --tail 60 encoder
+            exit 1
+          }
+          curl -fsS http://127.0.0.1:8091/healthz
+          cargo test --locked -p myctx-browser-tests --test demo -- --ignored
 
   postgres:
     name: Backend (database)
@@ -338,7 +354,7 @@ jobs:
       candidate: ${{ needs.checks.outputs.candidate == 'true' }}
 
   demo:
-    name: Demo
+    name: Agent demo
     needs: checks
     if: needs.checks.outputs.demo == 'true'
     runs-on: ubuntu-26.04
@@ -362,29 +378,6 @@ jobs:
           docker compose down
           docker compose up -d --no-build --wait --wait-timeout 120
           curl -fsS http://127.0.0.1:8090/healthz
-      - name: Setup Rust toolchain for browser demo tests
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
-      - name: Cache Cargo artifacts for browser demo tests
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-debug-demo
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: ./.github/actions/build-web
-      - name: Test the browser demo
-        working-directory: examples/demo
-        run: |
-          DOCKER_DEFAULT_PLATFORM=linux/arm64 ./compose.sh config -q
-          trap './compose.sh down -v' EXIT
-          ./compose.sh up -d --build --wait --wait-timeout 120 || {
-            ./compose.sh logs --tail 60 encoder
-            exit 1
-          }
-          curl -fsS http://127.0.0.1:8091/healthz
-          cargo test --locked -p myctx-browser-tests --test demo -- --ignored
       - name: Render the offline demo
         run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

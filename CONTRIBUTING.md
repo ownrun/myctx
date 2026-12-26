@@ -32,7 +32,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `server/` or `postgres/` | Backend | `rustup target add wasm32-unknown-unknown` |
 | | Backend (database) | [PostgreSQL](#postgresql) |
 | `webapp/` | Frontend (lint-and-test) | The same target |
-| | Frontend (browser) | [Trunk](#web-console) and Google Chrome |
+| | Frontend (browser) | [Trunk](#web-console), Google Chrome and Docker |
 | `domain/` | Backend and Frontend | The server and the console share this code |
 | `Cargo.toml` or `Cargo.lock` | Dependencies | `cargo-machete` and `cargo-deny` |
 | Docs or workflows | Repository | `rumdl`, Python 3.11+ and `uv` |

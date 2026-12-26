@@ -44,21 +44,25 @@ frontend:
   - domain/**
   - webapp/**
   - .github/actions/build-web/**
+  # The browser tests also run against a real server with the demo data.
+  - server/myctx-http/**
+  - server/myctx/sql/**
+  - postgres/migrations/**
+  - examples/compose.postgres.yaml
+  - examples/config/**
+  - examples/demo/**
 
 demo:
   - .github/workflows/ci.yml
   - Cargo.toml
   - Cargo.lock
-  - domain/**
-  - webapp/**
-  - server/myctx-http/**
-  - postgres/migrations/**
   - server/myctx/sql/**
+  - server/myctx/src/admin_cli/**
+  - postgres/migrations/**
   - examples/compose.postgres.yaml
   - examples/config/**
   - examples/demo/**
   - examples/integrations/rauthy-external-as/**
-  - .github/actions/build-web/**
 
 packages:
   - .dockerignore
