@@ -24,7 +24,8 @@ mcp:
   - .github/actions/validate-mcp/**
   - .github/workflows/publish-mcp.yml
 
-backend:
+# Also starts the Database job, whose tests run the server's migration commands.
+server:
   - .github/workflows/ci.yml
   - '**/Cargo.toml'
   - Cargo.lock

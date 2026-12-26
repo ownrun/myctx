@@ -30,8 +30,9 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | --- | --- | --- |
 | Docs or workflows | Repository checks | `rumdl`, Python 3.11+ and `uv` |
 | Any Rust code | Rust: format and project rules | rustup, which installs the nightly toolchains these checks use |
-| `server/`, `postgres/` or `domain/` | Backend: lint and unit tests | `rustup target add wasm32-unknown-unknown` |
-| | Backend: database and API tests | [PostgreSQL](#postgresql) |
+| `postgres/`, `server/` or `domain/` | Database: access rules and migrations | [PostgreSQL](#postgresql) |
+| | Server: lint and unit tests | `rustup target add wasm32-unknown-unknown` |
+| | Server: API and storage tests | [PostgreSQL](#postgresql) |
 | `webapp/` or `domain/` | Frontend: lint and unit tests | The same target |
 | `webapp/`, `server/` or `domain/` | Frontend: browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Dependencies and licenses | `cargo-machete` and `cargo-deny` |

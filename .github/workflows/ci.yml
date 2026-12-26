@@ -35,7 +35,7 @@ jobs:
       rust: ${{ steps.changes.outputs.rust || 'true' }}
       dependencies: ${{ steps.changes.outputs.dependencies || 'true' }}
       mcp: ${{ steps.changes.outputs.mcp || 'true' }}
-      backend: ${{ steps.changes.outputs.backend || 'true' }}
+      server: ${{ steps.changes.outputs.server || 'true' }}
       frontend: ${{ steps.changes.outputs.frontend || 'true' }}
       packages: ${{ steps.changes.outputs.packages || 'true' }}
       candidate: ${{ steps.release.outputs.candidate }}
@@ -169,10 +169,51 @@ jobs:
       - name: Check project rules in the console, for the browser
         run: cargo dylint --all -p myctx-wire -p myctx-text -p myctx-web -- --target wasm32-unknown-unknown --locked
 
-  backend:
-    name: "Backend: lint and unit tests"
+  database:
+    name: "Database: access rules and migrations"
     needs: repository
-    if: needs.repository.outputs.backend == 'true'
+    if: needs.repository.outputs.server == 'true'
+    runs-on: ubuntu-26.04
+    env:
+      MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+    services:
+      postgres:
+        image: ${{ needs.repository.outputs.postgres_image }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug-${{ github.job }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test access rules, migrations and upgrades
+        run: cargo test --locked -p myctx-postgres-tests -- --include-ignored --nocapture
+
+  server:
+    name: "Server: lint and unit tests"
+    needs: repository
+    if: needs.repository.outputs.server == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -207,8 +248,49 @@ jobs:
       - name: Test the server without a database
         run: cargo test --workspace --exclude myctx-text --exclude myctx-web --exclude myctx-browser-tests --exclude myctx-api-tests --exclude myctx-postgres-tests --locked -- --nocapture
 
-      - name: Test the database test helpers
-        run: cargo test --locked -p myctx-postgres-tests --lib
+  server-api:
+    name: "Server: API and storage tests"
+    needs: repository
+    if: needs.repository.outputs.server == 'true'
+    runs-on: ubuntu-26.04
+    env:
+      MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+    services:
+      postgres:
+        image: ${{ needs.repository.outputs.postgres_image }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug-${{ github.job }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Cargo builds one dependency graph and runs integration binaries in sequence.
+      - name: Test the server with PostgreSQL
+        env:
+          MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: cargo test --locked -p myctx -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored --nocapture
 
   frontend:
     name: "Frontend: lint and unit tests"
@@ -300,50 +382,6 @@ jobs:
       - name: Test the console in Chrome with a real server and PostgreSQL
         run: cargo test --locked -p myctx-browser-tests --test e2e
 
-  backend-database:
-    name: "Backend: database and API tests"
-    needs: repository
-    if: needs.repository.outputs.backend == 'true'
-    runs-on: ubuntu-26.04
-    env:
-      MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-    services:
-      postgres:
-        image: ${{ needs.repository.outputs.postgres_image }}
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres"
-          --health-interval=2s
-          --health-timeout=5s
-          --health-retries=15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-debug-${{ github.job }}
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # Cargo builds one dependency graph and runs integration binaries in sequence.
-      - name: Test the server with PostgreSQL
-        env:
-          MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx -p myctx-postgres-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored --nocapture
-
   mcp:
     name: MCP registry metadata
     needs: repository
@@ -370,7 +408,7 @@ jobs:
 
   ci:
     name: All checks passed
-    needs: [repository, dependencies, rust, backend, backend-database, frontend, frontend-browser, mcp, packages]
+    needs: [repository, dependencies, rust, database, server, server-api, frontend, frontend-browser, mcp, packages]
     # A skipped job was not needed. Without always(), this check would be skipped after a failure and count as passed.
     if: always()
     runs-on: ubuntu-26.04
