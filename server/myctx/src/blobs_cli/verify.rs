@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
 use myctx_blobs::EncryptedStore;
+use myctx_core::owner::assert_owner;
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 
 use crate::config::FilesConfig;
-use crate::files::assert_db_owner_context;
 use crate::types::BlobRef;
 
 /// Options for `myctx-mcp verify-blobs`.
@@ -45,7 +45,7 @@ pub async fn validate_all_referenced_encrypted_stores(
     files: &FilesConfig,
     pool: &PgPool,
 ) -> Result<()> {
-    assert_db_owner_context(pool)
+    assert_owner(pool)
         .await
         .context("verify-blobs --all-stores MUST connect as PostgreSQL owner role `context`")?;
 
@@ -105,7 +105,7 @@ pub async fn run_verify_blobs_encrypted(
     }
 
     // Strict RLS guard: verify-blobs must run as table owner `context` so RLS never hides rows.
-    assert_db_owner_context(pool)
+    assert_owner(pool)
         .await
         .context("verify-blobs MUST connect as PostgreSQL owner role `context`")?;
 

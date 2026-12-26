@@ -6,12 +6,13 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use http::StatusCode;
+use myctx::admin_cli::database::connect;
+use myctx::admin_cli::embedding_models::{ModelAction, run_models};
 use myctx::config::EmbeddingBackend;
 use myctx::db::DbPools;
 use myctx::pdf::{Extractor, UnreadableFiles};
 use myctx::store::embeddings::{model_identity, run_indexer};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_database_tests::enroll_embeddings;
@@ -693,7 +694,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
 async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     let profiles = &env.config.secrets.embedding_profiles;
-    let owner = myctx::connect(&env.context_url).await?;
+    let owner = connect(&env.context_url).await?;
     let manage = async |action: ModelAction| run_models(&owner, &action, profiles, true).await;
     let activate = async |name: &str| manage(ModelAction::Activate { name: name.into() }).await;
     let jwt = env.alice_jwt()?;

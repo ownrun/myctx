@@ -14,6 +14,7 @@ use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, encode_hex_lower};
 use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::db::DbPools;
+use myctx_core::owner::begin_owner_tx;
 use myctx_core::types::BlobPutResult;
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
@@ -794,13 +795,7 @@ pub async fn insert_vault_file_owner(
     blob: VaultBlob<'_>,
     archived: bool,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-owner-seed', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'e2e test seed', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "e2e test seed").await?;
     sqlx::query(
         "INSERT INTO vault.blobs (sha256, size_bytes, uri) VALUES ($1, $2, $3)
          ON CONFLICT (sha256) DO UPDATE SET uri = EXCLUDED.uri",

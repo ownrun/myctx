@@ -6,6 +6,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
+use myctx::admin_cli::database::{
+    self, DatabaseUrlArg, RevertArgs, SearchLanguagesArgs, connect, resolve_owner_database_url,
+};
+use myctx::admin_cli::embeddings::{EmbeddingsArgs, cmd_embeddings};
+use myctx::admin_cli::provision::{BootstrapArgs, cmd_bootstrap};
+use myctx::admin_cli::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
 use myctx::blobs_cli::{
     RecoverBlobFromStoreOptions, RecoverBlobOfflineOptions, VerifyBlobsOptions,
     build_backup_manifest, lookup_optional_identities_from_env,
@@ -34,7 +40,6 @@ use myctx::sources::{
     ImapTransport as _, LiveImapTransport, SourceAuditActor, SourceAuditMeta, SourceCipher,
     SourceConfig, SourceSyncEngine, SourcesHandle, SyncMode,
 };
-use myctx::{DatabaseUrlArg, OwnershipArgs, RevertArgs, SearchLanguagesArgs, UsersArgs};
 use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
@@ -71,7 +76,7 @@ enum Command {
     /// Show or set the search languages (must run as DB owner `context`; `--set` reindexes every document)
     SearchLanguages(SearchLanguagesArgs),
     /// Show or change user and circle enrollment for hosted embeddings (database owner only)
-    Embeddings(myctx::EmbeddingsArgs),
+    Embeddings(EmbeddingsArgs),
     /// Manage SQL user accounts, identities, invites, merges, and session revocations (must run as `context`)
     Users(UsersArgs),
     /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `context`)
@@ -127,7 +132,7 @@ enum DbCommand {
     /// setup, POSTGRES_PASSWORD through the environment or matching _FILE variables.
     /// Use distinct random URL-safe values (at least 24 characters each).
     /// Never give the server the administrator or owner credentials.
-    Bootstrap(myctx::BootstrapArgs),
+    Bootstrap(BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
     Migrate(DatabaseUrlArg),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
@@ -149,26 +154,26 @@ enum DbCommand {
 impl DbCommand {
     async fn run(self) -> Result<()> {
         match self {
-            Self::Bootstrap(args) => myctx::cmd_bootstrap(args).await,
+            Self::Bootstrap(args) => cmd_bootstrap(args).await,
             Self::SetupSql => {
                 print!("{}", myctx_database::SETUP_SQL);
                 Ok(())
             }
             Self::Migrate(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_migrate).await
+                with_owner_pool(arg.database_url.as_deref(), database::cmd_migrate).await
             }
             Self::EncryptSecrets(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_encrypt_secrets).await
+                with_owner_pool(arg.database_url.as_deref(), database::cmd_encrypt_secrets).await
             }
             Self::Status(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_status).await
+                with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await
             }
             Self::Check(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), myctx::cmd_check).await
+                with_owner_pool(arg.database_url.as_deref(), database::cmd_check).await
             }
             Self::Revert(args) => {
                 with_owner_pool(args.database_url.as_deref(), async |pool| {
-                    myctx::cmd_revert(pool, &args).await
+                    database::cmd_revert(pool, &args).await
                 })
                 .await
             }
@@ -180,8 +185,8 @@ async fn with_owner_pool(
     database_url: Option<&str>,
     run: impl AsyncFnOnce(&sqlx::PgPool) -> Result<()>,
 ) -> Result<()> {
-    let url = myctx::resolve_owner_database_url(database_url)?;
-    let pool = myctx::connect(&url).await?;
+    let url = resolve_owner_database_url(database_url)?;
+    let pool = connect(&url).await?;
     let result = run(&pool).await;
     pool.close().await;
     result
@@ -521,21 +526,19 @@ async fn main() -> Result<()> {
         Command::Serve(startup) => cmd_serve(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
-            let url = myctx::resolve_owner_database_url(args.database.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_embeddings(&pool, &args).await;
-            pool.close().await;
-            res
+            with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                cmd_embeddings(pool, &args).await
+            })
+            .await
         }
         Command::SearchLanguages(args) => {
-            let url = myctx::resolve_owner_database_url(args.database_url.as_deref())?;
-            let pool = myctx::connect(&url).await?;
-            let res = myctx::cmd_search_languages(&pool, &args).await;
-            pool.close().await;
-            res
+            with_owner_pool(args.database_url.as_deref(), async |pool| {
+                database::cmd_search_languages(pool, &args).await
+            })
+            .await
         }
-        Command::Users(args) => myctx::run_users_cmd(args, None).await,
-        Command::Ownership(args) => myctx::run_ownership_cmd(args, None).await,
+        Command::Users(args) => run_users_cmd(args).await,
+        Command::Ownership(args) => run_ownership_cmd(args).await,
         Command::GcBlobs(args) => cmd_gc_blobs(args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
@@ -634,7 +637,7 @@ impl StartupArgs {
 )]
 async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::DbUser>)> {
     let pools = DbPools::connect(config).await?;
-    myctx::check_schema_version(pools.main_pool()).await?;
+    myctx_database::check_version(pools.main_pool()).await?;
     let enabled_users = boot_self_check(&pools).await?;
     Ok((pools, enabled_users))
 }
@@ -648,7 +651,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
     let (pools, enabled_users) = startup
         .wait_for_database(|| async {
             let (pools, enabled_users) = connect_database(&config).await?;
-            myctx::check_secret_key(&config, pools.main_pool()).await?;
+            database::check_secret_key(&config, pools.main_pool()).await?;
             if config.sources.enabled {
                 verify_ingest_schema(&pools).await?;
             }
@@ -830,7 +833,7 @@ async fn run_prune_loop(
 }
 
 async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
-    let url = myctx::resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
     let store_filter = match args.store {
         Some(ref raw) => Some(
             StoreName::parse_strict(raw)
@@ -879,7 +882,7 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid --from {:?}: {e}", args.from))?;
     let to_store = StoreName::parse_strict(&args.to)
         .map_err(|e| anyhow::anyhow!("invalid --to {:?}: {e}", args.to))?;
-    let url = myctx::resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
 
     let verify_opt = if args.verify {
         Some(true)
@@ -902,7 +905,7 @@ async fn cmd_migrate_blobs(args: MigrateBlobsArgs) -> Result<()> {
     // Drop and zeroize all raw age private identities immediately after opening stores.
     config.secrets.drop_store_identities();
 
-    let pool = myctx::connect(&url).await?;
+    let pool = connect(&url).await?;
     let report = run_migrate_blobs(&registry, &config, &pool, opts).await;
     pool.close().await;
 
@@ -1219,8 +1222,8 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             // Drop and zeroize raw age private identities immediately after opening store.
             drop(identities);
 
-            let db_url = myctx::resolve_owner_database_url(rotate_args.database_url.as_deref())?;
-            let pool = myctx::connect(&db_url).await?;
+            let db_url = resolve_owner_database_url(rotate_args.database_url.as_deref())?;
+            let pool = connect(&db_url).await?;
             let report = run_keys_rotate_gen_reencrypt_encrypted(
                 &opened,
                 &pool,
@@ -1260,8 +1263,8 @@ async fn cmd_keys(args: KeysArgs) -> Result<()> {
             } else {
                 drain_args.target.gen_id
             };
-            let db_url = myctx::resolve_owner_database_url(drain_args.db.database_url.as_deref())?;
-            let pool = myctx::connect(&db_url).await?;
+            let db_url = resolve_owner_database_url(drain_args.db.database_url.as_deref())?;
+            let pool = connect(&db_url).await?;
             let report = run_keys_drain_uploads(&bundle, &pool, gen_filter).await;
             pool.close().await;
 
@@ -1293,7 +1296,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         headers_only: args.headers_only,
         forbid_gen: args.forbid_gen,
     };
-    let db_url = myctx::resolve_owner_database_url(args.db.database_url.as_deref())?;
+    let db_url = resolve_owner_database_url(args.db.database_url.as_deref())?;
 
     if let Some(ref raw_store) = args.target.store {
         let store_name = StoreName::parse_strict(raw_store)
@@ -1310,7 +1313,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
         // Drop and zeroize raw age private identities immediately after opening store.
         drop(identities);
 
-        let pool = myctx::connect(&db_url).await?;
+        let pool = connect(&db_url).await?;
         let report = run_verify_blobs_encrypted(&store, &pool, opts).await;
         pool.close().await;
 
@@ -1333,7 +1336,7 @@ async fn cmd_verify_blobs(args: VerifyBlobsArgs) -> Result<()> {
     let opened = StoreRegistry::open_encrypted_stores_from_config(&config).await?;
     config.secrets.drop_store_identities();
 
-    let pool = myctx::connect(&db_url).await?;
+    let pool = connect(&db_url).await?;
     if let Err(err) = validate_all_referenced_encrypted_stores(&config.files, &pool).await {
         pool.close().await;
         return Err(err);

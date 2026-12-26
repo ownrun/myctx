@@ -12,5 +12,3 @@ pub mod doctor;
 pub mod pdf;
 pub mod self_check;
 pub mod server;
-
-pub use admin_cli::*;

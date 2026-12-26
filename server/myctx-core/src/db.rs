@@ -189,24 +189,6 @@ impl DbPools {
         let quota_policy = if quotas == &Default::default() {
             Arc::from("")
         } else {
-            // The runtime login has no USAGE on context or vault. Check the
-            // catalog directly so enabling caps on an old schema fails closed.
-            let ready: bool = sqlx::query_scalar(
-                "SELECT count(*) = 2 AND EXISTS (
-                   SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                   WHERE n.nspname = 'context' AND p.proname = 'upload_budget')
-                 FROM pg_catalog.pg_trigger t
-                 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE (n.nspname, c.relname, t.tgname) IN
-                    (('context','documents','track_document_quota'),('vault','files','track_file_quota'))
-                   AND t.tgenabled IN ('O','A')",
-            )
-            .fetch_one(&main)
-            .await?;
-            if !ready {
-                anyhow::bail!("quota enforcement requires the usage quotas migration");
-            }
             Arc::from(serde_json::to_string(quotas)?)
         };
         Ok(Self {
@@ -459,7 +441,6 @@ impl DbPools {
     }
 }
 
-/// Parse a row that selects every `mcp.users_ro` column of `DbUser`.
 /// Record contents that a store has just written, before the files that use them. Lock the
 /// document first. With several blobs, go in the order of their checksums.
 pub async fn add_blob(
@@ -478,6 +459,7 @@ pub async fn add_blob(
     Ok(())
 }
 
+/// Parse a row that selects every `mcp.users_ro` column of `DbUser`.
 pub fn parse_db_user_row(row: PgRow) -> Result<DbUser, AppError> {
     let raw_user_id: Uuid = row.get("user_id");
     let user_id = UserId::from_non_nil(raw_user_id).map_err(|err| {

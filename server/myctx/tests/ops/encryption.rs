@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result};
+use myctx::admin_cli::database;
 use myctx::store::secrets::{SecretCipher, check_encryption, encrypt_existing};
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::DocumentUuid;
@@ -25,17 +26,17 @@ async fn stored(pool: &PgPool, document: Uuid) -> Result<Vec<Value>> {
 
 /// Values from before encryption are converted without a new version or a lost approval.
 pub async fn existing_secrets(env: &TestServer) -> Result<()> {
-    let owner = myctx::connect(&env.context_url).await?;
+    let owner = database::connect(&env.context_url).await?;
     let cipher = SecretCipher::from_config(&env.config)?;
     check_encryption(&owner, Some(&cipher)).await?;
 
     let mut config = (*env.config).clone();
     config.secrets.secrets_key = None;
     config.server.allow_secrets = true;
-    let missing = myctx::check_secret_key(&config, &owner).await;
+    let missing = database::check_secret_key(&config, &owner).await;
     assert!(missing.is_err_and(|e| e.to_string().contains("MYCTX_SECRETS_KEY_FILE")));
     config.server.allow_secrets = false;
-    myctx::check_secret_key(&config, &owner).await?;
+    database::check_secret_key(&config, &owner).await?;
 
     let mut tx = env.ephemeral_admin_pool.begin().await?;
     // Bring back the state after the migration of a database with readable values.

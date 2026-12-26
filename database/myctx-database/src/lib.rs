@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use anyhow::{Context as _, Result};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
-use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor};
+use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection, PgExecutor, PgPool};
 
 /// Roles, extensions and owner of the database.
 pub const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
@@ -42,19 +42,72 @@ pub async fn loaded_rules_version(db: impl PgExecutor<'_>) -> sqlx::Result<Optio
         .await
 }
 
+/// A migration that the database has recorded.
+#[derive(sqlx::FromRow)]
+pub struct AppliedMigration {
+    pub version: i64,
+    pub checksum: Vec<u8>,
+    pub success: bool,
+}
+
+/// From the oldest to the newest. Empty before the first [`migrate`].
+pub async fn applied_migrations(pool: &PgPool) -> sqlx::Result<Vec<AppliedMigration>> {
+    if !records_migrations(pool).await? {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT version, checksum, success FROM public._sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+async fn records_migrations(db: impl PgExecutor<'_>) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+        .fetch_one(db)
+        .await
+}
+
+/// Refuse a database whose migrations or access rules are not exactly the ones of this binary.
+pub async fn check_version(pool: &PgPool) -> Result<()> {
+    let applied = applied_migrations(pool)
+        .await
+        .context("cannot read the schema version. Run `myctx db migrate` as the database owner")?;
+    if let Some(missing) = up_migrations().find(|m| {
+        !applied
+            .iter()
+            .any(|a| a.version == m.version && a.success && a.checksum == *m.checksum)
+    }) {
+        anyhow::bail!(
+            "migration {} of this myctx version is missing, failed or differs in the database. Run `myctx db migrate` as the database owner",
+            missing.version
+        );
+    }
+    if let Some(unknown) = applied
+        .iter()
+        .rfind(|a| !up_migrations().any(|m| m.version == a.version))
+    {
+        anyhow::bail!(
+            "the database has migration {}, which this myctx version does not know. Start the version that applied it, or undo that upgrade first",
+            unknown.version
+        );
+    }
+    anyhow::ensure!(
+        loaded_rules_version(pool).await? == Some(rules_version()),
+        "the access rules in the database are not the ones of this myctx version. Run `myctx db migrate` as the database owner"
+    );
+    Ok(())
+}
+
 /// Bring the tables and rules to the version of this binary, or change nothing.
 ///
-/// Close the connection after an error. sqlx may still hold a lock on it.
-pub async fn migrate(conn: &mut PgConnection) -> Result<()> {
+/// This takes the connection because sqlx may still hold a lock on it after an error.
+pub async fn migrate(mut conn: PgConnection) -> Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('myctx.migrate', 0))")
         .await
         .context("failed to wait for another migration")?;
-    let installed: bool =
-        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
-            .fetch_one(&mut *tx)
-            .await?;
-    let newest: Option<i64> = if installed {
+    let newest: Option<i64> = if records_migrations(&mut *tx).await? {
         adopt_baseline(&mut tx).await?;
         sqlx::query_scalar("SELECT max(version) FROM public._sqlx_migrations")
             .fetch_one(&mut *tx)
@@ -94,11 +147,12 @@ pub async fn migrate(conn: &mut PgConnection) -> Result<()> {
         .await
         .context("failed to enable native embedding storage")?;
     tx.commit().await?;
+    conn.close().await?;
     Ok(())
 }
 
 /// Undo migrations. The rules go too, because they belong to the newer tables.
-pub async fn revert(conn: &mut PgConnection, target: i64) -> Result<()> {
+pub async fn revert(mut conn: PgConnection, target: i64) -> Result<()> {
     let mut tx = conn.begin().await?;
     remove_rules(&mut tx).await?;
     MIGRATOR
@@ -106,6 +160,7 @@ pub async fn revert(conn: &mut PgConnection, target: i64) -> Result<()> {
         .await
         .context("failed to revert sqlx migrations")?;
     tx.commit().await?;
+    conn.close().await?;
     Ok(())
 }
 

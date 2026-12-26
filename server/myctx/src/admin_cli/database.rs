@@ -3,12 +3,12 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_core::config::{Config, load_secrets_key_from_env};
-use myctx_database::{MIGRATOR, loaded_rules_version, rules_version, up_migrations};
-use myctx_files::assert_db_owner_context;
+use myctx_core::config::{Config, load_secrets_key_from_env, normalize_database_url};
+use myctx_core::owner::assert_owner;
+use myctx_database::{MIGRATOR, applied_migrations, check_version, up_migrations};
 use myctx_store::secrets::{self, SecretCipher};
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Connection as _, PgPool, Row};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Args)]
@@ -48,15 +48,6 @@ pub struct RevertArgs {
     pub yes: bool,
 }
 
-/// Normalize a PostgreSQL DSN so the same connection string works in both `libpq`/`psql` and
-/// `sqlx`:
-/// 1. Strips `sslrootcert=system` (used by `libpq`, rejected by `sqlx` + `rustls-webpki`).
-/// 2. Rewrites Unix-socket peer URLs of the form `postgres(ql)://<user>[:<pass>]@/<db>?...host=/...`
-///    into `postgres(ql):///<db>?user=<user>&...` because `url::Url` rejects userinfo with an empty host.
-pub fn normalize_database_url(raw: &str) -> String {
-    myctx_core::config::normalize_database_url(raw)
-}
-
 /// Resolve an owner database URL from an explicit CLI option, `DATABASE_URL`, or `DATABASE_URL_FILE`.
 pub fn resolve_owner_database_url(explicit: Option<&str>) -> Result<String> {
     if let Some(raw) = explicit
@@ -89,7 +80,7 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
         .connect(&url)
         .await
         .context("failed to connect to PostgreSQL")?;
-    assert_owner_role(&pool).await?;
+    assert_owner(&pool).await?;
     Ok(pool)
 }
 
@@ -109,16 +100,8 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-/// Require a login as `context` and return its name for the audit log.
-pub async fn assert_owner_role(pool: &PgPool) -> Result<()> {
-    assert_db_owner_context(pool).await
-}
-
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
-    // Closing the connection releases the locks, also after an error.
-    let mut conn = pool.acquire().await?.detach();
-    myctx_database::migrate(&mut conn).await?;
-    conn.close().await?;
+    myctx_database::migrate(pool.acquire().await?.detach()).await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
 }
@@ -181,22 +164,11 @@ pub async fn cmd_search_languages(pool: &PgPool, args: &SearchLanguagesArgs) -> 
 }
 
 pub async fn cmd_status(pool: &PgPool) -> Result<()> {
-    let applied_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '_sqlx_migrations')",
-    )
-    .fetch_one(pool)
-    .await?;
-
-    let applied: HashMap<i64, bool> = if applied_exists {
-        sqlx::query("SELECT version, success FROM public._sqlx_migrations ORDER BY version")
-            .fetch_all(pool)
-            .await?
-            .into_iter()
-            .map(|r| (r.get::<i64, _>("version"), r.get::<bool, _>("success")))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    let applied: HashMap<i64, bool> = applied_migrations(pool)
+        .await?
+        .into_iter()
+        .map(|m| (m.version, m.success))
+        .collect();
 
     up_migrations().for_each(|m| {
         let state = match applied.get(&m.version) {
@@ -206,38 +178,6 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
         };
         println!("{:<8} {}  {}", state, m.version, m.description);
     });
-    Ok(())
-}
-
-/// Refuse a database whose migrations or access rules are not exactly the ones of this binary.
-pub async fn check_schema_version(pool: &PgPool) -> Result<()> {
-    let mut applied: HashMap<i64, (Vec<u8>, bool)> =
-        sqlx::query_as("SELECT version, checksum, success FROM public._sqlx_migrations")
-            .fetch_all(pool)
-            .await
-            .context(
-                "cannot read the schema version. Run `myctx db migrate` as the database owner",
-            )?
-            .into_iter()
-            .map(|(version, checksum, success)| (version, (checksum, success)))
-            .collect();
-    if let Some(missing) = up_migrations().find(|m| {
-        !matches!(applied.remove(&m.version), Some((checksum, true)) if checksum == *m.checksum)
-    }) {
-        anyhow::bail!(
-            "migration {} of this myctx version is missing, failed or differs in the database. Run `myctx db migrate` as the database owner",
-            missing.version
-        );
-    }
-    if let Some(unknown) = applied.keys().max() {
-        anyhow::bail!(
-            "the database has migration {unknown}, which this myctx version does not know. Start the version that applied it, or undo that upgrade first"
-        );
-    }
-    anyhow::ensure!(
-        loaded_rules_version(pool).await? == Some(rules_version()),
-        "the access rules in the database are not the ones of this myctx version. Run `myctx db migrate` as the database owner"
-    );
     Ok(())
 }
 
@@ -253,7 +193,7 @@ pub async fn check_secret_key(config: &Config, pool: &PgPool) -> Result<()> {
 }
 
 pub async fn cmd_encrypt_secrets(pool: &PgPool) -> Result<()> {
-    check_schema_version(pool).await?;
+    check_version(pool).await?;
     let cipher = SecretCipher::new(&*load_secrets_key_from_env()?);
     let count = secrets::encrypt_existing(pool, &cipher).await?;
     println!(
@@ -316,34 +256,20 @@ pub fn plan_revert(
 }
 
 pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
-    let applied_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = '_sqlx_migrations')",
-    )
-    .fetch_one(pool)
-    .await?;
-
-    if !applied_exists {
-        println!("Nothing to revert (_sqlx_migrations table does not exist).");
-        return Ok(());
-    }
-
-    let rows =
-        sqlx::query("SELECT version, success FROM public._sqlx_migrations ORDER BY version ASC")
-            .fetch_all(pool)
-            .await?;
-
-    let applied_versions = rows.into_iter().map(|row| {
-        let ver: i64 = row.get("version");
-        let ok: bool = row.get("success");
-        if !ok {
-            anyhow::bail!(
-                "cannot revert while migration {ver} is recorded as FAILED in _sqlx_migrations; resolve it manually first"
+    let applied_versions = applied_migrations(pool)
+        .await?
+        .into_iter()
+        .map(|m| {
+            anyhow::ensure!(
+                m.success,
+                "cannot revert while migration {} is recorded as FAILED in _sqlx_migrations; resolve it manually first",
+                m.version
             );
-        }
-        Ok(ver)
-    }).collect::<Result<Vec<_>>>()?;
+            Ok(m.version)
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     let (target, to_revert) = plan_revert(&applied_versions, args.steps, args.to)?;
     if to_revert.is_empty() {
@@ -384,9 +310,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         );
     }
 
-    let mut conn = pool.acquire().await?.detach();
-    myctx_database::revert(&mut conn, target).await?;
-    conn.close().await?;
+    myctx_database::revert(pool.acquire().await?.detach(), target).await?;
     println!(
         "Reverted {} migration(s) down to version {target}. Now nobody but the owner has access. Run `myctx db migrate` of the version you go back to.",
         to_revert.len()

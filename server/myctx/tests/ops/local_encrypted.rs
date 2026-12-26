@@ -649,7 +649,7 @@ async fn restore_snapshot(
             let reopened =
                 LocalEncryptedBlobStore::open(name.clone(), local, &files, identities).await?;
             let store = EncryptedStore::Local(Arc::new(reopened));
-            let pool = myctx::connect(&db.owner_url).await?;
+            let pool = myctx::admin_cli::database::connect(&db.owner_url).await?;
             let report = Box::pin(run_verify_blobs_encrypted(
                 &store,
                 &pool,

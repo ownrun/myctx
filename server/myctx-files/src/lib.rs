@@ -20,8 +20,8 @@ pub use capability::{
 };
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,
-    assert_db_owner_context, min_safe_gc_grace_period, run_gc_blobs, run_gc_blobs_with_options,
-    sweep_unreferenced_blobs, sweep_unreferenced_blobs_with_options,
+    min_safe_gc_grace_period, run_gc_blobs, run_gc_blobs_with_options, sweep_unreferenced_blobs,
+    sweep_unreferenced_blobs_with_options,
 };
 pub use migrate::{
     DEFAULT_MIGRATE_CONCURRENCY, MAX_MIGRATE_CONCURRENCY, MigrateBlobFailure, MigrateBlobsOptions,
