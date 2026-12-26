@@ -78,6 +78,7 @@ ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
 COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
 COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/
+COPY database/sql/roles.sql ./database/sql/
 COPY database/sql/migrations ./database/sql/migrations
 COPY database/sql/rules ./database/sql/rules
 COPY domain ./domain

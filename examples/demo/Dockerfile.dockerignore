@@ -13,6 +13,7 @@ webapp/myctx-browser-tests/tests
 !database/myctx-database-tests/Cargo.toml
 !database/myctx-database-tests/src/lib.rs
 !database/sql/migrations
+!database/sql/roles.sql
 !database/sql/rules
 **/.env
 !examples/integrations/rauthy-external-as/myctx.toml

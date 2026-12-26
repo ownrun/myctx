@@ -30,6 +30,7 @@ frontend:
   - database/myctx-database-tests/src/**
   - database/sql/migrations/**
   - database/sql/rules/**
+  - database/sql/roles.sql
   - examples/compose.postgres.yaml
 
 release_build:
