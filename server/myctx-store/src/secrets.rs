@@ -469,6 +469,16 @@ pub async fn protect_file(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
+                // Uploads lock the document first too, so the two never wait for each other.
+                sqlx::query(
+                    "SELECT FROM context.documents WHERE id = (
+                       SELECT e.document_id FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
+                       WHERE v.id = $1) FOR UPDATE",
+                )
+                .bind(id.as_uuid())
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
                 let changed = sqlx::query(
                     "UPDATE vault.entries e SET is_secret = $2
                      -- The lock waits for a new version that is being saved.
@@ -478,7 +488,7 @@ pub async fn protect_file(
                        AND e.archived_at IS NULL AND e.is_secret <> $2
                        AND context.has_scope('console:full') AND context.my_document_access(e.document_id) >= 3
                        AND EXISTS (SELECT FROM context.documents i WHERE i.id = e.document_id
-                                   AND i.archived_at IS NULL FOR UPDATE)
+                                   AND i.archived_at IS NULL)
                        AND f.checksum IS NOT NULL",
                 )
                 .bind(id.as_uuid())

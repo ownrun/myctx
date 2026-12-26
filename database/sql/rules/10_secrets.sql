@@ -2,6 +2,7 @@
 
 -- Lock the current version of a secret, so that nobody can replace, remove or unprotect it until the
 -- end of the transaction. Returns its document, or NULL if this person cannot ask for it.
+-- Everyone locks the document, then the version, then the entry, so nobody waits in a circle.
 CREATE FUNCTION vault.lock_secret(p_version uuid, uid uuid) RETURNS uuid
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE doc uuid;
@@ -10,13 +11,13 @@ BEGIN
     JOIN context.documents i ON i.id = e.document_id
     WHERE v.id = p_version AND v.replaced_at IS NULL AND e.is_secret AND e.archived_at IS NULL
       AND i.archived_at IS NULL AND context._document_access_for_user(i.id,uid) >= 1
-    FOR SHARE OF i,e,v;
+    FOR SHARE OF i,v,e;
   IF FOUND THEN RETURN doc; END IF;
   SELECT i.id INTO doc FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id
     JOIN context.documents i ON i.id = e.document_id
     WHERE v.id = p_version AND v.replaced_at IS NULL AND e.archived_at IS NULL
       AND i.archived_at IS NULL AND context._document_access_for_user(i.id,uid) >= 1
-    FOR SHARE OF i,e,v;
+    FOR SHARE OF i,v,e;
   RETURN doc;
 END;
 $$;
@@ -269,7 +270,7 @@ BEGIN
     -- A field that does not exist gets the same answer as one that does. Saves lock the document too.
     SELECT v.id INTO field FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id
       WHERE e.document_id = p_document AND e.name = p_key AND e.archived_at IS NULL AND v.replaced_at IS NULL
-      FOR SHARE OF e,v;
+      FOR SHARE OF v,e;
   END IF;
 
   -- Only a fresh read can reuse an installation grant. A retry nonce can

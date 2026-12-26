@@ -24,7 +24,7 @@ async fn replace(tx: &mut Transaction<'_, Postgres>, old: Uuid) -> sqlx::Result<
     .await
 }
 
-async fn commit_once_blocked(db: &PgPool, tx: Transaction<'_, Postgres>) -> Result<()> {
+async fn someone_waits(db: &PgPool) -> Result<()> {
     while !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM pg_stat_activity
          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
@@ -34,6 +34,11 @@ async fn commit_once_blocked(db: &PgPool, tx: Transaction<'_, Postgres>) -> Resu
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    Ok(())
+}
+
+async fn commit_once_blocked(db: &PgPool, tx: Transaction<'_, Postgres>) -> Result<()> {
+    someone_waits(db).await?;
     Ok(tx.commit().await?)
 }
 
@@ -101,6 +106,52 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         matches!(opened, Err(AppError::Conflict(_))),
         "opened a version nobody has seen"
     );
+
+    // Everyone locks the document, then the version, then the entry. In another order, two people
+    // can wait for each other, and PostgreSQL stops one of them.
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT v.id FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
+         WHERE e.is_secret AND v.replaced_at IS NULL",
+    )
+    .fetch_one(db)
+    .await?;
+    let mut reading = db.begin().await?;
+    let mut saving = env.begin_vault_tx().await?;
+    sqlx::query("SELECT FROM vault.file_versions WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(current)
+        .execute(&mut *saving)
+        .await?;
+    let (saved, read) = tokio::join!(
+        async {
+            someone_waits(db).await?;
+            let new = replace(&mut saving, current).await?;
+            saving.commit().await?;
+            anyhow::Ok(new)
+        },
+        sqlx::query("SELECT vault.lock_secret($1, $2)")
+            .bind(current)
+            .bind(env.alice_id.as_uuid())
+            .execute(&mut *reading)
+    );
+    let current = saved.context("saving and reading waited for each other")?;
+    read.context("reading and saving waited for each other")?;
+    reading.rollback().await?;
+
+    let mut saving = env.begin_vault_tx().await?;
+    sqlx::query("SELECT FROM context.documents WHERE id = $1 FOR SHARE")
+        .bind(doc)
+        .execute(&mut *saving)
+        .await?;
+    let (saved, opened) = tokio::join!(
+        async {
+            someone_waits(db).await?;
+            replace(&mut saving, current).await?;
+            anyhow::Ok(saving.commit().await?)
+        },
+        protect_file(&env.pools, &console, FileUuid::from_non_nil(current)?, false)
+    );
+    saved.context("saving and the change of protection waited for each other")?;
+    assert!(matches!(opened, Err(AppError::Conflict(_))), "{opened:?}");
 
     let mut removing = env.begin_vault_tx().await?;
     removing
