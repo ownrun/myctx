@@ -46,6 +46,7 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(
     name = "myctx",
+    version,
     about = "Self-hosted MCP server for private and shared notes and files"
 )]
 struct Cli {
