@@ -83,6 +83,8 @@ The server now also refuses to start when it holds only some of the table permis
 
 PostgreSQL now enforces the same length, trimming, casing and control-character rules as the server for document spaces, titles, tags, external and user keys, attachment and upload filenames, and IMAP folder cursors. Any existing rows outside those limits are normalized in place during `myctx db migrate` without changing document versions, history or update times.
 
+The document list in the Console loads faster. It prepared a preview of every document you can read before showing one page, which got slow with long notes.
+
 ## v0.1.9
 
 This release fixes several security problems. Back up first and read the steps below, because some settings and permissions change.

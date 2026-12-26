@@ -652,16 +652,19 @@ pub async fn query_expiring_documents(
             .collect();
     }
 
+    // Choose the page first, so that only its rows read the body for a preview.
     macro_rules! expiring_sql {
         ($snippet:literal, $order:literal) => {
             concat!(
                 "SELECT
-                   e.id, e.space, e.title, ",
+                   i.id, i.space, i.title, ",
                 $snippet,
                 " AS snippet,
-                   e.tags, context.document_key(i.id, i.space, i.external_key) AS external_key, e.starts_on, e.ends_on, e.days_left,
-                   i.version, e.updated_at, i.updated_by, i.archived_at,
+                   i.tags, context.document_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on, i.days_left,
+                   i.version, i.updated_at, i.updated_by, i.archived_at,
                    context.my_document_access(i.id) AS my_access_level
+                 FROM (
+                 SELECT i.*, e.days_left
                  FROM context.expiring_soon e
                  JOIN context.documents i ON i.id = e.id
                  WHERE e.days_left <= $1
@@ -682,7 +685,8 @@ pub async fn query_expiring_documents(
                    )
                  ORDER BY ",
                 $order,
-                " LIMIT $7 OFFSET $8"
+                " LIMIT $7 OFFSET $8) i ORDER BY ",
+                $order
             )
         };
     }
@@ -691,7 +695,7 @@ pub async fn query_expiring_documents(
         ($snippet:literal) => {
             match q.sort {
                 DocumentSortOrder::Expiring | DocumentSortOrder::Relevance => {
-                    expiring_sql!($snippet, "e.ends_on ASC, e.id ASC")
+                    expiring_sql!($snippet, "i.ends_on ASC, i.id ASC")
                 }
                 DocumentSortOrder::Updated => {
                     expiring_sql!($snippet, "i.updated_at DESC, i.id DESC")
@@ -736,6 +740,7 @@ pub async fn query_browse_documents(
     tx: &mut Transaction<'_, Postgres>,
     q: &BrowseDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
+    // Choose the page first, so that only its rows read the body for a preview.
     macro_rules! browse_sql {
         ($order:literal) => {
             concat!(
@@ -749,7 +754,8 @@ pub async fn query_browse_documents(
                    END AS days_left,
                    i.version, i.updated_at, i.updated_by, i.archived_at,
                    context.my_document_access(i.id) AS my_access_level
-                 FROM context.documents i
+                 FROM (
+                 SELECT * FROM context.documents i
                  WHERE ($1::boolean OR i.archived_at IS NULL)
                    AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
                          SELECT 1 FROM context.document_circles ic
@@ -767,7 +773,8 @@ pub async fn query_browse_documents(
                    )
                  ORDER BY ",
                 $order,
-                " LIMIT $6 OFFSET $7"
+                " LIMIT $6 OFFSET $7) i ORDER BY ",
+                $order
             )
         };
     }
