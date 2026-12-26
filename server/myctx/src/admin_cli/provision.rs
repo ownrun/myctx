@@ -20,6 +20,12 @@ pub struct BootstrapArgs {
     host: String,
     #[arg(long, env = "PGPORT", default_value_t = 5432, value_parser = clap::value_parser!(u16).range(1..))]
     port: u16,
+    /// The empty database to set up, or the one that an earlier run set up
+    #[arg(long, env = "PGDATABASE", default_value = "context")]
+    database: String,
+    /// The administrator that sets up a new database. Its password is in POSTGRES_PASSWORD.
+    #[arg(long, env = "POSTGRES_USER", default_value = "postgres")]
+    admin_user: String,
     /// TLS mode for all connections. For verified TLS use verify-full and PGSSLROOTCERT.
     #[arg(long, env = "PGSSLMODE", default_value = "prefer")]
     ssl_mode: PgSslMode,
@@ -106,19 +112,15 @@ fn scram_verifier(password: &str) -> Result<String> {
 async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<()> {
     let mut tx = admin.begin().await?;
     let empty: bool = sqlx::query_scalar(
-        "SELECT pg_get_userbyid(d.datdba) = 'postgres'
-                AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))
+        "SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))
                 AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
                                 AND nspname NOT IN ('information_schema', 'public'))
                 AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
                 AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
-                AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace)
-         FROM pg_database d WHERE datname = 'context' AND current_database() = d.datname
-           AND current_user = 'postgres' AND current_setting('server_version_num')::int / 10000 = 18",
+                AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace)",
     )
     .fetch_one(&mut *tx)
-    .await
-    .context("expected PostgreSQL 18 and the dedicated context database")?;
+    .await?;
     anyhow::ensure!(
         empty,
         "refusing to set up a database that is not empty, or a server that already has myctx roles. If myctx is installed here, check CONTEXT_OWNER_PASSWORD"
@@ -161,7 +163,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
             .host(&args.host)
             .port(args.port)
             .ssl_mode(args.ssl_mode)
-            .database("context")
+            .database(&args.database)
             .username(user)
             .password(pw)
     };
@@ -184,12 +186,12 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
                 );
                 // `context` may own the database, so it must not decide which functions the
                 // administrator calls. The statements contain password verifiers, so do not log them.
-                let admin_options = options("postgres", root)
+                let admin_options = options(&args.admin_user, root)
                     .options([("search_path", "pg_catalog")])
                     .disable_statement_logging();
                 let mut admin = PgConnection::connect_with(&admin_options)
                     .await
-                    .context("cannot connect as postgres")?;
+                    .with_context(|| format!("cannot connect as {}", args.admin_user))?;
                 set_up(&mut admin, owner, runtime).await?;
                 admin.close().await?;
                 anyhow::Ok(())
@@ -207,6 +209,16 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         .connect_with(owner_options)
         .await
         .context("owner login failed")?;
+    let owned: bool = sqlx::query_scalar(
+        "SELECT pg_get_userbyid(datdba) = 'context' FROM pg_database WHERE datname = current_database()",
+    )
+    .fetch_one(&pool)
+    .await?;
+    anyhow::ensure!(
+        owned,
+        "the database {} does not belong to context. Check --database",
+        args.database
+    );
     let runtime_login: Option<bool> =
         sqlx::query_scalar("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'myctx_mcp'")
             .fetch_optional(&pool)

@@ -112,3 +112,18 @@ fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
     assert!(output.status.success(), "{output:?}");
     Ok(())
 }
+
+#[test]
+fn backup_manifest_needs_a_configuration_file() -> Result<()> {
+    let dir = TestTempDir::new("cli-manifest")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .env_clear()
+        .env("MYCTX_CONFIG_TOML", "[server]")
+        .current_dir(dir.path())
+        .arg("backup-manifest")
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success());
+    assert!(stderr.contains("--config"), "{stderr}");
+    Ok(())
+}
