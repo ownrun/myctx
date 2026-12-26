@@ -644,10 +644,11 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     assert_eq!(comp_12m_again.status(), StatusCode::OK);
     env.check_indexing_wakeups(false, false)?;
 
-    // Verify DB state (`vault.files` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
+    // Verify DB state (`vault.file_versions` + cleared `encrypted_dek` on published `mcp.blob_uploads`).
     let vf_row = sqlx::query(
-        "SELECT b.uri, f.size_bytes, f.checksum, f.is_secret
-         FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1",
+        "SELECT b.uri, f.size_bytes, f.checksum, e.is_secret
+         FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
+         JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = $1",
     )
     .bind(file_12m_id)
     .fetch_one(&env.ephemeral_admin_pool)
@@ -1534,7 +1535,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     } = fixture;
     let (bob_cookie, bob_csrf, _) =
         console_session(env, &srv, env.bob_id, "rauthy-sub-bob").await?;
-    // 5a. Publisher-first + user disabled right after `vault.files` commits while row is `object_committed`:
+    // 5a. Publisher-first + user disabled right after `vault.file_versions` commits while row is `object_committed`:
     // sweeper sees `mcp.check_file_published == true`, transitions `published`, clears `encrypted_dek`,
     // and PRESERVES the S3 object!
     let payload_5a = make_pdf_payload(5 * MIB, 0x81);
@@ -1590,8 +1591,8 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
     assert!(mock_s3.get_raw_object(&s3_key_5a).is_some());
 
-    // Simulate crash right after vault.files committed while upload row remained expired `object_committed`,
-    // AND disable Bob so RLS hides Bob's vault.files rows!
+    // Simulate crash right after vault.file_versions committed while upload row remained expired `object_committed`,
+    // AND disable Bob so RLS hides Bob's vault.file_versions rows!
     sqlx::query(
         "UPDATE mcp.blob_uploads
          SET status = 'object_committed',
@@ -1625,7 +1626,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     assert!(row_5a.get::<bool, _>("dek_cleared"));
     assert!(
         mock_s3.get_raw_object(&s3_key_5a).is_some(),
-        "S3 object MUST be preserved when vault.files already published!"
+        "S3 object MUST be preserved when vault.file_versions already published!"
     );
 
     // Re-enable Bob for subsequent scenarios.
@@ -1723,7 +1724,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
     assert_eq!(status_5b, "abort_requested");
 
-    // Late publisher tries to commit `vault.files` with `preallocated_file_id = Some(file_5b_id)` ->
+    // Late publisher tries to commit `vault.file_versions` with `preallocated_file_id = Some(file_5b_id)` ->
     // `context.assert_upload_publishable` returns false -> `409 UPLOAD_ABORTED` & INSERT rolled back!
     let write_ctx = TxContext::read_write(
         env.bob_id,
@@ -1760,10 +1761,11 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         }
         other => anyhow::bail!("expected 409 UPLOAD_ABORTED for late publisher, got: {other:?}"),
     }
-    let vf_count_5b: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.files WHERE id = $1")
-        .bind(file_5b_id)
-        .fetch_one(&env.ephemeral_admin_pool)
-        .await?;
+    let vf_count_5b: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM vault.file_versions WHERE id = $1")
+            .bind(file_5b_id)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
     assert_eq!(vf_count_5b, 0, "rolled-back INSERT must leave 0 rows");
 
     // Pass 2 of sweeper deletes the unreferenced S3 object cleanly and transitions to `aborted`.
@@ -2182,7 +2184,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
             .await?;
     assert_eq!(status_7_reconciled, "object_committed");
 
-    // Retrying POST .../complete now publishes cleanly into vault.files and decrypts identically!
+    // Retrying POST .../complete now publishes cleanly into vault.file_versions and decrypts identically!
     let comp_7_ok = env
         .http
         .post(format!(

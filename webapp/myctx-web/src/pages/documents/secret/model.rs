@@ -1,12 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use myctx_types::{FieldVersionUuid, SecretFieldKey, SecretFieldKeyError};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
-use myctx_wire::content::SecretUpsertOutcome;
+use myctx_wire::content::{RevealedFieldView, SecretFieldInput, SecretUpsertOutcome};
 
 pub(super) const MAX_KEY_CHARS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct OriginalSecretValue {
+    pub(super) id: FieldVersionUuid,
+    pub(super) name: String,
     pub(super) formatted: String,
     pub(super) raw: serde_json::Value,
 }
@@ -29,13 +32,18 @@ impl SecretFieldRow {
         }
     }
 
-    pub(super) fn from_value(id: u64, key: String, raw: serde_json::Value) -> Self {
-        let formatted = format_secret_val(&raw);
+    pub(super) fn from_field(id: u64, field: &RevealedFieldView) -> Self {
+        let formatted = format_secret_val(&field.value);
         Self {
             id,
-            key,
+            key: field.name.clone(),
             value: formatted.clone(),
-            original: Some(OriginalSecretValue { formatted, raw }),
+            original: Some(OriginalSecretValue {
+                id: field.id,
+                name: field.name.clone(),
+                formatted,
+                raw: field.value.clone(),
+            }),
         }
     }
 
@@ -56,40 +64,25 @@ pub(super) fn format_secret_val(val: &serde_json::Value) -> String {
 }
 
 pub(in crate::pages::documents) fn extract_secret_entries(
-    data: &serde_json::Value,
+    fields: &[RevealedFieldView],
 ) -> Vec<(String, String)> {
-    match data {
-        serde_json::Value::Object(map) => map
-            .iter()
-            .map(|(k, v)| (k.clone(), format_secret_val(v)))
-            .collect(),
-        serde_json::Value::Null => Vec::new(),
-        other => vec![("value".to_string(), format_secret_val(other))],
-    }
+    fields
+        .iter()
+        .map(|field| (field.name.clone(), format_secret_val(&field.value)))
+        .collect()
 }
 
-pub(super) fn secret_data_to_rows(
-    data: &serde_json::Value,
+pub(super) fn secret_fields_to_rows(
+    fields: &[RevealedFieldView],
     next_id: &mut u64,
 ) -> Vec<SecretFieldRow> {
-    let mut rows: Vec<SecretFieldRow> = match data {
-        serde_json::Value::Object(map) => map
-            .iter()
-            .map(|(key, value)| {
-                *next_id += 1;
-                SecretFieldRow::from_value(*next_id, key.clone(), value.clone())
-            })
-            .collect(),
-        serde_json::Value::Null => Vec::new(),
-        other => {
+    let mut rows: Vec<SecretFieldRow> = fields
+        .iter()
+        .map(|field| {
             *next_id += 1;
-            vec![SecretFieldRow::from_value(
-                *next_id,
-                "value".to_string(),
-                other.clone(),
-            )]
-        }
-    };
+            SecretFieldRow::from_field(*next_id, field)
+        })
+        .collect();
     if rows.is_empty() {
         *next_id += 1;
         rows.push(SecretFieldRow::blank(*next_id));
@@ -99,36 +92,61 @@ pub(super) fn secret_data_to_rows(
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SecretFieldsError {
-    #[error("Field key exceeds {MAX_KEY_CHARS} characters.")]
-    KeyTooLong,
-    #[error("Duplicate field key \"{0}\".")]
+    #[error(transparent)]
+    Name(#[from] SecretFieldKeyError),
+    #[error("Duplicate field name \"{0}\".")]
     DuplicateKey(String),
-    #[error("Add at least one named field before saving.")]
-    Empty,
+    #[error("Nothing changed. Add, change or remove a field before you save.")]
+    NoChange,
 }
 
-pub(super) fn validate_secret_rows(
+/// What a save changes. Fields that stay the same are left out, so their approvals stay.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct SecretChanges {
+    pub(super) fields: Vec<SecretFieldInput>,
+    pub(super) remove: Vec<FieldVersionUuid>,
+}
+
+/// Compare the form with the fields that it showed when it was opened.
+pub(super) fn secret_changes(
     rows: &[SecretFieldRow],
-) -> Result<serde_json::Value, SecretFieldsError> {
-    let mut map = serde_json::Map::new();
+    shown: &[FieldVersionUuid],
+) -> Result<SecretChanges, SecretFieldsError> {
+    let mut names = BTreeSet::new();
+    let mut kept = BTreeSet::new();
+    let mut fields = Vec::new();
     rows.iter().try_for_each(|row| {
-        let k = row.key.trim();
-        if k.is_empty() {
+        let name = row.key.trim();
+        if name.is_empty() {
             return Ok(());
         }
-        if k.chars().count() > MAX_KEY_CHARS {
-            return Err(SecretFieldsError::KeyTooLong);
+        if !names.insert(name) {
+            return Err(SecretFieldsError::DuplicateKey(name.to_owned()));
         }
-        if map.contains_key(k) {
-            return Err(SecretFieldsError::DuplicateKey(k.to_owned()));
+        // A value belongs to the name of its field, so a new name is a new field.
+        let same_field = row.original.as_ref().filter(|old| old.name.trim() == name);
+        if let Some(old) = same_field {
+            kept.insert(old.id);
+            if old.formatted == row.value {
+                return Ok(());
+            }
         }
-        map.insert(k.to_string(), row.to_json_value());
+        fields.push(SecretFieldInput {
+            name: SecretFieldKey::try_new(name)?,
+            value: row.to_json_value(),
+            replaces: same_field.map(|old| old.id),
+        });
         Ok(())
     })?;
-    if map.is_empty() {
-        return Err(SecretFieldsError::Empty);
+    let remove: Vec<FieldVersionUuid> = shown
+        .iter()
+        .copied()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    if fields.is_empty() && remove.is_empty() {
+        return Err(SecretFieldsError::NoChange);
     }
-    Ok(serde_json::Value::Object(map))
+    Ok(SecretChanges { fields, remove })
 }
 
 pub(super) fn granted_agents_by_field(
@@ -167,24 +185,22 @@ pub(super) fn granted_agents_by_field(
 }
 
 /// What to tell a person after they save the secret.
-pub(super) fn saved_message(outcome: SecretUpsertOutcome, version: i32) -> String {
+pub(super) fn saved_message(outcome: SecretUpsertOutcome) -> &'static str {
     match outcome {
-        SecretUpsertOutcome::Created => format!("Added vault secret (v{version})."),
-        SecretUpsertOutcome::Updated => format!("Saved vault secret (v{version})."),
-        SecretUpsertOutcome::Unchanged => {
-            format!("Nothing changed. The vault secret is still v{version}.")
-        }
+        SecretUpsertOutcome::Created => "Added vault secret.",
+        SecretUpsertOutcome::Updated => "Saved vault secret.",
+        SecretUpsertOutcome::Unchanged => "Nothing changed.",
     }
 }
 
-/// What to tell a person after they restore version `from`.
-pub(super) fn restored_message(outcome: SecretUpsertOutcome, from: i32, version: i32) -> String {
+/// What to tell a person after they restore an earlier value of the field `name`.
+pub(super) fn restored_message(outcome: SecretUpsertOutcome, name: &str) -> String {
     match outcome {
         SecretUpsertOutcome::Created | SecretUpsertOutcome::Updated => {
-            format!("Restored vault secret from v{from} as v{version}.")
+            format!("Restored an earlier value of \"{name}\".")
         }
         SecretUpsertOutcome::Unchanged => {
-            format!("Nothing changed. v{version} already has the values of v{from}.")
+            format!("Nothing changed. \"{name}\" already has this value.")
         }
     }
 }

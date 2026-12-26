@@ -42,9 +42,9 @@ expected_table (role_name, name, rights) AS (
     ('myctx_user', 'context.documents', 'SELECT, INSERT, UPDATE'),
     ('myctx_user', 'context.user_directory', 'SELECT'),
     ('myctx_user', 'ingest.sources', 'SELECT, INSERT, UPDATE, DELETE'),
-    ('myctx_user', 'vault.files', 'SELECT, INSERT, UPDATE'),
-    ('myctx_user', 'vault.secret_versions', 'SELECT'),
-    ('myctx_user', 'vault.secrets', 'SELECT, INSERT, UPDATE')
+    ('myctx_user', 'vault.entries', 'SELECT, INSERT, UPDATE'),
+    ('myctx_user', 'vault.field_versions', 'SELECT, INSERT'),
+    ('myctx_user', 'vault.file_versions', 'SELECT, INSERT, UPDATE')
 ),
 
 expected_function (role_name, name, allowed) AS (

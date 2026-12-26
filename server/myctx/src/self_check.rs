@@ -64,9 +64,9 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
                ('context.user_directory', EXISTS (SELECT FROM context.user_directory)),
                ('context.documents', EXISTS (SELECT FROM context.documents)),
                ('context.circles', EXISTS (SELECT FROM context.circles)),
-               ('vault.secrets', EXISTS (SELECT FROM vault.secrets)),
-               ('vault.secret_versions', EXISTS (SELECT FROM vault.secret_versions)),
-               ('vault.files', EXISTS (SELECT FROM vault.files))
+               ('vault.entries', EXISTS (SELECT FROM vault.entries)),
+               ('vault.file_versions', EXISTS (SELECT FROM vault.file_versions)),
+               ('vault.field_versions', EXISTS (SELECT FROM vault.field_versions))
              ) AS checks (name, found) WHERE found IS NOT FALSE",
         )
         .fetch_all(&mut *tx)

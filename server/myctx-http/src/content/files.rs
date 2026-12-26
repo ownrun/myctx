@@ -6,12 +6,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
+use myctx_store::secrets::record_file_read;
 use myctx_store::{file_history, load_active_file_meta};
-use myctx_types::{FileUuid, is_valid_sha256_hex};
+use myctx_types::{FileUuid, UserId, is_valid_sha256_hex};
 use myctx_wire::auth::ConsoleFlashError;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
@@ -240,6 +242,10 @@ fn apply_content_file_headers(
     disposition.apply_framing(headers);
 }
 
+fn secret_file_ctx(state: &ConsoleState, user: UserId) -> TxContext {
+    state.write_tx(user, "Opened secret file in web console".to_string())
+}
+
 // ============================================================================
 // 4. GET /api/content/files/{id}?inline=1
 // ============================================================================
@@ -286,6 +292,11 @@ async fn get_api_content_file(
         }
         Err(err) => return Err(ApiErr::from(err)),
     };
+
+    if file_meta.is_secret && !is_head {
+        let ctx = secret_file_ctx(&state, session.user_id);
+        record_file_read(&state.pools, &ctx, file_id).await?;
+    }
 
     let etag = build_content_file_etag(&file_meta.checksum, inline_requested);
 
@@ -390,6 +401,10 @@ async fn get_api_content_file_text(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Text preview is not supported for this file type.",
         )));
+    }
+    if file_meta.is_secret {
+        let ctx = secret_file_ctx(&state, session.user_id);
+        record_file_read(&state.pools, &ctx, file_id).await?;
     }
 
     let permit = state.transfers.acquire().await?;

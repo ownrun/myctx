@@ -1,4 +1,4 @@
-//! Archive, restore and upload-target queries on `vault.files` under the caller's
+//! Archive, restore and upload-target queries on files under the caller's
 //! RLS policies.
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
@@ -59,12 +59,13 @@ pub async fn archive_file(
                 .await?;
 
                 let updated = sqlx::query(
-                    "UPDATE vault.files
+                    "UPDATE vault.entries e
                      SET archived_at = now()
-                     WHERE id = $1::uuid
-                       AND ($2::uuid IS NULL OR document_id = $2::uuid)
-                       AND archived_at IS NULL
-                     RETURNING id, document_id, filename, archived_at",
+                     FROM vault.file_versions f
+                     WHERE f.id = $1::uuid AND f.entry_id = e.id AND f.replaced_at IS NULL
+                       AND ($2::uuid IS NULL OR e.document_id = $2::uuid)
+                       AND e.archived_at IS NULL
+                     RETURNING f.id, e.document_id, f.filename, e.archived_at",
                 )
                 .bind(file_id.as_uuid())
                 .bind(document_id.map(DocumentUuid::into_uuid))
@@ -83,11 +84,11 @@ pub async fn archive_file(
                 }
 
                 let existing = sqlx::query(
-                    "SELECT id, document_id, filename, archived_at,
-                            context.my_document_access(document_id) AS my_access
-                     FROM vault.files
-                     WHERE id = $1::uuid
-                       AND ($2::uuid IS NULL OR document_id = $2::uuid)",
+                    "SELECT f.id, e.document_id, f.filename, coalesce(f.replaced_at, e.archived_at) AS archived_at,
+                            context.my_document_access(e.document_id) AS my_access
+                     FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                     WHERE f.id = $1::uuid
+                       AND ($2::uuid IS NULL OR e.document_id = $2::uuid)",
                 )
                 .bind(file_id.as_uuid())
                 .bind(document_id.map(DocumentUuid::into_uuid))
@@ -141,12 +142,12 @@ pub async fn restore_file(
 
                 // Plain SELECT first so read-only callers get WriteAccessDenied instead of NotFound.
                 let existing = sqlx::query(
-                    "SELECT f.id, f.document_id, f.filename, f.archived_at,
+                    "SELECT f.id, e.document_id, f.filename, e.archived_at,
                             (i.archived_at IS NOT NULL) AS document_archived,
-                            context.my_document_access(f.document_id) AS my_access
-                     FROM vault.files f
-                     JOIN context.documents i ON i.id = f.document_id
-                     WHERE f.id = $1::uuid AND NOT f.superseded",
+                            context.my_document_access(e.document_id) AS my_access
+                     FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                     JOIN context.documents i ON i.id = e.document_id
+                     WHERE f.id = $1::uuid AND f.replaced_at IS NULL",
                 )
                 .bind(file_id.as_uuid())
                 .fetch_optional(&mut **tx)
@@ -189,11 +190,12 @@ pub async fn restore_file(
                 .await?;
 
                 let updated = sqlx::query(
-                    "UPDATE vault.files
+                    "UPDATE vault.entries e
                      SET archived_at = NULL
-                     WHERE id = $1::uuid
-                       AND archived_at IS NOT NULL AND NOT superseded
-                     RETURNING id, document_id, filename",
+                     FROM vault.file_versions f
+                     WHERE f.id = $1::uuid AND f.entry_id = e.id AND f.replaced_at IS NULL
+                       AND e.archived_at IS NOT NULL
+                     RETURNING f.id, e.document_id, f.filename",
                 )
                 .bind(file_id.as_uuid())
                 .fetch_optional(&mut **tx)
@@ -243,7 +245,7 @@ pub async fn check_upload_document(
                 if !has_vault_write {
                     return Err(AppError::tool(
                         ErrorCode::VaultAccessDenied,
-                        "Token lacks required `vault.files` write privileges or scope.",
+                        "This access does not include adding files. It needs the scope `vault:write`.",
                     ));
                 }
 
@@ -299,9 +301,10 @@ pub async fn check_upload_document(
                 // Q3: Optional replacement target must be an active file on the exact same document
                 let replacing = if let Some(rep_id) = replace_file_id {
                     let rf = sqlx::query(
-                        "SELECT id, filename, mime_type
-                         FROM vault.active_files
-                         WHERE id = $1::uuid AND document_id = $2::uuid",
+                        "SELECT f.id, f.filename, f.mime_type
+                         FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                         WHERE f.id = $1::uuid AND e.document_id = $2::uuid
+                           AND f.replaced_at IS NULL AND e.archived_at IS NULL",
                     )
                     .bind(rep_id.as_uuid())
                     .bind(document_id.as_uuid())

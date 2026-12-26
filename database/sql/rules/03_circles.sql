@@ -31,8 +31,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
     SELECT FROM context.document_circles dc
     WHERE dc.circle = p_circle
-      AND (EXISTS (SELECT FROM vault.secrets s WHERE s.document_id = dc.document_id)
-        OR EXISTS (SELECT FROM vault.files f WHERE f.document_id = dc.document_id AND f.is_secret)));
+      AND EXISTS (SELECT FROM vault.entries e WHERE e.document_id = dc.document_id AND e.is_secret AND e.archived_at IS NULL));
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
 

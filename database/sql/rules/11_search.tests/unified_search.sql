@@ -1,5 +1,7 @@
 -- Search is discovery only, including for agents with document-only access.
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 SET LOCAL track_functions = 'all';
 \ir ../../helpers/search_targets.sql
@@ -23,16 +25,13 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES('search_author','Home') RETURNING id INTO doc;
   INSERT INTO context.documents(space,title) VALUES('search_author','Other') RETURNING id INTO restricted;
-  INSERT INTO vault.secrets(document_id,data) VALUES
-    (doc,'{"wifi_password":"v1:0000000000000000:hiddenvalue", "router":"v1:0000000000000000:privatekey"}'),
-    (restricted,'{"wifi_code":"v1:0000000000000000:hiddenvalue"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret) VALUES
-    (doc,'wifi.pdf','application/pdf',pg_temp.blob('ordinary'),false) RETURNING id INTO pdf;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret) VALUES
-    (doc,'wifi.pdf','application/pdf',pg_temp.blob('protected'),true),
-    (restricted,'wifi.pdf','application/pdf',pg_temp.blob('protected'),true);
+  PERFORM pg_temp.field(doc,'wifi_password','hiddenvalue'), pg_temp.field(doc,'router','privatekey'),
+    pg_temp.field(restricted,'wifi_code','hiddenvalue');
+  pdf := vault.save_file(doc, 'wifi.pdf', 'application/pdf', pg_temp.blob('ordinary'), false);
+  PERFORM vault.save_file(doc, 'wifi.pdf', 'application/pdf', pg_temp.blob('protected'), true),
+    vault.save_file(restricted, 'wifi.pdf', 'application/pdf', pg_temp.blob('protected'), true);
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,2,'indexword' FROM vault.files WHERE id=pdf;
+    SELECT id,checksum,1,2,'indexword' FROM pg_temp.files WHERE id=pdf;
   IF (SELECT count(*) FROM pg_temp.search_targets('wifi',true,1)) <> 5
      OR (SELECT count(*) FROM pg_temp.search_targets('wifi',false,1)) <> 1
      OR EXISTS (SELECT FROM pg_temp.search_targets('hiddenvalue',true,1))
@@ -61,7 +60,7 @@ BEGIN
     RAISE EXCEPTION 'a note that mentions the words came before the field';
   END IF;
   INSERT INTO context.documents(space,title) VALUES('search_author','Garden shed') RETURNING id INTO shed;
-  INSERT INTO vault.secrets(document_id,data) VALUES(shed,'{"code_for_the_door":"v1:0000000000000000:hiddenvalue","is_active":"v1:0000000000000000:true"}');
+  PERFORM pg_temp.field(shed,'code_for_the_door','hiddenvalue'), pg_temp.field(shed,'is_active','true');
   SELECT string_agg(q,', ') INTO wrong FROM (VALUES
     ('"garden shed" door','code_for_the_door'),('"shed code" door',NULL),('"shed garden" door',NULL),
     ('the shed',NULL),('what is the shed',NULL),('what is the shed door','code_for_the_door')
@@ -69,20 +68,18 @@ BEGIN
     (SELECT string_agg(t.label,',') FROM pg_temp.search_targets(q,true,1) t WHERE kind='secret_field');
   IF wrong IS NOT NULL THEN RAISE EXCEPTION 'a filler word matched a field name for: %',wrong; END IF;
   INSERT INTO context.documents(space,title) SELECT 'search_author','Lock '||n FROM generate_series(1,20) n;
-  INSERT INTO vault.secrets(document_id,data)
-    SELECT id,'{"pin":"v1:0000000000000000:hiddenvalue"}' FROM context.documents WHERE title LIKE 'Lock %';
+  PERFORM pg_temp.field(id,'pin','hiddenvalue') FROM context.documents WHERE title LIKE 'Lock %';
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0);
   IF (SELECT count(*) FROM pg_temp.search_targets('pin for lock',true,1)) <> 20 THEN RAISE EXCEPTION 'missing shared field name'; END IF;
   splits := coalesce(pg_stat_get_xact_function_calls('context.page_vector(text)'::regprocedure),0)-splits;
   IF splits<>0 THEN RAISE EXCEPTION 'a search split % stored names or titles into words',splits; END IF;
-  UPDATE vault.files SET is_secret=true WHERE id=pdf;
+  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = pdf);
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   IF EXISTS (SELECT FROM pg_temp.search_targets('indexword',true,1)) THEN
     RAISE EXCEPTION 'protected page still searchable';
   END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    VALUES (doc,'plain.txt','text/plain',pg_temp.blob('ordinary'));
+  PERFORM vault.save_file(doc, 'plain.txt', 'text/plain', pg_temp.blob('ordinary'));
   PERFORM set_config('myctx.user_id',other_uid::text,true);
   IF EXISTS (SELECT FROM pg_temp.search_targets('wifi',true,1))
      OR EXISTS (SELECT FROM pg_temp.search_targets('home password',true,1))

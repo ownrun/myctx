@@ -35,6 +35,7 @@ CREATE TABLE context.audit_log (
       'context.documents',
       'vault.secrets',
       'vault.files',
+      'vault.entries',
       'context.circles',
       'context.circle_members',
       'context.document_members',
@@ -53,4 +54,4 @@ CREATE INDEX idx_audit_log_document_version ON context.audit_log (document_id, d
 WHERE table_name = 'context.documents' AND document_version IS NOT NULL;
 ALTER TABLE context.audit_log ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.audit_log IS
-'Append-only, RLS-protected change & version history. For context.documents: old_data holds diff-only prior values and new_data holds the full snapshot at document_version (exposed via context.document_versions). vault.secrets logs key names only; vault.files logs metadata only. App roles have SELECT only.';
+'Append-only, RLS-protected change & version history. For context.documents: old_data holds diff-only prior values and new_data holds the full snapshot at document_version (exposed via context.document_versions). vault.entries never logs values, and older records use vault.secrets and vault.files. App roles have SELECT only.';

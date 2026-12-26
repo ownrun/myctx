@@ -95,11 +95,9 @@ BEGIN
   ASSERT context.set_document_key(v_doc_id, repeat('u', 200)), '200-char user key must pass';
   ASSERT context.set_document_key(v_doc_id, 'café-東京-key'), 'Unicode user key must pass';
 
-  -- Valid vault.files boundary (1024 chars and Unicode).
-  INSERT INTO vault.files (document_id, filename, mime_type, external_uri)
-  VALUES (v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', 'paperless:doc/1')
-  RETURNING id INTO v_file_id;
-  UPDATE vault.files SET filename = 'résumé-東京.pdf' WHERE id = v_file_id;
+  -- Valid vault.file_versions boundary (1024 chars and Unicode).
+  v_file_id := vault.save_file(v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', NULL, p_external_uri => 'paperless:doc/1');
+  PERFORM vault.save_file(v_doc_id, 'résumé-東京.pdf', 'application/pdf', NULL, p_external_uri => 'paperless:doc/1');
 
   -- Valid ingest.imap_cursors boundary (200 chars and Unicode).
   INSERT INTO ingest.imap_cursors (source_id, folder, uidvalidity, last_uid)
@@ -187,7 +185,7 @@ BEGIN
     ASSERT v_state = '23514', format('bad document_keys.key %L must fail check_violation', v_bad);
   END LOOP;
 
-  -- 6. Runtime CHECK rejections on vault.files.filename.
+  -- 6. Runtime CHECK rejections on vault.file_versions.filename.
   FOREACH v_bad IN ARRAY ARRAY[
     '',
     '   ',
@@ -200,9 +198,9 @@ BEGIN
   ] LOOP
     v_state := NULL;
     BEGIN
-      UPDATE vault.files SET filename = v_bad WHERE id = v_file_id;
+      PERFORM vault.save_file(v_doc_id, v_bad, 'application/pdf', NULL, p_external_uri => 'paperless:doc/1');
     EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-    ASSERT v_state = '23514', format('bad vault.files.filename %L must fail check_violation', v_bad);
+    ASSERT v_state = '23514', format('bad vault.file_versions.filename %L must fail check_violation', v_bad);
   END LOOP;
 
   -- 7. Runtime CHECK rejections on ingest.imap_cursors.folder.
@@ -276,7 +274,7 @@ BEGIN
   ASSERT v_state = '23514', '64-char space must fail documents_space_check';
 
   ALTER TABLE context.documents DISABLE TRIGGER USER;
-  ALTER TABLE vault.files DISABLE TRIGGER USER;
+  ALTER TABLE vault.file_versions DISABLE TRIGGER USER;
 
   v_state := NULL;
   BEGIN
@@ -328,11 +326,11 @@ BEGIN
 
   v_state := NULL;
   BEGIN
-    UPDATE vault.files SET filename = ' untrimmed.pdf ' WHERE id = v_file_id;
+    UPDATE vault.file_versions SET filename = ' untrimmed.pdf ' WHERE id = v_file_id;
   EXCEPTION WHEN check_violation THEN v_state := SQLSTATE; END;
-  ASSERT v_state = '23514', 'untrimmed filename must fail files_filename_check';
+  ASSERT v_state = '23514', 'untrimmed filename must fail its type';
 
-  ALTER TABLE vault.files ENABLE TRIGGER USER;
+  ALTER TABLE vault.file_versions ENABLE TRIGGER USER;
   ALTER TABLE context.documents ENABLE TRIGGER USER;
 
 END $$;

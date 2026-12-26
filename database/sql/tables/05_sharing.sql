@@ -4,7 +4,6 @@ CREATE TABLE context.document_members (
   document_id uuid NOT NULL REFERENCES context.documents (id),
   role context.acl_role NOT NULL,
   from_version integer DEFAULT 1 NOT NULL CHECK (from_version >= 1),
-  from_secret_version integer DEFAULT 1 NOT NULL CHECK (from_secret_version >= 1),
   added_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   added_at timestamptz DEFAULT now() NOT NULL,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
@@ -18,7 +17,6 @@ CREATE TABLE context.document_circles (
   circle context.circle_name NOT NULL REFERENCES context.circles (name),
   access context.circle_access DEFAULT 'write' NOT NULL,
   from_version integer DEFAULT 1 NOT NULL CHECK (from_version >= 1),
-  from_secret_version integer DEFAULT 1 NOT NULL CHECK (from_secret_version >= 1),
   added_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   added_at timestamptz DEFAULT now() NOT NULL,
   PRIMARY KEY (document_id, circle)

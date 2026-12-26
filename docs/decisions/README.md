@@ -25,7 +25,7 @@ These records explain why we chose a design. For current behavior see
 - [Keep the current SQL in files, migrate only tables and data](0013-sql-layout.md)
 - [Decide by ID, not by a name someone typed](0014-ids-not-names.md)
 - [Store contents once, apart from the files](0015-shared-contents.md)
-- [Keep files and secret fields in one table](0016-one-table-for-vault-entries.md)
+- [Give files and secret fields one entry and exact versions](0016-vault-entries-and-versions.md)
 - [Lock in the database, and store files so that they need no lock](0018-locking.md)
 
 <a name="earlier-rfcs"></a>

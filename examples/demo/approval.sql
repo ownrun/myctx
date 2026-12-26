@@ -10,8 +10,9 @@ SET LOCAL myctx.actor = 'demo-console';
   VALUES ('01a2d000-0000-7000-8000-000000000042', 'demo_dad', 'Home Wi-Fi', 'The guest network is Maple.')
   RETURNING id AS wifi_document \gset
   -- DEMO-maple-42 and DEMO-private, encrypted for this document with the key in compose.yaml.
-  INSERT INTO vault.secrets(document_id, data) VALUES
-    ('01a2d000-0000-7000-8000-000000000042', '{"wifi_password":"v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw","router_pin":"v1:9b3738f3e41c42d4:XQBI7VvfrpWMfRZpKq1JWpgjSchixZxHNvCcGjSE4KrWl9uIziAQlSx4"}');
+  SELECT
+    vault.save_field('01a2d000-0000-7000-8000-000000000042', 'wifi_password', 'v1:9b3738f3e41c42d4:TipvQSNOwr09WNrdWuqgKxzk4bBWzhlknG4MveESNhotl1OvAbWIMiukdw') AS wifi_field,
+    vault.save_field('01a2d000-0000-7000-8000-000000000042', 'router_pin', 'v1:9b3738f3e41c42d4:XQBI7VvfrpWMfRZpKq1JWpgjSchixZxHNvCcGjSE4KrWl9uIziAQlSx4') AS pin_field \gset
 \else
   SELECT id AS wifi_document FROM context.documents
   WHERE space = 'demo_dad' AND title = 'Home Wi-Fi' \gset

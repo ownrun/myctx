@@ -1,6 +1,8 @@
 -- Exercise the agent ceiling through the normal RLS roles. No Console grant
 -- can make an inaccessible record visible or turn one field into file access.
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('limit_owner'), ('limit_other');
 INSERT INTO context.embedding_users (user_id, include_files)
@@ -28,7 +30,7 @@ DECLARE
   scopes text[] := ARRAY['context:read','context:write','sharing:write','vault:read','vault:write','sources:read'];
 BEGIN
   SET LOCAL ROLE myctx_user;
-  IF has_function_privilege('vault.log_approved_field(uuid,integer,text,text[])','EXECUTE') THEN
+  IF has_function_privilege('vault.log_opened(uuid[])','EXECUTE') THEN
     RAISE EXCEPTION 'Vault role can call the private approval audit writer';
   END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -44,9 +46,10 @@ BEGIN
   INSERT INTO context.document_circles(document_id,circle,access) VALUES
     (shared,'agent_selected','read'),(shared,'agent_hidden','read'),(hidden,'agent_hidden','read');
   INSERT INTO context.document_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
-  INSERT INTO vault.secrets(document_id,data) VALUES(direct,'{"pin":"v1:0000000000000000:123","sibling":"v1:0000000000000000:abc"}'),(hidden,'{"pin":"v1:0000000000000000:456"}'),(shared,'{"pin":"v1:0000000000000000:789"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES
-    (direct,'visible.txt','text/plain',pg_temp.blob('visible')),(hidden,'hidden.txt','text/plain',pg_temp.blob('hidden'));
+  PERFORM pg_temp.field(direct,'pin','123'), pg_temp.field(direct,'sibling','abc'),
+    pg_temp.field(hidden,'pin','456'), pg_temp.field(shared,'pin','789');
+  PERFORM vault.save_file(direct, 'visible.txt', 'text/plain', pg_temp.blob('visible')),
+    vault.save_file(hidden, 'hidden.txt', 'text/plain', pg_temp.blob('hidden'));
 
   -- Every transaction below names its assistant or is the console. Registering needs neither.
   PERFORM set_config('myctx.caller','',true);
@@ -97,7 +100,7 @@ BEGIN
   PERFORM set_config('myctx.embedding_search','',true);
   IF context.has_scope('sharing:write') OR context.has_scope('sources:read')
     OR context.has_scope('vault:read') OR context.has_scope('vault:write')
-    OR EXISTS (SELECT FROM vault.files) OR EXISTS(SELECT FROM context.vault_parent_document_meta(direct,false))
+    OR EXISTS (SELECT FROM pg_temp.files) OR EXISTS(SELECT FROM context.vault_parent_document_meta(direct,false))
     THEN RAISE EXCEPTION 'agent exceeded scope limit'; END IF;
   UPDATE context.circles SET archived_at=now() WHERE name='agent_selected';
   IF FOUND THEN RAISE EXCEPTION 'limited agent archived a selected circle'; END IF;
@@ -110,7 +113,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','context:read',true);
   PERFORM set_config('myctx.secret_client',(client || jsonb_build_object(
      'binding','token','connection_until',extract(epoch FROM now())::bigint+600))::text,true);
-  IF EXISTS (SELECT FROM vault.files) OR EXISTS (SELECT FROM vault.secrets)
+  IF EXISTS (SELECT FROM vault.entries)
      OR (SELECT count(*) FROM context.documents) <> 2 OR context.has_scope('vault:read')
      OR vault.request_secret_key(hidden,'pin',NULL)->>'status' <> 'denied' THEN
     RAISE EXCEPTION 'secret request widened access'; END IF;
@@ -147,7 +150,7 @@ BEGIN
   PERFORM set_config('myctx.agent_id',aid,true);
   PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
   IF (SELECT count(*) FROM context.documents) <> 1 OR context.my_document_access(shared) < 1
-     OR EXISTS(SELECT FROM vault.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
+     OR EXISTS(SELECT FROM pg_temp.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
   IF (SELECT array_agg(id) FROM context.embedding_search_documents(true) d(id)) IS DISTINCT FROM ARRAY[shared]
      OR (SELECT array_agg(id) FROM context.search_readable_documents() d(id)) IS DISTINCT FROM ARRAY[shared] THEN
     RAISE EXCEPTION 'search retained a revoked direct grant';
@@ -161,7 +164,7 @@ BEGIN
   IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
     RAISE EXCEPTION 'limited agent moved a record outside its selection (%)', detail; END IF;
   PERFORM set_config('myctx.agent_id',other,true);
-  IF (SELECT count(*) FROM context.documents) <> 3 OR (SELECT count(*) FROM vault.files) <> 2
+  IF (SELECT count(*) FROM context.documents) <> 3 OR (SELECT count(*) FROM pg_temp.files) <> 2
      THEN RAISE EXCEPTION 'sibling registration restricted'; END IF;
 
   -- With files disabled the vault guard stops only a record with a secret or file.

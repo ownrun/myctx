@@ -38,7 +38,7 @@ use myctx_wire::content::{
     DocumentDetailQuery, DocumentsQuery, FileProtectionRequest, FileVersionsResponse, FilesQuery,
     FilesResponse, MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
     MultipartStatusResponse, PutSecretRequest, PutSecretResponse, RestoreFileVersionResponse,
-    SecretReadView, SecretRevealRequest, SecretRevealResponse, SecretVersionsResponse,
+    SecretReadView, SecretRevealRequest, SecretRevealResponse, SecretVersionView,
     UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
 };
 use myctx_wire::sources::{
@@ -596,7 +596,7 @@ impl ConsoleApi {
         self.call(ApiRequest::post(format!("/api/content/documents/{id}/secret/reveal")).json(req))
     }
 
-    pub fn document_secret_versions(&self, id: DocumentUuid) -> ApiCall<SecretVersionsResponse> {
+    pub fn document_secret_versions(&self, id: DocumentUuid) -> ApiCall<Vec<SecretVersionView>> {
         self.call(ApiRequest::get(format!(
             "/api/content/documents/{id}/secret/versions"
         )))

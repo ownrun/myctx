@@ -1,5 +1,7 @@
 -- Exercise the durable queue even on installations without pgvector.
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('queue_owner'), ('queue_writer');
 INSERT INTO context.embedding_users (user_id, include_files)
@@ -89,15 +91,15 @@ BEGIN
     END IF;
 
     SET LOCAL ROLE myctx_user;
-    INSERT INTO vault.secrets(document_id,data) VALUES (personal,'{"one":"v1:0000000000000000:a"}');
+    PERFORM pg_temp.field(personal,'one','a');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
     SET LOCAL ROLE myctx_user;
-    UPDATE vault.secrets SET data='{"one":"v1:0000000000000000:b"}' WHERE document_id=personal;
+    PERFORM pg_temp.field(personal,'one','b');
     RESET ROLE;
     PERFORM pg_temp.take_jobs('{}');
     SET LOCAL ROLE myctx_user;
-    UPDATE vault.secrets SET data='{"one":"v1:0000000000000000:b","two":"v1:0000000000000000:c"}' WHERE document_id=personal;
+    PERFORM pg_temp.field(personal,'two','c');
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal]);
 
@@ -105,15 +107,14 @@ BEGIN
         VALUES ('default','v1',1024,true,'active'),('green','v2',1024,false,'indexing');
     IF EXISTS (SELECT FROM context.embedding_queue_state) THEN RAISE EXCEPTION 'Stale model state'; END IF;
     SET LOCAL ROLE myctx_user;
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-        VALUES (personal,'multi.pdf','application/pdf',pg_temp.blob('fixture')) RETURNING id INTO attachment;
+    attachment := vault.save_file(personal, 'multi.pdf', 'application/pdf', pg_temp.blob('fixture'));
     RESET ROLE;
     PERFORM pg_temp.take_jobs(ARRAY[personal],2);
     before_count := pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)
                   + pg_stat_get_xact_tuples_updated('context.embedding_work'::regclass);
     SET LOCAL ROLE myctx_user;
     INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-        SELECT id,checksum,1,n,'page '||n FROM vault.files,generate_series(1,100) n WHERE id=attachment;
+        SELECT id,checksum,1,n,'page '||n FROM pg_temp.files,generate_series(1,100) n WHERE id=attachment;
     RESET ROLE;
     IF pg_stat_get_xact_tuples_inserted('context.embedding_work'::regclass)
        + pg_stat_get_xact_tuples_updated('context.embedding_work'::regclass)-before_count<>2 THEN

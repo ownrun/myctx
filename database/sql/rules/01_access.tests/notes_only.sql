@@ -1,6 +1,7 @@
 -- One role serves every request, so only the scopes keep a token for notes away from files, secrets
 -- and assistants. The lists come from the catalog: a new table needs a row here, a new function a call.
 BEGIN;
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('n_mom');
@@ -18,6 +19,8 @@ DECLARE
   item      record;
   got       text;
   n         bigint;
+  field uuid;
+  secret_file uuid;
 BEGIN
   PERFORM set_config('myctx.user_id', mom::text, true);
   PERFORM set_config('myctx.scopes', 'console:full', true);
@@ -25,32 +28,41 @@ BEGIN
   INSERT INTO context.circles (name) VALUES ('n_trip');
   INSERT INTO context.documents (space, title) VALUES ('n_mom', 'Bank') RETURNING id INTO doc;
   INSERT INTO context.documents (space, title) VALUES ('n_mom', 'Empty') RETURNING id INTO empty_doc;
-  INSERT INTO vault.secrets (document_id, data) VALUES (doc, '{"code":"v1:0000000000000000:x"}');
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-    VALUES (doc, 'plan.txt', 'text/plain', pg_temp.blob('x')) RETURNING id, checksum INTO file, sha;
+  field := pg_temp.field(doc, 'code', 'x');
+  sha := pg_temp.blob('x');
+  file := vault.save_file(doc, 'plan.txt', 'text/plain', sha);
   INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body) VALUES (file, sha, 1, 1, 'Tent');
+  secret_file := vault.save_file(doc, 'codes.txt', 'text/plain', sha, true);
   RESET ROLE;
   INSERT INTO vault.agents (user_id, agent_id, default_name, last_seen) VALUES (mom, repeat('a', 64), 'Helper', now());
   INSERT INTO vault.agent_scopes VALUES (mom, repeat('a', 64), '{context:read}', now() + interval '1 hour');
   INSERT INTO vault.agent_documents VALUES (mom, repeat('a', 64), doc);
   INSERT INTO vault.agent_circles VALUES (mom, repeat('a', 64), 'n_trip');
-  INSERT INTO vault.secret_approvals (user_id, document_id, agent_id, binding, key_name, secret_version)
-    VALUES (mom, doc, repeat('a', 64), 'token', 'code', 1) RETURNING id INTO approval;
+  INSERT INTO vault.secret_approvals (user_id, document_id, agent_id, binding, key_name, field_id)
+    VALUES (mom, doc, repeat('a', 64), 'token', 'code', field) RETURNING id INTO approval;
 
   INSERT INTO attempts VALUES
-    ('vault.files', format('INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-      VALUES (%L, ''new.txt'', ''text/plain'', %L)', doc, sha)),
+    ('vault.file_versions', format('INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
+      VALUES (%L, 2, ''new.txt'', ''text/plain'', %L)', (SELECT entry_id FROM vault.file_versions WHERE id = file), sha)),
+    ('vault.field_versions', format('INSERT INTO vault.field_versions (entry_id, revision, value)
+      VALUES (%L, 2, ''v1:0000000000000000:x'')', (SELECT entry_id FROM vault.field_versions WHERE id = field))),
     ('vault.file_pages', format('INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
       VALUES (%L, %L, 1, 2, ''x'')', file, sha)),
-    ('vault.secrets', format('INSERT INTO vault.secrets (document_id, data) VALUES (%L, ''{}'')', empty_doc)),
+    ('vault.entries', format('INSERT INTO vault.entries (document_id, kind) VALUES (%L, ''file'')', empty_doc)),
+    ('vault.save_file(uuid,text,text,text,boolean,text,text,uuid,uuid)',
+      format('SELECT vault.save_file(%L, ''new.txt'', ''text/plain'', %L)', doc, sha)),
+    ('vault.save_field(uuid,text,text,uuid)',
+      format('SELECT vault.save_field(%L, ''new'', ''v1:0000000000000000:x'')', empty_doc)),
+    ('vault.can_add_version(uuid)',
+      format('SELECT vault.can_add_version(%L)', (SELECT entry_id FROM vault.file_versions WHERE id = file))),
     ('vault.add_blob(text,bigint,text)', format('SELECT ''added'' FROM vault.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
     ('vault.agent_includes(text,uuid)', format('SELECT vault.agent_includes(repeat(''a'', 64), %L)', doc)),
     ('vault.decide_secret_request(uuid,text)', format('SELECT vault.decide_secret_request(%L, ''deny'')', approval)),
     ('vault.forget_agent(text)', 'SELECT vault.forget_agent(repeat(''a'', 64))'),
     ('vault.has_contents(uuid,text)', format('SELECT vault.has_contents(%L, %L)', doc, sha)),
     ('vault.limit_new_agents(boolean)', 'SELECT vault.limit_new_agents(true)'),
-    ('vault.log_secret_read(uuid,integer,text,text[])',
-      format('SELECT ''logged'' FROM vault.log_secret_read(%L, 1, ''n_mom'', ''{code}'')', doc)),
+    ('vault.log_secret_read(uuid[])', format('SELECT ''logged'' FROM vault.log_secret_read(ARRAY[%L::uuid])', field)),
+    ('vault.log_secret_file_read(uuid)', format('SELECT ''logged'' FROM vault.log_secret_file_read(%L)', secret_file)),
     ('vault.new_agents_limited()', 'SELECT vault.new_agents_limited()'),
     ('vault.redeem_secret_file(uuid,uuid)', format('SELECT filename FROM vault.redeem_secret_file(%L, %L)', file, approval)),
     ('vault.request_secret_key(uuid,text,uuid)',
@@ -63,7 +75,7 @@ BEGIN
     -- These read the same tables from schema context.
     ('context.vault_parent_document_meta', format('SELECT id FROM context.vault_parent_document_meta(%L)', doc)),
     ('context.search_ordinary_files', format('SELECT id FROM context.search_ordinary_files(ARRAY[%L::uuid])', file)),
-    ('context.file_history_visible', format('SELECT context.file_history_visible(%L)', file)),
+    ('context.entry_history_visible', format('SELECT context.entry_history_visible(NULL, %L)', file)),
     ('context.lock_embedding_page', format('SELECT context.lock_embedding_page(uuidv7(), %L, 1, 1)', file)),
     ('context.upload_budget', 'SELECT ''budget'' FROM context.upload_budget(true, NULL)'),
     ('context.target_embeddings', 'SELECT label FROM context.target_embeddings');

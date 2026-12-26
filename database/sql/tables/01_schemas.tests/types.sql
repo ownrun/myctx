@@ -71,6 +71,10 @@ BEGIN
     'mime_type', ARRAY['a/b', 'application/pdf', 'image/svg+xml', repeat('a', 126) || '/b'],
     ARRAY['', 'a', 'a/', '/b', 'a/b/c', 'A/b', 'a/b; c=d', ' a/b', 'a/b ', '.a/b', repeat('a', 127) || '/b']
   ),
+    'encrypted_value', ARRAY['v1:00000000000000aa:x-_9'],
+    ARRAY['', 'a', 'v1:00aa:x', 'v1:00000000000000aa:', 'v1:a password with spaces']
+  ),
+  ('entry_kind', ARRAY['file', 'field'], ARRAY[]::text[]),
   ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
   ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
   ('approval_decision', ARRAY['pending', 'once', 'always'], ARRAY['', 'Once', 'never']),

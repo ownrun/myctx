@@ -75,7 +75,7 @@ fn render_detail(
         raw.can_access_vault,
         raw.secret_privileges.can_select_secrets,
         raw.secret_privileges.can_write_secrets,
-        raw.secret_version.is_some(),
+        raw.field_entries.any,
         raw.my_access,
         raw.archived_at.is_some(),
     );
@@ -99,7 +99,7 @@ fn render_detail(
         updated_at: raw.updated_at,
         archived_at: raw.archived_at,
         has_secret,
-        secret_version: raw.secret_version,
+        secret_fields: raw.field_entries.current,
         can_reveal_secret,
         can_manage_secret,
         my_access: raw.my_access,

@@ -211,9 +211,11 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
              ), blob AS (
                INSERT INTO vault.blobs (sha256, size_bytes, uri)
                VALUES ($1, octet_length($2), $3) RETURNING sha256
+             ), entry AS (
+               INSERT INTO vault.entries (document_id, kind) SELECT id, 'file' FROM document RETURNING id
              )
-             INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-             SELECT id, 'poles.txt', 'text/plain', sha256 FROM document, blob",
+             INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
+             SELECT id, 1, 'poles.txt', 'text/plain', sha256 FROM entry, blob",
         )
         .bind(stored.sha256_hex.as_str())
         .bind(contents)

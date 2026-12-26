@@ -471,7 +471,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     assert_eq!(rot.reencrypted, 1);
     assert_eq!(rot.failed, 0);
     let uri_after: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_g1_active)
             .fetch_one(&ctx.context_pool)
             .await?;
@@ -547,8 +547,8 @@ async fn phase_migrate_local_to_enc_and_recover(
     assert!(mig_l2e.verified);
 
     let (migrated_uri, kept_sha): (String, String) = sqlx::query_as(
-        "SELECT b.uri, f.checksum FROM vault.files f
-             JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1",
+        "SELECT b.uri, f.checksum FROM vault.file_versions f
+             JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1",
     )
     .bind(f_cas)
     .fetch_one(&ctx.context_pool)
@@ -758,8 +758,8 @@ async fn check_attachment(
     expected: &[u8],
 ) -> Result<()> {
     let uri: String = sqlx::query_scalar(
-        "SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256
-         WHERE f.id = $1 AND f.document_id = $2",
+        "SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
+         JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = $1 AND e.document_id = $2",
     )
     .bind(file)
     .bind(document)

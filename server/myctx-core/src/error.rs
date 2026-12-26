@@ -192,6 +192,10 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
+/// Two people saved the same thing, and this one was second.
+const REPLACED: &str =
+    "The file or field was changed or removed in the meantime. Reload it and try again.";
+
 impl AppError {
     pub fn tool(code: ErrorCode, message: impl Into<String>) -> Self {
         Self::Tool {
@@ -374,11 +378,14 @@ impl AppError {
                                 ErrorCode::ExternalKeyConflict,
                                 "Document is already linked to this circle.",
                             )
-                        } else if constraint == "uq_vault_files_document_uri" {
-                            Self::Conflict(
-                                "This identical file is already attached to the document."
-                                    .to_string(),
-                            )
+                        } else if matches!(
+                            constraint,
+                            "file_versions_revision"
+                                | "file_versions_current"
+                                | "field_versions_revision"
+                                | "field_versions_current"
+                        ) {
+                            Self::Conflict(REPLACED.to_string())
                         } else if constraint == "uq_mcp_blob_uploads_cap_hash" {
                             Self::Conflict(
                                 "An active upload session already exists for this upload link."
@@ -426,13 +433,14 @@ impl AppError {
                             ErrorCode::InvalidInput,
                             "Circle name conflicts with an existing user.",
                         ),
-                        "member_not_found" => {
-                            Self::tool(ErrorCode::InvalidInput, "Target member does not exist.")
-                        }
-                        _ if constraint == "secrets_data_max_bytes" => Self::tool(
+                        "version_replaced" => Self::Conflict(REPLACED.to_string()),
+                        "secret_too_large" => Self::tool(
                             ErrorCode::InvalidInput,
                             "The secret is too large to store. Use fewer fields or shorter values.",
                         ),
+                        "member_not_found" => {
+                            Self::tool(ErrorCode::InvalidInput, "Target member does not exist.")
+                        }
                         _ => Self::tool(
                             ErrorCode::InvalidInput,
                             "Input violated a database validation constraint (check space, circle, title, mime_type, or file size).",

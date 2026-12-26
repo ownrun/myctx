@@ -8,9 +8,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jiff::{SignedDuration, Timestamp};
 use myctx_types::{
-    AclRole, AgentId, ApprovalUuid, CircleAccess, CircleName, ConnectionId, DocumentUuid, FileUuid,
-    OidcProviderId, ProviderRegistrationMode, SecretFieldId, SessionUuid, SourceUuid, SpaceName,
-    StoredOidcIssuer, UserId, Username,
+    AclRole, AgentId, ApprovalUuid, CircleAccess, CircleName, ConnectionId, DocumentUuid,
+    FieldVersionUuid, FileUuid, OidcProviderId, ProviderRegistrationMode, SecretFieldId,
+    SessionUuid, SourceUuid, SpaceName, StoredOidcIssuer, UserId, Username,
 };
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::auth::{
@@ -21,7 +21,7 @@ use myctx_wire::content::{
     CircleSummary, ContentDocumentDetailResponse, ContentDocumentRelationsResponse,
     ContentDocumentSummary, ContentDocumentsResponse, ContentFileView, ContentOverviewResponse,
     DocumentAccessSummary, DocumentSortOrder, FileListEntry, FilesResponse, ListingMode,
-    PreviewKind, SecretRevealResponse, SpaceSummary, TagSummary,
+    PreviewKind, RevealedFieldView, SecretRevealResponse, SpaceSummary, TagSummary,
 };
 use myctx_wire::sources::{
     ImapTlsModeWire, SourceDefaultsView, SourceKindWire, SourceView, SyncModeWire,
@@ -305,7 +305,7 @@ pub fn document_detail(
         updated_at: DEFAULT_TIMESTAMP,
         archived_at: None,
         has_secret: false,
-        secret_version: None,
+        secret_fields: Vec::new(),
         can_reveal_secret: false,
         can_manage_secret: false,
         my_access: AclRole::Owner,
@@ -511,20 +511,33 @@ pub fn auth_providers_response(providers: Vec<AuthProviderView>) -> AuthProvider
     AuthProvidersResponse { providers }
 }
 
+pub fn field_entry(number: u128) -> Result<FieldVersionUuid> {
+    FieldVersionUuid::from_non_nil(Uuid::from_u128(number))
+        .context("build fixture FieldVersionUuid")
+}
+
+/// The current fields. Their ids are `field_entry(1)`, `field_entry(2)` and so on.
 pub fn secret_reveal_response(
     document_id: DocumentUuid,
-    version: i32,
-    data: Value,
+    fields: &[(&str, &str)],
 ) -> Result<SecretRevealResponse> {
+    let fields = fields
+        .iter()
+        .zip(1..)
+        .map(|((name, value), number)| {
+            Ok(RevealedFieldView {
+                id: field_entry(number)?,
+                name: (*name).to_string(),
+                value: Value::from(*value),
+                created_by: "alice".to_string(),
+                created_at: DEFAULT_TIMESTAMP,
+            })
+        })
+        .collect::<Result<_>>()?;
     Ok(SecretRevealResponse {
         document_id,
-        space: SpaceName::try_new("alice").context("build fixture SpaceName")?,
-        version,
-        latest_version: version,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: DEFAULT_TIMESTAMP,
-        data,
+        version_id: None,
+        fields,
     })
 }
 
@@ -555,7 +568,7 @@ pub fn household_vault_doc(
     doc.created_at = Timestamp::constant(1_797_674_400, 0);
     doc.updated_at = Timestamp::constant(1_797_760_800, 0);
     doc.has_secret = true;
-    doc.secret_version = Some(2);
+    doc.secret_fields = vec![field_entry(1)?];
     doc.can_reveal_secret = true;
     doc.can_manage_secret = true;
     doc.members = vec![
@@ -725,11 +738,8 @@ mod tests {
             )?]))?;
         let _: AuthProvidersResponse = serde_json::from_str(&providers_json)?;
 
-        let reveal_json = serde_json::to_string(&secret_reveal_response(
-            doc_id,
-            1,
-            serde_json::json!({ "pin": "1234" }),
-        )?)?;
+        let reveal_json =
+            serde_json::to_string(&secret_reveal_response(doc_id, &[("pin", "1234")])?)?;
         let _: SecretRevealResponse = serde_json::from_str(&reveal_json)?;
 
         let vault_doc = household_vault_doc(

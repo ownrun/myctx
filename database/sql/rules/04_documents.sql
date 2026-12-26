@@ -200,8 +200,7 @@ BEGIN
        NOT context.my_is_enabled()
        OR NOT context.has_scope('vault:write')
      ) THEN
-    IF EXISTS (SELECT 1 FROM vault.secrets WHERE document_id = OLD.id)
-       OR EXISTS (SELECT 1 FROM vault.files WHERE document_id = OLD.id) THEN
+    IF EXISTS (SELECT 1 FROM vault.entries WHERE document_id = OLD.id) THEN
       RAISE EXCEPTION 'permission denied: cannot move document with vault attachments without vault access'
         USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
     END IF;

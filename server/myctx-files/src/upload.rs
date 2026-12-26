@@ -30,7 +30,7 @@ pub struct DirectUploadRequest {
     pub reason: String,
 }
 
-/// Metadata returned after a file has been stored and committed to `vault.files`.
+/// Metadata returned after a file has been stored and committed to `vault.file_versions`.
 /// Used directly as the `201 Created` JSON payload of `PUT /u/{tok}/raw` and by MCP `upload_file`.
 #[derive(Debug, Clone, Serialize)]
 pub struct UploadedFileResult {
@@ -59,7 +59,7 @@ pub enum ReplaceMissingBehavior {
 }
 
 /// Verify active parent document visibility, document-level write access (`access_level >= 2`),
-/// `vault` schema `USAGE`, `vault:write` scope, `vault.files` `INSERT` (plus `UPDATE` when replacing)
+/// `vault` schema `USAGE`, `vault:write` scope, `vault.file_versions` `INSERT` (plus `UPDATE` when replacing)
 /// privileges, and optional `replace_file_id` existence BEFORE rendering an upload page or writing
 /// bytes to `BlobStore::put` (prevents orphan blobs on unauthorized/demoted/conflicting uploads).
 ///
@@ -117,7 +117,10 @@ pub async fn verify_upload_preflight(
 
     if let Some(old_id) = replace_file_id {
         let old_exists =
-            sqlx::query("SELECT 1 FROM vault.active_files WHERE id = $1 AND document_id = $2")
+            sqlx::query(
+                "SELECT 1 FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                 WHERE f.id = $1 AND e.document_id = $2 AND f.replaced_at IS NULL AND e.archived_at IS NULL",
+            )
                 .bind(old_id.as_uuid())
                 .bind(document_id.as_uuid())
                 .fetch_optional(&mut **tx)
@@ -263,7 +266,7 @@ impl UploadDestination {
     }
 }
 
-/// Parameters for committing a staged upload into `vault.files`.
+/// Parameters for committing a staged upload into `vault.file_versions`.
 pub struct CommitUploadParams {
     pub is_secret: bool,
     pub destination: UploadDestination,
@@ -274,7 +277,7 @@ pub struct CommitUploadParams {
 }
 
 /// Atomically lock the parent document, soft-archive any replaced file, and insert the new
-/// `vault.files` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
+/// `vault.file_versions` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
 pub async fn commit_staged_upload(
     pools: &DbPools,
     write_ctx: &TxContext,
@@ -285,12 +288,12 @@ pub async fn commit_staged_upload(
 }
 
 /// Atomically lock the parent document, soft-archive any replaced file, and insert the new
-/// `vault.files` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
+/// `vault.file_versions` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
 ///
 /// When `preallocated_file_id` is `Some(file_id)` (Phase 2 resumable multipart uploads),
 /// acquires `pg_advisory_xact_lock(hashtextextended('myctx:blob_upload:' || file_id, 0))`
 /// and verifies `context.assert_upload_publishable(file_id, uri)` inside the same
-/// transaction BEFORE inserting `vault.files` with explicit `id = file_id`, holding the lock
+/// transaction BEFORE inserting `vault.file_versions` with explicit `id = file_id`, holding the lock
 /// through `COMMIT` so sweeper abort/delete and publication are mutually exclusive.
 pub async fn commit_staged_upload_with_file_id(
     pools: &DbPools,
@@ -389,40 +392,26 @@ async fn publish_upload(
     // Lock the document first, then the contents. Imports use the same order.
     let (document_id, space) = destination.resolve(tx, &filename).await?;
     add_blob(tx, &staged).await?;
-    let attachment = if let Some(old_id) = replace_file_id {
-        let root: Uuid = sqlx::query_scalar(
-            "UPDATE vault.files SET archived_at = now(), superseded = true
-             WHERE id = $1 AND document_id = $2 AND archived_at IS NULL
-             RETURNING coalesce(attachment_id, id)",
-        )
-        .bind(old_id.as_uuid())
-        .bind(document_id.as_uuid())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?
-        .ok_or_else(|| {
-            AppError::Conflict("The file being replaced was already archived or not found.".into())
-        })?;
-        Some(root)
-    } else {
-        None
-    };
-
-    let row = sqlx::query(
-        "INSERT INTO vault.files (id, document_id, filename, description, mime_type,
-                                  checksum, is_secret, attachment_id)
-         VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id, filename, description, mime_type, checksum,
-                   context.person_name(created_by) AS created_by, created_at",
+    let file_id: Uuid = sqlx::query_scalar(
+        "SELECT vault.save_file($1, $2, $3, $4, $5, $6, p_id => coalesce($7, uuidv7()), p_replaces => $8)",
     )
-    .bind(preallocated_file_id.map(FileUuid::into_uuid))
     .bind(document_id.as_uuid())
     .bind(filename)
-    .bind(description)
     .bind(mime_type)
     .bind(staged.sha256_hex.as_str())
     .bind(is_secret)
-    .bind(attachment)
+    .bind(description)
+    .bind(preallocated_file_id.map(FileUuid::into_uuid))
+    .bind(replace_file_id.map(FileUuid::into_uuid))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let row = sqlx::query(
+        "SELECT id, filename, description, mime_type, checksum,
+                context.person_name(created_by) AS created_by, created_at
+         FROM vault.file_versions WHERE id = $1",
+    )
+    .bind(file_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

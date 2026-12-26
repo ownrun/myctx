@@ -1,5 +1,6 @@
 -- A circle owner learns whether the circle holds a secret, even in a document they cannot open.
 BEGIN;
+\ir ../../helpers/field.sql
 
 INSERT INTO context.users (username) VALUES ('s_mom'), ('s_dad'), ('s_lee');
 
@@ -23,7 +24,7 @@ BEGIN
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: reported a secret that does not exist'; END IF;
   PERFORM set_config('myctx.user_id', v_dad::text, true);
   SET LOCAL ROLE myctx_user;
-  INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"code":"v1:0000000000000000:1234"}');
+  PERFORM pg_temp.field(v_doc, 'code', '1234');
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   IF NOT context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: missed a secret in an active circle'; END IF;
@@ -41,6 +42,15 @@ BEGIN
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   PERFORM set_config('myctx.scopes', 'context:read,context:write', true);
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: answered without sharing:write'; END IF;
+
+  -- A removed field stays in the history, but the document no longer has a secret.
+  PERFORM set_config('myctx.scopes', 'console:full,context:read,context:write,vault:read,vault:write,sharing:write', true);
+  PERFORM set_config('myctx.user_id', v_dad::text, true);
+  IF NOT context.document_has_secret(v_doc) THEN RAISE EXCEPTION 'FAIL: missed a secret in a document'; END IF;
+  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_doc;
+  IF context.document_has_secret(v_doc) THEN RAISE EXCEPTION 'FAIL: a removed field counts for its document'; END IF;
+  PERFORM set_config('myctx.user_id', v_mom::text, true);
+  IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: a removed field counts for its circle'; END IF;
 
 END $$;
 

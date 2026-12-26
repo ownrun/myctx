@@ -422,11 +422,7 @@ pub async fn sources_ui_and_sync(
         .await?;
     assert_eq!(synced_document["space"], env.alice_role);
     let synced_files = json_arr(&synced_document, "files")?;
-    assert_eq!(
-        synced_files.len(),
-        1,
-        "expected PDF attachment in vault.files"
-    );
+    assert_eq!(synced_files.len(), 1, "expected PDF attachment");
     assert_eq!(synced_files[0]["filename"], "permission.pdf");
     assert_eq!(synced_files[0]["mime_type"], "application/pdf");
 
@@ -1202,7 +1198,7 @@ async fn verify_content_preview_api(
     assert_eq!(doc["my_access"], "owner");
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
-                 SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
+                 SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.file_versions WHERE id = $1")
         .bind(file_id).bind(myctx_types::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let page_query = "/api/content/documents?q=verificationphrase";
@@ -1235,7 +1231,7 @@ async fn verify_content_preview_api(
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 3, 'longproof ' || repeat('filler ', 4000) || 'sectionproof of the longproof'
-                 FROM vault.active_files WHERE id = $1")
+                 FROM vault.file_versions WHERE id = $1")
         .bind(file_id).bind(myctx_types::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let query = "q=longproof+sectionproof";
@@ -1467,10 +1463,13 @@ async fn verify_content_preview_api(
     assert_eq!(fresh["status"], "pending");
     alice.decide_secret(&fresh, "deny").await?;
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
-    sqlx::query("UPDATE vault.files SET archived_at = now() WHERE id = $1")
-        .bind(file_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE vault.entries SET archived_at = now()
+                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = $1)",
+    )
+    .bind(file_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     assert!(json_arr(&alice.get_json(url).await?, "files")?.is_empty());
     verify_many_file_matches(env, alice, alice_jwt, json_uuid(&uploaded, "document_id")?).await
@@ -1654,8 +1653,7 @@ async fn verify_many_file_matches(
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-         SELECT $1, 'manyhits-'||n||'.txt','text/plain',$2 FROM generate_series(1,60) n",
+        "SELECT vault.save_file($1, 'manyhits-'||n||'.txt', 'text/plain', $2) FROM generate_series(1,60) n",
     )
     .bind(document)
     .bind(sample)
@@ -1721,7 +1719,6 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         .await?
         .put_secret(
             &fam_document_id.to_string(),
-            0,
             json!({secret_key_name:secret_value}),
         )
         .await?;
@@ -1732,18 +1729,15 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         let inline =
             myctx_database_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
         let inline_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-             VALUES ($1, 'family-dossier.pdf', 'Legacy inline scan', 'application/pdf', $2)
-             RETURNING id",
+            "SELECT vault.save_file($1, 'family-dossier.pdf', 'application/pdf', $2, p_description => 'Legacy inline scan')",
         )
         .bind(fam_document_id)
         .bind(inline)
         .fetch_one(&mut *tx)
         .await?;
         let paperless_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri)
-             VALUES ($1, 'paperless-archive.pdf', 'External Paperless ref', 'application/pdf', 'paperless:doc/999')
-             RETURNING id",
+            "SELECT vault.save_file($1, 'paperless-archive.pdf', 'application/pdf', NULL,
+                    p_description => 'External Paperless ref', p_external_uri => 'paperless:doc/999')",
         )
         .bind(fam_document_id)
         .fetch_one(&mut *tx)
@@ -2395,17 +2389,15 @@ async fn verify_preview_files_and_inline(
         ] {
             let checksum =
                 myctx_database_tests::store_blob(&env.ephemeral_admin_pool, data).await?;
-            let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
-            )
-            .bind(fx.fam_document_id)
-            .bind(fname)
-            .bind(desc)
-            .bind(mime)
-            .bind(checksum)
-            .fetch_one(&mut *tx)
-            .await?;
+            let id: Uuid =
+                sqlx::query_scalar("SELECT vault.save_file($1, $2, $4, $5, p_description => $3)")
+                    .bind(fx.fam_document_id)
+                    .bind(fname)
+                    .bind(desc)
+                    .bind(mime)
+                    .bind(checksum)
+                    .fetch_one(&mut *tx)
+                    .await?;
             seeded.push(id);
         }
         tx.commit().await?;
@@ -2809,10 +2801,6 @@ async fn verify_preview_facets_versions_and_relations(
         .await?
         .text()
         .await?;
-    assert!(
-        !rel_txt.contains("from_secret_version"),
-        "/relations MUST NEVER expose from_secret_version"
-    );
     let rel: Value = serde_json::from_str(&rel_txt)?;
     assert_eq!(rel["document_id"], ver_document_id.to_string());
     assert!(

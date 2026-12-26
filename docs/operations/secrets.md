@@ -124,7 +124,7 @@ If the server starts but the secret fields are missing, look for a warning that 
 | `invalid MYCTX_SECRETS_KEY` | The file must hold 32 bytes as 64 hex characters or base64. |
 | `overly permissive` | Set the mode of the key file to `0400` or `0600`. |
 | `secret values encrypted with key ..., but MYCTX_SECRETS_KEY is key ...` | Restore the earlier key. The two short codes identify the keys and are safe to share. |
-| `secret values that are not encrypted` | An older version saved them. [Encrypt them](../../CHANGELOG.md#encrypt-existing-secrets) once. |
+| `secret values that are not encrypted`, from `myctx db migrate` | A version before v0.1.10 saved them. Nothing was changed. [Encrypt them](../../CHANGELOG.md#encrypt-existing-secrets) with v0.1.10, then run it again. |
 
 ### 4.1 If the key is lost
 

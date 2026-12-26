@@ -6,6 +6,9 @@
 >
 > **Allow once** | **Always allow** | **Deny**
 
+An approval now points to one exact version of a field or file. See
+[decision 0016](0016-vault-entries-and-versions.md).
+
 ## 1. Context
 
 Before this change, enabling [secrets](../sharing.md#vault-access-and-attachments) let an existing PDF reader call

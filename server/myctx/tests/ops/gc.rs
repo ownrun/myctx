@@ -131,14 +131,11 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .bind(&old)
         .execute(&owner)
         .await?;
-    sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-         VALUES ($1,'old.txt','text/plain',$2)",
-    )
-    .bind(json_uuid(&saved, "id")?)
-    .bind(&old)
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
+    sqlx::query("SELECT vault.save_file($1, 'old.txt', 'text/plain', $2)")
+        .bind(json_uuid(&saved, "id")?)
+        .bind(&old)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
     let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
     let options = MigrateBlobsOptions::new(
         StoreName::parse_strict("database")?,
@@ -157,7 +154,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 /// The size recorded on the file with these contents.
 pub async fn file_size(owner: &PgPool, sha256: &str) -> Result<Option<i64>> {
     Ok(
-        sqlx::query_scalar("SELECT size_bytes FROM vault.files WHERE blob_sha256 = $1")
+        sqlx::query_scalar("SELECT size_bytes FROM vault.file_versions WHERE checksum = $1")
             .bind(sha256)
             .fetch_one(owner)
             .await?,

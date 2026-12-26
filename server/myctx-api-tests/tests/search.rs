@@ -67,13 +67,11 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         env.check_indexing_wakeups(embeddings, extraction)?;
     }
 
-    alice.put_secret(id, 0, json!({"code":"first"})).await?;
+    alice.put_secret(id, json!({"code":"first"})).await?;
     env.check_indexing_wakeups(true, false)?;
-    alice.put_secret(id, 1, json!({"code":"second"})).await?;
+    alice.put_secret(id, json!({"code":"second"})).await?;
     env.check_indexing_wakeups(false, false)?;
-    alice
-        .put_secret(id, 2, json!({"door_code":"second"}))
-        .await?;
+    alice.put_secret(id, json!({"door_code":"second"})).await?;
     env.check_indexing_wakeups(true, false)?;
 
     let upload = |filename: &str, bytes: &str| {
@@ -540,31 +538,24 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let doc: Uuid = sqlx::query_scalar(
         "INSERT INTO context.documents(space,title) VALUES(context.acting_user(),'Records') RETURNING id")
         .fetch_one(&mut *tx).await?;
-    sqlx::query(
-        "INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{\"door_code\":\"v1:0000000000000000:value-sentinel\"}')",
-    )
-    .bind(doc)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("SELECT vault.save_field($1, 'door_code', 'v1:0000000000000000:value-sentinel')")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
     let pass = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "boarding pass").await?;
     let receipt =
         myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "purchase receipt").await?;
-    let protected: Uuid = sqlx::query_scalar(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
-         VALUES($1,'private.txt','text/plain',$2,true) RETURNING id",
-    )
-    .bind(doc)
-    .bind(pass)
-    .fetch_one(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-                 VALUES($1,'public.txt','text/plain',$2)",
-    )
-    .bind(doc)
-    .bind(receipt)
-    .execute(&mut *tx)
-    .await?;
+    let protected: Uuid =
+        sqlx::query_scalar("SELECT vault.save_file($1, 'private.txt', 'text/plain', $2, true)")
+            .bind(doc)
+            .bind(pass)
+            .fetch_one(&mut *tx)
+            .await?;
+    sqlx::query("SELECT vault.save_file($1, 'public.txt', 'text/plain', $2)")
+        .bind(doc)
+        .bind(receipt)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     // Raw SQL seeds bypass application signals. Only the extractor can
@@ -991,8 +982,8 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     let utf16 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
     let latin1 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES
-           ($1,'utf16.txt','text/plain',$2), ($1,'latin1.txt','text/plain',$3)",
+        "SELECT vault.save_file($1, 'utf16.txt', 'text/plain', $2),
+                vault.save_file($1, 'latin1.txt', 'text/plain', $3)",
     )
     .bind(doc)
     .bind(utf16)

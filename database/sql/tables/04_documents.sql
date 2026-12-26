@@ -44,7 +44,7 @@ CREATE INDEX idx_documents_search_tsv ON context.documents USING gin (search_tsv
 CREATE INDEX idx_documents_tags ON context.documents USING gin (tags);
 ALTER TABLE context.documents ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.documents IS
-'Single searchable table for family & personal context (1 doc = 1 row, Markdown body, tags for people & topics). Active filter is archived_at IS NULL. Keep raw passport numbers / SSNs in vault.secrets.';
+'Single searchable table for family & personal context (1 doc = 1 row, Markdown body, tags for people & topics). Active filter is archived_at IS NULL. Keep raw passport numbers / SSNs in secret fields (vault.field_versions).';
 COMMENT ON COLUMN context.documents.external_key IS
 'Import key: which source record this document came from. Keys chosen by people are in context.document_keys.';
 COMMENT ON COLUMN context.documents.search_aliases IS

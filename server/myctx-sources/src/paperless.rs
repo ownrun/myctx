@@ -25,7 +25,7 @@ const PAPERLESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAPERLESS_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hard cap on Paperless JSON API responses (`4 MiB`).
 pub const MAX_PAPERLESS_JSON_BYTES: usize = 4 * 1024 * 1024;
-/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`, matching `vault.files` inline cap).
+/// Hard cap on downloaded Paperless PDF bytes (`25 MiB`, matching `vault.file_versions` inline cap).
 pub const MAX_PAPERLESS_PDF_BYTES: usize = 25 * 1024 * 1024;
 const MAX_PAPERLESS_URL_CHARS: usize = 512;
 const MAX_PAPERLESS_LIST_LIMIT: usize = 50;
@@ -80,7 +80,7 @@ pub struct PaperlessDownloadedPdf {
     pub bytes: Vec<u8>,
 }
 
-/// Prepared `context.documents` + `vault.files` payload for importing a Paperless-ngx document.
+/// Prepared `context.documents` + `vault.file_versions` payload for importing a Paperless-ngx document.
 #[derive(Debug, Clone)]
 pub struct PreparedPaperlessDocument {
     pub ocr: String,

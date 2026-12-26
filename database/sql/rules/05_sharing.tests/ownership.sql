@@ -2,6 +2,7 @@
 -- Read/Write/Owner Vault Enforcement, History Privacy, Auto-Detach & Oracle Prevention (RFC 0002)
 
 BEGIN;
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('c_alice'), ('c_bob'), ('c_carol'), ('c_guest');
@@ -13,6 +14,9 @@ DECLARE
   v_carol_uid     UUID := context.resolve_user_id('c_carol');
   v_guest_uid     UUID := context.resolve_user_id('c_guest');
   v_home_doc      UUID;
+  v_old_secret UUID;
+  v_secret UUID;
+  v_new_secret UUID;
   v_priv_doc      UUID;
   v_carol_doc     UUID;
   v_carol_dup_doc UUID;
@@ -203,14 +207,12 @@ BEGIN
   UPDATE context.documents SET body = 'Clean public metadata Last 4: 9999' WHERE id = v_priv_doc;
 
   PERFORM pg_catalog.set_config('myctx.reason', 'secret v1', true);
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_priv_doc, '{"passport":"v1:0000000000000000:OLD-V1-NUM"}'::jsonb);
+  v_old_secret := pg_temp.field(v_priv_doc, 'passport', 'OLD-V1-NUM');
 
   PERFORM pg_catalog.set_config('myctx.reason', 'secret v2', true);
-  UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:CURR-V2-NUM"}'::jsonb WHERE document_id = v_priv_doc;
+  v_secret := pg_temp.field(v_priv_doc, 'passport', 'CURR-V2-NUM');
 
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (v_priv_doc, 'scan.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  PERFORM vault.save_file(v_priv_doc, 'scan.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Direct read-only share to c_guest + direct write share to c_bob
   INSERT INTO context.document_members (document_id, user_id, role) VALUES
@@ -234,8 +236,8 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: search(p_space => c_family) missed linked personal doc'; END IF;
 
   -- Switch to c_guest (direct 'read' on v_priv_doc):
-  --   CAN read document, current vault.secrets, vault.files, and call vault.log_secret_read(v2, 'c_alice')
-  --   CANNOT update document, INSERT/UPDATE vault.secrets, INSERT/UPDATE vault.files, or see pre-share history!
+  --   CAN read document, the current entries, and call vault.log_secret_read for them
+  --   CANNOT update document, INSERT/UPDATE vault.entries, or see pre-share history!
   PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.reason', 'guest read check', true);
 
@@ -244,15 +246,17 @@ BEGIN
   END IF;
 
   -- Guest CAN read current secret & log valid READ audit
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_priv_doc;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: read user c_guest could not SELECT vault.secrets'; END IF;
+  IF (SELECT array_agg(id) FROM pg_temp.fields WHERE document_id = v_priv_doc)
+    IS DISTINCT FROM ARRAY[v_secret] THEN
+    RAISE EXCEPTION 'FAIL: c_guest must see the current secret and no earlier one';
+  END IF;
 
-  PERFORM vault.log_secret_read(v_priv_doc, 2, 'c_alice', ARRAY['passport']);
+  PERFORM vault.log_secret_read(ARRAY[v_secret]);
 
-  -- Guest CANNOT forge vault.log_secret_read for pre-share secret v1 or bogus space!
+  -- Guest CANNOT record a read of a value from before the share, alone or with another.
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.log_secret_read(v_priv_doc, 1, 'c_alice', ARRAY['passport']);
+    PERFORM vault.log_secret_read(ARRAY[v_old_secret]);
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -260,41 +264,38 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.log_secret_read(v_priv_doc, 2, 'c_family', ARRAY['passport']);
+    PERFORM vault.log_secret_read(ARRAY[v_secret, v_old_secret]);
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: forged vault.log_secret_read with wrong space succeeded'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: a hidden value was logged together with a visible one'; END IF;
 
-  -- History privacy: c_guest sees ZERO pre-share v1/v2 document audit rows (closes v2.old_data leak!) & ZERO pre-share secret_versions!
+  -- History privacy: c_guest sees ZERO pre-share v1/v2 document audit rows (closes v2.old_data leak!)!
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE document_id = v_priv_doc AND table_name = 'context.documents';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: guest saw pre-share document audit_log (v2.old_data leak!), count=%', v_cnt; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_priv_doc;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: guest saw pre-share vault.secret_versions, count=%', v_cnt; END IF;
-
-  -- Guest CANNOT mutate document, vault.secrets, or vault.files
+  -- Guest CANNOT change the document or its entries
   UPDATE context.documents SET body = 'Hacked' WHERE id = v_priv_doc;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user updated context.documents'; END IF;
 
-  UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:HACKED"}'::jsonb WHERE document_id = v_priv_doc;
+  UPDATE vault.entries SET archived_at = now()
+    WHERE id = (SELECT entry_id FROM vault.field_versions WHERE id = v_secret);
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user updated vault.secrets'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user removed a secret field'; END IF;
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-    VALUES (v_priv_doc, 'evil.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+    PERFORM vault.save_file(v_priv_doc, 'evil.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: read-only user inserted into vault.files'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: read-only user inserted into vault.file_versions'; END IF;
 
-  UPDATE vault.files SET archived_at = now() WHERE document_id = v_priv_doc;
+  UPDATE vault.entries SET archived_at = now() WHERE document_id = v_priv_doc AND kind = 'file';
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user archived vault.files'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user removed a file'; END IF;
 
   -- Switch to c_bob (direct 'write' on v_priv_doc; 'read'-capped on v_read_cap_doc):
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
@@ -310,9 +311,10 @@ BEGIN
   RETURNING version INTO v_ver;
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not edit shared personal doc'; END IF;
 
-  UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:POST-SHARE-V3"}'::jsonb WHERE document_id = v_priv_doc
-  RETURNING version INTO v_ver;
-  IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not update vault.secrets'; END IF;
+  v_new_secret := pg_temp.field(v_priv_doc, 'passport', 'POST-SHARE-V3');
+  IF NOT EXISTS (SELECT FROM pg_temp.fields WHERE id = v_new_secret AND revision = 3) THEN
+    RAISE EXCEPTION 'FAIL: direct write member could not replace a secret field';
+  END IF;
 
   -- Direct 'write' non-owner CANNOT archive document or change document space!
   v_blocked := FALSE;
@@ -331,12 +333,14 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-owner write member changed document space'; END IF;
 
-  -- Now c_guest sees ONLY post-share v3 in document_versions and v3 in vault.secret_versions (still ZERO pre-share!)
+  -- Now c_guest sees ONLY post-share v3 in document_versions. The value from the time of the share stays visible.
   PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
   SELECT count(*) INTO v_cnt FROM context.document_versions WHERE document_id = v_priv_doc;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: guest expected exactly 1 post-share document_version (v3), got %', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_priv_doc AND version = 3;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: guest did not see post-share secret v3'; END IF;
+  IF (SELECT array_agg(id ORDER BY revision) FROM pg_temp.fields WHERE document_id = v_priv_doc)
+    IS DISTINCT FROM ARRAY[v_secret, v_new_secret] THEN
+    RAISE EXCEPTION 'FAIL: guest must see the value from the share and the new one';
+  END IF;
 
   -- ==========================================================================
   -- 5. Removing Circle Member: Owner Retains Access + Auto-Detach + Space Reassignment

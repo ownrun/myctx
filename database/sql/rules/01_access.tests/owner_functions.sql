@@ -15,7 +15,6 @@ INSERT INTO allowed VALUES
   ('context._document_added_at_for_user(uuid,uuid)'),
   ('context._document_from_version_for_user(uuid,uuid)'),
   ('context._search_access()'),
-  ('context._secret_from_version_for_user(uuid,uuid)'),
   ('context.acting_scopes()'),
   ('context.acting_user()'),
   ('context.agent_allows_circle(text)'),
@@ -32,7 +31,6 @@ INSERT INTO allowed VALUES
   ('context.my_document_added_at(uuid)'),
   ('context.my_document_from_version(uuid)'),
   ('context.my_is_enabled()'),
-  ('context.my_secret_from_version(uuid)'),
   ('context.search_readable_documents()'),
   ('context.search_target_kind(uuid,uuid,text,integer)'),
   ('context.vault_parent_document_meta(uuid,boolean)'),
@@ -66,8 +64,9 @@ INSERT INTO allowed VALUES
   ('mcp.provision_oidc_user(text,text,text,text,text,boolean,text[])'),
   ('mcp.redeem_invite(bytea,text,text,text,boolean)'),
   ('mcp.unlink_oidc_identity(uuid,text,text)'),
-  ('vault.log_approved_field(uuid,integer,text,text[])'),
-  ('vault.log_secret_read(uuid,integer,text,text[])');
+  ('vault.log_opened(uuid[])'),
+  ('vault.log_secret_file_read(uuid)'),
+  ('vault.log_secret_read(uuid[])');
 
 -- It must see or change something that the caller may not.
 INSERT INTO allowed VALUES
@@ -125,6 +124,9 @@ INSERT INTO allowed VALUES
   ('mcp.take_setup_draft(bytea,uuid)'),
   ('mcp.touch_identity_login(text,text)'),
   ('vault.add_blob(text,bigint,text)'),
+  ('vault.add_file_terms()'),
+  ('vault.add_version()'),
+  ('vault.check_field_limits()'),
   ('vault.clear_file_pages()'),
   ('vault.decide_secret_request(uuid,text)'),
   ('vault.forget_agent(text)'),
@@ -134,16 +136,13 @@ INSERT INTO allowed VALUES
   ('vault.redeem_secret_file(uuid,uuid)'),
   ('vault.remember_agent_name(text)'),
   ('vault.request_secret_target(uuid,text,uuid,uuid)'),
-  ('vault.retire_changed_keys()'),
-  ('vault.retire_file_access()'),
+  ('vault.retire_entry_access()'),
   ('vault.retire_imported_ocr()'),
+  ('vault.retire_requests_for_missing_field()'),
   ('vault.retire_secret_access()'),
   ('vault.secret_reads(uuid,text)'),
   ('vault.set_agent_access(text,bigint,boolean,boolean,uuid[],text[])'),
-  ('vault.set_file_size()'),
-  ('vault.sync_attachment_protection()'),
-  ('vault.update_field_terms()'),
-  ('vault.update_file_terms()');
+  ('vault.update_field_terms()');
 
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES

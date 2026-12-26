@@ -30,8 +30,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     .await?;
     let contents = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "abcdefgh").await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-         SELECT id,'review.txt','text/plain',$1 FROM context.documents",
+        "SELECT vault.save_file(id, 'review.txt', 'text/plain', $1) FROM context.documents",
     )
     .bind(contents)
     .execute(&mut *tx)
@@ -98,14 +97,15 @@ async fn replacing_page(env: &StoreFixture) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     let file: Uuid = sqlx::query_scalar(
         "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-         SELECT f.id,f.checksum,1,1,'old' FROM vault.files f JOIN context.documents d
-         ON d.id=f.document_id WHERE d.title='Review 1' RETURNING file_id",
+         SELECT f.id,f.checksum,1,1,'old' FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+         JOIN context.documents d ON d.id=e.document_id WHERE d.title='Review 1' RETURNING file_id",
     )
     .fetch_one(db)
     .await?;
     let ticket: Uuid = sqlx::query_scalar(
         "UPDATE context.embedding_work SET lease=gen_random_uuid()
-         WHERE document_id=(SELECT document_id FROM vault.files WHERE id=$1) RETURNING lease",
+         WHERE document_id=(SELECT e.document_id FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+                            WHERE f.id=$1) RETURNING lease",
     )
     .bind(file)
     .fetch_one(db)
@@ -228,10 +228,13 @@ async fn queue_work(env: &StoreFixture) -> Result<()> {
         .await?;
     assert_eq!(active, Some(doc));
     check_target_lookup(&mut tx, second).await?;
-    sqlx::query("UPDATE vault.files SET filename='changed.txt' WHERE document_id=$1")
-        .bind(doc)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "SELECT vault.save_file($1, 'changed.txt', f.mime_type, f.checksum, p_replaces => f.id)
+         FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id WHERE e.document_id=$1",
+    )
+    .bind(doc)
+    .execute(&mut *tx)
+    .await?;
     let stale: Option<Uuid> = sqlx::query_scalar(parent)
         .bind(second)
         .fetch_one(&mut *tx)
@@ -258,8 +261,8 @@ async fn check_target_lookup(
     tx.execute("RESET ROLE;
         INSERT INTO context.target_embeddings
             (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-         SELECT document_id,'compatible/v1/3/workload',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
-         FROM vault.files;
+         SELECT e.document_id,'compatible/v1/3/workload',f.id,f.filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+         FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id;
          ANALYZE context.target_embeddings;
          SET LOCAL plan_cache_mode=force_generic_plan;
          SET LOCAL ROLE myctx_user").await?;
@@ -440,8 +443,8 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
     });
     assert_eq!(
         after.4 - ranked.4,
-        4,
-        "check only two documents and their files"
+        6,
+        "check only two documents, and the entry and version of their files"
     );
     Ok(())
 }
@@ -454,18 +457,20 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     tx.execute("RESET ROLE").await?;
     let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
-        "WITH added AS (
-            INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-            SELECT id,'scan-'||n||'.pdf','application/pdf',$3
-            FROM context.documents CROSS JOIN generate_series(1,$1) n
-            WHERE title IN ('Review 1','Review 2') RETURNING id,checksum
-         )
-         INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-         SELECT id,checksum,$2,p,'zircon page '||p FROM added CROSS JOIN generate_series(1,2) p",
+        "SELECT vault.save_file(id, 'scan-'||n||'.pdf', 'application/pdf', $2)
+         FROM context.documents CROSS JOIN generate_series(1,$1) n
+         WHERE title IN ('Review 1','Review 2')",
     )
     .bind(FILES)
-    .bind(FILE_EXTRACTOR_VERSION)
     .bind(sample)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+         SELECT id,checksum,$1,p,'zircon page '||p FROM vault.file_versions CROSS JOIN generate_series(1,2) p
+         WHERE filename LIKE 'scan-%'",
+    )
+    .bind(FILE_EXTRACTOR_VERSION)
     .execute(&mut *tx)
     .await?;
     tx.execute("SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan")
@@ -517,11 +522,11 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
         i64::from(FILES),
         "one visible page per winning file"
     );
-    // Both ranked documents, one selected parent, and at most three
-    // access checks per selected file (file, page and page parent).
+    // Both ranked documents, one selected parent, and at most five access checks per selected
+    // file: its entry and version, the same two for the page, and the parent of the page.
     let lookups = checks(&mut tx).await?.4 - grants;
     assert!(
-        lookups <= 3 + 3 * i64::from(FILES),
+        lookups <= 3 + 5 * i64::from(FILES),
         "{lookups} scalar grant lookups"
     );
 
@@ -547,7 +552,8 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     tx.execute("RESET ROLE").await?;
     sqlx::query(
         "UPDATE vault.file_pages SET body='different text'
-         WHERE file_id IN (SELECT id FROM vault.files WHERE document_id=$1)",
+         WHERE file_id IN (SELECT f.id FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+                           WHERE e.document_id=$1)",
     )
     .bind(hits[1].id.as_uuid())
     .execute(&mut *tx)
@@ -566,21 +572,30 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
     tx.execute("RESET ROLE").await?;
     sqlx::query(
-        "WITH doc AS (
-            INSERT INTO context.documents(space,title)
-            VALUES (context.acting_user(),'D\u{e9}m\u{e9}nagement') RETURNING id,title
-         ), added AS (
-            INSERT INTO vault.files(document_id,filename,description,mime_type,checksum,is_secret,archived_at)
-            SELECT d.id,v.filename,v.description,v.mime,encode(sha256('sample'),'hex'),v.hidden,v.archived
-            FROM (SELECT id,title FROM context.documents WHERE title='Review 1'
-                  UNION ALL SELECT id,title FROM doc) d
-            JOIN (VALUES
-                ('Review 1','R\u{e9}sum\u{e9}-2026.pdf','Caf\u{e9} lease','application/pdf',false,NULL),
-                ('Review 1','Safe_Code.pdf','quokka','application/pdf',true,NULL),
-                ('Review 1','Outdated.pdf','','application/pdf',false,now()),
-                ('D\u{e9}m\u{e9}nagement','scan.png','','image/png',false,NULL)
-            ) v(title,filename,description,mime,hidden,archived) USING(title)
-            RETURNING id,checksum,filename
+        "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),'D\u{e9}m\u{e9}nagement')",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "SELECT vault.save_file(d.id,v.filename,v.mime,encode(sha256('sample'),'hex'),v.hidden,v.description)
+         FROM context.documents d JOIN (VALUES
+                ('Review 1','R\u{e9}sum\u{e9}-2026.pdf','Caf\u{e9} lease','application/pdf',false),
+                ('Review 1','Safe_Code.pdf','quokka','application/pdf',true),
+                ('Review 1','Outdated.pdf','','application/pdf',false),
+                ('D\u{e9}m\u{e9}nagement','scan.png','','image/png',false)
+         ) v(title,filename,description,mime,hidden) USING(title)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.execute(
+        "UPDATE vault.entries SET archived_at=now()
+         WHERE id=(SELECT entry_id FROM vault.file_versions WHERE filename='Outdated.pdf')",
+    )
+    .await?;
+    sqlx::query(
+        "WITH added AS (
+            SELECT id,checksum,filename FROM vault.file_versions
+            WHERE filename IN ('R\u{e9}sum\u{e9}-2026.pdf','Safe_Code.pdf','Outdated.pdf','scan.png')
          )
          INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
          SELECT id,checksum,$1,p,'wombat page '||p FROM added CROSS JOIN generate_series(1,100) p
@@ -594,7 +609,7 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     .await?;
     let meta = "SELECT coalesce(pg_stat_get_xact_function_calls(
         'context.vault_parent_document_meta(uuid,boolean)'::regprocedure),0)";
-    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.files")
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.file_versions")
         .fetch_one(&mut *tx)
         .await?;
     tx.execute("SET LOCAL track_functions='all'").await?;
@@ -697,20 +712,17 @@ async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
-         VALUES ($1,'cobalt.txt','text/plain',$2,false),
-                ($1,'cobalt.pdf','application/pdf',$2,true)",
+        "SELECT vault.save_file($1, 'cobalt.txt', 'text/plain', $2),
+                vault.save_file($1, 'cobalt.pdf', 'application/pdf', $2, true)",
     )
     .bind(doc)
     .bind(sample)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO vault.secrets(document_id,data) VALUES ($1,'{"cobalt":"v1:0000000000000000:private"}')"#,
-    )
-    .bind(doc)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("SELECT vault.save_field($1, 'cobalt', 'v1:0000000000000000:private')")
+        .bind(doc)
+        .execute(&mut *tx)
+        .await?;
     tx.execute("SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let query = SearchDocumentsQuery {
@@ -791,7 +803,8 @@ async fn rank(
             (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
          SELECT d.id,$1,f.id,f.filename,1,$3,n,n,n+1,
                 CASE WHEN n=$2-1 AND d.title='Review 2' THEN ARRAY[1,0,1] ELSE ARRAY[0,1,0] END::real[]
-         FROM context.documents d JOIN vault.files f ON f.document_id=d.id
+         FROM context.documents d JOIN vault.entries e ON e.document_id=d.id
+         JOIN vault.file_versions f ON f.entry_id=e.id
          CROSS JOIN generate_series(0,$2-1) n",
     )
     .bind(MODEL)
@@ -803,8 +816,8 @@ async fn rank(
     tx.execute(
         "INSERT INTO context.target_embeddings
             (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-         SELECT document_id,'compatible/v1/3/old',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
-         FROM vault.files",
+         SELECT e.document_id,'compatible/v1/3/old',f.id,f.filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+         FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id",
     )
     .await?;
     tx.execute("ANALYZE context.documents, context.document_embeddings, context.target_embeddings")

@@ -1,5 +1,7 @@
 -- A filename, a field name and an extracted passage have independent visibility.
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('target_owner');
@@ -21,11 +23,10 @@ BEGIN
   PERFORM set_config('myctx.reason','test passage visibility',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
-  INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:never-index-this"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    VALUES(doc,'travel.txt','text/plain',pg_temp.blob('boarding')) RETURNING id INTO attachment;
+  PERFORM pg_temp.field(doc,'pin','never-index-this');
+  attachment := vault.save_file(doc, 'travel.txt', 'text/plain', pg_temp.blob('boarding'));
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,1,'boarding' FROM vault.files WHERE id=attachment;
+    SELECT id,checksum,1,1,'boarding' FROM pg_temp.files WHERE id=attachment;
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',fid,label,page,page,0,0,page,ARRAY[1,0,0]::real[]
@@ -60,7 +61,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.files SET is_secret=true WHERE id=attachment;
+  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = attachment);
   IF NOT EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1) WHERE page=1 AND excerpt IS NULL)
      OR EXISTS (SELECT FROM pg_temp.search_targets('boarding',false,1)) THEN
     RAISE EXCEPTION 'incorrect protected console result';
@@ -110,18 +111,24 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.secrets SET data='{"other":"v1:0000000000000000:value"}' WHERE document_id=doc;
+  PERFORM pg_temp.field(doc,'pin','changed'), pg_temp.field(doc,'other','value');
+  RESET ROLE;
+  IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL AND label='pin') THEN
+    RAISE EXCEPTION 'a new value removed the name from the index';
+  END IF;
+  SET LOCAL ROLE myctx_user;
+  UPDATE vault.entries SET archived_at=now() WHERE document_id=doc AND name='pin' AND archived_at IS NULL;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL) THEN
     RAISE EXCEPTION 'removed key still indexed';
   END IF;
   SET LOCAL ROLE myctx_user;
-  UPDATE vault.files SET filename=(SELECT string_agg(chr(19968+n*7919%20000),'') FROM generate_series(1,1024) n)
-    WHERE id=attachment;
+  attachment := vault.save_file(doc,(SELECT string_agg(chr(19968+n*7919%20000),'') FROM generate_series(1,1024) n),
+    'text/plain',pg_temp.blob('long name'),p_replaces=>attachment);
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
-    FROM vault.files WHERE id=attachment;
+    FROM pg_temp.files WHERE id=attachment;
   UPDATE context.documents SET tags=ARRAY['no-embed'] WHERE id=doc;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN

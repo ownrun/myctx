@@ -1,6 +1,7 @@
 -- Reuse the same statement plan across requests. Account and scope checks
 -- must be fresh on every execution, including after a console request.
 BEGIN;
+\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('scope_owner'), ('scope_other');
@@ -25,22 +26,21 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title,body)
     VALUES('scope_owner','Review notes','sample') RETURNING id INTO doc;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret) VALUES
-    (doc,'notes.txt','text/plain',pg_temp.blob('notes'),false),
-    (doc,'private.txt','text/plain',pg_temp.blob('private'),true);
+  PERFORM vault.save_file(doc, 'notes.txt', 'text/plain', pg_temp.blob('notes'), false),
+    vault.save_file(doc, 'private.txt', 'text/plain', pg_temp.blob('private'), true);
   INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',0,0,6,ARRAY[1,0,0]::real[]);
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
-    FROM vault.files WHERE document_id=doc;
+    FROM pg_temp.files WHERE document_id=doc;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    SELECT id,checksum,1,p,'sample' FROM vault.files CROSS JOIN generate_series(1,2) p
+    SELECT id,checksum,1,p,'sample' FROM pg_temp.files CROSS JOIN generate_series(1,2) p
     WHERE document_id=doc;
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     SELECT doc,'compatible/v1/3/test',f.id,f.filename,p.page_no,1,n,n*3,n*3+3,ARRAY[1,0,0]::real[]
-    FROM vault.files f JOIN vault.file_pages p ON p.file_id=f.id CROSS JOIN generate_series(0,1) n
+    FROM pg_temp.files f JOIN vault.file_pages p ON p.file_id=f.id CROSS JOIN generate_series(0,1) n
     WHERE f.document_id=doc;
 
   -- Each file has a name and four chunks. The helper must return one
@@ -62,7 +62,7 @@ BEGIN
     PERFORM set_config('myctx.scopes',request.scopes,true);
     SELECT ARRAY[
       (SELECT count(*) FROM context.documents WHERE id=doc),
-      (SELECT count(*) FROM vault.files WHERE document_id=doc),
+      (SELECT count(*) FROM pg_temp.files WHERE document_id=doc),
       (SELECT count(*) FROM context.document_embeddings WHERE document_id=doc),
       (SELECT count(*) FROM context.target_embeddings WHERE document_id=doc),
       (SELECT count(*) FROM context.visible_embedding_targets()),

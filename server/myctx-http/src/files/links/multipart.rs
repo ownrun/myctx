@@ -120,7 +120,7 @@ pub async fn get_cap_multipart_status(
     }
 }
 
-/// `POST /u/{tok}/multipart/{upload_id}/complete`: finalize S3 MPU and publish into `vault.files`.
+/// `POST /u/{tok}/multipart/{upload_id}/complete`: finalize S3 MPU and publish into `vault.file_versions`.
 pub async fn post_cap_multipart_complete(
     State(state): State<Arc<FilesState>>,
     Path((tok, upload_id)): Path<(String, UploadUuid)>,

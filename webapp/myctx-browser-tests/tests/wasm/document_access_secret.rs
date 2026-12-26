@@ -4,15 +4,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, circle_member_view, circle_view, document_detail, empty_documents_response,
-    empty_overview, empty_relations_response, empty_secret_approvals, household_vault_doc,
-    secret_reveal_response, signed_in_me, vault_overview,
+    empty_overview, empty_relations_response, empty_secret_approvals, field_entry,
+    household_vault_doc, secret_reveal_response, signed_in_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{AgentName, DocumentUuid, FileUuid, SecretFieldKey, Username};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
-    PutSecretRequest, PutSecretResponse, SecretReadTarget, SecretReadView, SecretReader,
-    SecretRevealRequest, SecretUpsertOutcome, SecretVersionSummary, SecretVersionsResponse,
+    PutSecretRequest, PutSecretResponse, SecretFieldInput, SecretReadTarget, SecretReadView,
+    SecretReader, SecretRevealRequest, SecretUpsertOutcome, SecretVersionState, SecretVersionView,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
@@ -24,6 +24,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
     let page = env.new_page().await?;
     let doc_id = DocumentUuid::parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")?;
     let (release_tx, release_rx) = watch::channel(false);
+    let field = field_entry(1)?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -51,7 +52,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
                 tail.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 tail.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
                 tail.has_secret = true;
-                tail.secret_version = Some(1);
+                tail.secret_fields = vec![field];
                 tail.can_reveal_secret = true;
                 tail.can_manage_secret = true;
                 return RouteAction::json(tail);
@@ -68,7 +69,7 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
             head.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
             head.has_secret = true;
-            head.secret_version = Some(1);
+            head.secret_fields = vec![field];
             head.can_reveal_secret = true;
             head.can_manage_secret = true;
             RouteAction::json(head)
@@ -78,17 +79,13 @@ async fn delayed_full_body_load_does_not_wipe_unsaved_secret_edits_archive_disab
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/versions"),
-        SecretVersionsResponse {
-            document_id: doc_id,
-            latest_version: Some(1),
-            versions: Vec::new(),
-        },
+        Vec::<SecretVersionView>::new(),
     )
     .await?;
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, json!({ "api_key": "old-value" }))?,
+        secret_reveal_response(doc_id, &[("api_key", "old-value")])?,
     )
     .await?;
 
@@ -253,6 +250,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     .await?;
 
     let secret_puts_route = Arc::clone(&secret_puts);
+    let (current, replaced, removed) = (field_entry(1)?, field_entry(2)?, field_entry(3)?);
     page.route(
         format!("**/api/content/documents/{doc_id}/secret"),
         move |req| {
@@ -275,11 +273,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
                 };
                 secret_puts_route.lock().await.push(payload);
                 RouteAction::json(PutSecretResponse {
-                    document_id: doc_id,
-                    version: 3,
                     outcome: SecretUpsertOutcome::Updated,
-                    updated_by: "alice".to_string(),
-                    updated_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 11, 0, 0),
                 })
             }
         },
@@ -288,22 +282,18 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/versions"),
-        SecretVersionsResponse {
-            document_id: doc_id,
-            latest_version: Some(2),
-            versions: vec![
-                SecretVersionSummary {
-                    version: 2,
-                    changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0),
-                    changed_by: "alice".to_string(),
-                },
-                SecretVersionSummary {
-                    version: 1,
-                    changed_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0),
-                    changed_by: "alice".to_string(),
-                },
-            ],
-        },
+        [
+            (current, "pin", SecretVersionState::Current, 20),
+            (replaced, "pin", SecretVersionState::Replaced, 19),
+            (removed, "puk", SecretVersionState::Removed, 18),
+        ]
+        .map(|(id, name, state, day)| SecretVersionView {
+            id,
+            name: name.to_string(),
+            state,
+            created_by: "alice".to_string(),
+            created_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, day, 10, 0, 0),
+        }),
     )
     .await?;
 
@@ -316,22 +306,10 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
             if !req.has_csrf("fixture") {
                 return RouteAction::json_status(403, api_error("Missing CSRF token"));
             }
-            let ver = req
-                .post_data_as::<SecretRevealRequest>()
-                .ok()
-                .and_then(|body| body.version)
-                .filter(|&v| v != 0)
-                .unwrap_or(2);
-            let data = if ver == 1 {
-                json!({ "pin": "1111" })
-            } else {
-                json!({ "pin": "2222" })
-            };
             RouteAction::from_result((|| -> Result<RouteAction> {
-                let mut resp = secret_reveal_response(doc_id, ver, data)?;
-                resp.space = myctx_types::SpaceName::try_new("family")?;
-                resp.latest_version = 2;
-                resp.is_historical = ver != 2;
+                let version_id = req.post_data_as::<SecretRevealRequest>()?.version_id;
+                let mut resp = secret_reveal_response(doc_id, &[("puk", "1111")])?;
+                resp.version_id = version_id;
                 Ok(RouteAction::json(resp))
             })())
         },
@@ -346,7 +324,7 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     .wait_for()
     .await?;
 
-    // Secret panel auto-loads version history and restores v1 behind ConfirmModal.
+    // The panel loads the history of all fields and restores the removed one behind ConfirmModal.
     page.get_by_role("button", Some(NameMatch::regex_icase("Vault secret")))
         .click()
         .await?;
@@ -357,19 +335,19 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
         .wait_for()
         .await?;
     assert_eq!(reads_loaded.load(Ordering::Acquire), 1);
-    page.get_by_role("button", Some(NameMatch::exact("Restore")))
-        .click()
-        .await?;
+    let restore = page.get_by_role("button", Some(NameMatch::exact("Restore")));
+    assert_eq!(restore.count().await?, 2);
+    restore.nth(1).click().await?;
     page.get_by_role(
         "dialog",
-        Some(NameMatch::contains("Restore secret from v1?")),
+        Some(NameMatch::contains(r#"Restore this value of "puk"?"#)),
     )
     .wait_for()
     .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Restore v1")))
+    page.get_by_role("button", Some(NameMatch::exact("Restore value")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex("Restored vault secret from v1 as v3"))
+    page.get_by_text(NameMatch::regex(r#"Restored an earlier value of "puk""#))
         .wait_for()
         .await?;
     // Restoring reads the old version, so the list loads again.
@@ -378,10 +356,14 @@ async fn secret_panel_auto_loads_versions_and_restores_v1_behind_confirm_modal()
     assert_eq!(
         recorded_puts,
         vec![PutSecretRequest {
-            data: json!({ "pin": "1111" }),
-            expected_version: Some(2),
+            fields: vec![SecretFieldInput {
+                name: SecretFieldKey::try_new("puk")?,
+                value: json!("1111"),
+                replaces: None,
+            }],
+            remove: Vec::new(),
             reason: Some(myctx_types::AuditReason::try_new(
-                "Restored secret from v1",
+                "Restored an earlier value",
             )?),
         }]
     );
@@ -406,6 +388,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     )
     .await?;
 
+    let field = field_entry(1)?;
     let has_secret = Arc::new(AtomicBool::new(false));
     let has_secret_doc = Arc::clone(&has_secret);
     page.route(format!("**/api/content/documents/{doc_id}*"), move |req| {
@@ -424,7 +407,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
                 return RouteAction::Abort;
             };
             doc.has_secret = saved;
-            doc.secret_version = saved.then_some(1);
+            doc.secret_fields = saved.then_some(field).into_iter().collect();
             doc.can_reveal_secret = true;
             doc.can_manage_secret = true;
             RouteAction::json(doc)
@@ -432,30 +415,9 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     })
     .await?;
 
-    let has_secret_ver = Arc::clone(&has_secret);
-    page.route(
+    page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/versions*"),
-        move |_| {
-            let has_secret_ver = Arc::clone(&has_secret_ver);
-            async move {
-                let saved = has_secret_ver.load(Ordering::Acquire);
-                RouteAction::json(SecretVersionsResponse {
-                    document_id: doc_id,
-                    latest_version: saved.then_some(1),
-                    versions: if saved {
-                        vec![SecretVersionSummary {
-                            version: 1,
-                            changed_by: "alice".to_string(),
-                            changed_at: myctx_browser_tests::fixtures::utc_ts(
-                                2026, 12, 20, 12, 0, 0,
-                            ),
-                        }]
-                    } else {
-                        Vec::new()
-                    },
-                })
-            }
-        },
+        Vec::<SecretVersionView>::new(),
     )
     .await?;
 
@@ -484,11 +446,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
                     secret_puts_route.lock().await.push(payload);
                     has_secret_put.store(true, Ordering::Release);
                     return RouteAction::json(PutSecretResponse {
-                        document_id: doc_id,
-                        version: 1,
                         outcome: SecretUpsertOutcome::Created,
-                        updated_by: "alice".to_string(),
-                        updated_at: myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 12, 0, 0),
                     });
                 }
                 RouteAction::Continue
@@ -517,7 +475,7 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
     page.get_by_role("button", Some(NameMatch::exact("Save secret")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::regex(r#"Duplicate field key "pin""#))
+    page.get_by_text(NameMatch::regex(r#"Duplicate field name "pin""#))
         .wait_for()
         .await?;
     assert!(secret_puts.lock().await.is_empty());
@@ -532,9 +490,18 @@ async fn secret_panel_creates_new_secret_validates_duplicate_keys_and_saves() ->
         .await?;
     let recorded = secret_puts.lock().await.clone();
     assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].remove.is_empty());
+    let saved: Vec<_> = recorded[0]
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), &field.value, field.replaces))
+        .collect();
     assert_eq!(
-        recorded[0].data,
-        json!({ "pin": "4321", "backup_code": "9999" })
+        saved,
+        [
+            ("pin", &json!("4321"), None),
+            ("backup_code", &json!("9999"), None),
+        ]
     );
 
     page.close().await

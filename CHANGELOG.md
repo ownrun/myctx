@@ -33,6 +33,17 @@ The setting `server.allow_secrets` is gone. **Delete it from your configuration 
 - `/api/me` no longer returns `allow_secrets`.
 - After you save or restore secret fields, the console says if nothing changed. Before, it always said that it saved a version.
 
+Secret fields now work like files: each has its own versions and history. See [decision 0016](docs/decisions/0016-vault-entries-and-versions.md).
+
+- **People who can read a document now also see the secret values that were current when they got access, after these are replaced.** Before, they saw only values saved later. This also applies to people who have access already. See [what new members can see](docs/sharing.md#what-new-members-can-see).
+- You can remove the last secret field of a document. You can restore a removed field, and restoring one field no longer changes the others.
+- A document counts as having a secret only while it has a current secret field or file. Removed fields and archived files no longer show the lock or ask for `confirm_share_secret`.
+- Two people who change different fields at the same time no longer block each other. If both change the same field, the second save is refused and nothing is overwritten, also when the person presses save again ([#252](https://github.com/ownrun/myctx/issues/252)).
+- The owners of a document also see who opened its secret files in the console.
+- The history in the console lists each field with its name instead of a version number for all fields.
+- Requests to `/api/content/documents/{id}/secret` and the routes below it name the fields they open, change and remove. The MCP tools are the same.
+- `myctx db encrypt-secrets` is gone. Only databases older than v0.1.10 need it, and v0.1.10 still has it.
+
 ### Database setup
 
 - `myctx db bootstrap` can set up a database with any name, and work with an administrator that is not called `postgres`. Use `--database` or `PGDATABASE`, and `--admin-user` or `POSTGRES_USER`. If your setup job already has one of these variables, check that its value is right. Before, the job ignored them.
@@ -65,7 +76,11 @@ A source no longer reports "already in progress in another process" for a while 
 
 ### Upgrade from v0.1.10
 
-Delete `allow_secrets` from your configuration, or the new version [does not start](#secrets). Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
+Delete `allow_secrets` from your configuration, or the new version [does not start](#secrets). Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again. If it stops because secret values are not encrypted, [encrypt them](#encrypt-existing-secrets) with v0.1.10 first.
+
+People who can read a document will also see the secret values that were current when they got access, even if you replaced them since. If someone should not see such a value, remove their access before the upgrade. See [what new members can see](docs/sharing.md#what-new-members-can-see).
+
+Waiting requests of assistants and unused **Allow once** approvals end with the upgrade. **Always allow** stays.
 
 If you use another login for the database, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
 
@@ -89,11 +104,11 @@ Then, as the [database owner](docs/operations.md#run-administration-commands):
 2. If you ever made an imported attachment secret, look for ordinary copies that a later import added. The upgrade does not change them. In the console, choose **Make secret** for each file that this lists.
 
    ```sql
-   SELECT f.document_id, f.id, f.filename
-   FROM vault.files f
-   WHERE NOT f.is_secret AND f.archived_at IS NULL AND EXISTS (
-     SELECT FROM vault.files s
-     WHERE s.is_secret AND s.document_id = f.document_id AND s.blob_sha256 = f.blob_sha256
+   SELECT e.document_id, f.id, f.filename
+   FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
+   WHERE NOT e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL AND EXISTS (
+     SELECT FROM vault.entries s JOIN vault.file_versions v ON v.entry_id = s.id
+     WHERE s.is_secret AND s.document_id = e.document_id AND v.checksum = f.checksum
    );
    ```
 
@@ -103,7 +118,7 @@ Then, as the [database owner](docs/operations.md#run-administration-commands):
    myctx migrate-blobs --from database --to STORE
    ```
 
-`myctx db revert` stops if a document has the same contents twice or a file name has more than 200 characters. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`. Nothing uses this role after the upgrade.
+`myctx db revert` stops if a document has the same contents twice or a file name has more than 200 characters. After it, one save that changed several secret fields can appear as several versions. The current values stay the same. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`. Nothing uses this role after the upgrade.
 
 ## v0.1.10
 

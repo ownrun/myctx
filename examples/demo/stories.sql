@@ -53,18 +53,15 @@ BEGIN
   RETURNING id INTO policy;
 
   SET LOCAL ROLE myctx_user;
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (policy, 'home-policy.pdf', 'application/pdf',
-    encode(sha256(decode(current_setting('demo.policy_pdf'), 'base64')), 'hex'))
-  RETURNING id INTO policy_file;
+  policy_file := vault.save_file(policy, 'home-policy.pdf', 'application/pdf', encode(sha256(decode(current_setting('demo.policy_pdf'), 'base64')), 'hex'));
 
   PERFORM set_config('myctx.user_id', dad::text, true);
-  IF NOT EXISTS (SELECT FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+  IF NOT EXISTS (SELECT FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
                  WHERE f.id = policy_file AND substring(b.data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
     RAISE EXCEPTION 'Dad cannot read the policy PDF';
   END IF;
   PERFORM set_config('myctx.user_id', lee::text, true);
-  IF EXISTS (SELECT FROM vault.files WHERE id = policy_file) THEN
+  IF EXISTS (SELECT FROM vault.file_versions WHERE id = policy_file) THEN
     RAISE EXCEPTION 'Lee can read the household PDF';
   END IF;
   SET LOCAL ROLE myctx_user;

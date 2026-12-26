@@ -148,7 +148,7 @@ impl InlineSecretController {
                 .reveal_document_secret(
                     self.id,
                     &SecretRevealRequest {
-                        version: None,
+                        version_id: None,
                         reason: myctx_types::AuditReason::try_new("Console inline secret reveal")
                             .ok(),
                     },
@@ -197,15 +197,15 @@ pub(super) fn InlineSecretSection(
             doc_state
                 .get()
                 .and_then(Result::ok)
-                .is_some_and(|d| d.can_reveal_secret && d.secret_version.is_some())
+                .is_some_and(|d| d.can_reveal_secret && !d.secret_fields.is_empty())
         }>
             {move || match secret
                 .inline_secret
                 .get()
-                .filter(|s| s.document_id == secret.id && !s.is_historical)
+                .filter(|s| s.document_id == secret.id && s.version_id.is_none())
             {
                 Some(sec) => {
-                    let fields = crate::pages::documents::secret::extract_secret_entries(&sec.data);
+                    let fields = crate::pages::documents::secret::extract_secret_entries(&sec.fields);
                     let fields_store = StoredValue::new(fields);
                     view! {
                         <section class="vault-card-v2" aria-label="Vault secret">
@@ -213,9 +213,6 @@ pub(super) fn InlineSecretSection(
                                 <span class="vault-v2-title">
                                     <Icon name=IconName::Lock size=IconSize::Sm />
                                     <strong>"Vault secret"</strong>
-                                    <span class="vault-v2-ver tabular">
-                                        {format!("v{}", sec.version)}
-                                    </span>
                                 </span>
                                 <div class="vault-v2-actions">
                                     <span class="vault-v2-timer tabular">
@@ -403,10 +400,6 @@ pub(super) fn InlineSecretSection(
                     .into_any()
                 }
                 None => {
-                    let sec_ver = doc_state
-                        .get()
-                        .and_then(Result::ok)
-                        .and_then(|d| d.secret_version);
                     let can_reveal = doc_state
                         .get()
                         .and_then(Result::ok)
@@ -423,9 +416,6 @@ pub(super) fn InlineSecretSection(
                                 </span>
                                 <span class="vault-bar-v2-text">
                                     <strong>"Vault secret"</strong>
-                                    {sec_ver.map(|v| view! {
-                                        <span class="vault-v2-ver tabular">{format!("v{v}")}</span>
-                                    })}
                                     <span class="vault-bar-v2-sub">
                                         {if can_reveal {
                                             " \u{00B7} Audited"

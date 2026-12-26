@@ -47,6 +47,11 @@ async fn secret_requests_and_reads() -> Result<()> {
 }
 
 #[tokio::test]
+async fn opened_secret_files_are_recorded() -> Result<()> {
+    with_server(async |env| secret_visibility::opened_files_are_recorded(env).await).await
+}
+
+#[tokio::test]
 async fn secret_values_are_encrypted() -> Result<()> {
     with_server(async |env| secret_visibility::values_are_encrypted(env).await).await
 }

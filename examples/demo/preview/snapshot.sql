@@ -9,7 +9,8 @@ SET LOCAL myctx.scopes = 'console:full';
 PREPARE snapshot(text) AS
 SELECT json_build_object('account', $1, 'docs', json_agg(json_build_object(
     'title', i.title, 'space', i.space, 'body', i.body, 'aliases', i.search_aliases,
-    'files', ARRAY(SELECT filename FROM vault.active_files f WHERE f.document_id = i.id ORDER BY filename),
+    'files', ARRAY(SELECT f.filename FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
+                   WHERE e.document_id = i.id AND e.archived_at IS NULL AND f.replaced_at IS NULL ORDER BY f.filename),
     'history', ARRAY(SELECT body FROM context.document_versions v WHERE v.document_id = i.id ORDER BY version),
     'evidence', ARRAY(SELECT a.title FROM context.document_links l JOIN context.documents a ON l.from_id = a.id
                       WHERE l.to_id = i.id AND l.relation = 'evidence_for')

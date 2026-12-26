@@ -225,17 +225,6 @@ fn parse_secrets_key(secret: &SecretString) -> Result<Zeroizing<[u8; 32]>> {
     )
 }
 
-/// Load the key for secret field values without the rest of the configuration.
-pub fn load_secrets_key_from_env() -> Result<Zeroizing<[u8; 32]>> {
-    let (key, _) = load_optional_var_or_file_with(
-        "MYCTX_SECRETS_KEY",
-        "MYCTX_SECRETS_KEY_FILE",
-        &|k: &str| std::env::var(k).ok(),
-        &|p: &str| fs::read_to_string(p),
-    )?;
-    parse_secrets_key(&key.context("missing MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY")?)
-}
-
 pub fn load_runtime_secrets_with<F, R>(
     auth: &AuthConfig,
     s3_stores: &[StoreName],

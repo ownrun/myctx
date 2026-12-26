@@ -378,8 +378,10 @@ async fn index_target(
                 }
                 let live = if let Some(id) = file {
                     sqlx::query_scalar::<_, i32>(
-                        "SELECT 1 FROM vault.files WHERE id=$1 AND document_id=$2 AND filename=$3
-                         AND checksum=$4 AND archived_at IS NULL AND (NOT is_secret OR $5) FOR SHARE",
+                        "SELECT 1 FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+                         WHERE f.id=$1 AND e.document_id=$2 AND f.filename=$3 AND f.checksum=$4
+                           AND f.replaced_at IS NULL AND e.archived_at IS NULL AND (NOT e.is_secret OR $5)
+                         FOR SHARE",
                     )
                     .bind(id.as_uuid())
                     .bind(doc.as_uuid())
@@ -390,7 +392,8 @@ async fn index_target(
                     .await
                 } else {
                     sqlx::query_scalar::<_, i32>(
-                        "SELECT 1 FROM vault.secrets WHERE document_id=$1 AND data ? $2 FOR SHARE",
+                        "SELECT 1 FROM vault.entries
+                         WHERE document_id=$1 AND kind='field' AND name=$2 AND archived_at IS NULL FOR SHARE",
                     )
                     .bind(doc.as_uuid())
                     .bind(&label)

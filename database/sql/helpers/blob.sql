@@ -1,4 +1,4 @@
--- Store contents the way an upload does and return their checksum for vault.files.
+-- Store contents the way an upload does and return their checksum for vault.save_file.
 CREATE FUNCTION pg_temp.blob(contents bytea) RETURNS text
 LANGUAGE sql SECURITY DEFINER AS $$
   INSERT INTO vault.blobs AS b (sha256, size_bytes, data)

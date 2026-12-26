@@ -21,9 +21,8 @@ SELECT id,CASE WHEN circle THEN 'expedition' ELSE context.acting_user() END,'Fie
 FROM docs WHERE NOT theirs;
 INSERT INTO context.document_members(document_id,user_id,role)
 SELECT id,current_setting('bench.reader')::uuid,'read' FROM docs WHERE direct AND NOT theirs;
-INSERT INTO vault.files(id,document_id,filename,mime_type,checksum)
-SELECT md5(n||':'||j)::uuid,id,'survey-'||n||'-'||j||'.pdf','application/pdf',encode(sha256('sample'),'hex')
-FROM docs CROSS JOIN LATERAL generate_series(1,files) j;
+SELECT vault.save_file(id, 'survey-'||n||'-'||j||'.pdf', 'application/pdf', encode(sha256('sample'),'hex'), p_id => md5(n||':'||j)::uuid)
+    FROM docs CROSS JOIN LATERAL generate_series(1,files) j;
 SELECT set_config('myctx.user_id',current_setting('bench.other'),true);
 INSERT INTO context.documents(id,space,title,body)
 SELECT id,context.acting_user(),'Archive journal '||n,terms||' '||repeat('project notes. ',chunks*90-40)
@@ -34,7 +33,7 @@ RESET ROLE;
 CREATE TEMP TABLE pages ON COMMIT DROP AS
 SELECT d.n,d.id,f.id AS file_id,f.filename,f.checksum,j,
        CASE WHEN j>1 THEN 10 WHEN files=280 THEN 375 ELSE 35 END AS chunks
-FROM docs d CROSS JOIN generate_series(1,3) j JOIN vault.files f ON f.id=md5(n||':'||j)::uuid
+FROM docs d CROSS JOIN generate_series(1,3) j JOIN vault.file_versions f ON f.id=md5(n||':'||j)::uuid
 WHERE files>=56;
 INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
 SELECT file_id,checksum,current_setting('bench.extractor')::int,1,
@@ -56,8 +55,8 @@ SELECT id,current_setting('bench.model'),k,k*1440,k*1440+800,
 FROM docs CROSS JOIN LATERAL generate_series(0,chunks-1) k;
 INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-SELECT document_id,current_setting('bench.model'),id,filename,0,0,0,0,length(filename),pg_temp.embedding(0.05)
-FROM vault.files
+SELECT e.document_id,current_setting('bench.model'),f.id,f.filename,0,0,0,0,length(f.filename),pg_temp.embedding(0.05)
+FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
 UNION ALL
 SELECT id,current_setting('bench.model'),file_id,filename,1,current_setting('bench.extractor')::int,
        k,k*1440,k*1440+800,
@@ -66,11 +65,10 @@ FROM pages CROSS JOIN LATERAL generate_series(0,chunks-1) k;
 INSERT INTO context.embedding_circles(circle,include_files) VALUES ('expedition',true);
 
 -- One document in five has a secret and one in ten a protected file. No agent may match its text.
-INSERT INTO vault.secrets(document_id,data)
-SELECT id,jsonb_build_object(CASE WHEN n%2=0 THEN 'door_code' ELSE 'pin' END,'v1:0123456789abcdef:c2FtcGxl')
+SELECT vault.save_field(id,CASE WHEN n%2=0 THEN 'door_code' ELSE 'pin' END,'v1:0123456789abcdef:c2FtcGxl')
 FROM docs WHERE NOT theirs AND n%5=0;
-INSERT INTO vault.files(id,document_id,filename,mime_type,checksum,is_secret)
-SELECT md5('safe'||n)::uuid,id,'safe-'||n||'.txt','text/plain',encode(sha256('sample'),'hex'),true FROM docs WHERE NOT theirs AND n%10=2;
+SELECT vault.save_file(id, 'safe-'||n||'.txt', 'text/plain', encode(sha256('sample'),'hex'), true, p_id => md5('safe'||n)::uuid)
+    FROM docs WHERE NOT theirs AND n%10=2;
 INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
 SELECT f.id,f.checksum,current_setting('bench.extractor')::int,1,'Boarding pass. '||repeat('Travel notes. ',100)
-FROM docs d JOIN vault.files f ON f.id=md5('safe'||n)::uuid;
+FROM docs d JOIN vault.file_versions f ON f.id=md5('safe'||n)::uuid;
