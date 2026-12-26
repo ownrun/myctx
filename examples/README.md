@@ -27,7 +27,6 @@ Start with the [installation guide](../docs/setup.md). Use templates from your r
 
 - [Identity provider](../docs/setup.md#register-the-oidc-client): [Rauthy client](integrations/rauthy/client.json), [Pocket ID](integrations/pocket-id/README.md)
 - [HTTPS reverse proxy](../docs/setup.md#enable-https): [Caddyfile](integrations/caddy/Caddyfile), [Caddyfile.rauthy](integrations/caddy/Caddyfile.rauthy)
-- [PDF search (OCR)](../docs/operations/search.md#index-pdf-text-and-scans): [compose.pdf.yaml](integrations/docker/compose.pdf.yaml), [PDF extractor](integrations/pdf/)
 - [Semantic search](../docs/operations/search.md#optional-semantic-search) (`pgvector`): [compose.embeddings.yaml](integrations/docker/compose.embeddings.yaml), [enable-vector.sql](integrations/docker/enable-vector.sql)
 - [Encrypted S3 blobs](../docs/operations/storage.md#operate-encrypted-s3-blob-stores): [compose.s3.yaml](integrations/docker/compose.s3.yaml), [versioned lifecycle](integrations/s3/lifecycle-versioned.json), [R2 lifecycle](integrations/s3/lifecycle-r2.json)
 - [Backups](../docs/operations/backup-and-restore.md#back-up-the-instance): [restic backup.sh](integrations/restic/backup.sh)

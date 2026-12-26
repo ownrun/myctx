@@ -63,7 +63,7 @@ If the first search misses, try `insurance` as Dad and retry the question after 
 2. Click **Home insurance** under the filename to compare renewal dates.
 3. **Lee** finds neither.
 
-Only metadata is indexed; see [PDF text extraction and OCR](../../docs/operations/search.md#index-pdf-text-and-scans).
+PDFs are found by their name and description, see [searching inside files](../../docs/operations/search.md#index-pdf-text-and-scans).
 
 ![Anatomy of a Home insurance 2026 record showing ordinary context, vault boundary, Household access, and a supersedes link to Home insurance 2025](../../docs/assets/record-anatomy.svg)
 

@@ -15,6 +15,7 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - `gc-blobs` cannot delete contents that an upload to an unencrypted local store is about to use ([#227](https://github.com/ownrun/myctx/issues/227)).
 - Reading a whole file from an unencrypted local store fails if its contents were damaged on disk. Uploading the same contents again repairs them. `gc-blobs` no longer scans such a store again for every 1000 files ([#228](https://github.com/ownrun/myctx/issues/228)).
 - The worker always reads the text of `.txt`, `.json` and other text files for search if they are stored unencrypted and not secret. Before, it needed the PDF service or semantic search. After the upgrade, it also reads the files that you already have. See [what it reads](docs/operations/search.md#index-pdf-text-and-scans).
+- The optional PDF service is gone, with `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`. **If you use it, remove both from your setup before you upgrade.** Text that it saved stays searchable. New PDFs are found by their name and description, or by the text that Paperless-ngx supplies. Text files in an encrypted store and secret files are now read only with semantic search for files.
 - File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow. A shortened name keeps its extension.
 - The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
 - `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
@@ -24,7 +25,7 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 The setting `server.allow_secrets` is gone. **Delete it from your configuration before you upgrade.** In the standalone stack, that is in `compose.yaml`. myctx does not start with a setting it does not know.
 
 - Secret files always work. Secret fields work when the server has [a key](docs/operations/secrets.md#enable-secrets).
-- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. With the PDF service or semantic search, the server also reads the text of secret files for search. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
+- If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. With semantic search for files, the server also reads the text of secret files. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
 - `myctx serve` no longer stops if the key is missing. If the database holds secret fields, it logs a warning.
 - `/api/me` no longer returns `allow_secrets`.
 - After you save or restore secret fields, the console says if nothing changed. Before, it always said that it saved a version.

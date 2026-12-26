@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="534" viewBox="0 0 1120 534" role="img" aria-labelledby="title desc">
   <title id="title">How myctx fits together</title>
-  <desc id="desc">AI agents use MCP. People use the web console. Both use one server and sign in through an identity provider. PostgreSQL enforces record access and handles search. Files live on disk or in encrypted S3. Optional services import documents, extract PDF text or encode notes and queries for semantic search.</desc>
+  <desc id="desc">AI agents use MCP. People use the web console. Both use one server and sign in through an identity provider. PostgreSQL enforces record access and handles search. Files live on disk or in encrypted S3. Optional services import documents or encode notes and queries for semantic search.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
       <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
@@ -96,12 +96,10 @@
     <path class="line" stroke-dasharray="6 7" d="M556 342V375"/>
     <rect class="box" x="20" y="375" width="1080" height="139" rx="15" stroke-dasharray="7 6" style="fill:#e3f2ec"/>
     <text class="label" x="556" y="407">OPTIONAL SERVICES</text>
-    <path stroke="#9abbba" stroke-width="2" d="M378 426V495M740 426V495"/>
-    <text class="title" x="200" y="452">Connectors</text>
-    <text x="200" y="485">Import mail and documents</text>
-    <text class="title" x="559" y="452">PDF text and OCR</text>
-    <text x="559" y="485">Search inside scans</text>
-    <text class="title" x="920" y="452">Embedding model</text>
-    <text x="920" y="485">Find notes by meaning</text>
+    <path stroke="#9abbba" stroke-width="2" d="M559 426V495"/>
+    <text class="title" x="290" y="452">Connectors</text>
+    <text x="290" y="485">Import mail and documents</text>
+    <text class="title" x="829" y="452">Embedding model</text>
+    <text x="829" y="485">Find notes by meaning</text>
   </g>
 </svg>
