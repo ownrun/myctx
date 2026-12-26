@@ -1,42 +1,9 @@
 use jiff::Timestamp;
+pub use myctx_types::ApprovalDecision;
 use myctx_types::{
     AclRole, AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
 };
 use serde::{Deserialize, Serialize};
-use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum ApprovalDecision {
-    Pending,
-    Once,
-    Always,
-}
-
-impl ApprovalDecision {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    pub const fn is_pending(self) -> bool {
-        matches!(self, Self::Pending)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenView {

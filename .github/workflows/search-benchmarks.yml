@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/search-benchmarks.yml'
       - 'postgres/migrations/**'
-      - 'domain/myctx-types/src/search.rs'
+      - 'domain/myctx-types/src/content/search.rs'
       - 'server/myctx-store/src/documents.rs'
       - 'server/myctx-store/src/search_*.sql'
       - 'server/myctx-store/src/embeddings/**'

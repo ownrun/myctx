@@ -64,7 +64,7 @@ Roles: [`server/myctx/sql/roles.sql`](../server/myctx/sql/roles.sql). Policies: 
 
 An assistant with `context:read` can request a field on a readable document. Existing `vault:read` clients can request by ID. The [approval function](decisions/0005-secret-read-approvals.md) runs under the vault role with the original token scopes. A successful read requires a matching decision and an audit entry. The approval adds no file permissions. Write requires read in the same domain and sharing requires context read.
 
-See the [scope rules](../domain/myctx-types/src/validated/auth.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
+See the [scope rules](../domain/myctx-types/src/auth/scopes.rs) and [advertised scopes](../server/myctx-config/src/auth.rs).
 
 <a name="how-access-works"></a>
 <a name="vault-access-and-attachments"></a>

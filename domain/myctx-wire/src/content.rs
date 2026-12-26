@@ -2,15 +2,14 @@ use std::fmt;
 
 use jiff::Timestamp;
 pub use myctx_types::{
-    AclRole, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
-    MultipartUploadStatus, PreviewKind, RelatedDocumentKind, SearchMatch,
+    AclRole, ApprovalAction, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
+    ListingMode, MultipartUploadStatus, PreviewKind, RelatedDocumentKind, SearchMatch,
 };
 use myctx_types::{
     AgentName, ApprovalUuid, DocumentUuid, FileUuid, LinkRelation, SecretFieldKey, Sha256Hex,
     ShortDescription, StoreName, UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
-use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::{DocumentCircleView, DocumentMemberView};
 
@@ -145,14 +144,6 @@ pub struct TagSummary {
 pub struct SnippetSegment {
     pub text: String,
     pub highlight: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ListingMode {
-    Browse,
-    Expiring,
-    Search,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -489,43 +480,6 @@ pub struct FileProtectionRequest {
 #[serde(deny_unknown_fields)]
 pub struct AgentNameRequest {
     pub name: AgentName,
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    AsRefStr,
-    IntoStaticStr,
-    Display,
-    EnumString,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum ApprovalAction {
-    Once,
-    Always,
-    Deny,
-    Revoke,
-    RevokeAgent,
-    RevokeConnection,
-    RevokeField,
-}
-
-impl ApprovalAction {
-    pub fn as_str(self) -> &'static str {
-        self.into()
-    }
-
-    pub fn parse_exact(raw: &str) -> Option<Self> {
-        raw.parse().ok()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

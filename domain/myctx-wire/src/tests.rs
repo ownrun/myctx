@@ -494,15 +494,15 @@ fn source_feed_preview_and_import_views_deserialize_cleanly()
 }
 
 #[test]
-fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn std::error::Error>>
+fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dyn std::error::Error>>
 {
     use std::fmt::{Debug, Display};
     use std::str::FromStr;
 
     use serde::Serialize;
     use serde::de::DeserializeOwned;
-    use strum::VariantArray;
 
+    use crate::content::ListingMode;
     use crate::sources::{ImportEmailStatusWire, SourceKindWire};
 
     fn assert_lockstep_variants<T>(variants: &[T]) -> Result<(), Box<dyn std::error::Error>>
@@ -535,23 +535,6 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
         })
     }
 
-    fn assert_lockstep<T>() -> Result<(), Box<dyn std::error::Error>>
-    where
-        T: VariantArray
-            + Copy
-            + Eq
-            + Debug
-            + Display
-            + AsRef<str>
-            + Into<&'static str>
-            + FromStr
-            + Serialize
-            + DeserializeOwned,
-        <T as FromStr>::Err: std::error::Error + 'static,
-    {
-        assert_lockstep_variants(T::VARIANTS)
-    }
-
     assert_lockstep_variants(SourceKindWire::VARIANTS)?;
     assert_lockstep_variants(ImapTlsModeWire::VARIANTS)?;
     assert_lockstep_variants(SyncModeWire::VARIANTS)?;
@@ -569,8 +552,12 @@ fn strum_and_serde_enum_representations_stay_in_lockstep() -> Result<(), Box<dyn
     assert_lockstep_variants(myctx_types::DocumentLinkDirection::VARIANTS)?;
     assert_lockstep_variants(myctx_types::RelatedDocumentKind::VARIANTS)?;
     assert_lockstep_variants(myctx_types::SourceStatusFilter::VARIANTS)?;
-    assert_lockstep::<ApprovalAction>()?;
-    assert_lockstep::<ApprovalDecision>()?;
+    assert_lockstep_variants(ApprovalAction::VARIANTS)?;
+    assert_lockstep_variants(ApprovalDecision::VARIANTS)?;
+    assert_lockstep_variants(ListingMode::VARIANTS)?;
+    assert_eq!(ApprovalAction::RevokeField.as_str(), "revoke_field");
+    assert_eq!(ApprovalDecision::Pending.as_str(), "pending");
+    assert_eq!(ListingMode::Expiring.as_str(), "expiring");
     Ok(())
 }
 

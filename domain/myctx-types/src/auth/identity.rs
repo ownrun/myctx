@@ -1,126 +1,9 @@
-use std::fmt;
-use std::str::FromStr;
-
 use nutype::nutype;
-use serde::{Deserialize, Deserializer, Serialize};
-use uuid::Uuid;
+
+use crate::macros::truncate_single_line;
 
 // ============================================================================
-// 0. UserId (immutable non-nil UUIDv7 primary key in context.users.id)
-// ============================================================================
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UserIdError {
-    #[error("user_id must not be empty")]
-    Empty,
-    #[error("user_id must be a valid UUID")]
-    InvalidUuid,
-    #[error("user_id must not be the nil UUID")]
-    NilUuid,
-}
-
-/// Validated immutable non-nil user UUID (`context.users.id`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
-pub struct UserId(Uuid);
-
-impl UserId {
-    /// Parse a trimmed UUID string into a non-nil `UserId`.
-    pub fn try_new(raw: impl AsRef<str>) -> Result<Self, UserIdError> {
-        Self::parse(raw.as_ref())
-    }
-
-    /// Parse a trimmed UUID string into a non-nil `UserId`.
-    pub fn parse(raw: &str) -> Result<Self, UserIdError> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err(UserIdError::Empty);
-        }
-        let parsed = Uuid::parse_str(trimmed).map_err(|_not_a_uuid| UserIdError::InvalidUuid)?;
-        Self::from_non_nil(parsed)
-    }
-
-    /// Construct a `UserId` from a `uuid::Uuid`, rejecting `Uuid::nil()`.
-    pub fn from_non_nil(id: Uuid) -> Result<Self, UserIdError> {
-        if id.is_nil() {
-            return Err(UserIdError::NilUuid);
-        }
-        Ok(Self(id))
-    }
-
-    /// Return the underlying `uuid::Uuid`.
-    pub const fn as_uuid(&self) -> Uuid {
-        self.0
-    }
-
-    /// Consume and return the underlying `uuid::Uuid`.
-    pub const fn into_uuid(self) -> Uuid {
-        self.0
-    }
-}
-
-impl fmt::Display for UserId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl FromStr for UserId {
-    type Err = UserIdError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
-    }
-}
-
-impl TryFrom<Uuid> for UserId {
-    type Error = UserIdError;
-
-    fn try_from(value: Uuid) -> Result<Self, Self::Error> {
-        Self::from_non_nil(value)
-    }
-}
-
-impl TryFrom<&str> for UserId {
-    type Error = UserIdError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        Self::parse(value)
-    }
-}
-
-impl TryFrom<String> for UserId {
-    type Error = UserIdError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
-    }
-}
-
-impl From<UserId> for Uuid {
-    fn from(value: UserId) -> Self {
-        value.0
-    }
-}
-
-impl AsRef<Uuid> for UserId {
-    fn as_ref(&self) -> &Uuid {
-        &self.0
-    }
-}
-
-impl<'de> Deserialize<'de> for UserId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-// ============================================================================
-// 1. Username (DbRole)
+// Username (DbRole)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -164,7 +47,7 @@ pub struct Username(String);
 pub type DbRole = Username;
 
 impl Username {
-    const MAX_CHARS: usize = 63;
+    pub(super) const MAX_CHARS: usize = 63;
 
     fn validate(s: &str) -> Result<(), UsernameError> {
         if s.is_empty() {
@@ -274,7 +157,7 @@ impl Username {
 }
 
 // ============================================================================
-// 2. DisplayName
+// DisplayName
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -311,7 +194,7 @@ pub enum DisplayNameError {
 pub struct DisplayName(String);
 
 impl DisplayName {
-    const MAX_CHARS: usize = 120;
+    pub(super) const MAX_CHARS: usize = 120;
 
     fn validate(s: &str) -> Result<(), DisplayNameError> {
         let len = s.chars().count();
@@ -327,12 +210,81 @@ impl DisplayName {
         Ok(())
     }
 
-    truncated_text!(DisplayNameError);
+    /// Trim and shorten to the character limit, then apply normal validation.
+    /// Invalid characters in the discarded suffix still cause an error.
+    pub fn try_truncated(raw: impl AsRef<str>) -> Result<Self, DisplayNameError> {
+        match truncate_single_line(raw.as_ref(), Self::MAX_CHARS) {
+            Some(slice) => Self::try_new(slice),
+            None => Err(DisplayNameError::ControlCharacters),
+        }
+    }
 
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
-#[cfg(test)]
-mod tests;
+// ============================================================================
+// InviteTtlHours
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InviteTtlHoursError {
+    #[error("invite ttl_hours must be between {min} and {max} (got {actual})")]
+    OutOfRange { min: u32, max: u32, actual: u32 },
+}
+
+/// Invite token lifetime in hours (`1..=168`, default `24`).
+#[nutype(
+    validate(with = InviteTtlHours::validate, error = InviteTtlHoursError),
+    default = 24,
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Default,
+        Display,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct InviteTtlHours(u32);
+
+impl InviteTtlHours {
+    pub(super) const MAX: u32 = 168;
+    const MIN: u32 = 1;
+
+    fn validate(v: &u32) -> Result<(), InviteTtlHoursError> {
+        if !(Self::MIN..=Self::MAX).contains(v) {
+            return Err(InviteTtlHoursError::OutOfRange {
+                min: Self::MIN,
+                max: Self::MAX,
+                actual: *v,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn as_secs_i32(self) -> i32 {
+        (self.into_inner() as i32) * 3600
+    }
+}
+
+impl_str_partial_eq! {
+    Username,
+    DisplayName,
+}
+
+#[cfg(feature = "schemars")]
+impl_json_schema_delegate! {
+    Username => String,
+    DisplayName => String,
+    InviteTtlHours => u32,
+}

@@ -1,4 +1,75 @@
+use uuid::Uuid;
+
 use super::*;
+use crate::macros::assert_enum_roundtrip;
+
+#[test]
+fn file_and_storage_enums_roundtrip() -> anyhow::Result<()> {
+    assert_enum_roundtrip(FileKind::VARIANTS)?;
+    assert_eq!(
+        FileKind::parse_case_insensitive(" PDF "),
+        Some(FileKind::Pdf)
+    );
+    assert_eq!(FileKind::parse_case_insensitive("audio"), None);
+
+    assert_enum_roundtrip(PreviewKind::VARIANTS)?;
+    assert!("video".parse::<PreviewKind>().is_err());
+
+    assert_enum_roundtrip(MultipartUploadStatus::VARIANTS)?;
+    assert!(!MultipartUploadStatus::Initializing.is_terminal());
+    assert!(!MultipartUploadStatus::Open.is_terminal());
+    assert!(!MultipartUploadStatus::Completing.is_terminal());
+    assert!(!MultipartUploadStatus::ObjectCommitted.is_terminal());
+    assert!(!MultipartUploadStatus::AbortRequested.is_terminal());
+    assert!(MultipartUploadStatus::Published.is_terminal());
+    assert!(MultipartUploadStatus::Aborted.is_terminal());
+    assert!("unknown".parse::<MultipartUploadStatus>().is_err());
+
+    assert_enum_roundtrip(StoreKind::VARIANTS)?;
+    assert!("gcs".parse::<StoreKind>().is_err());
+    Ok(())
+}
+
+#[test]
+fn upload_filename_and_sha256_hex_cover_all_variants() -> Result<(), Box<dyn std::error::Error>> {
+    let fname = UploadFilename::try_new("  scan.pdf ")?;
+    assert_eq!(fname.as_str(), "scan.pdf");
+    assert_eq!(
+        UploadFilename::try_new("   "),
+        Err(UploadFilenameError::Empty)
+    );
+    assert_eq!(
+        UploadFilename::try_new("a".repeat(UploadFilename::MAX_CHARS + 1)),
+        Err(UploadFilenameError::TooLong {
+            max: UploadFilename::MAX_CHARS,
+            actual: UploadFilename::MAX_CHARS + 1
+        })
+    );
+    assert_eq!(
+        UploadFilename::try_new("bad\0.pdf"),
+        Err(UploadFilenameError::ControlCharacters)
+    );
+
+    let valid_hex = "0123456789abcdef".repeat(4);
+    let hex = Sha256Hex::try_new(&valid_hex)?;
+    assert_eq!(hex.as_str(), valid_hex);
+    assert_eq!(
+        Sha256Hex::try_new("a".repeat(63)),
+        Err(Sha256HexError::InvalidLength {
+            expected: 64,
+            actual: 63
+        })
+    );
+    assert_eq!(
+        Sha256Hex::try_new("A".repeat(64)),
+        Err(Sha256HexError::InvalidHexCharacters)
+    );
+    assert_eq!(
+        Sha256Hex::try_new(format!("{}g", "a".repeat(63))),
+        Err(Sha256HexError::InvalidHexCharacters)
+    );
+    Ok(())
+}
 
 #[test]
 fn store_name_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn std::error::Error>>
@@ -22,7 +93,6 @@ fn store_name_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn
     );
     assert_eq!(StoreName::try_new("1b2"), Err(StoreNameError::InvalidStart));
     assert_eq!(StoreName::try_new("_b2"), Err(StoreNameError::InvalidStart));
-    // Hyphens are strictly forbidden to avoid env-var collisions.
     assert_eq!(
         StoreName::try_new("my-r2"),
         Err(StoreNameError::InvalidCharacters)
@@ -303,7 +373,6 @@ fn generation_commitment_roundtrips_hex_and_bytes() -> Result<(), Box<dyn std::e
 #[test]
 fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
 -> Result<(), Box<dyn std::error::Error>> {
-    // Real `age-keygen` classical recipient
     let real_classical = "age1pyhcel9ehjhzuztkfgh0aepk8ld627m2403x2qfts9s3dad5gqjscvjkxu";
     let classical = AgeRecipient::try_new(format!("  {real_classical}  "))?;
     assert_eq!(classical.as_str(), real_classical);
@@ -318,7 +387,6 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
         Err(AgeRecipientError::ClassicalDisallowed)
     );
 
-    // Deterministic valid 1216-byte hybrid PQ recipient (`age1pq1...`, 1959 chars)
     let pq_str = test_pq_age_recipient(0x42)?;
     assert_eq!(pq_str.len(), 1959);
     let pq = AgeRecipient::try_new_pq(&pq_str)?;
@@ -326,7 +394,6 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
     assert!(!pq.is_classical());
     assert!(pq.require_post_quantum().is_ok());
 
-    // Corrupt checksum by flipping one character in the PQ recipient
     let mut bad_pq = pq_str.clone();
     bad_pq.pop();
     bad_pq.push(if pq_str.ends_with('q') { 'p' } else { 'q' });
@@ -335,7 +402,6 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
         Err(AgeRecipientError::InvalidRecipient)
     );
 
-    // Reject secret keys (both PQ and classical, any casing)
     assert_eq!(
         AgeRecipient::try_new("AGE-SECRET-KEY-PQ-1QQQQQQQQQQQQ"),
         Err(AgeRecipientError::SecretKeyInConfig)
@@ -353,7 +419,6 @@ fn age_recipient_validates_pq_classical_and_rejects_secret_keys()
         AgeRecipient::try_new(real_classical.to_ascii_uppercase()),
         Err(AgeRecipientError::InvalidRecipient)
     );
-    // Wrong payload length for HRP
     let bad_len_pq = test_encode_bech32("age1pq", &[0u8; 32])?;
     assert_eq!(
         AgeRecipient::try_new(&bad_len_pq),

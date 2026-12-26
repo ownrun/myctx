@@ -1,4 +1,4 @@
-use crate::validated::{UploadFilename, UploadFilenameError};
+use crate::storage::{UploadFilename, UploadFilenameError};
 
 /// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
 /// Every other MIME type (including `text/plain`, `text/html`, `image/svg+xml`,
