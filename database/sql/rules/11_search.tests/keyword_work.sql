@@ -35,7 +35,7 @@ BEGIN
   -- Simulate cached extraction from an older file revision. The page
   -- policy must exclude it even when read outside the search function.
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-    VALUES(own_file,'old-checksum',1,1,'Needle stale');
+    VALUES(own_file,repeat('0', 64),1,1,'Needle stale');
   SET LOCAL track_functions = 'all';
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
@@ -69,7 +69,7 @@ BEGIN
   SELECT * INTO STRICT found FROM pg_temp.search_targets('needle',true,1);
   IF found.file_id IS DISTINCT FROM own_file OR found.page IS DISTINCT FROM 7
      OR found.excerpt IS DISTINCT FROM 'Needle 7'
-     OR EXISTS (SELECT FROM vault.file_pages WHERE file_id=own_file AND checksum='old-checksum')
+     OR EXISTS (SELECT FROM vault.file_pages WHERE file_id=own_file AND checksum=repeat('0', 64))
      OR EXISTS (SELECT FROM pg_temp.search_targets('missing',true,1)) THEN
     RAISE EXCEPTION 'incorrect keyword matches: %',found;
   END IF;

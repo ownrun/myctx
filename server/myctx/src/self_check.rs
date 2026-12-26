@@ -80,8 +80,8 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
         );
 
         for insert in [
-            "INSERT INTO context.documents (space, title, body) VALUES ('__lc_probe_empty_guc', 'probe', 'probe')",
-            "INSERT INTO context.circles (name) VALUES ('__lc_probe_empty_guc')",
+            "INSERT INTO context.documents (space, title, body) VALUES ('probe_empty_guc', 'probe', 'probe')",
+            "INSERT INTO context.circles (name) VALUES ('probe_empty_guc')",
         ] {
             let mut attempt = tx.begin().await?;
             let result = sqlx::query(insert).execute(&mut *attempt).await;

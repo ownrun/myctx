@@ -30,12 +30,12 @@ BEGIN
     VALUES (doc, 'plan.txt', 'text/plain', pg_temp.blob('x')) RETURNING id, checksum INTO file, sha;
   INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body) VALUES (file, sha, 1, 1, 'Tent');
   RESET ROLE;
-  INSERT INTO vault.agents (user_id, agent_id, default_name, last_seen) VALUES (mom, 'a', 'Helper', now());
-  INSERT INTO vault.agent_scopes VALUES (mom, 'a', '{context:read}', now() + interval '1 hour');
-  INSERT INTO vault.agent_documents VALUES (mom, 'a', doc);
-  INSERT INTO vault.agent_circles VALUES (mom, 'a', 'n_trip');
+  INSERT INTO vault.agents (user_id, agent_id, default_name, last_seen) VALUES (mom, repeat('a', 64), 'Helper', now());
+  INSERT INTO vault.agent_scopes VALUES (mom, repeat('a', 64), '{context:read}', now() + interval '1 hour');
+  INSERT INTO vault.agent_documents VALUES (mom, repeat('a', 64), doc);
+  INSERT INTO vault.agent_circles VALUES (mom, repeat('a', 64), 'n_trip');
   INSERT INTO vault.secret_approvals (user_id, document_id, agent_id, binding, key_name, secret_version)
-    VALUES (mom, doc, 'a', 'token', 'code', 1) RETURNING id INTO approval;
+    VALUES (mom, doc, repeat('a', 64), 'token', 'code', 1) RETURNING id INTO approval;
 
   INSERT INTO attempts VALUES
     ('vault.files', format('INSERT INTO vault.files (document_id, filename, mime_type, checksum)
@@ -44,9 +44,9 @@ BEGIN
       VALUES (%L, %L, 1, 2, ''x'')', file, sha)),
     ('vault.secrets', format('INSERT INTO vault.secrets (document_id, data) VALUES (%L, ''{}'')', empty_doc)),
     ('vault.add_blob(text,bigint,text)', format('SELECT ''added'' FROM vault.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
-    ('vault.agent_includes(text,uuid)', format('SELECT vault.agent_includes(''a'', %L)', doc)),
+    ('vault.agent_includes(text,uuid)', format('SELECT vault.agent_includes(repeat(''a'', 64), %L)', doc)),
     ('vault.decide_secret_request(uuid,text)', format('SELECT vault.decide_secret_request(%L, ''deny'')', approval)),
-    ('vault.forget_agent(text)', 'SELECT vault.forget_agent(''a'')'),
+    ('vault.forget_agent(text)', 'SELECT vault.forget_agent(repeat(''a'', 64))'),
     ('vault.has_contents(uuid,text)', format('SELECT vault.has_contents(%L, %L)', doc, sha)),
     ('vault.limit_new_agents(boolean)', 'SELECT vault.limit_new_agents(true)'),
     ('vault.log_secret_read(uuid,integer,text,text[])',
@@ -59,7 +59,7 @@ BEGIN
       format('SELECT vault.request_secret_target(%L, ''code'', NULL, NULL) ->> ''status''', doc)),
     ('vault.secret_reads(uuid,text)', format('SELECT person FROM vault.secret_reads(%L, ''console'')', doc)),
     ('vault.set_agent_access(text,bigint,boolean,boolean,uuid[],text[])',
-      'SELECT vault.set_agent_access(''a'', 0, false, true, ''{}'', ''{}'')'),
+      'SELECT vault.set_agent_access(repeat(''a'', 64), 0, false, true, ''{}'', ''{}'')'),
     -- These read the same tables from schema context.
     ('context.vault_parent_document_meta', format('SELECT id FROM context.vault_parent_document_meta(%L)', doc)),
     ('context.search_ordinary_files', format('SELECT id FROM context.search_ordinary_files(ARRAY[%L::uuid])', file)),

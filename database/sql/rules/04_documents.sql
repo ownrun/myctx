@@ -278,11 +278,8 @@ DECLARE
   v_searchable_changed BOOLEAN;
   v_meaningful_changed BOOLEAN;
 BEGIN
-  NEW.space        := lower(btrim(NEW.space));
-  NEW.title        := btrim(NEW.title);
-  NEW.body         := COALESCE(NEW.body, '');
-  NEW.external_key := NULLIF(btrim(COALESCE(NEW.external_key, '')), '');
-  NEW.tags         := COALESCE(ARRAY(
+  NEW.body := COALESCE(NEW.body, '');
+  NEW.tags := COALESCE(ARRAY(
     SELECT DISTINCT lower(btrim(t)) FROM unnest(COALESCE(NEW.tags, '{}'::TEXT[])) AS t
     WHERE btrim(t) <> '' ORDER BY 1
   ), '{}'::TEXT[]);

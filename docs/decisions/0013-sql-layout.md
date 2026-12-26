@@ -55,6 +55,8 @@ own.
 
 - A change to a rule is a normal diff in one file and needs no migration.
 - A change to a table needs a migration and the same change in `tables/`.
+- The types of text columns are in `tables/` too. PostgreSQL checks a type before a
+  trigger runs, so a trigger cannot clean up such a value. The server does that.
 - A migration cannot use the rules, because they are gone while it runs. The
   functions that columns call are part of the tables.
 - An upgrade locks all tables until it ends. The server is stopped then anyway.

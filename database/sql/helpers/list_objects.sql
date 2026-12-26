@@ -78,7 +78,14 @@ described AS (
   UNION ALL
   SELECT
     format('%s %s.%s', CASE typtype WHEN 'e' THEN 'enum' ELSE 'type' END, nspname, typname),
-    NULL
+    concat_ws(
+      ' ', format_type(nullif(typbasetype, 0), typtypmod),
+      (
+        SELECT string_agg(pg_get_constraintdef(co.oid, TRUE), ' ' ORDER BY co.conname)
+        FROM pg_constraint co
+        WHERE co.contypid = t.oid
+      )
+    )
   FROM pg_type t JOIN ns ON ns.oid = t.typnamespace
   WHERE typtype NOT IN ('b', 'c')
   UNION ALL

@@ -454,7 +454,7 @@ GRANT EXECUTE ON FUNCTION context.my_secret_from_version(uuid) TO myctx_user;
 
 CREATE FUNCTION context.vault_parent_document_meta(
   p_document_id uuid, p_require_write boolean DEFAULT false
-) RETURNS TABLE (id uuid, space text, archived_at timestamp with time zone, access_level smallint)
+) RETURNS TABLE (id uuid, space context.space_name, archived_at timestamp with time zone, access_level smallint)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_uid     UUID := context._acting_enabled_user_id();

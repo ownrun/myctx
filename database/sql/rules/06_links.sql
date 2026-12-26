@@ -26,8 +26,7 @@ LANGUAGE plpgsql SET search_path = pg_catalog, context AS $$
 DECLARE
   v_actor   UUID := context.acting_person();
 BEGIN
-  NEW.relation := lower(btrim(NEW.relation));
-  NEW.note     := btrim(COALESCE(NEW.note, ''));
+  NEW.note := COALESCE(NEW.note, '');
 
   IF TG_OP = 'INSERT' THEN
     NEW.created_by := v_actor;

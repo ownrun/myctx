@@ -158,8 +158,6 @@ DECLARE
   v_sec_ver  INTEGER;
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    NEW.circle := lower(btrim(NEW.circle));
-
     -- Canonical lock order: lock context.circles BEFORE context.documents
     SELECT c.archived_at INTO v_archived
     FROM context.circles c

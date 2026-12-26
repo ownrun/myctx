@@ -4,8 +4,8 @@
 CREATE TABLE ingest.sources (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   aad_owner text NOT NULL,
-  name text NOT NULL CHECK (btrim(name) <> '' AND char_length(name) <= 120),
-  kind text NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_]*$'),
+  name context.source_name NOT NULL,
+  kind context.source_kind NOT NULL,
   config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
   credentials_enc bytea NOT NULL CHECK (octet_length(credentials_enc) > 0),
   credentials_nonce bytea NOT NULL CHECK (octet_length(credentials_nonce) = 12),
@@ -21,8 +21,7 @@ CREATE TABLE ingest.sources (
   updated_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   CONSTRAINT chk_ingest_sources_aad_owner_non_empty CHECK (btrim(aad_owner) <> ''),
-  CONSTRAINT chk_ingest_sources_key_version CHECK (key_version IN (1, 2)),
-  CONSTRAINT chk_ingest_sources_kind CHECK (kind IN ('imap', 'paperless'))
+  CONSTRAINT chk_ingest_sources_key_version CHECK (key_version IN (1, 2))
 );
 CREATE INDEX idx_ingest_sources_due ON ingest.sources (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_sources_owner_name ON ingest.sources (owner_user_id, lower(name));
@@ -47,7 +46,7 @@ COMMENT ON TABLE ingest.imap_cursors IS
 
 CREATE TABLE ingest.email_triage (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
-  external_key text NOT NULL,
+  external_key context.external_key NOT NULL,
   status text DEFAULT 'dismissed' NOT NULL CHECK (status = 'dismissed'),
   dismissed_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,

@@ -463,6 +463,12 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
             if supported {
                 upgraded?;
                 check_version(&owner).await?;
+                let analyzed: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_stats WHERE tablename = 'users' AND attname = 'username')",
+                )
+                .fetch_one(&owner)
+                .await?;
+                assert!(analyzed, "the upgrade left no statistics for the planner");
                 cmd_revert(&owner, &to_baseline).await?;
             } else {
                 let error = upgraded.err().context("upgraded tables it does not know")?;

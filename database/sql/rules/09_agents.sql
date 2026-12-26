@@ -74,13 +74,13 @@ BEGIN
   IF hint IS NULL AND cid ~* '^https?://' THEN
     host := nullif(regexp_replace(lower(split_part(split_part(
       regexp_replace(cid, '^https?://', '', 'i'), '/', 1), ':', 1)), '^www\.', ''), '');
-    base := CASE WHEN host IS NOT NULL AND length(host) <= 64
+    base := CASE WHEN host IS NOT NULL AND length(host) <= 64 AND host !~ '[^!-~]'
       THEN host ELSE 'Registered app' END;
   ELSE
     base := CASE lower(hint)
       WHEN 'pi' THEN 'Pi'
       WHEN 'codex-mcp-client' THEN 'Codex'
-      ELSE coalesce(hint, CASE WHEN cid LIKE 'dyn$%' OR length(cid) > 64
+      ELSE coalesce(hint, CASE WHEN cid LIKE 'dyn$%' OR length(cid) > 64 OR cid ~ '[^!-~]'
         THEN 'Registered app' ELSE cid END)
     END;
   END IF;

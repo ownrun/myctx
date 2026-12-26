@@ -32,6 +32,7 @@ The setting `server.allow_secrets` is gone. **Delete it from your configuration 
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
 - Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database.
 - The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before.
+- The database checks names, titles, roles and similar texts with the same rules as the server. `myctx db migrate` stops without changing anything if a stored value breaks one of them, and names the rule.
 - Commands that work on data, such as `myctx gc-blobs` and `myctx users`, stop if the database belongs to another version of myctx. `myctx db check` now fails in that case too.
 - `myctx db check` and the start of the server now do the same check of the roles and rights in the database, and list everything that is wrong. They also find roles with too many rights, a wrong database owner and the right to create objects.
 - `myctx db migrate` restores changed rights on tables and functions. Before, it did nothing if the version was the same.

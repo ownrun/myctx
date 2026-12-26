@@ -88,7 +88,7 @@ GRANT EXECUTE ON FUNCTION context.secret_file_names(uuid) TO myctx_user;
 CREATE FUNCTION vault.redeem_secret_file(
   p_file uuid, p_grant uuid
 ) RETURNS TABLE (
-  filename text, mime_type text, size_bytes bigint, checksum text, uri text, data bytea
+  filename context.upload_filename, mime_type text, size_bytes bigint, checksum text, uri text, data bytea
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
