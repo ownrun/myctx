@@ -15,7 +15,7 @@ COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
 COPY database/myctx-database ./database/myctx-database
 COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
 COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/
-COPY database/sql/setup.sql ./database/sql/
+COPY database/sql/setup.sql database/sql/check.sql ./database/sql/
 COPY database/sql/migrations ./database/sql/migrations
 COPY database/sql/rules ./database/sql/rules
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0

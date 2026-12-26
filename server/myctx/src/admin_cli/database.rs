@@ -5,11 +5,10 @@ use anyhow::{Context, Result};
 use clap::Args;
 use myctx_core::config::{Config, load_secrets_key_from_env, normalize_database_url};
 use myctx_core::owner::assert_owner;
-use myctx_database::{MIGRATOR, applied_migrations, check_version, up_migrations};
+use myctx_database::{MIGRATOR, applied_migrations, check_access, check_version, up_migrations};
 use myctx_store::secrets::{self, SecretCipher};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
@@ -336,27 +335,15 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
     println!("Database: {}", row.get::<String, _>("db"));
     println!("Version:  {}", row.get::<String, _>("ver"));
 
-    let roles: Vec<String> = sqlx::query_scalar(
-        "SELECT rolname::text
-         FROM pg_catalog.pg_roles
-         WHERE rolname IN ('context', 'myctx_user', 'myctx_mcp')
-         ORDER BY rolname",
-    )
-    .fetch_all(pool)
-    .await?;
-    let expected_roles = ["context", "myctx_mcp", "myctx_user"];
-    let missing: Vec<&str> = expected_roles
-        .iter()
-        .copied()
-        .filter(|r| !roles.iter().any(|present| present == r))
-        .collect();
-    if missing.is_empty() {
-        println!("Roles:    OK (all present)");
-    } else {
-        println!(
-            "Roles:    MISSING [{}] (run: myctx db setup-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)",
-            missing.join(", ")
-        );
+    let version = check_version(pool).await;
+    match &version {
+        Ok(()) => println!("Schema:   OK (the migrations and access rules of this version)"),
+        Err(error) => println!("Schema:   {error:#}"),
+    }
+    let access = check_access(pool).await;
+    match &access {
+        Ok(()) => println!("Access:   OK (roles, rights and row-level security)"),
+        Err(error) => println!("Access:   {error:#}"),
     }
 
     let tables = sqlx::query(
@@ -366,103 +353,6 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
     )
     .fetch_all(pool)
     .await?;
-
-    let mut has_users_table = false;
-    let mut has_user_directory = false;
-    let mut has_users_ro = false;
-    tables.iter().for_each(|t| {
-        let schema: String = t.get("table_schema");
-        let name: String = t.get("table_name");
-        if schema == "context" && name == "users" {
-            has_users_table = true;
-        } else if schema == "context" && name == "user_directory" {
-            has_user_directory = true;
-        } else if schema == "mcp" && name == "users_ro" {
-            has_users_ro = true;
-        }
-    });
-
-    let mut identity_issues = Vec::new();
-    if has_users_table {
-        if !has_user_directory {
-            identity_issues.push("missing view context.user_directory".to_string());
-        }
-        if !has_users_ro {
-            identity_issues.push("missing view mcp.users_ro".to_string());
-        }
-
-        if has_user_directory && missing.is_empty() {
-            let privs = sqlx::query(
-                    "SELECT
-                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'SELECT') AS can_select,
-                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'INSERT') AS can_insert,
-                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'UPDATE') AS can_update,
-                       pg_catalog.has_table_privilege('myctx_user', 'context.user_directory', 'DELETE') AS can_delete",
-                )
-                .fetch_one(pool)
-                .await?;
-            let can_select: bool = privs.get("can_select");
-            let can_write = privs.get::<bool, _>("can_insert")
-                || privs.get::<bool, _>("can_update")
-                || privs.get::<bool, _>("can_delete");
-            if !can_select || can_write {
-                identity_issues.push(format!(
-                        "myctx_user must have SELECT ONLY on context.user_directory (select={can_select}, write={can_write})"
-                    ));
-            }
-        }
-
-        // Verify `myctx.user_id` GUC & `context.acting_user_id()` fail closed on unset/empty/invalid values.
-        let mut probe_tx = pool.begin_with("BEGIN TRANSACTION READ ONLY").await?;
-        for bad_guc in ["", "not-a-uuid"] {
-            sqlx::query("SELECT pg_catalog.set_config('myctx.user_id', $1, true)")
-                .bind(bad_guc)
-                .execute(&mut *probe_tx)
-                .await?;
-            let uid: Option<Uuid> = sqlx::query_scalar("SELECT context.acting_user_id()")
-                .fetch_one(&mut *probe_tx)
-                .await?;
-            let uname: Option<String> = sqlx::query_scalar("SELECT context.acting_user()")
-                .fetch_one(&mut *probe_tx)
-                .await?;
-            if uid.is_some() || uname.is_some() {
-                identity_issues.push(format!(
-                    "myctx.user_id={bad_guc:?} did not fail closed (uid={uid:?}, user={uname:?})"
-                ));
-            }
-            if has_user_directory {
-                let dir_cnt: i64 =
-                    sqlx::query_scalar("SELECT count(*)::bigint FROM context.user_directory")
-                        .fetch_one(&mut *probe_tx)
-                        .await?;
-                if dir_cnt != 0 {
-                    identity_issues.push(format!(
-                        "context.user_directory returned {dir_cnt} row(s) with myctx.user_id={bad_guc:?}"
-                    ));
-                }
-            }
-        }
-        if let Err(err) = probe_tx.rollback().await {
-            tracing::warn!(error = %err, "probe transaction rollback failed");
-        }
-    } else {
-        identity_issues.push("missing table context.users".to_string());
-    }
-
-    if identity_issues.is_empty() {
-        println!(
-            "Identity: OK (myctx.user_id fail-closed, context.user_directory & mcp.users_ro verified)"
-        );
-    } else {
-        println!("Identity: ISSUES [{}]", identity_issues.join("; "));
-    }
-
-    let version = check_version(pool).await;
-    match &version {
-        Ok(()) => println!("Schema:   OK (the migrations and access rules of this version)"),
-        Err(error) => println!("Schema:   {error:#}"),
-    }
-
     if tables.is_empty() {
         println!("Objects:  (none yet - run `myctx db migrate`)");
     } else {
@@ -481,7 +371,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
             );
         });
     }
-    if !missing.is_empty() || !identity_issues.is_empty() || version.is_err() {
+    if version.is_err() || access.is_err() {
         anyhow::bail!("Database check failed");
     }
     Ok(())

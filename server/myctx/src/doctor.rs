@@ -19,7 +19,7 @@ use crate::config::{
 };
 use crate::db::DbPools;
 use crate::oauth::probe_oidc_provider_discovery_and_jwks;
-use crate::self_check::{boot_self_check, verify_ingest_schema};
+use crate::self_check::boot_self_check;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +252,7 @@ pub fn check_key_file_permissions(path: &Path, label: &str) -> Result<String> {
     }
 }
 
-/// `[2]` Connect PostgreSQL pools and run O(1) fail-closed `boot_self_check` (static roles + empty-GUC/empty-scope RLS + `mcp.*` tables).
+/// `[2]` Connect PostgreSQL pools and run `boot_self_check`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the schema version belongs to no person"
@@ -263,11 +263,7 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
         let check_res = async {
             myctx_database::check_version(pools.main_pool()).await?;
             crate::admin_cli::database::check_secret_key(config, pools.main_pool()).await?;
-            let users = boot_self_check(&pools).await?;
-            if config.sources.enabled {
-                verify_ingest_schema(&pools).await?;
-            }
-            Ok::<_, anyhow::Error>(users)
+            boot_self_check(&pools).await
         }
         .await;
         pools.close().await;
@@ -282,13 +278,8 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
                 usernames.join(", ")
             )
         };
-        let ingest_summary = if config.sources.enabled {
-            "; ingest schema rw + isolation ok"
-        } else {
-            ""
-        };
         Ok::<String, anyhow::Error>(format!(
-            "connected as myctx_mcp; zero context/vault grants; static roles + fail-closed scoped RLS ok; mcp.* tables ok{ingest_summary}; {users_summary}"
+            "connected as myctx_mcp; roles, rights and row-level security ok; {users_summary}"
         ))
     }
     .await;

@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
-use myctx::self_check::{boot_self_check, verify_ingest_schema};
+use myctx::self_check::boot_self_check;
 use myctx_api_tests::with_server;
 use myctx_test_support::fixtures::header_str;
 use serde_json::json;
+use sqlx::Executor as _;
 
 #[tokio::test]
 async fn disabling_user_revokes_existing_token() -> Result<()> {
@@ -68,66 +69,37 @@ async fn health_and_readiness() -> Result<()> {
 }
 
 #[tokio::test]
-async fn startup_checks_refuse_wrong_privileges() -> Result<()> {
+async fn startup_refuses_wrong_rights() -> Result<()> {
     with_server(async |env| {
-        for (break_it, repair, expected) in [
-            (
-                "REVOKE INSERT ON context.documents FROM myctx_user",
-                "GRANT INSERT ON context.documents TO myctx_user",
-                "on context.documents (rw=false, del=false)",
-            ),
-            (
-                "GRANT DELETE ON context.documents TO myctx_user",
-                "REVOKE DELETE ON context.documents FROM myctx_user",
-                "on context.documents (rw=true, del=true)",
-            ),
-            (
-                "REVOKE DELETE ON mcp.web_sessions FROM myctx_mcp",
-                "GRANT DELETE ON mcp.web_sessions TO myctx_mcp",
-                "lacks SELECT/INSERT/UPDATE/DELETE on mcp.web_sessions",
-            ),
-            (
-                "REVOKE INSERT ON mcp.auth_audit_log FROM myctx_mcp",
-                "GRANT INSERT ON mcp.auth_audit_log TO myctx_mcp",
-                "on mcp.auth_audit_log (si=false, ud=false)",
-            ),
-            (
-                "ALTER TABLE context.circles DISABLE ROW LEVEL SECURITY",
-                "ALTER TABLE context.circles ENABLE ROW LEVEL SECURITY",
-                "empty-GUC SELECT as myctx_user leaked rows",
-            ),
-            (
-                "ALTER TABLE context.document_links DISABLE ROW LEVEL SECURITY",
-                "ALTER TABLE context.document_links ENABLE ROW LEVEL SECURITY",
-                "Row-Level Security is disabled on context.document_links",
-            ),
-            (
-                "GRANT SELECT ON ingest.sources TO myctx_mcp",
-                "REVOKE SELECT ON ingest.sources FROM myctx_mcp",
-                "must not have direct access to ingest.sources",
-            ),
-        ] {
-            sqlx::query(break_it)
-                .execute(&env.ephemeral_admin_pool)
-                .await?;
-            let checked = async {
-                boot_self_check(&env.pools).await?;
-                verify_ingest_schema(&env.pools).await
-            }
-            .await;
-            let Err(err) = checked else {
-                anyhow::bail!("the startup checks passed after: {break_it}");
-            };
-            assert!(
-                format!("{err:#}").contains(expected),
-                "after {break_it}: {err:#}"
-            );
-            sqlx::query(repair)
-                .execute(&env.ephemeral_admin_pool)
-                .await?;
-        }
-        boot_self_check(&env.pools).await?;
-        verify_ingest_schema(&env.pools).await
+        env.ephemeral_admin_pool
+            .execute("GRANT DELETE ON context.documents TO myctx_user")
+            .await?;
+        let error = boot_self_check(&env.pools)
+            .await
+            .err()
+            .context("started with wrong rights")?;
+        assert!(
+            format!("{error:#}").contains("on context.documents instead of"),
+            "{error:#}"
+        );
+
+        // The rights are fine here, but a rule lets everyone in.
+        env.ephemeral_admin_pool
+            .execute(
+                "REVOKE DELETE ON context.documents FROM myctx_user;
+                 CREATE OR REPLACE FUNCTION context.has_scope(p_required text) RETURNS boolean
+                 LANGUAGE sql STABLE AS 'SELECT true'",
+            )
+            .await?;
+        let error = boot_self_check(&env.pools)
+            .await
+            .err()
+            .context("started with an open rule")?;
+        assert!(
+            format!("{error:#}").contains("can read the scope context:read"),
+            "{error:#}"
+        );
+        Ok(())
     })
     .await
 }

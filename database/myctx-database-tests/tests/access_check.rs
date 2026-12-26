@@ -1,0 +1,48 @@
+use anyhow::{Context, Result};
+use myctx_database::check_access;
+use myctx_database_tests::isolated;
+use sqlx::{AssertSqlSafe, Executor, PgPool};
+
+#[tokio::test]
+async fn access_check_finds_every_wrong_right() -> Result<()> {
+    isolated(async |db| {
+        // The owner and the server get the same answer.
+        let server = PgPool::connect(&db.prepare().await?).await?;
+        check_access(&server).await?;
+        check_access(&PgPool::connect(&db.owner_url).await?).await?;
+
+        for (change, expected) in [
+            ("ALTER ROLE myctx_user BYPASSRLS LOGIN", "myctx_user must not have BYPASSRLS, LOGIN"),
+            ("ALTER ROLE myctx_mcp INHERIT", "myctx_mcp must not have INHERIT"),
+            ("ALTER ROLE context SUPERUSER", "context must not have SUPERUSER"),
+            ("REVOKE myctx_user FROM myctx_mcp", "myctx_mcp cannot switch to myctx_user"),
+            ("GRANT context TO myctx_mcp", "myctx_mcp must not be a member of context"),
+            ("GRANT pg_read_all_data TO myctx_user", "myctx_user must not be a member of pg_read_all_data"),
+            ("ALTER DATABASE {db} OWNER TO CURRENT_USER", "the database must belong to context"),
+            ("GRANT TEMPORARY ON DATABASE {db} TO PUBLIC", "myctx_user must not have TEMPORARY on the database"),
+            ("GRANT CREATE ON SCHEMA public TO PUBLIC", "myctx_mcp must not have CREATE on the schema public"),
+            ("GRANT USAGE ON SCHEMA ingest TO PUBLIC", "PUBLIC must not have USAGE on the schema ingest"),
+            ("GRANT USAGE ON SCHEMA vault TO myctx_mcp", "myctx_mcp must not have USAGE on the schema vault"),
+            ("REVOKE USAGE ON SCHEMA vault FROM myctx_user", "myctx_user lacks USAGE on the schema vault"),
+            ("GRANT SELECT ON ingest.sources TO myctx_mcp", "myctx_mcp must not have direct access to ingest.sources"),
+            ("GRANT SELECT (username) ON context.users TO myctx_user", "myctx_user must not have direct access to context.users"),
+            ("GRANT INSERT ON mcp.blob_uploads TO myctx_user", "myctx_user must not have direct access to mcp.blob_uploads"),
+            ("REVOKE INSERT ON context.documents FROM myctx_user", "myctx_user has SELECT, UPDATE on context.documents instead of SELECT, INSERT, UPDATE"),
+            ("GRANT UPDATE ON context.audit_log TO myctx_user", "myctx_user has SELECT, UPDATE on context.audit_log instead of SELECT"),
+            ("REVOKE ALL ON mcp.web_sessions FROM myctx_mcp", "myctx_mcp has no rights on mcp.web_sessions"),
+            ("ALTER VIEW mcp.users_ro RENAME TO other", "mcp.users_ro is missing"),
+            ("GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_user", "myctx_user must not run mcp.check_file_published(uuid)"),
+            ("REVOKE EXECUTE ON FUNCTION ingest.sources_to_sync() FROM myctx_mcp", "myctx_mcp cannot run ingest.sources_to_sync()"),
+            ("ALTER TABLE vault.blobs DISABLE ROW LEVEL SECURITY", "row-level security is off for vault.blobs"),
+        ] {
+            // Roles belong to the whole server. Other tests never see an open transaction.
+            let mut tx = db.admin.begin().await?;
+            tx.execute(AssertSqlSafe(change.replace("{db}", &db.name))).await?;
+            let error = check_access(&mut *tx).await.err().context(change)?;
+            assert!(error.to_string().contains(expected), "{change}: {error:#}");
+            tx.rollback().await?;
+        }
+        check_access(&server).await
+    })
+    .await
+}
