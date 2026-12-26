@@ -13,6 +13,7 @@ myctx = { workspace = true }
 myctx-core = { workspace = true }
 myctx-sources = { workspace = true }
 myctx-test-support = { workspace = true }
+myctx-types = { workspace = true }
 
 [dev-dependencies]
 age = { workspace = true }
@@ -28,7 +29,6 @@ myctx-files = { workspace = true }
 myctx-http = { workspace = true }
 myctx-oauth = { workspace = true }
 myctx-store = { workspace = true }
-myctx-types = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["transport-streamable-http-client-reqwest"] }
 rstest = { workspace = true }

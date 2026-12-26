@@ -117,7 +117,7 @@ CREATE TABLE mcp.auth_audit_log (
   id bigserial PRIMARY KEY,
   occurred_at timestamptz DEFAULT now() NOT NULL,
   user_id uuid REFERENCES context.users (id) ON DELETE SET NULL,
-  action text NOT NULL CHECK (btrim(action) <> '' AND char_length(action) <= 64),
+  action context.audit_action NOT NULL,
   actor text NOT NULL CHECK (btrim(actor) <> '' AND char_length(actor) <= 128),
   provider_id context.oidc_provider_id,
   session_id uuid,

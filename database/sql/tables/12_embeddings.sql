@@ -4,17 +4,16 @@
 -- Distances are not comparable between embedding models. Let the owner set
 -- how far a match may be for each model. NULL uses the default.
 CREATE TABLE context.embedding_models (
-  name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9_]{0,62}$'),
+  name context.embedding_profile PRIMARY KEY,
   model text NOT NULL CHECK (length(model) >= 1 AND length(model) <= 128) UNIQUE,
   dimensions integer NOT NULL CHECK (dimensions >= 2 AND dimensions <= 4096),
   modality text DEFAULT 'text' NOT NULL CHECK (modality = 'text'),
   trusted_local boolean NOT NULL,
-  state text NOT NULL,
+  state context.embedding_model_state NOT NULL,
   failed_passes bigint DEFAULT 0 NOT NULL,
   last_failure_at timestamptz,
   purged_at timestamptz,
   max_distance double precision CHECK (max_distance > 0::double precision AND max_distance <= 2::double precision),
-  CONSTRAINT embedding_models_state_check CHECK (state IN ('indexing', 'active', 'standby', 'retired')),
   CONSTRAINT embedding_models_check CHECK (purged_at IS NULL OR state = 'retired')
 );
 CREATE UNIQUE INDEX embedding_models_one_active ON context.embedding_models (state) WHERE state = 'active';
@@ -100,7 +99,7 @@ ALTER TABLE context.target_embeddings ENABLE ROW LEVEL SECURITY;
 
 -- Track the shape of each backfill, including the unregistered default.
 CREATE TABLE context.embedding_queue_state (
-  profile text PRIMARY KEY,
+  profile context.embedding_profile PRIMARY KEY,
   model text NOT NULL,
   protected boolean NOT NULL,
   extractors integer[] NOT NULL,
@@ -112,7 +111,7 @@ ALTER TABLE context.embedding_queue_state ENABLE ROW LEVEL SECURITY;
 -- uploaded. Only IDs and scheduling metadata are durable. Workers still
 -- select the exact missing inputs in the enrolling user's transaction.
 CREATE TABLE context.embedding_work (
-  profile text NOT NULL,
+  profile context.embedding_profile NOT NULL,
   document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
   ready_at timestamptz DEFAULT clock_timestamp() NOT NULL,
   lease uuid UNIQUE,

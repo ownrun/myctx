@@ -21,7 +21,7 @@ use myctx_files::FilesState;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token, hash_token};
 use myctx_sources::{SourceCipher, SourceSyncEngine};
-use myctx_types::{StoreId, StoreName, UserId};
+use myctx_types::{EmbeddingProfile, StoreId, StoreName, UserId};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;
@@ -46,7 +46,7 @@ pub const TEST_OIDC_ISSUER: &str = "https://id.ts.example.com/auth/v1";
 
 pub async fn with_fixture(
     config: &str,
-    profiles: BTreeMap<String, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     router: Option<fn(&TestServer) -> Result<Router>>,
     run: impl AsyncFnOnce(&TestServer) -> Result<()>,
 ) -> Result<()> {
@@ -251,7 +251,7 @@ impl TestServer {
     async fn setup(
         db: &TestDatabase,
         extra_config: &str,
-        profiles: BTreeMap<String, EmbeddingBackend>,
+        profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     ) -> Result<(Self, TcpListener)> {
         let db_name = &db.name;
         let suffix = &db_name[db_name.len() - 12..];

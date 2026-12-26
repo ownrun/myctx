@@ -16,13 +16,8 @@ context.documents.version
 context.embedding_models.dimensions
 context.embedding_models.modality
 context.embedding_models.model
-context.embedding_models.name
-context.embedding_models.state
 context.embedding_queue_state.model
-context.embedding_queue_state.profile
-context.embedding_work.profile
 context.quota_objects.kind
-context.quota_usage.resource
 context.quota_usage.used
 context.search_vocab.word
 context.target_embeddings.chunk_no
@@ -31,7 +26,6 @@ context.target_embeddings.model
 context.target_embeddings.page_no
 context.target_embeddings.start_char
 context.title_terms.normalized
-ingest.audit_log.action
 ingest.audit_log.actor
 ingest.audit_log.auth_key_id
 ingest.audit_log.enc_key_id
@@ -39,8 +33,6 @@ ingest.audit_log.owner_role
 ingest.audit_log.session_jti
 ingest.email_triage.status
 ingest.imap_cursors.folder
-ingest.imap_cursors.last_uid
-ingest.imap_cursors.uidvalidity
 ingest.sources.aad_owner
 ingest.sources.consecutive_errors
 ingest.sources.credentials_enc
@@ -49,7 +41,6 @@ ingest.sources.key_version
 ingest.sources.last_error
 ingest.sources.last_sync_count
 mcp.approval_binding_key.key_bytes
-mcp.auth_audit_log.action
 mcp.auth_audit_log.actor
 mcp.auth_transactions.invite_token_hash
 mcp.auth_transactions.nonce
@@ -66,14 +57,12 @@ mcp.blob_uploads.capability_token_hash
 mcp.blob_uploads.chunk_size_bytes
 mcp.blob_uploads.chunks_per_part
 mcp.blob_uploads.declared_mime_type
-mcp.blob_uploads.description
 mcp.blob_uploads.encryption_mode
 mcp.blob_uploads.format_version
 mcp.blob_uploads.gen_id
 mcp.blob_uploads.in_flight_lease_epoch
 mcp.blob_uploads.in_flight_part
 mcp.blob_uploads.part_size_bytes
-mcp.blob_uploads.reason
 mcp.blob_uploads.resolved_mime_type
 mcp.blob_uploads.s3_etag
 mcp.blob_uploads.s3_key
@@ -84,8 +73,6 @@ mcp.blob_uploads.total_size_bytes
 mcp.blob_uploads.upload_mode
 mcp.file_links.digest
 mcp.file_links.failures
-mcp.file_links.kind
-mcp.file_links.outcome
 mcp.logout_token_jtis.jti
 mcp.setup_drafts.digest
 mcp.user_identities.email

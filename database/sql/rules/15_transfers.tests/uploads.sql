@@ -136,7 +136,7 @@ BEGIN
     store_name, store_id, blob_id, s3_key,
     upload_mode, encryption_mode, chunks_per_part,
     gen_id, gen_commitment, encrypted_dek,
-    filename, declared_mime_type,
+    filename, reason, declared_mime_type,
     total_size_bytes, part_size_bytes, total_parts,
     expires_at
   ) VALUES (
@@ -144,7 +144,7 @@ BEGIN
     'myb2', v_store_id, v_blob_id, v_s3_key,
     'proxied', 'encrypted', 16,
     1, v_commitment, v_dek_72,
-    'archive.pdf', 'application/pdf',
+    'archive.pdf', 'Upload', 'application/pdf',
     25000000, 16777216, 2,
     now() + interval '24 hours'
   ) RETURNING id, file_id INTO v_upload_id, v_file_id;
@@ -157,13 +157,13 @@ BEGIN
       store_name, store_id, blob_id, s3_key,
       upload_mode, encryption_mode, chunks_per_part,
       gen_id, gen_commitment, encrypted_dek,
-      filename, total_size_bytes, part_size_bytes, total_parts, expires_at
+      filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
       v_alice_uid, 'claude-mcp', v_document_id, v_cap_hash,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/01/dup',
       'proxied', 'encrypted', 16,
       1, v_commitment, v_dek_72,
-      'dup.pdf', 1000, 16777216, 1, now() + interval '24 hours'
+      'dup.pdf', 'Upload', 1000, 16777216, 1, now() + interval '24 hours'
     );
   EXCEPTION WHEN unique_violation THEN
     v_blocked := TRUE;
@@ -442,13 +442,13 @@ BEGIN
       store_name, store_id, blob_id, s3_key,
       upload_mode, encryption_mode, chunks_per_part,
       gen_id, gen_commitment, encrypted_dek,
-      filename, total_size_bytes, part_size_bytes, total_parts, expires_at
+      filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
       v_alice_uid, 'console-ui', v_document_id,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/02/baddek',
       'proxied', 'encrypted', 16,
       1, v_commitment, v_dek_71,
-      'baddek.bin', 1000, 16777216, 1, now() + interval '24 hours'
+      'baddek.bin', 'Upload', 1000, 16777216, 1, now() + interval '24 hours'
     );
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
@@ -465,13 +465,13 @@ BEGIN
       store_name, store_id, blob_id, s3_key,
       upload_mode, encryption_mode, chunks_per_part,
       gen_id, gen_commitment, encrypted_dek,
-      filename, total_size_bytes, part_size_bytes, total_parts, expires_at
+      filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
     ) VALUES (
       v_alice_uid, 'console-ui', v_document_id,
       'myb2', v_store_id, uuidv7(), 'prod/blobs/00/03/badmath',
       'proxied', 'encrypted', 16,
       1, v_commitment, v_dek_72,
-      'badmath.bin', 25000000, 16777216, 1, now() + interval '24 hours'
+      'badmath.bin', 'Upload', 25000000, 16777216, 1, now() + interval '24 hours'
     );
   EXCEPTION WHEN check_violation THEN
     v_blocked := TRUE;
@@ -486,13 +486,13 @@ BEGIN
     store_name, store_id, blob_id, s3_key,
     upload_mode, encryption_mode, chunks_per_part,
     gen_id, gen_commitment, encrypted_dek,
-    filename, total_size_bytes, part_size_bytes, total_parts, expires_at
+    filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
   ) VALUES (
     v_alice_uid, 'claude-mcp', v_document_id, decode(repeat('dd', 32), 'hex'),
     'myb2', v_store_id, v_abort_bid, 'prod/blobs/00/04/' || v_abort_bid::text,
     'proxied', 'encrypted', 16,
     1, v_commitment, v_dek_72,
-    'aborted.bin', 25000000, 16777216, 2, now() + interval '24 hours'
+    'aborted.bin', 'Upload', 25000000, 16777216, 2, now() + interval '24 hours'
   ) RETURNING id, file_id INTO v_abort_id, v_abort_fid;
 
   UPDATE mcp.blob_uploads
@@ -548,13 +548,13 @@ BEGIN
     store_name, store_id, blob_id, s3_key,
     upload_mode, encryption_mode, chunks_per_part,
     gen_id, gen_commitment, encrypted_dek,
-    filename, total_size_bytes, part_size_bytes, total_parts, expires_at
+    filename, reason, total_size_bytes, part_size_bytes, total_parts, expires_at
   ) VALUES (
     v_alice_uid, 'claude-mcp', v_document_id, decode(repeat('dd', 32), 'hex'),
     'myb2', v_store_id, uuidv7(), 'prod/blobs/00/05/retry',
     'proxied', 'encrypted', 16,
     1, v_commitment, v_dek_72,
-    'retry.bin', 1000, 16777216, 1, now() + interval '24 hours'
+    'retry.bin', 'Upload', 1000, 16777216, 1, now() + interval '24 hours'
   ) RETURNING id INTO v_retry_id;
 
   IF v_retry_id IS NULL THEN

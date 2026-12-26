@@ -5,9 +5,10 @@ use crate::auth::{
     StoredOidcIssuerError, UsernameError,
 };
 use crate::content::{
-    AuditReasonError, DocumentBodyError, DocumentTitleError, ExternalKeyError, LinkRelationError,
-    ShortDescriptionError, TagError,
+    AuditActionError, AuditReasonError, DocumentBodyError, DocumentTitleError, ExternalKeyError,
+    LinkRelationError, ShortDescriptionError, TagError,
 };
+use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
     ApprovalUuidError, AuthTxUuidError, DocumentUuidError, FileUuidError, SecretRequestUuidError,
     SessionUuidError, SourceUuidError, UploadUuidError, UserIdError,
@@ -77,6 +78,10 @@ pub enum ValidationError {
     AuditReason(#[from] AuditReasonError),
     #[error(transparent)]
     LinkRelation(#[from] LinkRelationError),
+    #[error(transparent)]
+    AuditAction(#[from] AuditActionError),
+    #[error(transparent)]
+    EmbeddingProfile(#[from] EmbeddingProfileError),
     #[error(transparent)]
     ImapFolder(#[from] ImapFolderError),
     #[error(transparent)]

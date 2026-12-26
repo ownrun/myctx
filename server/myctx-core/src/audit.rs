@@ -4,7 +4,7 @@ use sqlx::{Postgres, Row, Transaction};
 use crate::db::{DbPools, TxContext};
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
-use crate::{RowEntityUuid, RowTimestamp};
+use crate::{RowEntityUuid, RowTimestamp, RowValidated};
 
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
@@ -260,7 +260,7 @@ pub async fn list_user_auth_audit_log(
                 id: row.get("id"),
                 occurred_at: row.timestamp("occurred_at"),
                 user_id: row.opt_entity_uuid("user_id")?,
-                action: row.get("action"),
+                action: row.validated("action")?,
                 actor: row.get("actor"),
                 provider_id: row.get("provider_id"),
                 session_id: row.opt_entity_uuid("session_id")?,

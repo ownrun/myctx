@@ -39,6 +39,11 @@ BEGIN
     'oidc_provider_id', ARRAY['a', '1a', 'a_1-b', repeat('a', 32)],
     ARRAY['', 'A', '_a', '-a', ' a', 'a ', 'é', repeat('a', 33)]
   ),
+  (
+    'audit_action', ARRAY['session.login', 'import_email', repeat('a', 64)],
+    ARRAY['', 'A', '.a', '_a', 'a-b', 'a1', 'a b', ' a', 'a ', 'é', E'a\n', repeat('a', 65)]
+  ),
+  ('embedding_profile', ARRAY['a', 'a_1', repeat('a', 63)], same_name || ARRAY['a-b', repeat('a', 64)]),
   ('sha256_hex', ARRAY[digest], bad_digest),
   ('agent_id', ARRAY[digest], bad_digest),
   ('generation_commitment', ARRAY[digest], bad_digest),
@@ -55,7 +60,13 @@ BEGIN
     ARRAY['initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted'],
     ARRAY['', 'Open', 'closed']
   ),
-  ('auth_transaction_purpose', ARRAY['login', 'invite', 'link', 'reauth'], ARRAY['', 'Login', 'logout']);
+  ('auth_transaction_purpose', ARRAY['login', 'invite', 'link', 'reauth'], ARRAY['', 'Login', 'logout']),
+  ('embedding_model_state', ARRAY['indexing', 'active', 'standby', 'retired'], ARRAY['', 'Active', 'purged']),
+  ('quota_resource', ARRAY['documents', 'content_bytes', 'file_bytes', 'embedding_bytes'], ARRAY['', 'Documents', 'bytes']),
+  ('file_link_kind', ARRAY['download', 'secret', 'upload'], ARRAY['', 'Upload', 'draft']),
+  ('upload_outcome', ARRAY['published', 'multipart', 'exhausted'], ARRAY['', 'Published', 'open']),
+  ('imap_uid', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
+  ('imap_uid_validity', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']);
 
   SELECT string_agg(typname, ', ') INTO untested FROM pg_type
   WHERE typtype = 'd' AND typnamespace = 'context'::regnamespace AND typname NOT IN (SELECT name FROM cases);

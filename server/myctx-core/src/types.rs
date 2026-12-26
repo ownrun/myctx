@@ -14,9 +14,12 @@ pub use myctx_types::{
     ProviderRegistrationMode, RelatedDocumentKind, SearchMatch, SecretFileRef, SourceKind,
     SourceStatusFilter, StoreKind, SyncMode,
 };
-use myctx_types::{EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username};
+use myctx_types::{
+    AuditAction, EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
+};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
+use strum::{EnumString, IntoStaticStr};
 
 use crate::config::DbRole;
 
@@ -78,13 +81,23 @@ impl AuthAuditAction {
     }
 }
 
+/// What a quota limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+#[strum(serialize_all = "snake_case")]
+pub enum QuotaResource {
+    Documents,
+    ContentBytes,
+    FileBytes,
+    EmbeddingBytes,
+}
+
 /// Persisted row from always-on `mcp.auth_audit_log`.
 #[derive(Debug, Clone)]
 pub struct AuthAuditRow {
     pub id: i64,
     pub occurred_at: Timestamp,
     pub user_id: Option<UserId>,
-    pub action: String,
+    pub action: AuditAction,
     pub actor: String,
     pub provider_id: Option<String>,
     pub session_id: Option<SessionUuid>,

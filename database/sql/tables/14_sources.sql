@@ -32,8 +32,8 @@ COMMENT ON TABLE ingest.sources IS
 CREATE TABLE ingest.imap_cursors (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
   folder text NOT NULL,
-  uidvalidity bigint NOT NULL CHECK (uidvalidity >= 0),
-  last_uid bigint NOT NULL CHECK (last_uid >= 0),
+  uidvalidity context.imap_uid_validity,
+  last_uid context.imap_uid,
   updated_at timestamptz DEFAULT now() NOT NULL,
   PRIMARY KEY (source_id, folder),
   CONSTRAINT imap_cursors_folder_check CHECK (
@@ -69,14 +69,13 @@ CREATE TABLE ingest.audit_log (
   occurred_at timestamptz DEFAULT now() NOT NULL,
   owner_role text NOT NULL,
   source_id uuid,
-  action text NOT NULL CHECK (btrim(action) <> ''),
+  action context.audit_action NOT NULL,
   actor text NOT NULL CHECK (btrim(actor) <> ''),
   auth_key_id text,
   session_jti text,
   enc_key_id text,
   details jsonb DEFAULT '{}' NOT NULL CHECK (jsonb_typeof(details) = 'object'),
-  owner_user_id uuid REFERENCES context.users (id) ON DELETE RESTRICT,
-  CONSTRAINT chk_ingest_audit_log_non_empty CHECK (length(btrim(action)) > 0 AND length(btrim(actor)) > 0)
+  owner_user_id uuid REFERENCES context.users (id) ON DELETE RESTRICT
 );
 CREATE INDEX idx_ingest_audit_log_owner ON ingest.audit_log (owner_role, occurred_at DESC);
 CREATE INDEX idx_ingest_audit_log_owner_user_id ON ingest.audit_log (owner_user_id, occurred_at DESC);

@@ -8,6 +8,7 @@ use myctx::server::{ServerComponents, build_app};
 use myctx_core::config::EmbeddingBackend;
 use myctx_sources::SourcesHandle;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
+use myctx_types::EmbeddingProfile;
 
 fn app(env: &TestServer) -> Result<Router> {
     build_app(ServerComponents {
@@ -28,7 +29,7 @@ pub async fn with_server(run: impl AsyncFnOnce(&TestServer) -> Result<()>) -> Re
 
 pub async fn with_configured_server(
     config: &str,
-    profiles: BTreeMap<String, EmbeddingBackend>,
+    profiles: BTreeMap<EmbeddingProfile, EmbeddingBackend>,
     run: impl AsyncFnOnce(&TestServer) -> Result<()>,
 ) -> Result<()> {
     with_fixture(config, profiles, Some(app), run).await

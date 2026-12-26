@@ -9,7 +9,7 @@ CREATE SCHEMA vault;
 CREATE SCHEMA mcp;
 CREATE SCHEMA ingest;
 
--- Types for text. The Rust type with the same name accepts the same values: `space_name` is
+-- Types for columns. The Rust type with the same name accepts the same values: `space_name` is
 -- `SpaceName`. Change both together.
 
 -- One line of text: no control characters, no space of any kind at the start or end.
@@ -38,6 +38,9 @@ CREATE DOMAIN context.circle_name AS context.space_name;
 CREATE DOMAIN context.link_relation AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,31}$');
 CREATE DOMAIN context.store_name AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,31}$' AND value NOT IN ('sha256', 'inline'));
 CREATE DOMAIN context.oidc_provider_id AS text CHECK (value ~ '^[a-z0-9][a-z0-9_-]{0,31}$');
+CREATE DOMAIN context.embedding_profile AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,62}$');
+-- What a log records. The logs keep names that the server no longer writes.
+CREATE DOMAIN context.audit_action AS text CHECK (value ~ '^[a-z][a-z_.]{0,63}$');
 
 CREATE DOMAIN context.sha256_hex AS text CHECK (value ~ '^[0-9a-f]{64}$');
 CREATE DOMAIN context.agent_id AS context.sha256_hex;
@@ -58,6 +61,16 @@ CREATE DOMAIN context.multipart_upload_status AS text CHECK (
   value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
 );
 CREATE DOMAIN context.auth_transaction_purpose AS text CHECK (value IN ('login', 'invite', 'link', 'reauth'));
+CREATE DOMAIN context.embedding_model_state AS text CHECK (value IN ('indexing', 'active', 'standby', 'retired'));
+CREATE DOMAIN context.quota_resource AS text CHECK (
+  value IN ('documents', 'content_bytes', 'file_bytes', 'embedding_bytes')
+);
+CREATE DOMAIN context.file_link_kind AS text CHECK (value IN ('download', 'secret', 'upload'));
+CREATE DOMAIN context.upload_outcome AS text CHECK (value IN ('published', 'multipart', 'exhausted'));
+
+-- Numbers.
+CREATE DOMAIN context.imap_uid AS bigint CHECK (value BETWEEN 1 AND 4294967295);
+CREATE DOMAIN context.imap_uid_validity AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 
 -- Only the same bearer may supply a request's reported-name snapshot.
 -- A refreshed token may reuse the account's display label, never its nonce.
