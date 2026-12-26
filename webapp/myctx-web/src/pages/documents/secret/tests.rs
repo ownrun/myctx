@@ -44,13 +44,18 @@ fn sample_approval(
     })
 }
 
+fn text_row(id: u64, key: impl Into<String>, value: impl Into<String>) -> SecretFieldRow {
+    SecretFieldRow {
+        id,
+        key: key.into(),
+        value: value.into(),
+        original: None,
+    }
+}
+
 #[test]
 fn duplicate_secret_keys_report_the_trimmed_name_without_the_value() {
-    let rows = [" label ", "label"].map(|key| SecretFieldRow {
-        id: 0,
-        key: key.to_owned(),
-        value: "private contents".to_owned(),
-    });
+    let rows = [" label ", "label"].map(|key| text_row(0, key, "private contents"));
     let result = validate_secret_rows(&rows);
     assert!(matches!(&result, Err(SecretFieldsError::DuplicateKey(key)) if key == "label"));
     assert!(result.is_err_and(|err| !err.to_string().contains("private contents")));
@@ -106,55 +111,135 @@ fn secret_data_to_rows_assigns_monotonic_ids_and_seeds_blank_row_when_empty() {
     assert_eq!(
         rows,
         vec![
-            SecretFieldRow {
-                id: 11,
-                key: "a".to_string(),
-                value: "one".to_string(),
-            },
-            SecretFieldRow {
-                id: 12,
-                key: "b".to_string(),
-                value: "two".to_string(),
-            },
+            SecretFieldRow::from_value(11, "a".to_string(), json!("one")),
+            SecretFieldRow::from_value(12, "b".to_string(), json!("two")),
         ]
     );
 
     let empty_rows = secret_data_to_rows(&serde_json::Value::Null, &mut next_id);
     assert_eq!(next_id, 13);
-    assert_eq!(
-        empty_rows,
-        vec![SecretFieldRow {
-            id: 13,
-            key: String::new(),
-            value: String::new(),
-        }]
-    );
+    assert_eq!(empty_rows, vec![SecretFieldRow::blank(13)]);
 
     let empty_obj_rows = secret_data_to_rows(&json!({}), &mut next_id);
     assert_eq!(next_id, 14);
     assert_eq!(empty_obj_rows.len(), 1);
-    assert_eq!(empty_obj_rows[0].id, 14);
-    assert!(empty_obj_rows[0].key.is_empty());
+    assert_eq!(empty_obj_rows[0], SecretFieldRow::blank(14));
+}
+
+#[test]
+fn secret_rows_round_trip_preserves_non_string_types_when_editing_another_field() {
+    let mut next_id = 0;
+    let initial = json!({
+        "port": 5432,
+        "ratio": 1.5,
+        "tls": true,
+        "verify_peer": false,
+        "empty": null,
+        "tags": ["prod", "db"],
+        "nested": {"host": "db.example", "retries": 3},
+        "password": "old",
+    });
+
+    let mut rows = secret_data_to_rows(&initial, &mut next_id);
+    if let Some(password_row) = rows.iter_mut().find(|r| r.key == "password") {
+        password_row.value = "new".to_string();
+    }
+
+    let saved = validate_secret_rows(&rows);
+    assert_eq!(
+        saved.ok(),
+        Some(json!({
+            "port": 5432,
+            "ratio": 1.5,
+            "tls": true,
+            "verify_peer": false,
+            "empty": null,
+            "tags": ["prod", "db"],
+            "nested": {"host": "db.example", "retries": 3},
+            "password": "new",
+        }))
+    );
+}
+
+#[test]
+fn secret_rows_preserve_types_on_key_rename_and_stringify_edited_or_added_rows() {
+    let mut next_id = 0;
+    let initial = json!({
+        "port": 5432,
+        "reverted": 8080,
+        "timeout": 30,
+        "tls": true,
+        "still_null": null,
+        "edited_null": null,
+        "nested": {"host": "db.example"},
+        "items": [1, 2],
+    });
+
+    let mut rows = secret_data_to_rows(&initial, &mut next_id);
+    rows.iter_mut().for_each(|row| match row.key.as_str() {
+        "port" => row.key = "  db_port  ".to_string(),
+        "reverted" => {
+            row.value = "8081".to_string();
+            row.value = "8080".to_string();
+        }
+        "timeout" => row.value = "60".to_string(),
+        "tls" => row.value = "false".to_string(),
+        "edited_null" => row.value = "foo".to_string(),
+        "nested" => row.value = r#"{"host":"alt.example"}"#.to_string(),
+        "items" => row.value = "[1,2,3]".to_string(),
+        _ => {}
+    });
+
+    // Newly added rows have no original typed value and always serialize as strings.
+    let mut added_number = SecretFieldRow::blank(100);
+    added_number.key = "new_port".to_string();
+    added_number.value = "5432".to_string();
+    rows.push(added_number);
+
+    let mut added_bool = SecretFieldRow::blank(101);
+    added_bool.key = "new_flag".to_string();
+    added_bool.value = "true".to_string();
+    rows.push(added_bool);
+
+    let mut added_empty = SecretFieldRow::blank(102);
+    added_empty.key = "new_empty".to_string();
+    rows.push(added_empty);
+
+    let saved = validate_secret_rows(&rows);
+    assert_eq!(
+        saved.ok(),
+        Some(json!({
+            "db_port": 5432,
+            "reverted": 8080,
+            "timeout": "60",
+            "tls": "false",
+            "still_null": null,
+            "edited_null": "foo",
+            "nested": r#"{"host":"alt.example"}"#,
+            "items": "[1,2,3]",
+            "new_port": "5432",
+            "new_flag": "true",
+            "new_empty": "",
+        }))
+    );
+}
+
+#[test]
+fn secret_data_to_rows_preserves_scalar_root_type() {
+    let mut next_id = 0;
+    let rows = secret_data_to_rows(&json!(9001), &mut next_id);
+    assert_eq!(
+        validate_secret_rows(&rows).ok(),
+        Some(json!({"value": 9001}))
+    );
 }
 
 #[test]
 fn validate_secret_rows_skips_blank_keys_and_preserves_value_whitespace() {
     let rows = [
-        SecretFieldRow {
-            id: 1,
-            key: "   ".to_string(),
-            value: "ignored value".to_string(),
-        },
-        SecretFieldRow {
-            id: 2,
-            key: "  wifi_pass  ".to_string(),
-            value: "  leading and trailing \n ".to_string(),
-        },
-        SecretFieldRow {
-            id: 3,
-            key: String::new(),
-            value: String::new(),
-        },
+        text_row(1, "   ", "ignored value"),
+        text_row(2, "  wifi_pass  ", "  leading and trailing \n "),
+        SecretFieldRow::blank(3),
     ];
     let parsed = validate_secret_rows(&rows);
     assert!(parsed.is_ok());
@@ -170,48 +255,32 @@ fn validate_secret_rows_enforces_empty_key_length_and_field_count_limits() {
         validate_secret_rows(&[]),
         Err(SecretFieldsError::Empty)
     ));
-    let only_blank = [SecretFieldRow {
-        id: 1,
-        key: " \t ".to_string(),
-        value: "orphan".to_string(),
-    }];
+    let only_blank = [text_row(1, " \t ", "orphan")];
     assert!(matches!(
         validate_secret_rows(&only_blank),
         Err(SecretFieldsError::Empty)
     ));
 
-    let exact_max_key = [SecretFieldRow {
-        id: 1,
-        key: format!(" {} ", "k".repeat(MAX_KEY_CHARS)),
-        value: "ok".to_string(),
-    }];
+    let exact_max_key = [text_row(
+        1,
+        format!(" {} ", "k".repeat(MAX_KEY_CHARS)),
+        "ok",
+    )];
     assert!(validate_secret_rows(&exact_max_key).is_ok());
 
-    let too_long_key = [SecretFieldRow {
-        id: 1,
-        key: "k".repeat(MAX_KEY_CHARS + 1),
-        value: "nope".to_string(),
-    }];
+    let too_long_key = [text_row(1, "k".repeat(MAX_KEY_CHARS + 1), "nope")];
     assert!(matches!(
         validate_secret_rows(&too_long_key),
         Err(SecretFieldsError::KeyTooLong)
     ));
 
     let exact_max_fields: Vec<SecretFieldRow> = (0..MAX_SECRET_FIELDS)
-        .map(|i| SecretFieldRow {
-            id: i as u64,
-            key: format!("field_{i}"),
-            value: "v".to_string(),
-        })
+        .map(|i| text_row(i as u64, format!("field_{i}"), "v"))
         .collect();
     assert!(validate_secret_rows(&exact_max_fields).is_ok());
 
     let too_many_fields: Vec<SecretFieldRow> = (0..=MAX_SECRET_FIELDS)
-        .map(|i| SecretFieldRow {
-            id: i as u64,
-            key: format!("field_{i}"),
-            value: "v".to_string(),
-        })
+        .map(|i| text_row(i as u64, format!("field_{i}"), "v"))
         .collect();
     assert!(matches!(
         validate_secret_rows(&too_many_fields),

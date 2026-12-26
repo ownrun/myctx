@@ -320,11 +320,7 @@ pub fn SecretPanel(
         if d.secret_version.is_none() {
             let id = next_row_id.get_value() + 1;
             next_row_id.set_value(id);
-            set_edit_rows.set(vec![SecretFieldRow {
-                id,
-                key: String::new(),
-                value: String::new(),
-            }]);
+            set_edit_rows.set(vec![SecretFieldRow::blank(id)]);
             set_reason.set(String::new());
             set_save_error.set(None);
             set_editing.set(true);
@@ -631,11 +627,7 @@ pub fn SecretPanel(
                                                         if rows.is_empty() {
                                                             let id = next_row_id.get_value() + 1;
                                                             next_row_id.set_value(id);
-                                                            rows.push(SecretFieldRow {
-                                                                id,
-                                                                key: String::new(),
-                                                                value: String::new(),
-                                                            });
+                                                            rows.push(SecretFieldRow::blank(id));
                                                         }
                                                     });
                                                 }
@@ -658,11 +650,7 @@ pub fn SecretPanel(
                                         let id = next_row_id.get_value() + 1;
                                         next_row_id.set_value(id);
                                         set_edit_rows.update(|rows| {
-                                            rows.push(SecretFieldRow {
-                                                id,
-                                                key: String::new(),
-                                                value: String::new(),
-                                            });
+                                            rows.push(SecretFieldRow::blank(id));
                                         });
                                     }
                                 >
