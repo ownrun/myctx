@@ -273,11 +273,11 @@ impl BlobStoreGc for LocalEncryptedGcStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs_dir = self.blobs_dir.clone();
         let store_name = self.store_name.clone();
-        let blobs = blobs.to_vec();
+        let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
         let lock_res = self.upgrade_active_exclusive_lock();
         Box::pin(async move {
             let lock_handle = lock_res?;

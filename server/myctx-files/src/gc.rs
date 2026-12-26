@@ -6,11 +6,11 @@ use anyhow::{Context, Result};
 use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
-use myctx_blobs::safe_fs::{StoreLockGuard, StoreLockMode, validate_local_store_dirfd_overlaps};
+use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 use myctx_core::RowEntityUuid;
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::owner::assert_owner;
-use myctx_core::types::BlobRef;
+use myctx_core::types::{BlobListEntry, BlobRef};
 use myctx_types::{BlobId, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
@@ -198,9 +198,9 @@ impl PreparedGcStore {
 /// 2. Opens all targeted GC handles BEFORE connecting to PostgreSQL (validating
 ///    `.myctx-store` `store_id` AND strict `initial_store_name == configured store_name` on
 ///    every `LocalEncrypted` store, with zero `age` private identities required).
-/// 3. Acquires exclusive `.maintenance.lock` on all targeted local stores (a dry run does not
-///    lock `LocalPlaintext`) in deterministic ascending `StoreName` order BEFORE capturing
-///    `cutoff_now` or taking the PostgreSQL snapshot.
+/// 3. Acquires exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
+///    deterministic ascending `StoreName` order BEFORE capturing `cutoff_now` or taking the
+///    PostgreSQL snapshot.
 /// 4. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
 ///    snapshot transaction (asserting `current_user == "context"`).
 /// 5. Fails closed if any `vault.blobs` `store:*` URI or non-terminal `mcp.blob_uploads` row is
@@ -315,24 +315,16 @@ pub async fn run_gc_blobs_with_options(
             .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
     }
 
-    // 2. Acquire exclusive `.maintenance.lock` on all targeted local stores in deterministic
-    //    ascending `StoreName` order BEFORE taking `cutoff_now` or DB snapshot.
+    // 2. Acquire exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
+    //    deterministic ascending `StoreName` order BEFORE taking `cutoff_now` or DB snapshot.
     let mut exclusive_locks: HashMap<StoreName, StoreLockGuard> = HashMap::new();
     for (store_name, gc_store) in &prepared {
-        let guard = match gc_store {
-            PreparedGcStore::LocalPlaintext(local) if !opts.dry_run => {
-                local.lock(store_name, StoreLockMode::Exclusive).await
-            }
-            PreparedGcStore::LocalEncrypted(local_enc) => local_enc.acquire_exclusive_lock().await,
-            PreparedGcStore::LocalPlaintext(_) | PreparedGcStore::S3Encrypted(_) => continue,
+        if let PreparedGcStore::LocalEncrypted(local_enc) = gc_store {
+            let guard = local_enc.acquire_exclusive_lock().await.with_context(|| {
+                format!("gc-blobs failed acquiring exclusive maintenance lock for {store_name:?}")
+            })?;
+            exclusive_locks.insert(store_name.clone(), guard);
         }
-        .with_context(|| {
-            format!(
-                "gc-blobs failed acquiring exclusive maintenance lock for {store_name:?}; \
-                 the server creates the lock file when it starts"
-            )
-        })?;
-        exclusive_locks.insert(store_name.clone(), guard);
     }
 
     // 3. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.
@@ -703,7 +695,7 @@ async fn sweep_unreferenced_blobs_with_limits(
             .await
             .context("failed to enumerate blob page")?;
 
-        let mut to_delete: Vec<BlobRef> = Vec::new();
+        let mut to_delete: Vec<BlobListEntry> = Vec::new();
         let mut sizes_by_ref: HashMap<BlobRef, u64> = HashMap::new();
 
         page.entries.into_iter().for_each(|entry| {
@@ -728,7 +720,7 @@ async fn sweep_unreferenced_blobs_with_limits(
                 stats.would_free_bytes = stats.would_free_bytes.saturating_add(entry.size_bytes);
             } else {
                 sizes_by_ref.insert(entry.blob_ref.clone(), entry.size_bytes);
-                to_delete.push(entry.blob_ref);
+                to_delete.push(entry);
             }
         });
 
@@ -791,9 +783,7 @@ mod tests {
         FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
         S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     };
-    use myctx_core::types::{
-        BlobDeleteBatchResult, BlobError, BlobListEntry, BlobListPage, BoxFuture,
-    };
+    use myctx_core::types::{BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture};
     use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
     use secrecy::SecretString;
 
@@ -1226,10 +1216,10 @@ mod tests {
 
         fn delete_batch(
             &self,
-            blobs: &[BlobRef],
+            blobs: &[BlobListEntry],
         ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
             self.delete_calls.fetch_add(1, Ordering::SeqCst);
-            let deleted = blobs.to_vec();
+            let deleted = blobs.iter().map(|b| b.blob_ref.clone()).collect();
             Box::pin(async move {
                 Ok(BlobDeleteBatchResult {
                     deleted,
@@ -1469,9 +1459,9 @@ required_scopes = ["context:read"]
 
             fn delete_batch(
                 &self,
-                blobs: &[BlobRef],
+                blobs: &[BlobListEntry],
             ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
-                let blobs = blobs.to_vec();
+                let blobs: Vec<BlobRef> = blobs.iter().map(|b| b.blob_ref.clone()).collect();
                 Box::pin(async move {
                     if let Ok(mut guard) = self.deleted.lock() {
                         guard.extend(blobs.clone());

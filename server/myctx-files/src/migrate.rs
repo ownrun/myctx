@@ -881,8 +881,7 @@ mod tests {
         .await?;
         assert_eq!(back_cas.blob_ref, cas_put.blob_ref);
 
-        // 6. Reverse migration local_enc_a -> local_plaintext with damaged existing CAS file MUST fail
-        //    closed on AlreadyExists dedup (even when verify == false AND when verify == true).
+        // 6. Reverse migration local_enc_a -> local_plaintext repairs a damaged existing file.
         let cas_file_path = local_root
             .join("sha256")
             .join(&cas_put.sha256_hex[0..2])
@@ -892,32 +891,16 @@ mod tests {
         damaged[0] ^= 0xFF;
         fs::write(&cas_file_path, &damaged)?;
 
-        assert!(
-            copy_and_verify_single_blob(
-                &registry,
-                &back_enc.blob_ref,
-                &local_name,
-                Some(back_enc.size_bytes),
-                Some(&back_enc.sha256_hex),
-                false,
-            )
-            .await
-            .is_err(),
-            "reverse migration to local CAS must reject damaged existing CAS file even with verify=false"
-        );
-        assert!(
-            copy_and_verify_single_blob(
-                &registry,
-                &back_enc.blob_ref,
-                &local_name,
-                Some(back_enc.size_bytes),
-                Some(&back_enc.sha256_hex),
-                true,
-            )
-            .await
-            .is_err(),
-            "reverse migration to local CAS must reject damaged existing CAS file with verify=true"
-        );
+        copy_and_verify_single_blob(
+            &registry,
+            &back_enc.blob_ref,
+            &local_name,
+            Some(back_enc.size_bytes),
+            Some(&back_enc.sha256_hex),
+            false,
+        )
+        .await?;
+        assert_eq!(fs::read(&cas_file_path)?, payload);
 
         Ok(())
     }

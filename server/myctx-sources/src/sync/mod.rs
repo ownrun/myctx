@@ -174,7 +174,7 @@ impl SourceSyncEngine {
     }
 
     /// Attach a [`StoreRegistry`] so email attachment ingestion acquires and holds the
-    /// shared write lock of a local store (`.maintenance.lock`) from `blobs.put` through
+    /// `LocalEncrypted` shared write lock (`.maintenance.lock`) from `blobs.put` through
     /// PostgreSQL `vault.files` commit (RFC 0008 Section 5.5).
     pub fn with_registry(mut self, registry: Arc<StoreRegistry>) -> Self {
         self.registry = Some(registry);

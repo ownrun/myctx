@@ -10,16 +10,15 @@ use myctx_types::blob::{
     BlobDeleteBatchResult, BlobEntry, BlobError, BlobListEntry, BlobListPage, BlobMeta,
     BlobPutResult, BlobRef, BoxFuture, is_valid_sha256_hex,
 };
-use myctx_types::{Sha256Hex, StoreName};
+use myctx_types::Sha256Hex;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
 use crate::safe_fs::{
-    DEFAULT_LOCK_TIMEOUT, MAINTENANCE_LOCK_FILE, SafeDir, StoreLockGuard, StoreLockMode,
-    acquire_store_lock, check_local_plaintext_no_encrypted_artifacts,
-    checked_metadata_effective_timestamp, invalid_timestamp_sentinel,
+    SafeDir, check_local_plaintext_no_encrypted_artifacts, checked_metadata_effective_timestamp,
+    invalid_timestamp_sentinel,
 };
 
 /// Chunk size for streaming uploads to `.tmp/` (`64 KiB` keeps RAM O(1)).
@@ -105,10 +104,11 @@ pub trait BlobStoreGc: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'_, Result<BlobListPage, BlobError>>;
 
-    /// Delete a batch of unreferenced blobs and report deleted vs failed references.
+    /// Delete a batch of listed, unreferenced blobs and report deleted vs failed references. A blob
+    /// that was stored again since it was listed stays, and is in neither list.
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>>;
 }
 
@@ -139,15 +139,6 @@ impl LocalPlaintextBlobStore {
         let tmp_dir = root.join(".tmp");
         ensure_dir_0700(&tmp_dir)?;
         sweep_stale_tmp_parts(&tmp_dir, STALE_PART_MAX_AGE)?;
-        // Only here, so that the lock belongs to the server even if gc-blobs runs as another user.
-        root_dir
-            .open_or_create_lock_file_0600(MAINTENANCE_LOCK_FILE)
-            .with_context(|| {
-                format!(
-                    "failed to open {MAINTENANCE_LOCK_FILE} in {}",
-                    root.display()
-                )
-            })?;
         Ok(Self {
             root,
             #[cfg(unix)]
@@ -203,16 +194,6 @@ impl LocalPlaintextBlobStore {
         })
     }
 
-    /// Keep cleanup and writers apart. A writer holds the `Shared` lock from [`BlobStore::put`]
-    /// until it has recorded that the blob is in use. Cleanup holds the `Exclusive` one.
-    pub async fn lock(
-        &self,
-        name: &StoreName,
-        mode: StoreLockMode,
-    ) -> Result<StoreLockGuard, BlobError> {
-        acquire_store_lock(&self.root_dir, name, mode, DEFAULT_LOCK_TIMEOUT, false).await
-    }
-
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -228,6 +209,43 @@ impl LocalPlaintextBlobStore {
         self.root_dir.verify_mount_identity()?;
         check_local_plaintext_no_encrypted_artifacts(&self.root)?;
         Ok(())
+    }
+
+    /// Delete a blob unless [`BlobStore::put`] has replaced it since it was listed. Moving it away
+    /// before looking leaves no moment in which a new copy can be deleted.
+    async fn delete_unchanged(&self, blob: &BlobListEntry) -> Result<bool, BlobError> {
+        if self.read_only {
+            return Err(BlobError::Forbidden(
+                "LocalPlaintextBlobStore was opened read-only and cannot delete blobs.".to_string(),
+            ));
+        }
+        let path = self.blob_path(Self::extract_local_sha256(&blob.blob_ref)?)?;
+        let moved = self.tmp_dir().join(format!("{}.part", Uuid::now_v7()));
+        match tokio::fs::rename(&path, &moved).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // The folder for the move can be missing too.
+                return match tokio::fs::try_exists(&path).await {
+                    Ok(false) => Ok(true),
+                    _ => Err(BlobError::Io(e)),
+                };
+            }
+            Err(e) => return Err(BlobError::Io(e)),
+        }
+        let written = tokio::fs::symlink_metadata(&moved)
+            .await
+            .and_then(|meta| meta.modified())
+            .map_err(BlobError::Io)?;
+        if written <= blob.modified_at {
+            tokio::fs::remove_file(&moved)
+                .await
+                .map_err(BlobError::Io)?;
+            return Ok(true);
+        }
+        tokio::fs::rename(&moved, &path)
+            .await
+            .map_err(BlobError::Io)?;
+        Ok(false)
     }
 
     fn sha256_dir(&self) -> PathBuf {
@@ -380,32 +398,12 @@ impl BlobStore for LocalPlaintextBlobStore {
                 return Err(err);
             }
 
-            // Atomically publish via hard_link (never overwrites existing immutable blob).
-            // `AlreadyExists` means a CAS entry already exists at `final_path`; verify its actual
-            // size and SHA-256 on disk before accepting deduplication so a damaged CAS file can
-            // never be silently committed.
-            let publish_res = match tokio::fs::hard_link(&tmp_path, &final_path).await {
+            // Also replaces an existing copy. The contents are the same, and the new date keeps
+            // cleanup from deleting them before the caller has recorded that they are in use.
+            let publish_res = match tokio::fs::rename(&tmp_path, &final_path).await {
                 Ok(()) => {
-                    sync_dir_async(level2).await?;
-                    Ok(())
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    verify_existing_local_blob(&final_path, total_bytes, sha_validated.as_str())
-                        .await
-                }
-                Err(e) if e.kind() == ErrorKind::Unsupported => {
-                    // Fallback on filesystems without hard links
-                    tokio::fs::rename(&tmp_path, &final_path)
-                        .await
-                        .map_err(BlobError::Io)?;
                     tmp_guard.disarm();
-                    sync_dir_async(level2).await?;
-                    return Ok(BlobPutResult {
-                        blob_ref,
-                        sha256_hex: sha_validated,
-                        size_bytes: total_bytes,
-                        stored_size_bytes: None,
-                    });
+                    sync_dir_async(level2).await
                 }
                 Err(e) => Err(BlobError::Io(e)),
             };
@@ -646,15 +644,16 @@ impl BlobStoreGc for LocalPlaintextBlobStore {
 
     fn delete_batch(
         &self,
-        blobs: &[BlobRef],
+        blobs: &[BlobListEntry],
     ) -> BoxFuture<'_, Result<BlobDeleteBatchResult, BlobError>> {
         let blobs = blobs.to_vec();
         Box::pin(async move {
             let mut out = BlobDeleteBatchResult::default();
-            for bref in blobs {
-                match self.delete(&bref).await {
-                    Ok(_) => out.deleted.push(bref),
-                    Err(err) => out.failed.push((bref, err.to_string())),
+            for blob in blobs {
+                match self.delete_unchanged(&blob).await {
+                    Ok(true) => out.deleted.push(blob.blob_ref),
+                    Ok(false) => {}
+                    Err(err) => out.failed.push((blob.blob_ref, err.to_string())),
                 }
             }
             Ok(out)
@@ -706,73 +705,6 @@ async fn ensure_shard_dirs_async(level1: &Path, level2: &Path) -> Result<(), Blo
     .await
     .map_err(|e| BlobError::Internal(anyhow::anyhow!("shard dir task failed: {e}")))?
     .map_err(BlobError::Io)
-}
-
-async fn verify_existing_local_blob(
-    path: &Path,
-    expected_size: u64,
-    expected_sha256: &str,
-) -> Result<(), BlobError> {
-    let sym_meta = tokio::fs::symlink_metadata(path)
-        .await
-        .map_err(BlobError::Io)?;
-    if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} is not a regular file",
-            path.display()
-        )));
-    }
-
-    let mut opts = tokio::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    if O_NOFOLLOW != 0 {
-        opts.custom_flags(O_NOFOLLOW);
-    }
-    let mut file = opts.open(path).await.map_err(BlobError::Io)?;
-    let meta = file.metadata().await.map_err(BlobError::Io)?;
-    if !meta.is_file() {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} is not a regular file",
-            path.display()
-        )));
-    }
-    if meta.len() != expected_size {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} size {} does not match expected {} bytes on deduplication",
-            path.display(),
-            meta.len(),
-            expected_size
-        )));
-    }
-
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
-    let mut total_read = 0u64;
-    loop {
-        let n = file.read(&mut buf).await.map_err(BlobError::Io)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total_read = total_read.saturating_add(n as u64);
-    }
-    if total_read != expected_size {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} read {} bytes (expected {}) on deduplication",
-            path.display(),
-            total_read,
-            expected_size
-        )));
-    }
-    let actual_hex = encode_hex_lower(&hasher.finalize());
-    if !bool::from(actual_hex.as_bytes().ct_eq(expected_sha256.as_bytes())) {
-        return Err(BlobError::Internal(anyhow::anyhow!(
-            "existing local CAS blob {} SHA-256 mismatch on deduplication: observed {actual_hex}, expected {expected_sha256}",
-            path.display()
-        )));
-    }
-    Ok(())
 }
 
 async fn sync_dir_async(dir: PathBuf) -> Result<(), BlobError> {
@@ -1295,38 +1227,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_dedup_fails_closed_when_existing_cas_file_is_damaged() -> anyhow::Result<()> {
-        let root = temp_root("dedup-corrupt");
+    async fn storing_again_replaces_the_copy_and_stops_its_deletion() -> anyhow::Result<()> {
+        let root = temp_root("again");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
-        let payload = b"original healthy cas blob content 0123456789";
-        let put = store
-            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
-            .await?;
+        let payload = b"contents that no file uses any more";
+        let put = || store.put(Box::pin(&payload[..]), 1024);
+        let blob_path = store.blob_path(&put().await?.sha256_hex)?;
 
-        let blob_path = store.blob_path(&put.sha256_hex)?;
+        // Stored again after cleanup has listed the old copy, which is damaged on disk
+        fs::write(&blob_path, b"damaged")?;
+        let listed = store.list_page(None, 10).await?.entries;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        put().await?;
+        assert_eq!(fs::read(&blob_path)?, payload);
+        let kept = store.delete_batch(&listed).await?;
+        assert!(kept.deleted.is_empty() && kept.failed.is_empty());
+        assert_eq!(fs::read(&blob_path)?, payload);
 
-        // 1. Same-length byte flip corruption
-        let mut corrupted = payload.to_vec();
-        corrupted[0] ^= 0xFF;
-        fs::write(&blob_path, &corrupted)?;
-        let err_flip = store
-            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
-            .await
-            .err()
-            .context("dedup against byte-flipped CAS blob must fail closed")?;
-        assert!(matches!(err_flip, BlobError::Internal(_)));
+        // Not stored again since it was listed
+        let again = store.list_page(None, 10).await?.entries;
+        assert!(again[0].modified_at > listed[0].modified_at);
+        assert_eq!(store.delete_batch(&again).await?.deleted.len(), 1);
+        assert!(!blob_path.exists());
         assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
-
-        // 2. Truncated existing CAS file
-        fs::write(&blob_path, &payload[..10])?;
-        let err_trunc = store
-            .put(Box::pin(Cursor::new(payload.to_vec())), 1024)
-            .await
-            .err()
-            .context("dedup against truncated CAS blob must fail closed")?;
-        assert!(matches!(err_trunc, BlobError::Internal(_)));
-        assert!(fs::read_dir(root.join(".tmp"))?.next().is_none());
-
         Ok(())
     }
 }
