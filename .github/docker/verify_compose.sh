@@ -72,7 +72,7 @@ persist false
 for _ in {1..30}; do
   indexed=$(docker compose exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U postgres -d context -c "
     SELECT p.body FROM vault.file_pages p JOIN vault.files f ON f.id=p.file_id AND f.checksum=p.checksum
-    WHERE f.filename='poles.txt' AND f.external_uri='blob:sha256/$hash'")
+    WHERE f.filename='poles.txt' AND f.checksum='$hash'")
   if [[ "$indexed" == "$(cat "$scratch/poles.txt")" ]]; then
     exit 0
   fi

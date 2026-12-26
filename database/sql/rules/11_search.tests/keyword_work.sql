@@ -1,6 +1,7 @@
 -- Measure database work inside the transaction. A larger attachment must
 -- not cause an access lookup per page, even when there are no hits.
 BEGIN;
+\ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'none';
@@ -24,8 +25,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title,tags)
     SELECT 'keyword_owner','Notes '||n,ARRAY['no-embed'] FROM generate_series(1,128) n;
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    SELECT id,title||'.pdf','application/pdf','sample' FROM context.documents;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    SELECT id,title||'.pdf','application/pdf',pg_temp.blob('sample') FROM context.documents;
   SELECT document_id,id INTO STRICT doc,own_file FROM vault.files WHERE filename='Notes 1.pdf';
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,n,CASE WHEN id=own_file AND n>=7 THEN 'Needle '||n ELSE 'other' END

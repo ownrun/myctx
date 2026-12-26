@@ -88,7 +88,7 @@ GRANT EXECUTE ON FUNCTION context.secret_file_names(uuid) TO myctx_user;
 CREATE FUNCTION vault.redeem_secret_file(
   p_file uuid, p_grant uuid
 ) RETURNS TABLE (
-  filename text, mime_type text, external_uri text, external_size_bytes bigint, checksum text, data bytea
+  filename text, mime_type text, size_bytes bigint, checksum text, uri text, data bytea
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -115,8 +115,8 @@ BEGIN
   IF NOT FOUND THEN RETURN; END IF;
   IF a.decision='once' THEN DELETE FROM vault.secret_approvals WHERE id=a.id; END IF;
   PERFORM vault.audit_secret_access(a,'read');
-  RETURN QUERY SELECT f.filename,f.mime_type,f.external_uri,f.external_size_bytes,f.checksum,f.data
-    FROM vault.files f WHERE f.id=p_file;
+  RETURN QUERY SELECT f.filename,f.mime_type,f.size_bytes,f.checksum,b.uri,b.data
+    FROM vault.files f JOIN vault.blobs b ON b.sha256=f.blob_sha256 WHERE f.id=p_file;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION vault.redeem_secret_file(uuid, uuid) TO myctx_user;

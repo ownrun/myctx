@@ -1,4 +1,4 @@
-//! Archive, restore, upload-target and inline-byte queries on `vault.files` under the caller's
+//! Archive, restore and upload-target queries on `vault.files` under the caller's
 //! RLS policies.
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
@@ -329,35 +329,6 @@ pub async fn check_upload_document(
                     title,
                     replacing,
                 })
-            })
-        })
-        .await
-}
-
-/// Read legacy inline `vault.files.data` up to `max_bytes` via the dedicated `file` pool.
-/// Returns `None` when the file is absent, has no inline data or is larger.
-pub async fn load_small_inline_file(
-    pools: &DbPools,
-    ctx: &TxContext,
-    file_id: FileUuid,
-    max_bytes: i32,
-) -> Result<Option<Vec<u8>>, AppError> {
-    pools
-        .with_file_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar(
-                    "SELECT data
-                     FROM vault.files
-                     WHERE id = $1::uuid
-                       AND archived_at IS NULL
-                       AND data IS NOT NULL
-                       AND octet_length(data) <= $2::integer",
-                )
-                .bind(file_id.as_uuid())
-                .bind(max_bytes)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)
             })
         })
         .await

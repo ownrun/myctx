@@ -1,5 +1,5 @@
--- File sizes and the view of active files (`vault.files.external_size_bytes` & `vault.active_files`)
--- Verifies BIGINT storage (> i32::MAX), CHECK constraint (>= 0), view column order,
+-- File sizes and the view of active files (`vault.active_files`)
+-- Verifies sizes above i32::MAX, view column order,
 -- `security_invoker = true`, static role grants, archive filtering, and RLS isolation.
 
 BEGIN;
@@ -13,16 +13,13 @@ DECLARE
   v_cols         TEXT[];
   v_expected     TEXT[] := ARRAY[
     'id', 'document_id', 'filename', 'description', 'mime_type', 'external_uri',
-    'has_data', 'size_bytes', 'checksum', 'created_by', 'created_at',
-    'external_size_bytes'
+    'size_bytes', 'checksum', 'created_by', 'created_at'
   ];
   v_reloptions   TEXT[];
   v_document_id      UUID;
   v_file_s3_id   UUID;
   v_file_arch_id UUID;
-  v_ext_size     BIGINT;
-  v_size_bytes   INTEGER;
-  v_has_data     BOOLEAN;
+  v_size_bytes   BIGINT;
   v_cnt          INTEGER;
   v_blocked      BOOLEAN;
 BEGIN
@@ -63,80 +60,42 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 's3-phase1-test', true);
-  PERFORM pg_catalog.set_config('myctx.reason', 'verify external_size_bytes', true);
+  PERFORM pg_catalog.set_config('myctx.reason', 'verify file sizes', true);
 
   INSERT INTO context.documents (space, title, body, tags)
   VALUES ('b_alice', 'Large Family Video Archive', 'Stored in named S3 store.', ARRAY['archive'])
   RETURNING id INTO v_document_id;
 
-  -- 4a. Multi-GiB BIGINT (> i32::MAX) external_size_bytes with store:<name>/v1/<uuidv7>
-  INSERT INTO vault.files (
-    document_id, filename, mime_type, external_uri, checksum, external_size_bytes
-  ) VALUES (
-    v_document_id,
-    'family-2026.mp4',
-    'video/mp4',
-    'store:myb2/v1/01950a1b-0000-7000-8000-000000000001',
-    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-    5368709120
-  ) RETURNING id INTO v_file_s3_id;
+  -- 4a. More than 4 GiB. The size comes from the contents, not from the caller.
+  PERFORM vault.add_blob(repeat('a', 64), 5368709120, 'store:myb2/v1/01950a1b-0000-7000-8000-000000000001');
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum, size_bytes)
+  VALUES (v_document_id, 'family-2026.mp4', 'video/mp4', repeat('A', 64), 1)
+  RETURNING id, size_bytes INTO v_file_s3_id, v_size_bytes;
+  IF v_size_bytes IS DISTINCT FROM 5368709120 THEN
+    RAISE EXCEPTION 'FAIL: expected the size of the contents, got %', v_size_bytes;
+  END IF;
 
-  -- 4b. Zero-byte external_size_bytes is allowed
-  INSERT INTO vault.files (
-    document_id, filename, mime_type, external_uri, checksum, external_size_bytes
-  ) VALUES (
-    v_document_id,
-    'empty.txt',
-    'text/plain',
-    'store:myb2/v1/01950a1b-0000-7000-8000-000000000002',
-    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-    0
-  );
+  -- 4b. An empty file
+  PERFORM vault.add_blob(repeat('b', 64), 0, 'store:myb2/v1/01950a1b-0000-7000-8000-000000000002');
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (v_document_id, 'empty.txt', 'text/plain', repeat('b', 64));
 
-  -- 4c. NULL external_size_bytes (legacy/pre-migration external row) is allowed
-  INSERT INTO vault.files (
-    document_id, filename, mime_type, external_uri, checksum, external_size_bytes
-  ) VALUES (
-    v_document_id,
-    'legacy-scan.pdf',
-    'application/pdf',
-    'blob:sha256/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
-    'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
-    NULL
-  ) RETURNING id INTO v_file_arch_id;
-
-  -- Archive the third row to verify vault.active_files hides archived rows
+  -- 4c. Archive the third row to verify vault.active_files hides archived rows
+  INSERT INTO vault.files (document_id, filename, mime_type, external_uri)
+  VALUES (v_document_id, 'scan.pdf', 'application/pdf', 'paperless:doc/1')
+  RETURNING id INTO v_file_arch_id;
   UPDATE vault.files SET archived_at = now() WHERE id = v_file_arch_id;
 
-  -- 4d. Negative external_size_bytes must be rejected by CHECK constraint
+  -- 5. A file cannot name contents that do not exist
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (
-      document_id, filename, mime_type, external_uri, checksum, external_size_bytes
-    ) VALUES (
-      v_document_id,
-      'negative.bin',
-      'application/octet-stream',
-      'store:myb2/v1/01950a1b-0000-7000-8000-000000000003',
-      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      -1
-    );
-  EXCEPTION WHEN check_violation THEN
+    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+    VALUES (v_document_id, 'missing.bin', 'application/octet-stream', repeat('c', 64));
+  EXCEPTION WHEN foreign_key_violation THEN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: negative external_size_bytes was not rejected by CHECK constraint';
-  END IF;
-
-  -- 5. Verify projection via vault.active_files
-  SELECT has_data, size_bytes, external_size_bytes
-  INTO v_has_data, v_size_bytes, v_ext_size
-  FROM vault.active_files
-  WHERE id = v_file_s3_id;
-
-  IF v_has_data IS DISTINCT FROM FALSE OR v_size_bytes IS NOT NULL OR v_ext_size <> 5368709120 THEN
-    RAISE EXCEPTION 'FAIL: unexpected active_files values (has_data=%, size_bytes=%, external_size_bytes=%)',
-      v_has_data, v_size_bytes, v_ext_size;
+    RAISE EXCEPTION 'FAIL: a file without contents was accepted';
   END IF;
 
   SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_document_id;

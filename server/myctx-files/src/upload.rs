@@ -4,34 +4,19 @@ use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::FilesConfig;
-use myctx_core::db::{DbPools, TxContext};
+use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
-use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
+use myctx_core::types::{AuthUser, BlobPutResult, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName, UploadFilename,
+    AuditReason, DocumentTitle, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName,
+    UploadFilename,
 };
 use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
-
-/// Max PostgreSQL inline `BYTEA` size enforced by `vault.files` schema (`25 MiB`).
-pub const MAX_INLINE_BYTEA_BYTES: u64 = 26_214_400;
-
-/// Staged file payload ready to be committed into `vault.files`.
-pub enum StagedUpload {
-    Blob {
-        blob_ref: BlobRef,
-        sha256_hex: Sha256Hex,
-        size_bytes: u64,
-    },
-    Inline {
-        bytes: Vec<u8>,
-        size_bytes: u64,
-    },
-}
 
 /// Input parameters for a direct in-memory MCP file upload (`upload_file` tool).
 #[derive(Debug, Clone)]
@@ -59,8 +44,6 @@ pub struct UploadedFileResult {
     pub size_bytes: u64,
     pub checksum: Sha256Hex,
     pub storage: FileStorageKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_file_id: Option<FileUuid>,
     pub created_by: String,
@@ -271,7 +254,7 @@ impl UploadDestination {
                     "INSERT INTO context.documents (space, title, body)
                      VALUES (context.acting_user(), $1, '') RETURNING id, space",
                 )
-                .bind(filename)
+                .bind(DocumentTitle::try_truncated(filename)?.as_str())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -288,9 +271,6 @@ pub struct CommitUploadParams {
     pub filename: String,
     pub description: String,
     pub mime_type: String,
-    /// When `true` and storing inline `BYTEA`, pass empty `mime_type` so `trg_vault_files_before_write`
-    /// double-checks magic bytes on the DB side (only safe for the 5 DB-auto-detectable magic formats).
-    pub allow_db_mime_autodetect: bool,
     pub replace_file_id: Option<FileUuid>,
 }
 
@@ -300,7 +280,7 @@ pub async fn commit_staged_upload(
     pools: &DbPools,
     write_ctx: &TxContext,
     params: CommitUploadParams,
-    staged: StagedUpload,
+    staged: BlobPutResult,
 ) -> Result<UploadedFileResult, AppError> {
     commit_staged_upload_with_file_id(pools, write_ctx, params, staged, None).await
 }
@@ -310,14 +290,14 @@ pub async fn commit_staged_upload(
 ///
 /// When `preallocated_file_id` is `Some(file_id)` (Phase 2 resumable multipart uploads),
 /// acquires `pg_advisory_xact_lock(hashtextextended('myctx:blob_upload:' || file_id, 0))`
-/// and verifies `context.assert_upload_publishable(file_id, external_uri)` inside the same
+/// and verifies `context.assert_upload_publishable(file_id, uri)` inside the same
 /// transaction BEFORE inserting `vault.files` with explicit `id = file_id`, holding the lock
 /// through `COMMIT` so sweeper abort/delete and publication are mutually exclusive.
 pub async fn commit_staged_upload_with_file_id(
     pools: &DbPools,
     write_ctx: &TxContext,
     params: CommitUploadParams,
-    staged: StagedUpload,
+    staged: BlobPutResult,
     preallocated_file_id: Option<FileUuid>,
 ) -> Result<UploadedFileResult, AppError> {
     let origin = preallocated_file_id.map_or(UploadOrigin::Direct, UploadOrigin::Multipart);
@@ -334,7 +314,7 @@ pub(crate) async fn commit_upload(
     pools: &DbPools,
     write_ctx: &TxContext,
     params: CommitUploadParams,
-    staged: StagedUpload,
+    staged: BlobPutResult,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, AppError> {
     if matches!(params.destination, UploadDestination::NewPrivate)
@@ -345,24 +325,11 @@ pub(crate) async fn commit_upload(
         ));
     }
 
-    // Keep large BYTEA writes on the dedicated pool. Both paths publish
-    // through the same transaction so replacements always inherit protection.
-    let published = match staged {
-        StagedUpload::Inline { .. } => {
-            pools
-                .with_file_user_tx(write_ctx, move |tx| {
-                    Box::pin(publish_upload(tx, params, staged, origin))
-                })
-                .await
-        }
-        StagedUpload::Blob { .. } => {
-            pools
-                .with_user_tx(write_ctx, move |tx| {
-                    Box::pin(publish_upload(tx, params, staged, origin))
-                })
-                .await
-        }
-    }?;
+    let published = pools
+        .with_user_tx(write_ctx, move |tx| {
+            Box::pin(publish_upload(tx, params, staged, origin))
+        })
+        .await?;
     pools.wake_file_indexing();
     Ok(published)
 }
@@ -370,7 +337,7 @@ pub(crate) async fn commit_upload(
 async fn publish_upload(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     params: CommitUploadParams,
-    staged: StagedUpload,
+    staged: BlobPutResult,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, AppError> {
     let preallocated_file_id = match origin {
@@ -390,68 +357,39 @@ async fn publish_upload(
         destination,
         filename,
         description,
-        mut mime_type,
-        allow_db_mime_autodetect,
+        mime_type,
         replace_file_id,
         is_secret,
     } = params;
 
-    let (bytes, uri, checksum, size_bytes) = match staged {
-        StagedUpload::Blob {
-            blob_ref,
-            sha256_hex,
-            size_bytes,
-        } => {
-            let uri = blob_ref.to_uri();
-            if let Some(file_id) = preallocated_file_id {
-                sqlx::query(
-                    "SELECT pg_advisory_xact_lock(
-                       hashtextextended('myctx:blob_upload:' || $1::text, 0)
-                     )",
-                )
-                .bind(file_id.to_string())
-                .execute(&mut **tx)
+    if let Some(file_id) = preallocated_file_id {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(
+               hashtextextended('myctx:blob_upload:' || $1::text, 0)
+             )",
+        )
+        .bind(file_id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+        let publishable: bool =
+            sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
+                .bind(file_id.as_uuid())
+                .bind(staged.blob_ref.to_uri())
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-
-                let publishable: bool =
-                    sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
-                        .bind(file_id.as_uuid())
-                        .bind(&uri)
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                if !publishable {
-                    return Err(AppError::upload(
-                        UploadErrorCode::UploadAborted,
-                        "Upload session is no longer publishable.",
-                    ));
-                }
-            }
-
-            (None, Some(uri), sha256_hex.into_inner(), size_bytes)
+        if !publishable {
+            return Err(AppError::upload(
+                UploadErrorCode::UploadAborted,
+                "Upload session is no longer publishable.",
+            ));
         }
-        StagedUpload::Inline { bytes, size_bytes } => {
-            if preallocated_file_id.is_some() {
-                return Err(AppError::Internal(anyhow::anyhow!(
-                    "preallocated_file_id is only supported for external blob uploads"
-                )));
-            }
-            if allow_db_mime_autodetect {
-                mime_type.clear();
-            }
-            // The database derives the checksum from inline data.
-            (Some(bytes), None, String::new(), size_bytes)
-        }
-    };
-    let external_size = uri
-        .as_ref()
-        .map(|_| i64::try_from(size_bytes))
-        .transpose()
-        .map_err(|_out_of_range| {
-            AppError::PayloadTooLarge("File size exceeds BIGINT maximum.".into())
-        })?;
+    }
+    // Lock the document first, then the contents. Imports use the same order.
     let (document_id, space) = destination.resolve(tx, &filename).await?;
+    add_blob(tx, &staged).await?;
     let attachment = if let Some(old_id) = replace_file_id {
         let root: Uuid = sqlx::query_scalar(
             "UPDATE vault.files SET archived_at = now(), superseded = true
@@ -473,9 +411,9 @@ async fn publish_upload(
 
     let row = sqlx::query(
         "INSERT INTO vault.files (id, document_id, filename, description, mime_type,
-                                  data, external_uri, external_size_bytes, checksum, is_secret, attachment_id)
-         VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         RETURNING id, filename, description, mime_type, external_uri, checksum,
+                                  checksum, is_secret, attachment_id)
+         VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id, filename, description, mime_type, checksum,
                    context.person_name(created_by) AS created_by, created_at",
     )
     .bind(preallocated_file_id.map(FileUuid::into_uuid))
@@ -483,10 +421,7 @@ async fn publish_upload(
     .bind(filename)
     .bind(description)
     .bind(mime_type)
-    .bind(bytes)
-    .bind(&uri)
-    .bind(external_size)
-    .bind(checksum)
+    .bind(staged.sha256_hex.as_str())
     .bind(is_secret)
     .bind(attachment)
     .fetch_one(&mut **tx)
@@ -500,14 +435,9 @@ async fn publish_upload(
         filename: row.get("filename"),
         description: row.get("description"),
         mime_type: row.get("mime_type"),
-        size_bytes,
+        size_bytes: staged.size_bytes,
         checksum: row.validated("checksum")?,
-        storage: if uri.is_some() {
-            FileStorageKind::Blob
-        } else {
-            FileStorageKind::Inline
-        },
-        external_uri: row.get("external_uri"),
+        storage: FileStorageKind::Blob,
         replaced_file_id: replace_file_id,
         created_by: row.get("created_by"),
         created_at: row.timestamp("created_at"),
@@ -598,36 +528,13 @@ async fn store_direct_upload_inner(
         .await?;
 
     pools.check_file_size(&preflight_ctx, size_bytes).await?;
-    let inline_threshold = files_config
-        .inline_threshold_bytes
-        .min(MAX_INLINE_BYTEA_BYTES)
-        .min(effective_max);
-
-    let (staged, _write_lock) = if inline_threshold > 0 && size_bytes <= inline_threshold {
-        (
-            StagedUpload::Inline {
-                bytes: req.bytes,
-                size_bytes,
-            },
-            None,
-        )
-    } else {
-        let write_lock = match registry {
-            Some(reg) => reg.acquire_default_write_lock().await?,
-            None => None,
-        };
-        let put = blobs
-            .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
-            .await?;
-        (
-            StagedUpload::Blob {
-                blob_ref: put.blob_ref,
-                sha256_hex: put.sha256_hex,
-                size_bytes: put.size_bytes,
-            },
-            write_lock,
-        )
+    let _write_lock = match registry {
+        Some(reg) => reg.acquire_default_write_lock().await?,
+        None => None,
     };
+    let staged = blobs
+        .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
+        .await?;
 
     let write_ctx = TxContext::read_write(
         auth.user_id,
@@ -646,7 +553,6 @@ async fn store_direct_upload_inner(
             filename,
             description,
             mime_type,
-            allow_db_mime_autodetect: false,
             replace_file_id,
         },
         staged,
@@ -664,27 +570,6 @@ async fn store_direct_upload_inner(
     );
 
     Ok(result)
-}
-
-/// Resolve an attached file's byte length from SQL metadata or, as a fallback for managed blobs,
-/// via [`BlobStore::stat`].
-pub async fn resolve_file_size(
-    blobs: &dyn BlobStore,
-    sql_size_bytes: Option<i64>,
-    external_size_bytes: Option<i64>,
-    external_uri: Option<&str>,
-) -> Option<u64> {
-    if let Some(sz) = sql_size_bytes.or(external_size_bytes)
-        && sz >= 0
-    {
-        return Some(sz as u64);
-    }
-    if let Some(blob_ref) = external_uri.and_then(BlobRef::parse)
-        && let Ok(Some(meta)) = blobs.stat(&blob_ref).await
-    {
-        return Some(meta.size_bytes);
-    }
-    None
 }
 
 #[cfg(test)]

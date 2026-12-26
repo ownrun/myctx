@@ -34,7 +34,7 @@ pub enum BlobError {
     Internal(#[from] anyhow::Error),
 }
 
-/// Storage backend classification for a `vault.files` attachment.
+/// Whether a `vault.files` attachment has stored contents or only links to another system.
 #[derive(
     Debug,
     Clone,
@@ -54,7 +54,6 @@ pub enum BlobError {
 #[strum(serialize_all = "snake_case")]
 pub enum FileStorageKind {
     Blob,
-    Inline,
     External,
 }
 
@@ -209,7 +208,7 @@ pub fn is_valid_sha256_hex(hex: &str) -> bool {
 pub struct BlobPutResult {
     pub blob_ref: BlobRef,
     pub sha256_hex: Sha256Hex,
-    /// Plaintext byte length `L_p` (persisted into `vault.files.external_size_bytes`).
+    /// Plaintext byte length `L_p` (persisted into `vault.blobs.size_bytes`).
     pub size_bytes: u64,
     /// Backend stored/ciphertext byte size when tracked (e.g. `L_c` for `LCB2` S3 objects,
     /// or `None` for local filesystem blobs).

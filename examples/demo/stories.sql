@@ -1,6 +1,9 @@
 -- Both runners start psql in the directory containing the sample policy.
 \set policy_pdf `base64 < home-policy.pdf`
 SELECT set_config('demo.policy_pdf', :'policy_pdf', true) IS NOT NULL AS loaded \gset
+INSERT INTO vault.blobs (sha256, size_bytes, data)
+SELECT encode(sha256(pdf), 'hex'), octet_length(pdf), pdf
+FROM decode(:'policy_pdf', 'base64') pdf;
 
 INSERT INTO context.users (username, display_name, enabled) VALUES
   ('demo_mom', 'Mom', true),
@@ -50,12 +53,14 @@ BEGIN
   RETURNING id INTO policy;
 
   SET LOCAL ROLE myctx_user;
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-  VALUES (policy, 'home-policy.pdf', 'application/pdf', decode(current_setting('demo.policy_pdf'), 'base64'))
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (policy, 'home-policy.pdf', 'application/pdf',
+    encode(sha256(decode(current_setting('demo.policy_pdf'), 'base64')), 'hex'))
   RETURNING id INTO policy_file;
 
   PERFORM set_config('myctx.user_id', dad::text, true);
-  IF NOT EXISTS (SELECT FROM vault.files WHERE id = policy_file AND substring(data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
+  IF NOT EXISTS (SELECT FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+                 WHERE f.id = policy_file AND substring(b.data FOR 5) = convert_to('%PDF-', 'UTF8')) THEN
     RAISE EXCEPTION 'Dad cannot read the policy PDF';
   END IF;
   PERFORM set_config('myctx.user_id', lee::text, true);

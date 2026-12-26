@@ -9,11 +9,12 @@ mod upload;
 use std::sync::Arc;
 
 use axum::routing::get;
+use myctx_core::types::FileStorageKind;
 use myctx_store::RawFileRow;
 
 use self::dto::ContentFileView;
 pub use self::dto::{document_circle_view, document_member_view};
-use self::parsing::{classify_file_for_ui, classify_preview_kind};
+use self::parsing::classify_preview_kind;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};
 use crate::session::protected;
@@ -34,8 +35,9 @@ pub fn transfers(state: &Arc<ConsoleState>) -> ConsoleRouter {
     limited(protected(files::router(), state), 16, timeout).merge(upload::router(state, timeout))
 }
 
-fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
-    let (downloadable, _, public_uri) = classify_file_for_ui(f.has_data, f.external_uri.as_deref());
+fn file_view(f: RawFileRow) -> ContentFileView {
+    let downloadable = f.storage() == FileStorageKind::Blob;
+    let size_bytes = f.size_bytes();
     let preview_kind = classify_preview_kind(downloadable, &f.mime_type);
     ContentFileView {
         revision: f.revision,
@@ -44,7 +46,7 @@ fn file_view(f: RawFileRow, size_bytes: Option<u64>) -> ContentFileView {
         filename: f.filename,
         description: f.description,
         mime_type: f.mime_type,
-        external_uri: public_uri,
+        external_uri: f.external_uri,
         size_bytes,
         downloadable,
         preview_kind,

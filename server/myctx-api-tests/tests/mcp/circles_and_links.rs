@@ -1068,10 +1068,7 @@ pub async fn mcp_uploads(
     assert!(up_txt["replaced_file_id"].is_null());
     let txt_checksum = json_str(&up_txt, "checksum")?;
     assert_eq!(txt_checksum.len(), 64);
-    assert_eq!(
-        up_txt["external_uri"],
-        format!("blob:sha256/{txt_checksum}")
-    );
+    assert!(up_txt.get("external_uri").is_none());
     let txt_dl = env
         .download_raw(alice_jwt, json_uuid(&up_txt, "id")?)
         .await?;
@@ -1132,8 +1129,6 @@ pub async fn mcp_uploads(
     assert_eq!(up_pdf2["mime_type"], "application/pdf");
     assert_eq!(up_pdf2["size_bytes"], pdf_v2_bytes.len() as u64);
     let pdf_v2_uuid = json_uuid(&up_pdf2, "id")?;
-    let pdf_v2_sha = json_str(&up_pdf2, "checksum")?;
-    assert_eq!(up_pdf2["external_uri"], format!("blob:sha256/{pdf_v2_sha}"));
 
     let up_document_got = env
         .tool_ok(alice_jwt, "get_document", json!({ "id": up_document_id }))
@@ -1305,10 +1300,7 @@ pub async fn mcp_uploads(
     assert_eq!(raw_put_json["size_bytes"], raw_pdf_bytes.len() as u64);
     let raw_put_sha = json_str(&raw_put_json, "checksum")?;
     assert_eq!(raw_put_sha.len(), 64);
-    assert_eq!(
-        raw_put_json["external_uri"],
-        format!("blob:sha256/{raw_put_sha}")
-    );
+    assert!(raw_put_json.get("external_uri").is_none());
     let raw_put_file_uuid = json_uuid(&raw_put_json, "file_id")?;
 
     let replay_raw_put = env

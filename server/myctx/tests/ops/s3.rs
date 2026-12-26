@@ -956,17 +956,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
         // Verify URIs changed for gen-1 rows (active + archived) and stayed identical for gen-2 row!
         let uri_g1_active_after: String =
-            sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
                 .bind(f_g1_active)
                 .fetch_one(&context_pool)
                 .await?;
         let uri_g1_arch_after: String =
-            sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
                 .bind(f_g1_arch)
                 .fetch_one(&context_pool)
                 .await?;
         let uri_g2_after: String =
-            sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
                 .bind(f_g2_healthy)
                 .fetch_one(&context_pool)
                 .await?;
@@ -991,18 +991,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
                 .get_raw_object(&b2_cli_g123.store.blob_object_key(old_g1_active_id))
                 .is_some(),
             "rotate-gen must never delete superseded gen-1 S3 objects"
-        );
-
-        // Verify audit log recorded change_reason = 'keys-rotate-gen'.
-        let audit_cnt: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM context.audit_log
-         WHERE actor_app = 'myctx-cli' AND change_reason = 'keys-rotate-gen'",
-        )
-        .fetch_one(&context_pool)
-        .await?;
-        assert!(
-            audit_cnt >= 3,
-            "expected >= 3 audit rows with reason 'keys-rotate-gen', got {audit_cnt}"
         );
 
         // Re-run `rotate-gen --from 1 --to 3` idempotently -> 0 matched, 4 skipped_other_gen!
@@ -1248,7 +1236,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         },
     )
     .await?;
-    assert_eq!(dry_l2s.total_candidates, 3);
+    assert_eq!(dry_l2s.total_candidates, 2);
     assert_eq!(dry_l2s.migrated, 0);
 
     let rep_l2s = run_migrate_blobs(
@@ -1264,33 +1252,31 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         },
     )
     .await?;
-    assert_eq!(rep_l2s.total_candidates, 3);
-    assert_eq!(rep_l2s.migrated, 3);
+    assert_eq!(rep_l2s.total_candidates, 2);
+    assert_eq!(rep_l2s.migrated, 2);
     assert_eq!(rep_l2s.failed, 0);
 
-    // Two rows with identical plaintext MUST receive distinct S3 `blob_id`s (zero cross-user dedup)!
+    // Two files with the same contents share one copy.
     let uri_m1_b2: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
             .bind(f_loc_1)
             .fetch_one(&context_pool)
             .await?;
     let uri_m2_b2: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
             .bind(f_loc_2)
             .fetch_one(&context_pool)
             .await?;
     let uri_arch_b2: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
             .bind(f_loc_arch)
             .fetch_one(&context_pool)
             .await?;
     assert!(uri_m1_b2.starts_with("store:myb2/v1/"));
     assert!(uri_m2_b2.starts_with("store:myb2/v1/"));
     assert!(uri_arch_b2.starts_with("store:myb2/v1/"));
-    assert_ne!(
-        uri_m1_b2, uri_m2_b2,
-        "identical plaintexts must NEVER share an S3 blob_id across rows"
-    );
+    assert_eq!(uri_m1_b2, uri_m2_b2);
+    assert_ne!(uri_m1_b2, uri_arch_b2);
 
     // 2b. `myb2 -> my_r2` (multi-S3 migration with `--verify`, source untouched).
     let rep_s2s = run_migrate_blobs(
@@ -1306,8 +1292,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         },
     )
     .await?;
-    assert_eq!(rep_s2s.total_candidates, 8); // 5 from Playbook B + 3 from local -> myb2
-    assert_eq!(rep_s2s.migrated, 8);
+    assert_eq!(rep_s2s.total_candidates, 7); // 5 from Playbook B + 2 from local -> myb2
+    assert_eq!(rep_s2s.migrated, 7);
     assert_eq!(rep_s2s.failed, 0);
 
     // Source `myb2` object still intact after `myb2 -> my_r2`!
@@ -1362,12 +1348,12 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     }
     assert_eq!(all_store_reports.len(), 2);
     assert_eq!(all_store_reports[0].store_name, "my_r2");
-    assert_eq!(all_store_reports[0].verified, 8);
+    assert_eq!(all_store_reports[0].verified, 7);
     assert_eq!(all_store_reports[1].store_name, "myb2");
     assert_eq!(all_store_reports[1].verified, 1);
 
-    // 2c. `myb2 -> local` with BOTH `uq_vault_files_document_uri` preflight failure cases:
-    //   Case 1: duplicate active `(document_id, checksum)` inside `myb2` source set (`f_b2_extra` + `f_b2_dup`)
+    // 2c. `myb2 -> local` with contents that a document has twice, and with a local copy that
+    // the newest upload has already replaced.
     let put_b2_dup = s3_b2_g23
         .put(Box::pin(Cursor::new(b2_extra_pt.clone())), 1024 * 1024)
         .await?;
@@ -1383,7 +1369,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     )
     .await?;
 
-    //   Case 2: active `myb2` row colliding with an ALREADY-EXISTING active `local` row on `document_migrate_2`
     let collide_pt = b"%PDF-1.7\nExisting active local collision payload\n%%EOF".to_vec();
     let (_, local_store) = registry.local_store().context("missing local store")?;
     let local_existing_put = local_store
@@ -1416,40 +1401,6 @@ recipients = ["{pub_srv}", "{pub_rec}"]
     )
     .await?;
 
-    // Preflight MUST fail closed reporting BOTH conflicts without modifying any row!
-    let preflight_err = run_migrate_blobs(
-        &registry,
-        &full_cfg,
-        &context_pool,
-        MigrateBlobsOptions {
-            from_store: myb2_name.clone(),
-            to_store: local_name.clone(),
-            dry_run: false,
-            verify: Some(true),
-            concurrency: 4,
-        },
-    )
-    .await
-    .err()
-    .context("myb2 -> local must fail preflight on duplicate + existing-local collision")?;
-    let preflight_msg = preflight_err.to_string();
-    assert!(
-        preflight_msg.contains(&f_b2_extra.to_string())
-            && preflight_msg.contains(&f_b2_dup.to_string()),
-        "preflight diagnostic must list duplicate active source file_ids: {preflight_msg}"
-    );
-    assert!(
-        preflight_msg.contains(&f_b2_collide.to_string())
-            && preflight_msg.contains(&f_existing_local.to_string()),
-        "preflight diagnostic must list existing active local collision file_ids: {preflight_msg}"
-    );
-
-    // Archive both conflicting source rows, then re-run `myb2 -> local --verify` -> succeeds!
-    sqlx::query("UPDATE vault.files SET archived_at = now() WHERE id = ANY($1)")
-        .bind(vec![f_b2_dup, f_b2_collide])
-        .execute(&context_pool)
-        .await?;
-
     let rep_s2l = run_migrate_blobs(
         &registry,
         &full_cfg,
@@ -1463,13 +1414,13 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         },
     )
     .await?;
-    assert_eq!(rep_s2l.total_candidates, 3);
-    assert_eq!(rep_s2l.migrated, 3);
+    assert_eq!(rep_s2l.total_candidates, 2);
+    assert_eq!(rep_s2l.migrated, 2);
     assert_eq!(rep_s2l.failed, 0);
 
     // Read migrated `f_b2_extra` back cleanly from `LocalPlaintextBlobStore` via `StoreRegistry`!
     let migrated_local_uri: String =
-        sqlx::query_scalar("SELECT external_uri FROM vault.files WHERE id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
             .bind(f_b2_extra)
             .fetch_one(&context_pool)
             .await?;
@@ -1972,7 +1923,7 @@ default_store = "my_gc"
             VaultBlob {
                 uri: "store:my_gc/v1/not-a-uuid".into(),
                 size_bytes: 10,
-                checksum: "",
+                checksum: &"f".repeat(64),
             },
             false,
         )
@@ -1995,6 +1946,9 @@ default_store = "my_gc"
         assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
         sqlx::query("DELETE FROM vault.files WHERE id = $1")
             .bind(bad_uri_file)
+            .execute(&context_pool)
+            .await?;
+        sqlx::query("DELETE FROM vault.blobs WHERE size_bytes = 10")
             .execute(&context_pool)
             .await?;
 

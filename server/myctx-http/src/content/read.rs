@@ -168,16 +168,7 @@ async fn get_file_history(
         .await?;
     let more = rows.len() > FILE_HISTORY_PAGE_SIZE;
     rows.truncate(FILE_HISTORY_PAGE_SIZE);
-    let versions: Vec<_> = rows
-        .into_iter()
-        .map(|f| {
-            let size = f
-                .size_bytes
-                .or(f.external_size_bytes)
-                .and_then(|s| u64::try_from(s).ok());
-            file_view(f, size)
-        })
-        .collect();
+    let versions: Vec<_> = rows.into_iter().map(file_view).collect();
     Ok(crate::http::no_cache_json(&FileVersionsResponse {
         versions,
         more,
@@ -210,17 +201,13 @@ async fn get_api_content_files(
         .into_iter()
         .map(|hit| {
             let f = hit.file;
-            let size = f
-                .size_bytes
-                .or(f.external_size_bytes)
-                .and_then(|s| u64::try_from(s).ok());
             FileListEntry {
                 document_id: f.document_id,
                 title: hit.title.unwrap_or_default(),
                 space: hit.space,
                 page: hit.page,
                 excerpt: hit.excerpt,
-                file: file_view(f, size),
+                file: file_view(f),
             }
         })
         .collect();

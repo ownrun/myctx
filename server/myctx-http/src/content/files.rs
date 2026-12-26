@@ -1,23 +1,18 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use myctx_core::audit::AUDIT_ACTOR_UI;
-use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::types::{BlobRef, is_valid_sha256_hex};
-use myctx_files::download::{
-    load_inline_file_preview, load_inline_file_version, load_legacy_inline_file_bytes,
-};
+use myctx_core::types::is_valid_sha256_hex;
+use myctx_files::download::find_contents;
 use myctx_files::security::{is_inline_preview_allowed, sniff_mime};
 use myctx_oauth::ConsoleSessionError;
 use myctx_store::{file_history, load_active_file_meta};
-use myctx_types::{EffectiveScopes, FileUuid};
+use myctx_types::FileUuid;
 use myctx_wire::auth::ConsoleFlashError;
 
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
@@ -293,12 +288,7 @@ async fn get_api_content_file(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let managed_blob_ref = file_meta.external_uri.as_deref().and_then(BlobRef::parse);
-    let etag = if managed_blob_ref.is_some() || file_meta.has_data {
-        build_content_file_etag(&file_meta.checksum, inline_requested)
-    } else {
-        None
-    };
+    let etag = build_content_file_etag(&file_meta.checksum, inline_requested);
 
     // Fast 304 Not Modified after PostgreSQL RLS authorization (0 S3 calls, 0 decryption).
     if !headers.contains_key(header::RANGE)
@@ -317,129 +307,50 @@ async fn get_api_content_file(
         return Ok(resp);
     }
 
-    // Path 1: Server-owned managed blob (`blob:sha256/<64-hex>` or `store:<name>/v1/<uuidv7>`)
-    if let Some(blob_ref) = managed_blob_ref {
-        let blob = ManagedBlob::new(
-            state.blobs.as_ref(),
-            &blob_ref,
-            file_meta.external_size_bytes,
-            &file_meta.checksum,
-        );
-        let request = blob
-            .request(
-                &state.transfers,
-                &headers,
-                is_head,
-                inline_requested && is_inline_preview_allowed(&file_meta.mime_type),
-            )
-            .await?;
-        let mut resp = blob
-            .serve(request, |headers, len, prefix| {
-                // Metadata-only HEAD cannot establish a safe inline disposition.
-                let (disposition, mime) = resolve_content_file_mode(
-                    !is_head && inline_requested,
-                    &file_meta.mime_type,
-                    prefix,
-                );
-                apply_content_file_headers(
-                    headers,
-                    &file_meta.filename,
-                    &mime,
-                    disposition,
-                    len,
-                    true,
-                    etag.as_deref(),
-                );
-            })
-            .await?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
-        if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-            resp.headers_mut()
-                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-        }
-        tracing::info!(
-            %file_id, db_role = %session.db_role, inline_requested,
-            storage = "blob",
-            status = resp.status().as_u16(),
-            "served content preview file"
-        );
-        return Ok(resp);
-    }
-
-    // Path 2: Legacy inline `vault.files.data` (BYTEA <= 25 MiB) via dedicated `file` pool.
-    if file_meta.has_data {
-        if is_head {
-            let len = file_meta.size_bytes.unwrap_or(0).max(0) as u64;
-            let mut resp = StatusCode::OK.into_response();
-            apply_content_file_headers(
-                resp.headers_mut(),
-                &file_meta.filename,
+    // A link to another system has no contents to send.
+    let contents = find_contents(&state.pools, &state.blobs, &tx_ctx, file_id)
+        .await?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+    let blob = ManagedBlob::of(&contents);
+    let request = blob
+        .request(
+            &state.transfers,
+            &headers,
+            is_head,
+            inline_requested && is_inline_preview_allowed(&file_meta.mime_type),
+        )
+        .await?;
+    let mut resp = blob
+        .serve(request, |headers, len, prefix| {
+            // Metadata-only HEAD cannot establish a safe inline disposition.
+            let (disposition, mime) = resolve_content_file_mode(
+                !is_head && inline_requested,
                 &file_meta.mime_type,
-                ContentFileDisposition::Attachment,
+                prefix,
+            );
+            apply_content_file_headers(
+                headers,
+                &file_meta.filename,
+                &mime,
+                disposition,
                 len,
-                false,
+                true,
                 etag.as_deref(),
             );
-            return Ok(resp);
-        }
-        let permit = state.transfers.acquire().await?;
-
-        let file_tx_ctx = TxContext::read_only(
-            session.user_id,
-            EffectiveScopes::console_full(),
-            AUDIT_ACTOR_UI.to_string(),
-            state.pools.file_statement_timeout(),
-        );
-        let bytes_res = if let Some(current) = history_of {
-            load_inline_file_version(&state.pools, &file_tx_ctx, file_id, current).await
-        } else {
-            load_legacy_inline_file_bytes(&state.pools, &file_tx_ctx, file_id).await
-        };
-
-        drop(permit);
-
-        let data = match bytes_res {
-            Ok(Some(b)) => b,
-            Ok(None) | Err(AppError::Tool { .. }) => {
-                return Err(ApiErr::from(api_error(
-                    StatusCode::NOT_FOUND,
-                    "File not found.",
-                )));
-            }
-            Err(err) => return Err(ApiErr::from(err)),
-        };
-        let head = &data[..data.len().min(16)];
-        let (disposition, effective_mime) =
-            resolve_content_file_mode(inline_requested, &file_meta.mime_type, Some(head));
-        let len = data.len() as u64;
-        let mut resp = (StatusCode::OK, Body::from(data)).into_response();
-        apply_content_file_headers(
-            resp.headers_mut(),
-            &file_meta.filename,
-            &effective_mime,
-            disposition,
-            len,
-            false,
-            etag.as_deref(),
-        );
-        tracing::info!(
-            file_id = %file_id,
-            db_role = %session.db_role,
-            mime_type = %effective_mime,
-            inline_requested,
-            size_bytes = len,
-            storage = "inline",
-            status = 200,
-            "served content preview legacy inline file"
-        );
-        return Ok(resp);
+        })
+        .await?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
+    if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        resp.headers_mut()
+            .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     }
-
-    // Path 3: External non-blob references (`paperless:*`, `immich:*`) are metadata-only.
-    Err(ApiErr::from(api_error(
-        StatusCode::NOT_FOUND,
-        "File not found.",
-    )))
+    tracing::info!(
+        %file_id, db_role = %session.db_role, inline_requested,
+        storage = "blob",
+        status = resp.status().as_u16(),
+        "served content preview file"
+    );
+    Ok(resp)
 }
 
 // ============================================================================
@@ -472,13 +383,9 @@ async fn get_api_content_file_text(
         Err(err) => return Err(ApiErr::from(err)),
     };
 
-    let blob_ref = file_meta.external_uri.as_deref().and_then(BlobRef::parse);
-    if blob_ref.is_none() && !file_meta.has_data {
-        return Err(ApiErr::from(api_error(
-            StatusCode::NOT_FOUND,
-            "File not found.",
-        )));
-    }
+    let contents = find_contents(&state.pools, &state.blobs, &tx_ctx, file_id)
+        .await?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
     if !is_text_preview_allowed(&file_meta.mime_type) {
         return Err(ApiErr::from(api_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -488,41 +395,10 @@ async fn get_api_content_file_text(
 
     let permit = state.transfers.acquire().await?;
 
-    let (raw_bytes, total_bytes) = if let Some(blob_ref) = blob_ref {
-        ManagedBlob::new(
-            state.blobs.as_ref(),
-            &blob_ref,
-            file_meta.external_size_bytes,
-            &file_meta.checksum,
-        )
+    let (raw_bytes, total_bytes) = ManagedBlob::of(&contents)
         .preview(MAX_TEXT_PREVIEW_BYTES)
         .await?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?
-    } else {
-        let file_tx_ctx = TxContext::read_only(
-            session.user_id,
-            EffectiveScopes::console_full(),
-            AUDIT_ACTOR_UI.to_string(),
-            state.pools.file_statement_timeout(),
-        );
-        let chunk_res = load_inline_file_preview(
-            &state.pools,
-            &file_tx_ctx,
-            file_id,
-            MAX_TEXT_PREVIEW_BYTES as i32,
-        )
-        .await;
-        match chunk_res {
-            Ok(Some(pair)) => pair,
-            Ok(None) | Err(AppError::Tool { .. }) => {
-                return Err(ApiErr::from(api_error(
-                    StatusCode::NOT_FOUND,
-                    "File not found.",
-                )));
-            }
-            Err(err) => return Err(ApiErr::from(err)),
-        }
-    };
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "File not found."))?;
 
     drop(permit);
 

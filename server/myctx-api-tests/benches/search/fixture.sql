@@ -10,6 +10,7 @@ SELECT n,lpad(to_hex(n),32,'0')::uuid AS id,n%3=0 AS theirs,n%4=1 AS circle,n%8 
 FROM generate_series(1,current_setting('bench.docs')::int) n;
 GRANT SELECT ON docs TO myctx_user;
 
+INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES (encode(sha256('sample'),'hex'),6,'sample');
 SET LOCAL ROLE myctx_user;
 INSERT INTO context.circles(name,auto_co_own) VALUES ('expedition',false);
 INSERT INTO context.circle_members(circle,user_id,role)
@@ -20,8 +21,8 @@ SELECT id,CASE WHEN circle THEN 'expedition' ELSE context.acting_user() END,'Fie
 FROM docs WHERE NOT theirs;
 INSERT INTO context.document_members(document_id,user_id,role)
 SELECT id,current_setting('bench.reader')::uuid,'read' FROM docs WHERE direct AND NOT theirs;
-INSERT INTO vault.files(id,document_id,filename,mime_type,data)
-SELECT md5(n||':'||j)::uuid,id,'survey-'||n||'-'||j||'.pdf','application/pdf','sample'
+INSERT INTO vault.files(id,document_id,filename,mime_type,checksum)
+SELECT md5(n||':'||j)::uuid,id,'survey-'||n||'-'||j||'.pdf','application/pdf',encode(sha256('sample'),'hex')
 FROM docs CROSS JOIN LATERAL generate_series(1,files) j;
 SELECT set_config('myctx.user_id',current_setting('bench.other'),true);
 INSERT INTO context.documents(id,space,title,body)
@@ -68,8 +69,8 @@ INSERT INTO context.embedding_circles(circle,include_files) VALUES ('expedition'
 INSERT INTO vault.secrets(document_id,data)
 SELECT id,jsonb_build_object(CASE WHEN n%2=0 THEN 'door_code' ELSE 'pin' END,'v1:0123456789abcdef:c2FtcGxl')
 FROM docs WHERE NOT theirs AND n%5=0;
-INSERT INTO vault.files(id,document_id,filename,mime_type,data,is_secret)
-SELECT md5('safe'||n)::uuid,id,'safe-'||n||'.txt','text/plain','sample',true FROM docs WHERE NOT theirs AND n%10=2;
+INSERT INTO vault.files(id,document_id,filename,mime_type,checksum,is_secret)
+SELECT md5('safe'||n)::uuid,id,'safe-'||n||'.txt','text/plain',encode(sha256('sample'),'hex'),true FROM docs WHERE NOT theirs AND n%10=2;
 INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
 SELECT f.id,f.checksum,current_setting('bench.extractor')::int,1,'Boarding pass. '||repeat('Travel notes. ',100)
 FROM docs d JOIN vault.files f ON f.id=md5('safe'||n)::uuid;

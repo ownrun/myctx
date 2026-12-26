@@ -13,7 +13,7 @@ use myctx::store::embeddings::{model_identity, run_indexer};
 use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
-use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_database_tests::enroll_embeddings;
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
 use rstest::rstest;
@@ -88,19 +88,16 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         .await?;
     env.check_indexing_wakeups(true, true)?;
     env.check_indexing_wakeups(false, false)?;
-    env.tool_err(
-        &jwt,
-        "upload_file",
-        upload("duplicate.txt", "YWJj"),
-        "EXTERNAL_KEY_CONFLICT",
-    )
-    .await?;
-    env.check_indexing_wakeups(false, false)?;
-
     let mut replacement = upload("renamed.txt", "Z2hp");
     replacement["replace_file_id"] = first["id"].clone();
-    let replaced = env.tool_ok(&jwt, "upload_file", replacement).await?;
+    let replaced = env
+        .tool_ok(&jwt, "upload_file", replacement.clone())
+        .await?;
     env.check_indexing_wakeups(true, true)?;
+    // The file has already been replaced.
+    env.tool_err(&jwt, "upload_file", replacement, "NOT_FOUND")
+        .await?;
+    env.check_indexing_wakeups(false, false)?;
 
     // Names are searchable before extraction. Only the current revision matches.
     let hits = env
@@ -550,18 +547,23 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     .bind(doc)
     .execute(&mut *tx)
     .await?;
+    let pass = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "boarding pass").await?;
+    let receipt =
+        myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "purchase receipt").await?;
     let protected: Uuid = sqlx::query_scalar(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
-         VALUES($1,'private.txt','text/plain','boarding pass',true) RETURNING id",
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
+         VALUES($1,'private.txt','text/plain',$2,true) RETURNING id",
     )
     .bind(doc)
+    .bind(pass)
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data)
-                 VALUES($1,'public.txt','text/plain','purchase receipt')",
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+                 VALUES($1,'public.txt','text/plain',$2)",
     )
     .bind(doc)
+    .bind(receipt)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -975,17 +977,21 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     )
     .fetch_one(&mut *tx)
     .await?;
+    let utf16 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
+    let latin1 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES
-           ($1,'utf16.txt','text/plain','\\x610062'), ($1,'latin1.txt','text/plain','\\x636166e9')",
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES
+           ($1,'utf16.txt','text/plain',$2), ($1,'latin1.txt','text/plain',$3)",
     )
     .bind(doc)
+    .bind(utf16)
+    .bind(latin1)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
 
     let extractor = Extractor::configured(false, true)?.context("text extractor")?;
-    let blobs = LocalPlaintextBlobStore::open(env.blob_dir.clone())?;
+    let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
     let (mut cursor, mut unreadable) = (None, UnreadableFiles::new());
     let mut processed = 0;
     while extractor

@@ -7,7 +7,6 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use bytes::Bytes;
 use myctx_blobs::BlobStore;
 use myctx_core::error::AppError;
-use myctx_files::StagedUpload;
 use myctx_files::test_support::local_files;
 use myctx_types::{FileUuid, UploadFilename};
 
@@ -84,7 +83,7 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
     let blobs: Arc<dyn BlobStore> = local_blobs.clone();
 
     // 1. 0-byte body -> 400 BadRequest
-    let err_empty = stage_raw_body_stream(blobs.as_ref(), Body::empty(), "empty", None, 0, 1024)
+    let err_empty = stage_raw_body_stream(blobs.as_ref(), Body::empty(), "empty", None, 1024)
         .await
         .err()
         .context("empty body must fail")?;
@@ -96,7 +95,6 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         Body::from(vec![b'A'; 2048]),
         "big",
         None,
-        0,
         1024,
     )
     .await
@@ -114,7 +112,6 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
             Body::from(pdf_bytes.clone()),
             &too_long,
             None,
-            0,
             4096
         )
         .await,
@@ -126,41 +123,13 @@ async fn stage_raw_body_stream_rejects_empty_and_oversized_and_streams_blob() ->
         Body::from(pdf_bytes.clone()),
         "scan",
         Some("application/x-www-form-urlencoded"),
-        0,
         4096,
     )
     .await?;
     assert_eq!(filename, "scan.pdf");
     assert_eq!(mime, "application/pdf");
-    match staged {
-        StagedUpload::Blob {
-            blob_ref,
-            size_bytes,
-            ..
-        } => {
-            assert_eq!(size_bytes, pdf_bytes.len() as u64);
-            assert!(blobs.stat(&blob_ref).await?.is_some());
-        }
-        StagedUpload::Inline { .. } => {
-            anyhow::bail!("expected Blob storage when inline_threshold=0")
-        }
-    }
-
-    // 4. Inline threshold active -> keeps small text payload inline
-    let (_, mime_txt, staged_inline) = stage_raw_body_stream(
-        blobs.as_ref(),
-        Body::from("hello raw inline"),
-        "hello.txt",
-        Some("text/plain"),
-        1024,
-        4096,
-    )
-    .await?;
-    assert_eq!(mime_txt, "text/plain");
-    assert!(matches!(
-        staged_inline,
-        StagedUpload::Inline { size_bytes: 16, .. }
-    ));
+    assert_eq!(staged.size_bytes, pdf_bytes.len() as u64);
+    assert!(blobs.stat(&staged.blob_ref).await?.is_some());
 
     Ok(())
 }
@@ -181,8 +150,7 @@ async fn raw_put_oversized_and_broken_stream_return_413_400_with_zero_orphan_blo
     let handler = move |body: Body| {
         let blobs = blobs.clone();
         async move {
-            match stage_raw_body_stream(blobs.as_ref(), body, "sample", None, 0, max_blob_bytes)
-                .await
+            match stage_raw_body_stream(blobs.as_ref(), body, "sample", None, max_blob_bytes).await
             {
                 Ok(_) => StatusCode::CREATED.into_response(),
                 Err(err) => err.into_response(),
@@ -536,7 +504,6 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                         multipart,
                         Default::default(),
                         max_bytes,
-                        0,
                     )
                     .await
                     {
@@ -546,7 +513,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 }
             }
         })
-        .layer(DefaultBodyLimit::max(512)),
+        .layer(DefaultBodyLimit::max(2048)),
     );
 
     let boundary = "----lc-gw-limit";
@@ -593,7 +560,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).
     let oversized_preamble = format!(
         "{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.4\n%%EOF\r\n--{boundary}--\r\n",
-        "x".repeat(512),
+        "x".repeat(2048),
     );
     let resp_413 = app
         .clone()

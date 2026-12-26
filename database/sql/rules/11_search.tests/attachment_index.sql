@@ -1,6 +1,7 @@
 -- Check work in the real search function on a reusable plan. The index
 -- should avoid reading unrelated pages for rare and absent words.
 BEGIN;
+\ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('page_owner'), ('page_other');
@@ -24,8 +25,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title)
     SELECT 'page_owner','Notes '||n FROM generate_series(1,256) n;
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    SELECT id,title||'.pdf','application/pdf','sample' FROM context.documents;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    SELECT id,title||'.pdf','application/pdf',pg_temp.blob('sample') FROM context.documents;
   SELECT document_id,id INTO STRICT doc,pdf FROM vault.files WHERE filename='Notes 1.pdf';
   SELECT document_id INTO STRICT other_doc FROM vault.files WHERE filename='Notes 2.pdf';
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
@@ -127,6 +128,7 @@ ROLLBACK;
 -- Long pages live outside the table, which makes a full scan look cheap.
 -- The search must still use the index instead of reading every page.
 BEGIN;
+\ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('long_page_owner');
 DO $$
@@ -144,8 +146,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title)
     SELECT 'long_page_owner','Scan '||n FROM generate_series(1,256) n;
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    SELECT id,title||'.pdf','application/pdf','sample' FROM context.documents;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    SELECT id,title||'.pdf','application/pdf',pg_temp.blob('sample') FROM context.documents;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT f.id,f.checksum,2,1,CASE WHEN f.filename='Scan 1.pdf' THEN 'LongNeedle ' ELSE '' END
       ||(SELECT string_agg(md5(f.filename||n),' ') FROM generate_series(1,150) n)

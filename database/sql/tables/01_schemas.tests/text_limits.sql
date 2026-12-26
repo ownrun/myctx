@@ -95,9 +95,9 @@ BEGIN
   ASSERT context.set_document_key(v_doc_id, repeat('u', 200)), '200-char user key must pass';
   ASSERT context.set_document_key(v_doc_id, 'café-東京-key'), 'Unicode user key must pass';
 
-  -- Valid vault.files boundary (200 chars and Unicode).
-  INSERT INTO vault.files (document_id, filename, mime_type, external_uri, checksum)
-  VALUES (v_doc_id, repeat('f', 196) || '.pdf', 'application/pdf', 'blob:sha256/' || v_hash, v_hash)
+  -- Valid vault.files boundary (1024 chars and Unicode).
+  INSERT INTO vault.files (document_id, filename, mime_type, external_uri)
+  VALUES (v_doc_id, repeat('f', 1020) || '.pdf', 'application/pdf', 'paperless:doc/1')
   RETURNING id INTO v_file_id;
   UPDATE vault.files SET filename = 'résumé-東京.pdf' WHERE id = v_file_id;
 
@@ -191,7 +191,7 @@ BEGIN
   FOREACH v_bad IN ARRAY ARRAY[
     '',
     '   ',
-    repeat('f', 201),
+    repeat('f', 1025),
     E'bad\nname.pdf',
     E'bad\rname.pdf',
     E'bad\tname.pdf',
@@ -240,7 +240,7 @@ BEGIN
   VALUES (
     v_alice_uid, 'test-client', v_doc_id, 'primary', uuidv7(), uuidv7(), 'blobs/test',
     'proxied', 'encrypted', 5, 1, v_hash,
-    v_dek, repeat('b', 196) || '.bin', 1024, 5242880, 1, now() + interval '1 hour'
+    v_dek, repeat('b', 1020) || '.bin', 1024, 5242880, 1, now() + interval '1 hour'
   )
   RETURNING id INTO v_upload_id;
 
@@ -251,7 +251,7 @@ BEGIN
     '   ',
     ' leading.pdf',
     'trailing.pdf ',
-    repeat('b', 201),
+    repeat('b', 1025),
     E'up\nload.pdf',
     E'up\rload.pdf',
     E'up\tload.pdf',

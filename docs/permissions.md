@@ -382,6 +382,8 @@ Files and secrets use the role on their document. A smaller audience needs a sep
 | Archive or restore one file | `write` | Assistant | `context:write` + `vault:write` | Row rule. `context:write` by server |
 | Open an earlier version | `read` | Console | Not for assistants | Row rule for the date. Console-only by server |
 | Restore an earlier version | `write` | Console | Not for assistants | Row rule. Console-only by server |
+| Change the contents of a file | Nobody. A replacement is a new file | - | - | Trigger |
+| Find or read stored contents without a file | Nobody. Uploading the same contents does not show that someone else has them | - | - | Row rule. The upload by server |
 | Change an earlier version | Nobody. When the current file is made secret or unprotected, its earlier versions follow | - | - | Trigger |
 
 ### 5.2 Secret files and fields
@@ -455,7 +457,7 @@ An assistant can rename a document before it asks. The request therefore also sh
 | What ends an approval for good | What only pauses it |
 | --- | --- |
 | The field changes or is removed | The document is archived |
-| The secret file is replaced, restored, archived, unprotected or moved to another blob store | The account is disabled |
+| The secret file is replaced, restored, archived or unprotected | The account is disabled |
 | The person or assistant loses the last route to the document, including through an archived circle | `server.allow_secrets` is turned off |
 | The person revokes it, or narrows the assistant's limits to exclude the document | |
 

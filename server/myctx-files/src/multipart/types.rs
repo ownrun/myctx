@@ -445,10 +445,6 @@ pub struct UploadSessionRow {
 }
 
 impl UploadSessionRow {
-    pub fn external_uri(&self) -> String {
-        format!("store:{}/v1/{}", self.store_name, self.blob_id)
-    }
-
     pub fn total_size_u64(&self) -> Result<u64, AppError> {
         u64::try_from(self.total_size_bytes).map_err(|_out_of_range| {
             AppError::Internal(anyhow::anyhow!("negative total_size_bytes in DB row"))

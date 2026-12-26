@@ -1,6 +1,7 @@
 -- Exercise the agent ceiling through the normal RLS roles. No Console grant
 -- can make an inaccessible record visible or turn one field into file access.
 BEGIN;
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('limit_owner'), ('limit_other');
 INSERT INTO context.embedding_users (user_id, include_files)
 SELECT
@@ -44,8 +45,8 @@ BEGIN
     (shared,'agent_selected','read'),(shared,'agent_hidden','read'),(hidden,'agent_hidden','read');
   INSERT INTO context.document_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
   INSERT INTO vault.secrets(document_id,data) VALUES(direct,'{"pin":"v1:0000000000000000:123","sibling":"v1:0000000000000000:abc"}'),(hidden,'{"pin":"v1:0000000000000000:456"}'),(shared,'{"pin":"v1:0000000000000000:789"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,data) VALUES
-    (direct,'visible.txt','text/plain','visible'),(hidden,'hidden.txt','text/plain','hidden');
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES
+    (direct,'visible.txt','text/plain',pg_temp.blob('visible')),(hidden,'hidden.txt','text/plain',pg_temp.blob('hidden'));
 
   -- Every transaction below names its assistant or is the console. Registering needs neither.
   PERFORM set_config('myctx.caller','',true);

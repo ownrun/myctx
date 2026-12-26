@@ -2,9 +2,56 @@
 
 ## Unreleased
 
+### Files
+
+Files with the same contents now share one stored copy. Each file keeps its own name, versions and access, and still counts in full against its owner's quota. Files behave the same in every storage backend. See [decision 0015](docs/decisions/0015-shared-contents.md).
+
+- Importing an email thread again does not add a secret attachment as an ordinary file ([#294](https://github.com/ownrun/myctx/issues/294)).
+- A document can have several files with the same contents. Before, unencrypted local storage refused the second one.
+- New uploads always go to a file store. `files.inline_threshold_bytes` has no effect.
+- Moving a secret file to another store no longer ends the approvals to open it.
+- File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow. A shortened name keeps its extension.
+- The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.
+- `migrate-blobs`, `verify-blobs` and `keys rotate-gen` count stored contents instead of files. In their JSON output, a failure has `sha256` and `uri` instead of the file ID.
+
+### Database setup
+
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
-- Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database. When you upgrade and use another login, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
-- The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before. After the upgrade nothing uses the role `myctx_vault`. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`.
+- Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database.
+- The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before.
+
+### Upgrade from v0.1.10
+
+Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
+
+If you use another login for the database, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
+
+Then, as the [database owner](docs/operations.md#run-administration-commands):
+
+1. If you have an encrypted store, check it before the next `myctx gc-blobs`. Where the same contents were stored more than once, one copy stays in use, and `gc-blobs` deletes the others.
+
+   ```sh
+   myctx verify-blobs --all-stores
+   ```
+
+2. If you ever made an imported attachment secret, look for ordinary copies that a later import added. The upgrade does not change them. In the console, choose **Make secret** for each file that this lists.
+
+   ```sql
+   SELECT f.document_id, f.id, f.filename
+   FROM vault.files f
+   WHERE NOT f.is_secret AND f.archived_at IS NULL AND EXISTS (
+     SELECT FROM vault.files s
+     WHERE s.is_secret AND s.document_id = f.document_id AND s.blob_sha256 = f.blob_sha256
+   );
+   ```
+
+3. If you had set `files.inline_threshold_bytes`, remove it from `config.toml`. Small files that are already in the database still open, but are not encrypted there. To move them into a store, run this with the name of your store. They cannot be moved back.
+
+   ```sh
+   myctx migrate-blobs --from database --to STORE
+   ```
+
+`myctx db revert` stops if a document has the same contents twice or a file name has more than 200 characters. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`. Nothing uses this role after the upgrade.
 
 ## v0.1.10
 
@@ -32,7 +79,7 @@ Follow the [upgrade guide](docs/operations.md#upgrade), with these extra steps w
    DATABASE_URL="postgresql:///context?host=/run/postgresql" target/release/myctx db migrate
    ```
 
-   Then return to the new version and continue with the upgrade guide. Without this step the new `myctx db migrate` stops and changes nothing.
+   Then return to the new version and continue with the upgrade guide. This step cuts file names to 200 characters, including the extension. Without it the new `myctx db migrate` stops and changes nothing.
 3. If your server ever stored secrets, [encrypt them](#encrypt-existing-secrets) after `myctx db migrate`.
 
 ### Encrypt existing secrets

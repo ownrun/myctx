@@ -132,11 +132,13 @@ async fn revoked_document_disappears_during_inference() -> Result<()> {
 
 async fn seed_attachment_pages(env: &StoreFixture, protected: bool) -> Result<TxContext> {
     let mut tx = env.begin_vault_tx().await?;
+    let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
-         SELECT id,'review.txt','text/plain','sample',$1 FROM context.documents",
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
+         SELECT id,'review.txt','text/plain',$2,$1 FROM context.documents",
     )
     .bind(protected)
+    .bind(sample)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -180,10 +182,11 @@ async fn check_file_only(
         sqlx::query_scalar("DELETE FROM context.document_embeddings RETURNING model")
             .fetch_one(db)
             .await?;
+    let sample = myctx_database_tests::store_blob(db, "sample").await?;
     sqlx::query(
         "WITH files AS (
-             INSERT INTO vault.files(document_id,filename,mime_type,data)
-             SELECT $1,name,'application/pdf','sample'
+             INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+             SELECT $1,name,'application/pdf',$3
              FROM unnest(ARRAY['report.pdf','scan.pdf','name.pdf']) name
              RETURNING id,filename,checksum
          )
@@ -193,6 +196,7 @@ async fn check_file_only(
     )
     .bind(doc)
     .bind(FILE_EXTRACTOR_VERSION)
+    .bind(sample)
     .execute(db)
     .await?;
     sqlx::query(

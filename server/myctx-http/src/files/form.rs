@@ -7,11 +7,10 @@ use myctx_blobs::registry::StoreRegistry;
 use myctx_blobs::safe_fs::StoreLockGuard;
 use myctx_core::db::UploadBudget;
 use myctx_core::error::AppError;
-use myctx_core::types::BlobRef;
+use myctx_core::types::{BlobPutResult, BlobRef};
 use myctx_files::security::{
     extract_and_validate_filename, format_bytes, resolve_and_enforce_upload_policy, sniff_mime,
 };
-use myctx_files::upload::StagedUpload;
 use myctx_types::{AuditReason, ShortDescription, UploadFilename};
 use tokio_util::io::StreamReader;
 
@@ -115,87 +114,19 @@ async fn read_multipart_file_prefix(
     Ok((prefix, hit_eof))
 }
 
-/// Stream a multipart file field into either `BlobStore::put` (O(1) RAM via a bounded channel
-/// with stalled-pump abort on consumer close) or an inline `Vec<u8>` buffer when
-/// `inline_threshold` is `Some(t)` (`t > 0`) and the total size stays within `t`.
-///
-/// Pass `inline_threshold = None` to always stream straight to `BlobStore::put` (e.g. encrypted
-/// stores or Console single-shot uploads that must bypass `inline_threshold_bytes`).
+/// Stream a file field into the store with bounded memory. Stops reading if the store fails.
 async fn stage_multipart_file_field(
     blobs: &dyn BlobStore,
-    mut prefix: Vec<u8>,
+    prefix: Vec<u8>,
     hit_eof: bool,
     mut field: Field<'_>,
-    inline_threshold: Option<u64>,
     max_bytes: u64,
-) -> Result<StagedUpload, AppError> {
-    if let Some(threshold) = inline_threshold
-        && threshold > 0
-        && (prefix.len() as u64) <= threshold
-    {
-        if hit_eof {
-            let size_bytes = prefix.len() as u64;
-            return Ok(StagedUpload::Inline {
-                bytes: prefix,
-                size_bytes,
-            });
-        }
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    let next_len = (prefix.len() as u64).checked_add(chunk.len() as u64);
-                    let Some(next_len) = next_len.filter(|&n| n <= max_bytes) else {
-                        return Err(AppError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {}.",
-                            format_bytes(max_bytes)
-                        )));
-                    };
-                    if next_len <= threshold {
-                        prefix.extend_from_slice(&chunk);
-                    } else {
-                        return spill_multipart_file_to_blob_store(
-                            blobs,
-                            prefix,
-                            Some(chunk),
-                            field,
-                            max_bytes,
-                        )
-                        .await;
-                    }
-                }
-                Ok(None) => {
-                    let size_bytes = prefix.len() as u64;
-                    return Ok(StagedUpload::Inline {
-                        bytes: prefix,
-                        size_bytes,
-                    });
-                }
-                Err(err) => return Err(map_multipart_error(err, max_bytes)),
-            }
-        }
-    }
-
+) -> Result<BlobPutResult, AppError> {
     if hit_eof {
-        let put = blobs
+        return Ok(blobs
             .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
-            .await?;
-        return Ok(StagedUpload::Blob {
-            blob_ref: put.blob_ref,
-            sha256_hex: put.sha256_hex,
-            size_bytes: put.size_bytes,
-        });
+            .await?);
     }
-
-    spill_multipart_file_to_blob_store(blobs, prefix, None, field, max_bytes).await
-}
-
-async fn spill_multipart_file_to_blob_store(
-    blobs: &dyn BlobStore,
-    prefix: Vec<u8>,
-    extra_chunk: Option<Bytes>,
-    mut field: Field<'_>,
-    max_bytes: u64,
-) -> Result<StagedUpload, AppError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     let reader = StreamReader::new(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
     let put_fut = blobs.put(Box::pin(reader), max_bytes);
@@ -204,12 +135,6 @@ async fn spill_multipart_file_to_blob_store(
         let mut streamed_bytes = prefix.len() as u64;
         if tx.send(Ok(Bytes::from(prefix))).await.is_err() {
             return Ok::<(), AppError>(());
-        }
-        if let Some(chunk) = extra_chunk {
-            streamed_bytes = streamed_bytes.saturating_add(chunk.len() as u64);
-            if tx.send(Ok(chunk)).await.is_err() {
-                return Ok(());
-            }
         }
         loop {
             let next_chunk = tokio::select! {
@@ -272,12 +197,7 @@ async fn spill_multipart_file_to_blob_store(
 
     let (pump_res, put_res) = tokio::join!(pump_fut, put_fut);
     pump_res?;
-    let put = put_res?;
-    Ok(StagedUpload::Blob {
-        blob_ref: put.blob_ref,
-        sha256_hex: put.sha256_hex,
-        size_bytes: put.size_bytes,
-    })
+    Ok(put_res?)
 }
 
 /// Filename and MIME resolution policy applied to the multipart `file` field.
@@ -297,8 +217,6 @@ pub struct MultipartUploadOpts<'a> {
     pub registry: Option<&'a StoreRegistry>,
     pub budget: UploadBudget,
     pub max_bytes: u64,
-    /// `Some(t)` stages files of at most `t` bytes inline (see [`stage_multipart_file_field`]).
-    pub inline_threshold: Option<u64>,
     pub mime_policy: UploadMimePolicy,
     /// Maximum number of form parts accepted before rejecting the request.
     pub max_fields: Option<usize>,
@@ -316,10 +234,9 @@ pub struct MultipartUploadOpts<'a> {
 pub struct ParsedUpload {
     pub filename: String,
     pub mime_type: String,
-    pub allow_db_mime_autodetect: bool,
     pub description: Option<String>,
     pub reason: Option<String>,
-    pub staged: StagedUpload,
+    pub staged: BlobPutResult,
     /// Shared store write lock that must stay held until the staged upload is committed.
     pub write_lock: Option<StoreLockGuard>,
 }
@@ -348,7 +265,7 @@ fn resolve_multipart_file_type(
     filename: &str,
     declared_mime: Option<&str>,
     prefix: &[u8],
-) -> Result<(String, String, bool), AppError> {
+) -> Result<(String, String), AppError> {
     match policy {
         UploadMimePolicy::SniffedAllowlist => {
             let filename = if filename.is_empty() {
@@ -365,11 +282,7 @@ fn resolve_multipart_file_type(
             };
             let filename =
                 UploadFilename::try_with_mime(filename.as_str(), sniffed.mime)?.into_inner();
-            Ok((
-                filename,
-                sniffed.mime.to_string(),
-                sniffed.db_auto_detectable,
-            ))
+            Ok((filename, sniffed.mime.to_string()))
         }
         UploadMimePolicy::Declared { strict_allowlist } => {
             let (filename, mime_type) = resolve_and_enforce_upload_policy(
@@ -378,7 +291,7 @@ fn resolve_multipart_file_type(
                 prefix,
                 strict_allowlist,
             )?;
-            Ok((filename.into_inner(), mime_type, false))
+            Ok((filename.into_inner(), mime_type))
         }
     }
 }
@@ -463,13 +376,12 @@ pub async fn parse_and_stage_multipart_upload(
                         return Err(AppError::BadRequest("Uploaded file is empty.".to_string()));
                     }
 
-                    let (filename, mime_type, allow_db_mime_autodetect) =
-                        resolve_multipart_file_type(
-                            opts.mime_policy,
-                            field.file_name().unwrap_or_default(),
-                            field.content_type(),
-                            &prefix,
-                        )?;
+                    let (filename, mime_type) = resolve_multipart_file_type(
+                        opts.mime_policy,
+                        field.file_name().unwrap_or_default(),
+                        field.content_type(),
+                        &prefix,
+                    )?;
 
                     opts.budget.check_content(&filename, "")?;
                     let write_lock = match opts.registry {
@@ -477,20 +389,13 @@ pub async fn parse_and_stage_multipart_upload(
                         None => None,
                     };
 
-                    let staged = stage_multipart_file_field(
-                        opts.blobs,
-                        prefix,
-                        hit_eof,
-                        field,
-                        opts.inline_threshold,
-                        max_bytes,
-                    )
-                    .await?;
+                    let staged =
+                        stage_multipart_file_field(opts.blobs, prefix, hit_eof, field, max_bytes)
+                            .await?;
 
                     file = Some(ParsedUpload {
                         filename,
                         mime_type,
-                        allow_db_mime_autodetect,
                         description: None,
                         reason: None,
                         staged,
@@ -512,7 +417,7 @@ pub async fn parse_and_stage_multipart_upload(
         if opts.delete_staged_blob_on_error
             && let Some(ParsedUpload {
                 staged:
-                    StagedUpload::Blob {
+                    BlobPutResult {
                         blob_ref: blob_ref @ BlobRef::StoreV1 { .. },
                         ..
                     },

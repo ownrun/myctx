@@ -24,10 +24,9 @@ pub use gc::{
     sweep_unreferenced_blobs, sweep_unreferenced_blobs_with_options,
 };
 pub use migrate::{
-    DEFAULT_MIGRATE_CONCURRENCY, LocalPreflightConflict, MAX_MIGRATE_CONCURRENCY,
-    MigrateBlobFailure, MigrateBlobsOptions, MigrateBlobsReport, MigrateCandidateRow,
-    check_local_destination_preflight, copy_and_verify_single_blob,
-    format_local_preflight_conflicts, open_registry_for_migrate_blobs, run_migrate_blobs,
+    DEFAULT_MIGRATE_CONCURRENCY, MAX_MIGRATE_CONCURRENCY, MigrateBlobFailure, MigrateBlobsOptions,
+    MigrateBlobsReport, copy_and_verify_single_blob, open_registry_for_migrate_blobs,
+    run_migrate_blobs,
 };
 pub use multipart::{
     DrainUploadsReport, MultipartCaller, MultipartFraming, MultipartInitInput,
@@ -46,15 +45,14 @@ pub use rotate::{
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
     format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,
-    resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
+    resolve_and_enforce_upload_policy, resolve_upload_mime, sniff_mime,
 };
 pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
-    CommitUploadParams, DirectUploadRequest, MAX_INLINE_BYTEA_BYTES, ReplaceMissingBehavior,
-    StagedUpload, UploadDestination, UploadedFileResult, commit_staged_upload,
-    commit_staged_upload_with_file_id, resolve_file_size, store_direct_upload,
-    store_direct_upload_with_registry,
+    CommitUploadParams, DirectUploadRequest, ReplaceMissingBehavior, UploadDestination,
+    UploadedFileResult, commit_staged_upload, commit_staged_upload_with_file_id,
+    store_direct_upload, store_direct_upload_with_registry,
 };
 
 /// Holds capacity until the transfer finishes or is cancelled.

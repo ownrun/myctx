@@ -218,7 +218,7 @@ impl PreparedGcStore {
 ///    PostgreSQL snapshot.
 /// 4. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
 ///    snapshot transaction (asserting `current_user == "context"`).
-/// 5. Fails closed if any `vault.files` `store:*` URI or non-terminal `mcp.blob_uploads` row is
+/// 5. Fails closed if any `vault.blobs` `store:*` URI or non-terminal `mcp.blob_uploads` row is
 ///    unparseable, references an unconfigured store name, or has a mismatched `store_id`.
 /// 6. Sweeps unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted` stores) under the
 ///    held exclusive lock(s), strictly skipping invalid or future timestamps even at zero grace.
@@ -357,8 +357,18 @@ pub async fn run_gc_blobs_with_options(
     let snapshot_res: Result<HashMap<StoreName, HashSet<BlobRef>>> = async {
         assert_db_owner_context(&pool).await?;
 
+        if !opts.dry_run {
+            sqlx::query(
+                "DELETE FROM vault.blobs b
+                 WHERE NOT EXISTS (SELECT FROM vault.files f WHERE f.blob_sha256 = b.sha256)",
+            )
+            .execute(&pool)
+            .await
+            .context("gc-blobs failed removing contents that no file uses")?;
+        }
+
         // Load ALL live references and global store safety checks in ONE atomic MVCC snapshot so a
-        // concurrent publish can never slip between `vault.files` and `mcp.blob_uploads`.
+        // concurrent publish can never slip between `vault.blobs` and `mcp.blob_uploads`.
         let mut tx = pool
             .begin()
             .await
@@ -470,7 +480,7 @@ pub async fn run_gc_blobs_with_options(
 }
 
 /// Global fail-closed safety guard executed inside the `REPEATABLE READ READ ONLY` snapshot tx:
-/// 1. Every `store:*` URI in `vault.files` (active + soft-archived) must parse cleanly and name
+/// 1. Every `store:*` URI in `vault.blobs` must parse cleanly and name
 ///    an encrypted store (`LocalEncrypted` or `S3Encrypted`) configured in `config.files.stores`.
 /// 2. Every non-terminal `mcp.blob_uploads` row must name a configured encrypted store AND match
 ///    that store's configured immutable `store_id`.
@@ -478,26 +488,22 @@ async fn validate_referenced_stores_against_config(
     tx: &mut Transaction<'_, Postgres>,
     config: &Config,
 ) -> Result<()> {
-    let all_store_uris: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT external_uri
-         FROM vault.files
-         WHERE external_uri IS NOT NULL
-           AND starts_with(external_uri, 'store:')",
-    )
-    .fetch_all(&mut **tx)
-    .await
-    .context("gc-blobs failed checking store:* external_uri rows in vault.files")?;
+    let all_store_uris: Vec<String> =
+        sqlx::query_scalar("SELECT uri FROM vault.blobs WHERE starts_with(uri, 'store:')")
+            .fetch_all(&mut **tx)
+            .await
+            .context("gc-blobs failed checking store:* rows in vault.blobs")?;
 
     all_store_uris.iter().try_for_each(|uri| {
         let Some(BlobRef::StoreV1 { store, .. }) = BlobRef::parse_uri(uri) else {
             anyhow::bail!(
-                "gc-blobs encountered invalid or unparseable store external_uri {uri:?} in \
-                 vault.files; refusing to sweep to prevent data loss"
+                "gc-blobs encountered invalid or unparseable store uri {uri:?} in \
+                 vault.blobs; refusing to sweep to prevent data loss"
             );
         };
         if config.files.encrypted_store(&store).is_none() {
             anyhow::bail!(
-                "gc-blobs refused: vault.files references encrypted store {store:?} (via {uri:?}) \
+                "gc-blobs refused: vault.blobs references encrypted store {store:?} (via {uri:?}) \
                  which is not configured as an encrypted store in [files.stores]; refusing to sweep \
                  to prevent wiping a renamed or repointed store"
             );
@@ -548,24 +554,21 @@ async fn validate_referenced_stores_against_config(
 async fn load_local_live_references(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<HashSet<BlobRef>> {
-    // Query ALL blob:sha256/... references across BOTH active and soft-archived rows using
-    // wildcard-safe `starts_with(...)`.
+    // Active and archived files both keep their contents.
     let uris: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT external_uri
-         FROM vault.files
-         WHERE external_uri IS NOT NULL
-           AND starts_with(external_uri, 'blob:sha256/')",
+        "SELECT uri FROM vault.blobs b WHERE starts_with(uri, 'blob:sha256/')
+           AND EXISTS (SELECT FROM vault.files f WHERE f.blob_sha256 = b.sha256)",
     )
     .fetch_all(&mut **tx)
     .await
-    .context("gc-blobs failed querying local vault.files external_uri")?;
+    .context("gc-blobs failed querying local vault.blobs uri")?;
 
     uris.iter()
         .map(|uri| match BlobRef::parse_uri(uri) {
             Some(blob_ref @ BlobRef::LocalSha256(_)) => Ok(blob_ref),
             _ => {
                 anyhow::bail!(
-                    "gc-blobs encountered invalid local external_uri {uri:?} in vault.files; \
+                    "gc-blobs encountered invalid local uri {uri:?} in vault.blobs; \
                      refusing to sweep to prevent data loss"
                 );
             }
@@ -581,7 +584,7 @@ async fn load_encrypted_store_live_references(
     let uri_prefix = format!("store:{store_name}/v1/");
 
     // 1. ALL non-terminal mcp.blob_uploads rows so in-flight or awaiting-reconciliation uploads
-    //    are NEVER reaped (queried inside the same REPEATABLE READ READ ONLY snapshot as vault.files).
+    //    are NEVER reaped (queried inside the same REPEATABLE READ READ ONLY snapshot as vault.blobs).
     let upload_rows = sqlx::query(
         "SELECT DISTINCT blob_id, store_id
          FROM mcp.blob_uploads
@@ -595,18 +598,16 @@ async fn load_encrypted_store_live_references(
         format!("gc-blobs failed querying non-terminal mcp.blob_uploads for S3 store {store_name:?}")
     })?;
 
-    // 2. ALL vault.files rows (active + soft-archived) referencing this S3 store.
+    // 2. The contents of all files (active and archived) in this store.
     let uris: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT external_uri
-         FROM vault.files
-         WHERE external_uri IS NOT NULL
-           AND starts_with(external_uri, $1)",
+        "SELECT uri FROM vault.blobs b WHERE starts_with(uri, $1)
+           AND EXISTS (SELECT FROM vault.files f WHERE f.blob_sha256 = b.sha256)",
     )
     .bind(&uri_prefix)
     .fetch_all(&mut **tx)
     .await
     .with_context(|| {
-        format!("gc-blobs failed querying vault.files external_uri for S3 store {store_name:?}")
+        format!("gc-blobs failed querying vault.blobs uri for S3 store {store_name:?}")
     })?;
 
     let committed = uris.iter().map(|uri| match BlobRef::parse_uri(uri) {
@@ -615,8 +616,8 @@ async fn load_encrypted_store_live_references(
         }
         _ => {
             anyhow::bail!(
-                "gc-blobs encountered invalid S3 external_uri {uri:?} for store {store_name:?} \
-                     in vault.files; refusing to sweep to prevent data loss"
+                "gc-blobs encountered invalid S3 uri {uri:?} for store {store_name:?} \
+                     in vault.blobs; refusing to sweep to prevent data loss"
             );
         }
     });

@@ -10,7 +10,7 @@ Server-side `LCB2` file encryption for local and S3-compatible stores. To limit 
 
 - Generate separate server and offline recovery identities (`age-keygen -pq -o blobs-pq.key`); put both public recipients in `config.toml`. Never keep private keys in `blob_dir` or beside encrypted backups.
 - Deliver identities and S3 credentials as owner-only (`0400`/`0600`) `*_FILE` paths; keep `config.toml` read-only.
-- Set `default_store` to an encrypted store and leave `files.inline_threshold_bytes` unset or `0` so small uploads stay encrypted; check with `myctx doctor`.
+- Set `default_store` to an encrypted store; check with `myctx doctor`. If older versions kept small files in the database, [move them](#migrate-verify-and-collect-blobs) into the store.
 - `default_store` only directs new uploads; keep old stores configured until you [migrate and verify](#migrate-verify-and-collect-blobs).
 
 <a name="operate-encrypted-local-blob-stores"></a>
@@ -120,7 +120,8 @@ Lost, with no evidence of disclosure:
 
 As the [database owner](../operations.md#run-administration-commands), outside backup and key-maintenance windows:
 
-- `myctx migrate-blobs` repoints database references; sources stay until garbage collection, so keep both stores configured. `--verify` reads back destinations. Roll back by migrating in reverse before collecting.
-- `myctx verify-blobs --all-stores` checks blobs against PostgreSQL references.
+- `myctx migrate-blobs` copies stored contents to another store, and the files then use the new copy. `--verify` reads it back. The old copies stay until you run `gc-blobs`. Until then, keep both stores configured. You can still migrate back.
+- `myctx migrate-blobs --from database` moves small files that older versions kept in PostgreSQL. You cannot move them back.
+- `myctx verify-blobs --all-stores` reads the contents in all encrypted stores and checks them. It does not check unencrypted stores.
 - `myctx recover-blob --help`: decrypt one blob without PostgreSQL.
-- `myctx gc-blobs` deletes unreferenced objects. Keep the grace period while uploads may be active.
+- `myctx gc-blobs` deletes stored contents that no file uses. Archived files and earlier versions still use theirs. Run `verify-blobs` first: an unused copy may be the only good one left, because files with the same contents [share one](../decisions/0015-shared-contents.md). Keep the grace period while uploads may be active.

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use http::{Method, StatusCode, header};
-use myctx::types::parse_blob_sha256_uri;
 use myctx_database_tests::begin_role_tx;
 use myctx_test_support::fixtures::{
     TestServer, WebClient, build_multipart_body, count_disk_blobs, header_str, json_arr, json_str,
@@ -1102,8 +1101,7 @@ pub async fn file_transfers(
     let uploaded_file_id = json_str(&files_arr[0], "id")?.to_string();
     assert_eq!(files_arr[0]["storage"], "blob");
     assert_eq!(files_arr[0]["size_bytes"], pdf_bytes.len() as u64);
-    parse_blob_sha256_uri(json_str(&files_arr[0], "external_uri")?)
-        .context("invalid blob sha256 external_uri")?;
+    assert!(files_arr[0].get("external_uri").is_none());
 
     // get_file -> a page link that needs a sign-in, and a header for programs
     let gf_out = env
@@ -1400,8 +1398,6 @@ pub async fn file_transfers(
         .find(|f| f["filename"] == "old.pdf")
         .context("missing old.pdf in priv_got2 files")?;
     let archived_file_id = json_str(archived_file, "id")?.to_string();
-    parse_blob_sha256_uri(json_str(archived_file, "external_uri")?)
-        .context("invalid blob sha256 external_uri on archived_file")?;
 
     let arch_f = env
         .tool_ok(
@@ -1440,15 +1436,26 @@ pub async fn inline_files_and_archive(
     )
     .await?;
 
-    // Inline PDF -> 200 OK WITHOUT Accept-Ranges
+    // Contents in the database behave like contents in a store, ranges and HEAD included.
     let ipdf_resp = env.download_raw(alice_jwt, inline_pdf_id).await?;
     assert_eq!(ipdf_resp.status(), StatusCode::OK);
-    assert!(
-        ipdf_resp.headers().get(header::ACCEPT_RANGES).is_none(),
-        "legacy inline BYTEA must NOT advertise Accept-Ranges"
-    );
+    assert_eq!(header_str(&ipdf_resp, &header::ACCEPT_RANGES)?, "bytes");
     assert!(header_str(&ipdf_resp, &header::CONTENT_DISPOSITION)?.starts_with("attachment"));
     assert_eq!(ipdf_resp.bytes().await?.as_ref(), inline_pdf_bytes);
+    let alice = env.alice_web().await?;
+    let part = env
+        .http
+        .get(env.url(&format!("/api/content/files/{inline_pdf_id}")))
+        .header(header::COOKIE, &alice.cookie)
+        .header(header::RANGE, "bytes=9-14")
+        .send()
+        .await?;
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_str(&part, &header::CONTENT_RANGE)?,
+        format!("bytes 9-14/{}", inline_pdf_bytes.len())
+    );
+    assert_eq!(part.bytes().await?.as_ref(), &inline_pdf_bytes[9..=14]);
 
     // Inline HTML & SVG -> FORCED attachment + sandbox CSP!
     for (fid, label) in [
@@ -1547,15 +1554,16 @@ async fn seed_flow5_inline_files(
         ("xss.svg", "Inline SVG", "image/svg+xml", inline_svg_bytes),
         ("tiny.png", "Tiny PNG", "image/png", TINY_PNG),
     ] {
+        let checksum = myctx_database_tests::store_blob(pool, data).await?;
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, data)
+            "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
              VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
         .bind(priv_document_uuid)
         .bind(filename)
         .bind(desc)
         .bind(mime)
-        .bind(data)
+        .bind(checksum)
         .fetch_one(&mut *tx)
         .await?;
         ids.push(id);

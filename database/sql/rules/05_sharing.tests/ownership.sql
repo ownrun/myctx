@@ -2,6 +2,7 @@
 -- Read/Write/Owner Vault Enforcement, History Privacy, Auto-Detach & Oracle Prevention (RFC 0002)
 
 BEGIN;
+\ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('c_alice'), ('c_bob'), ('c_carol'), ('c_guest');
 
@@ -208,8 +209,8 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.reason', 'secret v2', true);
   UPDATE vault.secrets SET data = '{"passport":"v1:0000000000000000:CURR-V2-NUM"}'::jsonb WHERE document_id = v_priv_doc;
 
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-  VALUES (v_priv_doc, 'scan.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (v_priv_doc, 'scan.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Direct read-only share to c_guest + direct write share to c_bob
   INSERT INTO context.document_members (document_id, user_id, role) VALUES
@@ -284,8 +285,8 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type, data)
-    VALUES (v_priv_doc, 'evil.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
+    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+    VALUES (v_priv_doc, 'evil.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;

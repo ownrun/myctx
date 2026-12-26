@@ -322,8 +322,6 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
 /// - `S3Encrypted`: verifies secret file permissions, executes `ListObjectsV2` on `<prefix>/keys/`,
 ///   eagerly decrypts & verifies every generation against its SHA-256 commitment, and warns on
 ///   unlisted/retired or out-of-range `gen-<N>.age`.
-/// - Emits a prominent warning whenever `default_store` is encrypted (`LocalEncrypted` or
-///   `S3Encrypted`) and `files.inline_threshold_bytes > 0`.
 pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
     if config.files.stores.is_empty() {
         return DoctorCheck {
@@ -381,21 +379,6 @@ pub async fn check_blob_stores(config: &Config) -> DoctorCheck {
         && let Err(err) = validate_local_store_dirfd_overlaps(&local_roots)
     {
         failures.push(format!("local store root overlap check failed: {err:#}"));
-    }
-
-    if config.files.inline_threshold_bytes > 0
-        && config
-            .files
-            .stores
-            .get(&config.files.default_store)
-            .is_some_and(StoreConfig::is_encrypted)
-    {
-        details.push(format!(
-            "WARNING: files.inline_threshold_bytes={} > 0 while default_store {:?} is encrypted; \
-             small uploads may bypass blob encryption as plaintext PostgreSQL BYTEA \
-             (set inline_threshold_bytes = 0)",
-            config.files.inline_threshold_bytes, config.files.default_store
-        ));
     }
 
     if failures.is_empty() {
@@ -1117,8 +1100,7 @@ enabled = {enabled}
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn doctor_blob_stores_is_strictly_read_only_and_warns_on_inline_threshold_and_keys()
-    -> anyhow::Result<()> {
+    async fn doctor_blob_stores_is_strictly_read_only_and_warns_on_keys() -> anyhow::Result<()> {
         use std::collections::HashMap;
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -1159,9 +1141,7 @@ enabled = {enabled}
         fs::write(&id_file, id.to_string().expose_secret())?;
         fs::set_permissions(&id_file, fs::Permissions::from_mode(0o400))?;
 
-        let build_multi_cfg = |enc_store_name: &str,
-                               inline_threshold: u64,
-                               id_path: Option<PathBuf>| {
+        let build_multi_cfg = |enc_store_name: &str, id_path: Option<PathBuf>| {
             let toml = format!(
                 r#"
 [server]
@@ -1181,7 +1161,6 @@ required_scopes = ["context:read"]
 
 [files]
 default_store = "{enc_store_name}"
-inline_threshold_bytes = {inline_threshold}
 
 [files.stores.local]
 type = "local"
@@ -1224,37 +1203,20 @@ recipients = ["{pub_rec}"]
             Config::from_toml_and_secrets(&toml, secrets)
         };
 
-        // 1. Clean check with `inline_threshold_bytes = 0` passes with ZERO writes in `.tmp/`
-        let cfg_clean = build_multi_cfg("orig_enc", 0, Some(id_file.clone()))?;
+        // 1. Clean check passes with ZERO writes in `.tmp/`
+        let cfg_clean = build_multi_cfg("orig_enc", Some(id_file.clone()))?;
         let c_clean = check_blob_stores(&cfg_clean).await;
         assert!(c_clean.passed, "expected pass, got: {}", c_clean.detail);
         assert!(c_clean.detail.contains("type=local"));
         assert!(c_clean.detail.contains("type=local(encrypted)"));
-        assert!(!c_clean.detail.contains("inline_threshold_bytes"));
         assert_eq!(fs::read_dir(cas_dir.join(".tmp"))?.count(), 0);
         assert_eq!(fs::read_dir(enc_dir.join(".tmp"))?.count(), 0);
 
-        // 2. `inline_threshold_bytes > 0` on encrypted default_store emits prominent WARNING
-        let cfg_inline = build_multi_cfg("orig_enc", 4096, Some(id_file.clone()))?;
-        let c_inline = check_blob_stores(&cfg_inline).await;
-        assert!(
-            c_inline.passed,
-            "expected pass with warning: {}",
-            c_inline.detail
-        );
-        assert!(
-            c_inline
-                .detail
-                .contains("WARNING: files.inline_threshold_bytes=4096"),
-            "missing inline_threshold_bytes warning: {}",
-            c_inline.detail
-        );
-
-        // 3. Renamed store + unlisted/out-of-range `gen-5.age` emits BOTH warnings
+        // 2. Renamed store + unlisted/out-of-range `gen-5.age` emits BOTH warnings
         let unlisted_key = enc_dir.join("keys").join("gen-5.age");
         fs::write(&unlisted_key, b"unlisted")?;
         fs::set_permissions(&unlisted_key, fs::Permissions::from_mode(0o600))?;
-        let cfg_renamed = build_multi_cfg("renamed_enc", 0, Some(id_file.clone()))?;
+        let cfg_renamed = build_multi_cfg("renamed_enc", Some(id_file.clone()))?;
         let c_renamed = check_blob_stores(&cfg_renamed).await;
         assert!(
             c_renamed.passed,

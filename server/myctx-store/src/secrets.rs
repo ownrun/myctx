@@ -843,7 +843,7 @@ pub async fn protect_file(
                        AND context.has_scope('console:full') AND context.my_document_access(f.document_id) >= 3
                        AND EXISTS (SELECT FROM context.documents i WHERE i.id = f.document_id
                                    AND i.archived_at IS NULL FOR UPDATE)
-                       AND (f.data IS NOT NULL OR f.external_uri LIKE 'store:%' OR f.external_uri LIKE 'blob:sha256/%')",
+                       AND f.checksum <> ''",
                 )
                 .bind(id.as_uuid())
                 .bind(secret)

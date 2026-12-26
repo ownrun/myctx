@@ -64,7 +64,7 @@ pub trait BlobStore: Send + Sync {
 
     /// Open a managed blob for full or HTTP `Range` streaming.
     ///
-    /// `expected_external_size` (plaintext `L_p` from `vault.files.external_size_bytes`) and
+    /// `expected_external_size` (plaintext `L_p` that the caller recorded) and
     /// `expected_sha256` (`vault.files.checksum`) allow encrypted S3 stores to target the exact
     /// 160-byte EOF footer offset and authenticate plaintext length and SHA-256 digest.
     fn open_range(

@@ -13,16 +13,38 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user;
 
-CREATE FUNCTION mcp.check_file_published(p_file_id uuid, p_external_uri text) RETURNS boolean
+-- Only the upload session that reserved this ID can publish a file under it.
+CREATE FUNCTION mcp.check_file_published(p_file_id uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
-  SELECT EXISTS (
-    SELECT 1
-    FROM vault.files
-    WHERE id = p_file_id
-      AND external_uri = p_external_uri
+  SELECT EXISTS (SELECT FROM vault.files WHERE id = p_file_id);
+$$;
+GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid) TO myctx_mcp;
+
+-- Record contents that the server has just stored and hashed. The new copy replaces an
+-- older one, which repairs contents that were lost or damaged. gc-blobs removes the old copy.
+CREATE FUNCTION vault.add_blob(p_sha256 text, p_size bigint, p_uri text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT coalesce(context.my_is_enabled() AND context.has_scope('vault:write'), false) THEN
+    RAISE insufficient_privilege;
+  END IF;
+  INSERT INTO vault.blobs AS b (sha256, size_bytes, uri) VALUES (p_sha256, p_size, p_uri)
+  ON CONFLICT (sha256) DO UPDATE SET size_bytes = EXCLUDED.size_bytes, uri = EXCLUDED.uri, data = NULL
+    WHERE b.uri IS DISTINCT FROM EXCLUDED.uri;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION vault.add_blob(text, bigint, text) TO myctx_user;
+
+-- An import must also see protected files, even archived ones. Otherwise it would add
+-- their contents again as an ordinary file.
+CREATE FUNCTION vault.has_contents(p_document uuid, p_sha256 text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('vault:write') AND context.my_document_access(p_document) >= 2 AND EXISTS (
+    SELECT FROM vault.files
+    WHERE document_id = p_document AND blob_sha256 = p_sha256 AND (archived_at IS NULL OR is_secret)
   );
 $$;
-GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid, text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION vault.has_contents(uuid, text) TO myctx_user;
 
 CREATE VIEW vault.active_files WITH (security_invoker = true) AS
 SELECT
@@ -32,12 +54,10 @@ SELECT
   description,
   mime_type,
   external_uri,
-  data IS NOT null AS has_data,
   size_bytes,
   checksum,
   created_by,
-  created_at,
-  external_size_bytes
+  created_at
 FROM vault.files
 WHERE archived_at IS null;
 GRANT SELECT ON vault.active_files TO myctx_user;
@@ -88,6 +108,15 @@ CREATE POLICY attachment_history_write ON vault.files AS RESTRICTIVE FOR UPDATE
 USING (archived_at IS null OR archived_at >= context.my_document_added_at(document_id))
 WITH CHECK (true);
 
+-- vault.blobs
+-- Only someone who can read a file can find its contents.
+GRANT SELECT ON vault.blobs TO myctx_user;
+CREATE POLICY blobs_select ON vault.blobs FOR SELECT
+USING (EXISTS (
+  SELECT FROM vault.files f
+  WHERE f.blob_sha256 = blobs.sha256
+));
+
 -- vault.file_pages
 GRANT SELECT, INSERT ON vault.file_pages TO myctx_user;
 CREATE POLICY file_pages_insert ON vault.file_pages FOR INSERT
@@ -136,49 +165,36 @@ BEGIN
   NEW.external_uri := NULLIF(btrim(COALESCE(NEW.external_uri, '')), '');
   NEW.mime_type    := lower(btrim(COALESCE(NEW.mime_type, '')));
 
-  -- Auto-detect common image/PDF MIME types from magic bytes when mime_type is omitted
-  IF NEW.mime_type = '' AND NEW.data IS NOT NULL THEN
-    NEW.mime_type := CASE
-      WHEN substring(NEW.data FROM 1 FOR 5) = '\x255044462d'::bytea THEN 'application/pdf'
-      WHEN substring(NEW.data FROM 1 FOR 3) = '\xffd8ff'::bytea THEN 'image/jpeg'
-      WHEN substring(NEW.data FROM 1 FOR 8) = '\x89504e470d0a1a0a'::bytea THEN 'image/png'
-      WHEN substring(NEW.data FROM 1 FOR 4) = '\x47494638'::bytea THEN 'image/gif'
-      WHEN substring(NEW.data FROM 1 FOR 4) = '\x52494646'::bytea
-       AND substring(NEW.data FROM 9 FOR 4) = '\x57454250'::bytea THEN 'image/webp'
-      WHEN substring(NEW.data FROM 5 FOR 4) = '\x66747970'::bytea
-       AND substring(NEW.data FROM 9 FOR 4) IN ('\x68656963'::bytea, '\x68656978'::bytea, '\x6d696631'::bytea) THEN 'image/heic'
-      ELSE ''
-    END;
-  END IF;
-
   IF TG_OP = 'INSERT' THEN
     NEW.created_by := v_actor;
     NEW.created_at := now();
-    NEW.checksum   := CASE
-      WHEN NEW.data IS NOT NULL THEN encode(sha256(NEW.data), 'hex')
-      ELSE lower(btrim(COALESCE(NEW.checksum, '')))
-    END;
+    NEW.checksum   := lower(btrim(COALESCE(NEW.checksum, '')));
   ELSE
-    NEW.id         := OLD.id;
-    NEW.document_id    := OLD.document_id;
-    NEW.created_by := OLD.created_by;
-    NEW.created_at := OLD.created_at;
-    IF NEW.data IS DISTINCT FROM OLD.data THEN
-      NEW.checksum := CASE
-        WHEN NEW.data IS NOT NULL THEN encode(sha256(NEW.data), 'hex')
-        ELSE lower(btrim(COALESCE(NEW.checksum, '')))
-      END;
-    ELSIF NEW.data IS NOT NULL THEN
-      NEW.checksum := OLD.checksum;
-    ELSE
-      NEW.checksum := lower(btrim(COALESCE(NEW.checksum, '')));
-    END IF;
+    NEW.id          := OLD.id;
+    NEW.document_id := OLD.document_id;
+    NEW.created_by  := OLD.created_by;
+    NEW.created_at  := OLD.created_at;
+    -- New contents are a new version of the attachment, with a row of its own.
+    NEW.checksum    := OLD.checksum;
+    NEW.size_bytes  := OLD.size_bytes;
   END IF;
   RETURN NEW;
 END;
 $$;
 CREATE TRIGGER trg_vault_files_before_write BEFORE INSERT OR UPDATE ON vault.files
 FOR EACH ROW EXECUTE FUNCTION context.trg_vault_files_before_write();
+
+-- The caller cannot see the contents before the file exists.
+CREATE FUNCTION vault.set_file_size() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  NEW.size_bytes := (SELECT b.size_bytes FROM vault.blobs b WHERE b.sha256 = NEW.checksum);
+  RETURN NEW;
+END;
+$$;
+-- Runs after trg_vault_files_before_write cleans the checksum.
+CREATE TRIGGER trg_vault_files_size BEFORE INSERT ON vault.files
+FOR EACH ROW EXECUTE FUNCTION vault.set_file_size();
 
 CREATE FUNCTION vault.clear_file_pages() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -187,9 +203,9 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-CREATE TRIGGER clear_file_pages AFTER UPDATE OF checksum, archived_at ON vault.files
+CREATE TRIGGER clear_file_pages AFTER UPDATE OF archived_at ON vault.files
 FOR EACH ROW
-WHEN (old.checksum IS DISTINCT FROM new.checksum OR new.archived_at IS NOT null)
+WHEN (new.archived_at IS NOT null)
 EXECUTE FUNCTION vault.clear_file_pages();
 
 -- Writers can attach a new file as secret, but only a document owner can
@@ -218,7 +234,6 @@ DECLARE
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     -- Only the owner toggle on the head can change historical protection.
-    -- Storage maintenance can still move the bytes to another store.
     IF OLD.superseded AND pg_trigger_depth() = 1 AND
        (NEW.is_secret IS DISTINCT FROM OLD.is_secret OR
         current_user = 'myctx_user') THEN

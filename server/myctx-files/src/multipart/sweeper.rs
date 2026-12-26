@@ -296,7 +296,6 @@ impl FileTransfers {
 
         for row in &committed_rows {
             let session = parse_session_row(row)?;
-            let external_uri = session.external_uri();
             let reconcile_res: Result<(), AppError> = async {
                 let mut tx = self.pools.main_pool().begin().await?;
                 sqlx::query(
@@ -328,12 +327,10 @@ impl FileTransfers {
                     return Ok(());
                 }
 
-                let is_published: bool =
-                    sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
-                        .bind(session.file_id.as_uuid())
-                        .bind(&external_uri)
-                        .fetch_one(&mut *tx)
-                        .await?;
+                let is_published: bool = sqlx::query_scalar("SELECT mcp.check_file_published($1)")
+                    .bind(session.file_id.as_uuid())
+                    .fetch_one(&mut *tx)
+                    .await?;
 
                 if is_published {
                     let r = sqlx::query(
@@ -445,7 +442,6 @@ impl FileTransfers {
         let may_have_assembled =
             session.s3_etag.is_some() || session.next_part_number > session.total_parts;
         if may_have_assembled {
-            let external_uri = session.external_uri();
             let check_res: Result<Option<bool>, AppError> = async {
                 let mut tx = self.pools.main_pool().begin().await?;
                 sqlx::query(
@@ -469,12 +465,10 @@ impl FileTransfers {
                     return Ok(None);
                 }
 
-                let is_published: bool =
-                    sqlx::query_scalar("SELECT mcp.check_file_published($1, $2)")
-                        .bind(session.file_id.as_uuid())
-                        .bind(&external_uri)
-                        .fetch_one(&mut *tx)
-                        .await?;
+                let is_published: bool = sqlx::query_scalar("SELECT mcp.check_file_published($1)")
+                    .bind(session.file_id.as_uuid())
+                    .fetch_one(&mut *tx)
+                    .await?;
                 if is_published {
                     sqlx::query(
                         "UPDATE mcp.blob_uploads

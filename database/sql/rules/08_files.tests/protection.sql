@@ -1,5 +1,6 @@
 -- Only an owner in the console can protect a file or remove its protection.
 BEGIN;
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('fp_owner'), ('fp_writer'), ('fp_reader');
 
 DO $$
@@ -15,8 +16,8 @@ BEGIN
   INSERT INTO context.documents (space, title) VALUES ('fp_owner', 'Files') RETURNING id INTO doc;
   INSERT INTO context.document_members (document_id, user_id, role) VALUES
     (doc, context.resolve_user_id('fp_writer'), 'write'), (doc, context.resolve_user_id('fp_reader'), 'read');
-  INSERT INTO vault.files (document_id, filename, mime_type, data, is_secret) VALUES
-    (doc, 'plain', 'text/plain', 'x', false), (doc, 'secret', 'text/plain', 'x', true);
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum, is_secret) VALUES
+    (doc, 'plain', 'text/plain', pg_temp.blob('x'), false), (doc, 'secret', 'text/plain', pg_temp.blob('x'), true);
 
   FOR attempt IN SELECT * FROM (VALUES
     ('fp_owner', 'console:full', false, 1),

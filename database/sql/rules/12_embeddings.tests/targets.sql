@@ -1,5 +1,6 @@
 -- A filename, a field name and an extracted passage have independent visibility.
 BEGIN;
+\ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('target_owner');
 INSERT INTO context.embedding_users VALUES (context.resolve_user_id('target_owner'), true);
@@ -21,8 +22,8 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES('target_owner','Travel') RETURNING id INTO doc;
   INSERT INTO vault.secrets(document_id,data) VALUES(doc,'{"pin":"v1:0000000000000000:never-index-this"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    VALUES(doc,'travel.txt','text/plain','boarding') RETURNING id INTO attachment;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    VALUES(doc,'travel.txt','text/plain',pg_temp.blob('boarding')) RETURNING id INTO attachment;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,1,'boarding' FROM vault.files WHERE id=attachment;
   INSERT INTO context.target_embeddings
@@ -115,6 +116,12 @@ BEGIN
     RAISE EXCEPTION 'removed key still indexed';
   END IF;
   SET LOCAL ROLE myctx_user;
+  UPDATE vault.files SET filename=(SELECT string_agg(chr(19968+n*7919%20000),'') FROM generate_series(1,1024) n)
+    WHERE id=attachment;
+  INSERT INTO context.target_embeddings
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+    FROM vault.files WHERE id=attachment;
   UPDATE context.documents SET tags=ARRAY['no-embed'] WHERE id=doc;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN

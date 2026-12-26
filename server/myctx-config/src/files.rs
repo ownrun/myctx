@@ -364,6 +364,7 @@ pub struct RawFilesConfig {
     default_store: Option<String>,
     #[serde(default)]
     stores: Option<BTreeMap<String, RawStoreConfig>>,
+    /// No longer used. Accepted so that an existing file still loads.
     #[serde(default)]
     inline_threshold_bytes: u64,
     #[serde(default = "default_max_blob_bytes")]
@@ -438,7 +439,6 @@ pub struct FilesConfig {
     pub default_store: StoreName,
     /// All configured named stores (`1..=N`), ordered deterministically by `StoreName`.
     pub stores: BTreeMap<StoreName, StoreConfig>,
-    pub inline_threshold_bytes: u64,
     pub max_blob_bytes: u64,
     pub max_direct_upload_bytes: usize,
     pub download_ttl: Duration,
@@ -1312,11 +1312,16 @@ pub fn resolve_raw_files(raw: RawFilesConfig, mode: FilesValidationMode) -> Resu
         })
         .unwrap_or_else(default_blob_dir);
 
+    if raw.inline_threshold_bytes > 0 {
+        tracing::warn!(
+            "files.inline_threshold_bytes is ignored: every upload goes to the default store"
+        );
+    }
+
     Ok(FilesConfig {
         blob_dir: compat_blob_dir,
         default_store,
         stores,
-        inline_threshold_bytes: raw.inline_threshold_bytes,
         max_blob_bytes: raw.max_blob_bytes,
         max_direct_upload_bytes: raw.max_direct_upload_bytes,
         download_ttl,

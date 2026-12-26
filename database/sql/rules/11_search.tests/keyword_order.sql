@@ -1,6 +1,7 @@
 -- Pin the order and match types of the keyword ranking. No title or
 -- attachment in this fixture matches the query.
 BEGIN;
+\ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'all';
 INSERT INTO context.users (username) VALUES ('rank_owner');
@@ -131,8 +132,8 @@ BEGIN
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     INSERT INTO context.documents(space,title) VALUES ('rank_owner','Attachment') RETURNING id INTO parent;
-    INSERT INTO vault.files(document_id,filename,mime_type,data)
-        VALUES (parent,'Résumé.pdf','application/pdf','sample') RETURNING id INTO fid;
+    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+        VALUES (parent,'Résumé.pdf','application/pdf',pg_temp.blob('sample')) RETURNING id INTO fid;
     INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
         SELECT id,checksum,1,1,'resume text' FROM vault.files WHERE id=fid;
     SELECT w.evidence INTO STRICT hints FROM context.keyword_window('"resume"',NULL,NULL,false,

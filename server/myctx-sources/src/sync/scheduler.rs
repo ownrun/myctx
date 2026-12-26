@@ -688,7 +688,7 @@ impl SourceSyncEngine {
         // Stage attachments only AFTER verifying `can_access_vault == true` and confirming
         // the email is new so restricted roles (e.g. `kid1`) and duplicate messages never create
         // orphan blobs in `blob_dir`.
-        let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
+        let (staged, write_lock) = stage_attachments_for_import(
             self,
             &preflight_ctx,
             &mut document,
@@ -725,7 +725,6 @@ impl SourceSyncEngine {
                     scopes: sync_scopes,
                 },
                 reason,
-                has_inline_bytea,
                 move |tx| {
                     Box::pin(async move {
                         let current: bool =

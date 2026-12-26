@@ -544,16 +544,16 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .await?;
     assert!(issuer.reserve_upload(late_token).await.is_err());
     let bytes = b"%PDF-1.4\n%slow upload\n%%EOF\n".to_vec();
+    let staged = peer
+        .blobs
+        .put(Box::pin(std::io::Cursor::new(bytes)), 1024)
+        .await?;
     let published = accepted
         .run(accepted.publish(
             "late.pdf".into(),
             None,
             "application/pdf".into(),
-            false,
-            myctx::files::StagedUpload::Inline {
-                size_bytes: bytes.len() as u64,
-                bytes,
-            },
+            staged,
             "Slow upload",
         ))
         .await?;

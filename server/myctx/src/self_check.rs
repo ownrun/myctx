@@ -84,13 +84,13 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         "myctx_mcp",
         "mcp",
         "check_file_published",
-        "uuid, text",
+        "uuid",
         "EXECUTE",
     )
     .await?;
     if !mcp_can_check_pub {
         anyhow::bail!(
-            "boot self-check failed: proxy role lacks EXECUTE on mcp.check_file_published(uuid, text)"
+            "boot self-check failed: proxy role lacks EXECUTE on mcp.check_file_published(uuid)"
         );
     }
     let mcp_can_assert_pub = role_has_function_priv_oid(
@@ -226,7 +226,7 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
     }
 
     // It must not hold direct table grants on `mcp.blob_uploads` /
-    // `mcp.blob_upload_parts` or EXECUTE on `mcp.check_file_published(uuid, text)`.
+    // `mcp.blob_upload_parts` or EXECUTE on `mcp.check_file_published(uuid)`.
     for tbl in ["blob_uploads", "blob_upload_parts"] {
         for priv_name in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
             if role_has_table_priv_oid(pools, role_name, "mcp", tbl, priv_name).await? {
@@ -241,13 +241,13 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         role_name,
         "mcp",
         "check_file_published",
-        "uuid, text",
+        "uuid",
         "EXECUTE",
     )
     .await?
     {
         anyhow::bail!(
-            "boot self-check failed: static role {role_name:?} must NOT have EXECUTE on mcp.check_file_published(uuid, text)"
+            "boot self-check failed: static role {role_name:?} must NOT have EXECUTE on mcp.check_file_published(uuid)"
         );
     }
 

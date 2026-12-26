@@ -1,5 +1,6 @@
 -- Search is discovery only, including for agents with document-only access.
 BEGIN;
+\ir ../../helpers/blob.sql
 SET LOCAL track_functions = 'all';
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('search_author'), ('search_other');
@@ -25,11 +26,11 @@ BEGIN
   INSERT INTO vault.secrets(document_id,data) VALUES
     (doc,'{"wifi_password":"v1:0000000000000000:hiddenvalue", "router":"v1:0000000000000000:privatekey"}'),
     (restricted,'{"wifi_code":"v1:0000000000000000:hiddenvalue"}');
-  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
-    (doc,'wifi.pdf','application/pdf','ordinary',false) RETURNING id INTO pdf;
-  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
-    (doc,'wifi.pdf','application/pdf','protected',true),
-    (restricted,'wifi.pdf','application/pdf','protected',true);
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret) VALUES
+    (doc,'wifi.pdf','application/pdf',pg_temp.blob('ordinary'),false) RETURNING id INTO pdf;
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret) VALUES
+    (doc,'wifi.pdf','application/pdf',pg_temp.blob('protected'),true),
+    (restricted,'wifi.pdf','application/pdf',pg_temp.blob('protected'),true);
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,2,'indexword' FROM vault.files WHERE id=pdf;
   IF (SELECT count(*) FROM pg_temp.search_targets('wifi',true,1)) <> 5
@@ -80,8 +81,8 @@ BEGIN
     RAISE EXCEPTION 'protected page still searchable';
   END IF;
   PERFORM set_config('myctx.scopes','console:full',true);
-  INSERT INTO vault.files(document_id,filename,mime_type,data)
-    VALUES (doc,'plain.txt','text/plain','ordinary');
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+    VALUES (doc,'plain.txt','text/plain',pg_temp.blob('ordinary'));
   PERFORM set_config('myctx.user_id',other_uid::text,true);
   IF EXISTS (SELECT FROM pg_temp.search_targets('wifi',true,1))
      OR EXISTS (SELECT FROM pg_temp.search_targets('home password',true,1))

@@ -1,6 +1,7 @@
 -- Versioning, Google Docs Restore, Diff-Only Audit, Redaction & Vault Hygiene
 
 BEGIN;
+\ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('v_alice'), ('v_bob');
 
@@ -229,32 +230,15 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.log_secret_read allowed logging for unauthorized space'; END IF;
 
-  -- Vault files: explicit mime_type normalization + auto-sha256 checksum
-  INSERT INTO vault.files (document_id, filename, description, mime_type, data)
-  VALUES (v_id, 'scan.pdf', 'Front', ' Application/PDF ', convert_to('SUPER_BINARY_PAYLOAD', 'UTF8'))
+  -- Vault files: mime_type normalization, with the checksum of the contents
+  INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
+  VALUES (v_id, 'scan.pdf', 'Front', ' Application/PDF ', pg_temp.blob(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')))
   RETURNING mime_type, checksum INTO v_mime, v_sha;
   IF v_mime <> 'application/pdf' THEN
     RAISE EXCEPTION 'FAIL: vault.files mime_type not normalized (got %)', v_mime;
   END IF;
   IF v_sha IS DISTINCT FROM encode(sha256(convert_to('SUPER_BINARY_PAYLOAD', 'UTF8')), 'hex') THEN
     RAISE EXCEPTION 'FAIL: vault.files checksum sha256 mismatch';
-  END IF;
-
-  -- Magic-byte auto-detection when mime_type is omitted (JPEG & PDF)
-  INSERT INTO vault.files (document_id, filename, description, data)
-  VALUES (v_id, 'visa-photo.jpg', 'US Visa photo', decode('ffd8ffe000104a464946', 'hex'))
-  RETURNING mime_type INTO v_mime;
-  IF v_mime <> 'image/jpeg' THEN
-    RAISE EXCEPTION 'FAIL: expected auto-detected image/jpeg, got %', v_mime;
-  END IF;
-
-  INSERT INTO vault.files (document_id, filename, data)
-  VALUES (v_id, 'passport', convert_to('%PDF-1.4', 'UTF8'))
-  RETURNING id INTO v_file_id;
-  IF NOT EXISTS (
-    SELECT FROM vault.active_files WHERE id = v_file_id AND mime_type = 'application/pdf' AND has_data
-  ) THEN
-    RAISE EXCEPTION 'FAIL: vault.active_files missing auto-detected PDF';
   END IF;
 
   -- Invalid mime_type rejected
@@ -266,22 +250,18 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid mime_type JPG was allowed'; END IF;
 
-  -- Row with neither data nor external_uri rejected
+  -- Row with neither contents nor external_uri rejected
   v_blocked := FALSE;
   BEGIN
     INSERT INTO vault.files (document_id, filename, mime_type)
     VALUES (v_id, 'empty.pdf', 'application/pdf');
   EXCEPTION WHEN check_violation THEN v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.files row without data or external_uri allowed'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault.files row without contents or external_uri allowed'; END IF;
 
-  -- External-only Paperless reference (no inline bytes, caller checksum preserved)
-  INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri, checksum)
-  VALUES (v_id, 'passport-paperless.pdf', 'Paperless scan', 'application/pdf', 'paperless:doc/142', 'D41D8CD98F00B204E9800998ECF8427E')
-  RETURNING checksum INTO v_sha;
-  IF v_sha <> 'd41d8cd98f00b204e9800998ecf8427e' THEN
-    RAISE EXCEPTION 'FAIL: external ref checksum not normalized (got %)', v_sha;
-  END IF;
+  -- A link to another system has no contents
+  INSERT INTO vault.files (document_id, filename, description, mime_type, external_uri)
+  VALUES (v_id, 'passport-paperless.pdf', 'Paperless scan', 'application/pdf', 'paperless:doc/142');
 
   -- Duplicate active (document_id, external_uri) rejected
   v_blocked := FALSE;
@@ -292,11 +272,8 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: duplicate (document_id, external_uri) was allowed'; END IF;
 
-  -- vault.active_files exposes inline + external rows with has_data flag
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_id AND has_data = TRUE;
-  IF v_cnt <> 3 THEN RAISE EXCEPTION 'FAIL: expected 3 inline files in vault.active_files, got %', v_cnt; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_id AND has_data = FALSE AND external_uri = 'paperless:doc/142';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: expected 1 external ref in vault.active_files, got %', v_cnt; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_id;
+  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expected a stored file and a link in vault.active_files, got %', v_cnt; END IF;
 
   SELECT EXISTS (
     SELECT 1 FROM context.audit_log

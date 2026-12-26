@@ -1,12 +1,11 @@
 use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreLockGuard};
-use myctx_core::RowEntityUuid;
 use myctx_core::config::RecipientPolicy;
-use myctx_core::types::{BlobRef, is_valid_sha256_hex};
-use myctx_types::{FileUuid, StoreId, StoreName};
+use myctx_core::types::BlobRef;
+use myctx_types::{StoreId, StoreName};
 use serde::Serialize;
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 
 use crate::gc::assert_db_owner_context;
 
@@ -25,11 +24,11 @@ pub struct RotateGenReencryptOptions {
     pub dry_run: bool,
 }
 
-/// Per-file failure captured during `keys rotate-gen --from <X> --to <Y>`.
+/// Per-blob failure captured during `keys rotate-gen --from <X> --to <Y>`.
 #[derive(Debug, Clone, Serialize)]
 pub struct RotateGenFailure {
-    pub file_id: FileUuid,
-    pub external_uri: String,
+    pub sha256: String,
+    pub uri: String,
     pub error: String,
 }
 
@@ -51,11 +50,11 @@ pub struct RotateGenReencryptReport {
     pub failures: Vec<RotateGenFailure>,
 }
 
+#[derive(sqlx::FromRow)]
 struct RotateGenCandidate {
-    file_id: FileUuid,
-    external_uri: String,
-    external_size_bytes: Option<i64>,
-    checksum: String,
+    sha256: String,
+    uri: String,
+    size_bytes: Option<i64>,
 }
 
 enum RotateGenRowOutcome {
@@ -160,31 +159,14 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
     }
 
     let uri_prefix = format!("store:{store_name}/v1/");
-    let raw_rows = sqlx::query(
-        "SELECT id, external_uri, external_size_bytes, checksum
-         FROM vault.files
-         WHERE external_uri IS NOT NULL
-           AND starts_with(external_uri, $1)
-         ORDER BY created_at ASC, id ASC",
+    let candidates: Vec<RotateGenCandidate> = sqlx::query_as(
+        "SELECT sha256, uri, size_bytes FROM vault.blobs WHERE starts_with(uri, $1)
+         ORDER BY created_at, sha256",
     )
     .bind(&uri_prefix)
     .fetch_all(pool)
     .await
-    .context("failed querying vault.files for rotate-gen")?;
-
-    let candidates: Vec<RotateGenCandidate> = raw_rows
-        .into_iter()
-        .map(|row| {
-            Ok(RotateGenCandidate {
-                file_id: row
-                    .entity_uuid("id")
-                    .context("invalid file id in vault.files")?,
-                external_uri: row.get("external_uri"),
-                external_size_bytes: row.get("external_size_bytes"),
-                checksum: row.get("checksum"),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    .context("failed querying vault.blobs for rotate-gen")?;
 
     let scanned = candidates.len() as u64;
     let from_gen = opts.from_gen;
@@ -228,7 +210,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
             failures.push(f);
         }
     });
-    failures.sort_by_key(|f| f.file_id);
+    failures.sort_by(|a, b| a.sha256.cmp(&b.sha256));
 
     Ok(RotateGenReencryptReport {
         store_name: store.store_name().clone(),
@@ -255,13 +237,11 @@ async fn rotate_gen_one_row(
     to_gen: u32,
     dry_run: bool,
 ) -> RotateGenRowOutcome {
-    let file_id = cand.file_id;
-    let external_uri = cand.external_uri.clone();
     match rotate_gen_one_row_inner(store, pool, &cand, from_gen, to_gen, dry_run).await {
         Ok(outcome) => outcome,
         Err(err) => RotateGenRowOutcome::Failed(RotateGenFailure {
-            file_id,
-            external_uri,
+            sha256: cand.sha256,
+            uri: cand.uri,
             error: format!("{err:#}"),
         }),
     }
@@ -276,44 +256,30 @@ async fn rotate_gen_one_row_inner(
     dry_run: bool,
 ) -> Result<RotateGenRowOutcome> {
     let store_name = store.store_name();
-    let old_ref = BlobRef::parse_uri(&cand.external_uri).with_context(|| {
+    let old_ref = BlobRef::parse_uri(&cand.uri).with_context(|| {
         format!(
-            "invalid managed blob URI {:?} on vault.files row {}",
-            cand.external_uri, cand.file_id
+            "invalid managed blob URI {:?} of contents {}",
+            cand.uri, cand.sha256
         )
     })?;
     let blob_id = match &old_ref {
         BlobRef::StoreV1 { store, blob_id } if store == store_name => *blob_id,
         _ => anyhow::bail!(
             "URI {:?} does not belong to encrypted store {store_name:?}",
-            cand.external_uri
+            cand.uri
         ),
     };
 
-    let expected_size = match cand.external_size_bytes {
-        Some(v) => Some(
-            u64::try_from(v)
-                .with_context(|| format!("invalid negative external_size_bytes ({v})"))?,
-        ),
+    let expected_size = match cand.size_bytes {
+        Some(v) => {
+            Some(u64::try_from(v).with_context(|| format!("invalid negative size_bytes ({v})"))?)
+        }
         None => None,
     };
-    let expected_sha = {
-        let trimmed = cand.checksum.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            let lower = trimmed.to_ascii_lowercase();
-            if !is_valid_sha256_hex(&lower) {
-                anyhow::bail!("invalid non-hex vault.files.checksum {:?}", cand.checksum);
-            }
-            Some(lower)
-        }
-    };
-
     let footer = store
-        .verify_blob(blob_id, expected_size, expected_sha.as_deref(), true)
+        .verify_blob(blob_id, expected_size, Some(&cand.sha256), true)
         .await
-        .with_context(|| format!("EOF footer inspection failed for {}", cand.external_uri))?;
+        .with_context(|| format!("EOF footer inspection failed for {}", cand.uri))?;
     if footer.gen_id != from_gen {
         return Ok(RotateGenRowOutcome::SkippedOtherGen);
     }
@@ -329,9 +295,9 @@ async fn rotate_gen_one_row_inner(
         .with_context(|| format!("failed acquiring write lock for store {store_name:?}"))?;
 
     let stream = store
-        .open_range(&old_ref, 0, None, expected_size, expected_sha.as_deref())
+        .open_range(&old_ref, 0, None, expected_size, Some(&cand.sha256))
         .await
-        .with_context(|| format!("failed opening source blob {}", cand.external_uri))?;
+        .with_context(|| format!("failed opening source blob {}", cand.uri))?;
     let max_bytes = stream.total_size;
     let put = store
         .put_with_gen(stream.reader, max_bytes, to_gen)
@@ -350,16 +316,15 @@ async fn rotate_gen_one_row_inner(
         && put.size_bytes != exp_size
     {
         anyhow::bail!(
-            "re-encrypted blob size {} != vault.files.external_size_bytes {exp_size}",
+            "re-encrypted blob size {} != vault.blobs.size_bytes {exp_size}",
             put.size_bytes
         );
     }
-    if let Some(ref exp_sha) = expected_sha
-        && put.sha256_hex.as_str() != exp_sha.as_str()
-    {
+    if put.sha256_hex.as_str() != cand.sha256 {
         anyhow::bail!(
-            "re-encrypted blob SHA-256 ({}) != vault.files.checksum ({exp_sha})",
-            put.sha256_hex
+            "re-encrypted blob SHA-256 ({}) != vault.blobs.sha256 ({})",
+            put.sha256_hex,
+            cand.sha256
         );
     }
 
@@ -367,35 +332,16 @@ async fn rotate_gen_one_row_inner(
     let new_size_i64 = i64::try_from(put.size_bytes)
         .context("re-encrypted blob plaintext size exceeds PostgreSQL BIGINT max")?;
 
-    let mut tx = pool
-        .begin()
-        .await
-        .context("failed starting rotate-gen PostgreSQL transaction")?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await
-        .context("failed setting myctx.actor GUC")?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'keys-rotate-gen', true)")
-        .execute(&mut *tx)
-        .await
-        .context("failed setting myctx.reason GUC")?;
-
     let res = sqlx::query(
-        "UPDATE vault.files
-         SET external_uri = $1, external_size_bytes = $2
-         WHERE id = $3 AND external_uri = $4",
+        "UPDATE vault.blobs SET uri = $1, size_bytes = $2 WHERE sha256 = $3 AND uri = $4",
     )
     .bind(&new_uri)
     .bind(new_size_i64)
-    .bind(cand.file_id.as_uuid())
-    .bind(&cand.external_uri)
-    .execute(&mut *tx)
+    .bind(&cand.sha256)
+    .bind(&cand.uri)
+    .execute(pool)
     .await
-    .context("failed updating vault.files.external_uri during rotate-gen")?;
-
-    tx.commit()
-        .await
-        .context("failed committing rotate-gen PostgreSQL transaction")?;
+    .context("failed updating vault.blobs during rotate-gen")?;
     drop(write_lock);
 
     if res.rows_affected() == 0 {

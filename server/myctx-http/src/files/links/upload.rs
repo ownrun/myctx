@@ -12,8 +12,9 @@ use myctx_blobs::BlobStore;
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
+use myctx_core::types::BlobPutResult;
 use myctx_files::ReservedUpload;
-use myctx_files::upload::{MAX_INLINE_BYTEA_BYTES, StagedUpload, UploadedFileResult};
+use myctx_files::upload::UploadedFileResult;
 use myctx_files::{
     extract_and_validate_filename, format_bytes, normalize_and_validate_mime_type,
     resolve_upload_mime,
@@ -45,14 +46,12 @@ pub async fn parse_and_stage_gateway_multipart(
     multipart: Multipart,
     budget: UploadBudget,
     max_bytes: u64,
-    inline_threshold: u64,
 ) -> Result<ParsedUpload, AppError> {
     let opts = MultipartUploadOpts {
         blobs,
         registry,
         budget,
         max_bytes,
-        inline_threshold: (inline_threshold > 0).then_some(inline_threshold),
         mime_policy: UploadMimePolicy::SniffedAllowlist,
         max_fields: None,
         reject_unnamed_fields: false,
@@ -184,7 +183,7 @@ code{{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.84rem}}
 /// (e.g., `curl -X PUT --data-binary @scan.pdf -H "X-Filename: scan.pdf"`).
 ///
 /// Rejects any request carrying a browser `Origin` header (`403`), streams bytes in O(1) RAM
-/// into `BlobStore::put` (or inline `BYTEA` below `inline_threshold_bytes`), and returns
+/// into `BlobStore::put`, and returns
 /// `201 Created` JSON metadata.
 pub async fn put_upload_raw(
     State(state): State<Arc<FilesState>>,
@@ -304,12 +303,6 @@ async fn upload_from_link(
         .await?;
     let maximum = state.config.files.max_blob_bytes;
     let limit = budget.file_limit(maximum);
-    let inline = state
-        .config
-        .files
-        .inline_threshold_bytes
-        .min(MAX_INLINE_BYTEA_BYTES)
-        .min(limit);
     let registry = state.transfers.registry().map(AsRef::as_ref);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
@@ -319,7 +312,6 @@ async fn upload_from_link(
                 multipart,
                 budget,
                 maximum,
-                inline,
             )
             .await?,
             "Mobile file upload",
@@ -339,7 +331,6 @@ async fn upload_from_link(
                 body,
                 filename.as_str(),
                 mime_type.as_deref(),
-                inline,
                 limit,
             )
             .await
@@ -349,7 +340,6 @@ async fn upload_from_link(
                     filename,
                     mime_type,
                     description: description.map(ShortDescription::into_inner),
-                    allow_db_mime_autodetect: false,
                     reason: None,
                     staged,
                     write_lock,
@@ -363,7 +353,6 @@ async fn upload_from_link(
             file.filename,
             file.description,
             file.mime_type,
-            file.allow_db_mime_autodetect,
             file.staged,
             default_reason,
         )
@@ -383,16 +372,14 @@ fn map_body_stream_error(err: axum::Error, max_bytes: u64) -> AppError {
 }
 
 /// Stream a raw HTTP request `Body` (`PUT /u/{tok}/raw`) into `BlobStore::put` (O(1) RAM)
-/// or an inline `Vec<u8>` buffer when `inline_threshold > 0` and size stays within threshold.
 /// Rejects 0-byte bodies (`400`) and bodies exceeding `max_bytes` (`413`).
 pub async fn stage_raw_body_stream(
     blobs: &dyn BlobStore,
     body: Body,
     filename: &str,
     explicit_mime: Option<&str>,
-    inline_threshold: u64,
     max_bytes: u64,
-) -> Result<(String, String, StagedUpload), AppError> {
+) -> Result<(String, String, BlobPutResult), AppError> {
     let mut stream = body.into_data_stream();
 
     // Read >= 12 bytes first to reject 0-byte uploads and sniff magic bytes cleanly.
@@ -426,102 +413,29 @@ pub async fn stage_raw_body_stream(
     let resolved_mime = resolve_upload_mime(explicit_mime, &prefix, false)?;
     let filename = UploadFilename::try_with_mime(filename, &resolved_mime)?.into_inner();
 
-    // Fast inline path if enabled and prefix is still within inline_threshold
-    if inline_threshold > 0 && (prefix.len() as u64) <= inline_threshold {
-        if hit_eof {
-            let size_bytes = prefix.len() as u64;
-            return Ok((
-                filename,
-                resolved_mime,
-                StagedUpload::Inline {
-                    bytes: prefix,
-                    size_bytes,
-                },
-            ));
-        }
-        loop {
-            match stream.next().await {
-                Some(Ok(chunk)) => {
-                    let next_len = (prefix.len() as u64)
-                        .checked_add(chunk.len() as u64)
-                        .ok_or_else(|| {
-                            AppError::PayloadTooLarge("File exceeds maximum allowed size.".into())
-                        })?;
-                    if next_len > max_bytes {
-                        return Err(AppError::PayloadTooLarge(format!(
-                            "File exceeds maximum allowed size of {}.",
-                            format_bytes(max_bytes)
-                        )));
-                    }
-                    if next_len <= inline_threshold {
-                        prefix.extend_from_slice(&chunk);
-                    } else {
-                        let staged = spill_raw_stream_to_blob_store(
-                            blobs,
-                            prefix,
-                            Some(chunk),
-                            stream,
-                            max_bytes,
-                        )
-                        .await?;
-                        return Ok((filename, resolved_mime, staged));
-                    }
-                }
-                Some(Err(err)) => {
-                    return Err(map_body_stream_error(err, max_bytes));
-                }
-                None => {
-                    let size_bytes = prefix.len() as u64;
-                    return Ok((
-                        filename,
-                        resolved_mime,
-                        StagedUpload::Inline {
-                            bytes: prefix,
-                            size_bytes,
-                        },
-                    ));
-                }
-            }
-        }
-    }
-
     if hit_eof {
         let put = blobs
             .put(Box::pin(std::io::Cursor::new(prefix)), max_bytes)
             .await?;
-        return Ok((
-            filename,
-            resolved_mime,
-            StagedUpload::Blob {
-                blob_ref: put.blob_ref,
-                sha256_hex: put.sha256_hex,
-                size_bytes: put.size_bytes,
-            },
-        ));
+        return Ok((filename, resolved_mime, put));
     }
 
-    let staged = spill_raw_stream_to_blob_store(blobs, prefix, None, stream, max_bytes).await?;
+    let staged = spill_raw_stream_to_blob_store(blobs, prefix, stream, max_bytes).await?;
     Ok((filename, resolved_mime, staged))
 }
 
 async fn spill_raw_stream_to_blob_store(
     blobs: &dyn BlobStore,
     prefix: Vec<u8>,
-    extra_chunk: Option<Bytes>,
     stream: axum::body::BodyDataStream,
     max_bytes: u64,
-) -> Result<StagedUpload, AppError> {
+) -> Result<BlobPutResult, AppError> {
     // Stream directly via StreamReader so any mid-stream transport or LengthLimitError
     // propagates as an io::Error into `blobs.put` (aborting & unlinking the `.part` file
     // immediately instead of committing a partial orphan blob on EOF).
     let captured_err: Arc<std::sync::Mutex<Option<AppError>>> =
         Arc::new(std::sync::Mutex::new(None));
     let err_slot = captured_err.clone();
-
-    let mut head_chunks: Vec<Result<Bytes, std::io::Error>> = vec![Ok(Bytes::from(prefix))];
-    if let Some(chunk) = extra_chunk {
-        head_chunks.push(Ok(chunk));
-    }
 
     let tail = stream.map(move |chunk| {
         chunk.map_err(|axum_err| {
@@ -540,15 +454,11 @@ async fn spill_raw_stream_to_blob_store(
         })
     });
 
-    let combined = futures_util::stream::iter(head_chunks).chain(tail);
+    let combined = futures_util::stream::iter([Ok(Bytes::from(prefix))]).chain(tail);
     let reader = StreamReader::new(combined);
 
     match blobs.put(Box::pin(reader), max_bytes).await {
-        Ok(put) => Ok(StagedUpload::Blob {
-            blob_ref: put.blob_ref,
-            sha256_hex: put.sha256_hex,
-            size_bytes: put.size_bytes,
-        }),
+        Ok(put) => Ok(put),
         Err(put_err) => {
             if let Ok(mut guard) = captured_err.lock()
                 && let Some(stream_err) = guard.take()

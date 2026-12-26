@@ -141,8 +141,8 @@ BEGIN
     delta := coalesce(octet_length(NEW.title)::bigint + octet_length(NEW.body), 0)
            - coalesce(octet_length(OLD.title)::bigint + octet_length(OLD.body), 0);
   ELSE
-    delta := coalesce(NEW.size_bytes, NEW.external_size_bytes, 0)
-           - coalesce(OLD.size_bytes, OLD.external_size_bytes, 0);
+    -- Everyone pays the full size, also for contents that someone else has.
+    delta := coalesce(NEW.size_bytes, 0) - coalesce(OLD.size_bytes, 0);
   END IF;
   PERFORM context._quota_charge(account, resource, delta);
   RETURN NULL;
@@ -150,5 +150,5 @@ END;
 $$;
 CREATE TRIGGER track_document_quota AFTER INSERT OR DELETE OR UPDATE OF title, body ON context.documents
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
-CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE OR UPDATE OF data, external_size_bytes ON vault.files
+CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE ON vault.files
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('file_bytes');

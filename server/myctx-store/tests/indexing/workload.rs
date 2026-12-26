@@ -29,10 +29,13 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     .bind(DOCUMENTS)
     .execute(&mut *tx)
     .await?;
-    tx.execute(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data)
-         SELECT id,'review.txt','text/plain','abcdefgh' FROM context.documents",
+    let contents = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "abcdefgh").await?;
+    sqlx::query(
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+         SELECT id,'review.txt','text/plain',$1 FROM context.documents",
     )
+    .bind(contents)
+    .execute(&mut *tx)
     .await?;
     let space: String = sqlx::query_scalar("SELECT context.acting_user()")
         .fetch_one(&mut *tx)
@@ -450,10 +453,11 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     const FILES: i32 = 48;
     let mut tx = env.begin_vault_tx().await?;
     tx.execute("RESET ROLE").await?;
+    let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
         "WITH added AS (
-            INSERT INTO vault.files(document_id,filename,mime_type,data)
-            SELECT id,'scan-'||n||'.pdf','application/pdf','sample'
+            INSERT INTO vault.files(document_id,filename,mime_type,checksum)
+            SELECT id,'scan-'||n||'.pdf','application/pdf',$3
             FROM context.documents CROSS JOIN generate_series(1,$1) n
             WHERE title IN ('Review 1','Review 2') RETURNING id,checksum
          )
@@ -462,6 +466,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     )
     .bind(FILES)
     .bind(FILE_EXTRACTOR_VERSION)
+    .bind(sample)
     .execute(&mut *tx)
     .await?;
     tx.execute("SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan")
@@ -566,8 +571,8 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
             INSERT INTO context.documents(space,title)
             VALUES (context.acting_user(),'D\u{e9}m\u{e9}nagement') RETURNING id,title
          ), added AS (
-            INSERT INTO vault.files(document_id,filename,description,mime_type,data,is_secret,archived_at)
-            SELECT d.id,v.filename,v.description,v.mime,'sample',v.hidden,v.archived
+            INSERT INTO vault.files(document_id,filename,description,mime_type,checksum,is_secret,archived_at)
+            SELECT d.id,v.filename,v.description,v.mime,encode(sha256('sample'),'hex'),v.hidden,v.archived
             FROM (SELECT id,title FROM context.documents WHERE title='Review 1'
                   UNION ALL SELECT id,title FROM doc) d
             JOIN (VALUES
@@ -686,17 +691,19 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
 // protected name. A successful preview must preserve order without duplicates.
 async fn mixed_evidence(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
+    let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     let doc: Uuid = sqlx::query_scalar(
         "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),'Mixed') RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret)
-         VALUES ($1,'cobalt.txt','text/plain','sample',false),
-                ($1,'cobalt.pdf','application/pdf','private',true)",
+        "INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
+         VALUES ($1,'cobalt.txt','text/plain',$2,false),
+                ($1,'cobalt.pdf','application/pdf',$2,true)",
     )
     .bind(doc)
+    .bind(sample)
     .execute(&mut *tx)
     .await?;
     sqlx::query(

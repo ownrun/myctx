@@ -336,7 +336,7 @@ where
 }
 
 /// Validate an authenticated `LCB2` EOF footer against observed ciphertext object length,
-/// expected plaintext length (`vault.files.external_size_bytes`), and expected plaintext SHA-256
+/// expected plaintext length (as the caller recorded it), and expected plaintext SHA-256
 /// (`vault.files.checksum`) in constant time.
 pub fn validate_authenticated_footer(
     footer: &AuthenticatedLcb2Footer,
@@ -380,7 +380,7 @@ pub fn validate_authenticated_footer(
             blob_id = %blob_id,
             footer_pt_len = footer.header.plaintext_len,
             expected_pt_len = exp_pt_len,
-            "LCB2 footer plaintext_len mismatch against vault.files.external_size_bytes"
+            "LCB2 footer plaintext_len mismatch against the recorded size"
         );
         return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 plaintext_len mismatch"
@@ -392,7 +392,7 @@ pub fn validate_authenticated_footer(
         tracing::error!(
             store = %store_name,
             blob_id = %blob_id,
-            "LCB2 footer plaintext_sha256 mismatch against vault.files.checksum"
+            "LCB2 footer plaintext_sha256 mismatch against the recorded checksum"
         );
         return Err(BlobError::Internal(anyhow::anyhow!(
             "LCB2 plaintext_sha256 mismatch against expected checksum"

@@ -5,6 +5,7 @@
 -- Self-Service Session Revocation, and mcp.provision_oidc_user JIT Provisioning.
 
 BEGIN;
+\ir ../../helpers/blob.sql
 
 -- Seed initial test users as owner/superuser (offline operator model; zero runtime admin)
 INSERT INTO context.users (username, display_name, enabled)
@@ -91,8 +92,8 @@ BEGIN
   INSERT INTO vault.secrets (document_id, data)
   VALUES (v_document_id, '{"code":"v1:0000000000000000:SECRET-777"}'::jsonb);
 
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-  VALUES (v_document_id, 'secret.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (v_document_id, 'secret.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Share document with u7_member so we can test scoped vault RLS
   INSERT INTO context.document_members (document_id, user_id, role)
@@ -429,8 +430,8 @@ BEGIN
   RETURNING id INTO v_rename_document_id;
   INSERT INTO vault.secrets (document_id, data)
   VALUES (v_rename_document_id, '{"token":"v1:0000000000000000:RENAME-SECRET"}'::jsonb);
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-  VALUES (v_rename_document_id, 'doc.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (v_rename_document_id, 'doc.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);

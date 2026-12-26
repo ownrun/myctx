@@ -1,6 +1,7 @@
 -- Reuse the same statement plan across requests. Account and scope checks
 -- must be fresh on every execution, including after a console request.
 BEGIN;
+\ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('scope_owner'), ('scope_other');
 INSERT INTO context.embedding_users (user_id, include_files)
@@ -24,9 +25,9 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title,body)
     VALUES('scope_owner','Review notes','sample') RETURNING id INTO doc;
-  INSERT INTO vault.files(document_id,filename,mime_type,data,is_secret) VALUES
-    (doc,'notes.txt','text/plain','notes',false),
-    (doc,'private.txt','text/plain','private',true);
+  INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret) VALUES
+    (doc,'notes.txt','text/plain',pg_temp.blob('notes'),false),
+    (doc,'private.txt','text/plain',pg_temp.blob('private'),true);
   INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',0,0,6,ARRAY[1,0,0]::real[]);
   INSERT INTO context.target_embeddings

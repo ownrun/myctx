@@ -48,7 +48,7 @@ Search for `policy` in the main search box or [ask an agent to find the title](a
 
 ### 3.1 Replace or restore a file
 
-Open the document's **Files** view and choose **Replace** beside the attachment. Choose a file, check its name and protection, then select **Replace file**. The new file can have a different name. **Upload file** adds a separate attachment, even when the name matches.
+Open the document's **Files** view and choose **Replace** beside the attachment. Choose a file, check its name and protection, then select **Replace file**. The new file can have a different name. **Upload file** adds a separate attachment, even when the name or the contents match.
 
 Choose **History** beside a replacement to download earlier versions you can see. Writers can choose **Restore** to make a new current version. For example, restoring v1 while v2 is current creates v3 and keeps v2. Restores use [file storage quota](operations/quotas.md#what-counts). [Protection and approval](sharing.md#protect-an-attachment) apply to the new version.
 

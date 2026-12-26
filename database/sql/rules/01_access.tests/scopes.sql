@@ -4,6 +4,7 @@
 -- Session & Auth Tables, and Legacy Object Removal Verification.
 
 BEGIN;
+\ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('sc_alice'), ('sc_bob'), ('sc_carol');
 
@@ -53,8 +54,8 @@ BEGIN
   RETURNING id INTO v_priv_secret_id;
   INSERT INTO vault.secrets (document_id, data)
   VALUES (v_priv_secret_id, '{"api_key":"v1:0000000000000000:top-secret-1"}'::jsonb);
-  INSERT INTO vault.files (document_id, filename, mime_type, data)
-  VALUES (v_priv_secret_id, 'id.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
+  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+  VALUES (v_priv_secret_id, 'id.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Alice private document WITHOUT secret
   INSERT INTO context.documents (space, title, body, tags)
@@ -369,8 +370,8 @@ BEGIN
 
   v_blocked := FALSE;
   BEGIN
-    INSERT INTO vault.files (document_id, filename, mime_type, data)
-    VALUES (v_priv_secret_id, 'nope.pdf', 'application/pdf', decode('255044462d312e34', 'hex'));
+    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
+    VALUES (v_priv_secret_id, 'nope.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: vault:read inserted vault.files'; END IF;
