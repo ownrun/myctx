@@ -15,9 +15,7 @@ use super::marker::LocalStoreMarker;
 use super::store::open_verified_local_root;
 use crate::blob_store::BlobStoreGc;
 use crate::encrypted_store::extract_encrypted_blob_id;
-use crate::safe_fs::{
-    SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel,
-};
+use crate::safe_fs::{SafeDir, checked_stat_effective_timestamp, invalid_timestamp_sentinel};
 
 /// Summary returned by [`LocalEncryptedGcStore::sweep_tmp_orphans`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

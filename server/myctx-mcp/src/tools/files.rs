@@ -3,9 +3,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_files::download::find_contents;
-use myctx_files::{
-    DirectUploadRequest, MintUploadRequest, UploadLinkTarget, store_direct_upload,
-};
+use myctx_files::{DirectUploadRequest, MintUploadRequest, UploadLinkTarget, store_direct_upload};
 use myctx_store::files::{UploadDocument, check_upload_document};
 use myctx_store::{FileSearch, browse_files, load_active_file_meta};
 use myctx_types::{

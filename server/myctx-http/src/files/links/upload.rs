@@ -298,13 +298,8 @@ async fn upload_from_link(
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {
         LinkBody::Form(multipart) => (
-            parse_and_stage_gateway_multipart(
-                state.blobs.as_ref(),
-                multipart,
-                budget,
-                maximum,
-            )
-            .await?,
+            parse_and_stage_gateway_multipart(state.blobs.as_ref(), multipart, budget, maximum)
+                .await?,
             "Mobile file upload",
         ),
         LinkBody::Raw {
