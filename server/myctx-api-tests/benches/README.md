@@ -25,9 +25,10 @@ nothing about relevance.
 
 Before timing a case, the benchmark checks its hit count and best match type
 to confirm the query took the intended path. The table shows median latency,
-shared blocks touched and temporary blocks written. Only a slower median
-raises a warning, and it never fails the run. Block counts can vary between
-runs of the same code.
+shared blocks touched and temporary blocks written. A clearly slower median
+or more shared blocks raise a warning, which never fails the run. Block
+counts are the steadier signal, but can vary a little between runs of the
+same code.
 
 ## Where checks belong
 

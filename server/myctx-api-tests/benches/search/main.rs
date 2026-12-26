@@ -86,11 +86,17 @@ struct Args {
 /// Median milliseconds, then mean shared blocks and temporary blocks per request.
 type Results = BTreeMap<String, [f64; 3]>;
 
-// Separate runs of the same code on one CI machine have differed by 18%.
-const fn slower(old: f64, new: f64) -> bool {
-    new - old > 5.0 && new > old * 1.25
+// Separate runs of the same code on one CI machine have differed by 18% in
+// time and 4% in blocks.
+const fn slower(old: [f64; 3], new: [f64; 3]) -> bool {
+    new[0] - old[0] > 5.0 && new[0] > old[0] * 1.25 || new[1] > old[1] * 1.1
 }
-const _: () = assert!(slower(100.0, 126.0) && !slower(100.0, 124.0) && !slower(10.0, 15.0));
+const _: () = assert!(
+    slower([100.0, 100.0, 0.0], [126.0, 100.0, 0.0])
+        && slower([100.0, 100.0, 0.0], [100.0, 111.0, 0.0])
+        && !slower([100.0, 100.0, 0.0], [124.0, 109.0, 0.0])
+        && !slower([10.0, 100.0, 0.0], [15.0, 100.0, 0.0])
+);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -163,11 +169,13 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
             old[2],
             new[2]
         );
-        if slower(old[0], new[0]) {
+        if slower(*old, *new) {
             tracing::warn!(
-                "::warning::Search {name} went from {:.1} to {:.1} ms",
+                "::warning::Search {name} went from {:.1} to {:.1} ms and from {:.0} to {:.0} blocks",
                 old[0],
-                new[0]
+                new[0],
+                old[1],
+                new[1]
             );
         }
     });
