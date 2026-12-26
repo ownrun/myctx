@@ -762,8 +762,7 @@ impl FeedState {
             save_attachments: Some(true),
             attachment_indices: None,
             link_to_id: active_link,
-            link_relation: active_link
-                .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
+            link_relation: active_link.map(|_| LinkRelationPreset::EvidenceFor.to_link_relation()),
             link_note: None,
             reason: McpAuditReason::try_new(
                 "Single message import from email chain via web console",
@@ -1280,8 +1279,8 @@ impl FeedState {
                     } else {
                         HashSet::new()
                     };
-                    let link_relation = active_link
-                        .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok());
+                    let link_relation =
+                        active_link.map(|_| LinkRelationPreset::EvidenceFor.to_link_relation());
                     let res = if hit.kind == SourceKindWire::Paperless {
                         let Some(doc_id) = hit_doc_id(&hit) else {
                             failed += 1;

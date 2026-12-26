@@ -1,5 +1,5 @@
 use super::*;
-use crate::auth::{OidcSubject, StoredOidcIssuer};
+use crate::auth::{OidcSubject, StoredOidcIssuer, Username};
 use crate::error::ValidationError;
 use crate::macros::assert_enum_roundtrip;
 
@@ -98,6 +98,44 @@ fn circle_name_and_space_name_cover_all_variants() -> Result<(), Box<dyn std::er
         CircleName::try_new("bad circle"),
         Err(CircleNameError::InvalidCharacters)
     );
+
+    [
+        "postgres",
+        "context",
+        "myctx_app",
+        "myctx_mcp",
+        "myctx_user",
+        "myctx_vault",
+        "public",
+        "space_x",
+        "space_family",
+        "pg_foo",
+        "pg_monitor",
+    ]
+    .into_iter()
+    .for_each(|reserved| {
+        assert_eq!(
+            CircleName::try_new(reserved),
+            Err(CircleNameError::Reserved(reserved.to_string()))
+        );
+        assert_eq!(
+            CircleName::try_new(format!("  {}  ", reserved.to_ascii_uppercase())),
+            Err(CircleNameError::Reserved(reserved.to_string()))
+        );
+    });
+    assert!(serde_json::from_str::<CircleName>("\"postgres\"").is_err());
+    assert!(serde_json::from_str::<CircleName>("\"pg_foo\"").is_err());
+
+    let space_from_circle_ref = SpaceName::from(&c);
+    assert_eq!(space_from_circle_ref, "family-2026_a");
+    let space_from_circle = SpaceName::from(c);
+    assert_eq!(space_from_circle, space_from_circle_ref);
+
+    let user = Username::try_new("alice_1")?;
+    let space_from_user_ref = SpaceName::from(&user);
+    assert_eq!(space_from_user_ref, "alice_1");
+    let space_from_user = SpaceName::from(user);
+    assert_eq!(space_from_user, space_from_user_ref);
 
     let s = SpaceName::try_new("  Home_1-Notes ")?;
     assert_eq!(s.as_str(), "home_1-notes");

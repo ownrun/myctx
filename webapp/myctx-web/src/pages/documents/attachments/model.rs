@@ -1,4 +1,4 @@
-use myctx_types::{DocumentUuid, FileUuid, UploadUuid, UserId};
+use myctx_types::{DocumentUuid, FileUuid, ShortDescription, UploadFilename, UploadUuid, UserId};
 use myctx_wire::content::{ContentFileView, PreviewKind};
 
 use crate::api::upload::{PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase};
@@ -17,7 +17,7 @@ pub(super) enum UploadAbortReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingChoiceMeta {
-    pub(super) filename: String,
+    pub(super) filename: UploadFilename,
     pub(super) size_bytes: u64,
     pub(super) replace_file_id: Option<FileUuid>,
     pub(super) replace_filename: Option<String>,
@@ -26,14 +26,14 @@ pub(super) struct PendingChoiceMeta {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ActiveFileMeta {
-    pub(super) filename: String,
+    pub(super) filename: UploadFilename,
     pub(super) size_bytes: u64,
     pub(super) last_modified: i64,
     pub(super) mime_type: String,
     pub(super) replace_file_id: Option<FileUuid>,
     pub(super) replace_filename: Option<String>,
     pub(super) is_secret: bool,
-    pub(super) description: String,
+    pub(super) description: ShortDescription,
 }
 
 impl ActiveFileMeta {
@@ -45,12 +45,12 @@ impl ActiveFileMeta {
         SessionIdentity {
             user_id,
             document_id,
-            filename: &self.filename,
+            filename: self.filename.as_str(),
             size: self.size_bytes,
             last_modified: self.last_modified,
             replace_file_id: self.replace_file_id,
             is_secret: self.is_secret,
-            description: &self.description,
+            description: self.description.as_str(),
         }
     }
 }

@@ -4,8 +4,8 @@ use std::fmt;
 
 use myctx_types::{
     DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapFolder, ImapUid,
-    ImapUidValidity, LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription,
-    ShortDescriptionError, SourceUuid, SpaceName,
+    ImapUidValidity, LinkRelation, PaperlessDocId, ShortDescription, ShortDescriptionError,
+    SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -172,7 +172,6 @@ pub(super) fn build_feed_list_entries_with(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedImportError {
     Title(DocumentTitleError),
-    LinkRelation(LinkRelationError),
     LinkNote(ShortDescriptionError),
 }
 
@@ -180,7 +179,6 @@ impl fmt::Display for FeedImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Title(err) => write!(f, "{err}"),
-            Self::LinkRelation(err) => write!(f, "{err}"),
             Self::LinkNote(err) => write!(f, "{err}"),
         }
     }
@@ -190,7 +188,6 @@ impl Error for FeedImportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Title(err) => Some(err),
-            Self::LinkRelation(err) => Some(err),
             Self::LinkNote(err) => Some(err),
         }
     }
@@ -539,9 +536,7 @@ pub(super) fn build_custom_import_fields(
         } else {
             LinkRelationPreset::EvidenceFor
         };
-        let rel = preset
-            .to_link_relation()
-            .map_err(FeedImportError::LinkRelation)?;
+        let rel = preset.to_link_relation();
         let note = if input.use_custom {
             let trimmed = input.link_note_raw.trim();
             if trimmed.is_empty() {

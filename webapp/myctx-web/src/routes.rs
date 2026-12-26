@@ -1,7 +1,7 @@
 use myctx_types::{
     AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentSortOrder, DocumentUuid, FileKind,
-    LinkRelation, LinkRelationError, OidcProviderId, OriginFilter, SecretFieldId, SourcePrefix,
-    SourceUuid, SpaceName, Tag,
+    LinkRelation, OidcProviderId, OriginFilter, SecretFieldId, SourcePrefix, SourceUuid, SpaceName,
+    Tag,
 };
 use myctx_wire::auth::ConsoleFlashError;
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
@@ -250,8 +250,13 @@ impl LinkRelationPreset {
         raw.trim().parse().ok()
     }
 
-    pub fn to_link_relation(self) -> Result<LinkRelation, LinkRelationError> {
-        LinkRelation::try_new(self.as_str())
+    pub fn to_link_relation(self) -> LinkRelation {
+        match self {
+            Self::RelatedTo => LinkRelation::related_to(),
+            Self::PartOf => LinkRelation::part_of(),
+            Self::EvidenceFor => LinkRelation::evidence_for(),
+            Self::Supersedes => LinkRelation::supersedes(),
+        }
     }
 }
 
@@ -1652,15 +1657,15 @@ mod tests {
     }
 
     #[test]
-    fn link_relation_presets_and_file_kind_filters_roundtrip() -> anyhow::Result<()> {
-        LinkRelationPreset::VARIANTS.iter().copied().try_for_each(
-            |preset| -> anyhow::Result<()> {
-                let rel = preset.to_link_relation()?;
+    fn link_relation_presets_and_file_kind_filters_roundtrip() {
+        LinkRelationPreset::VARIANTS
+            .iter()
+            .copied()
+            .for_each(|preset| {
+                let rel = preset.to_link_relation();
                 assert_eq!(rel.as_str(), preset.as_str());
                 assert_eq!(LinkRelationPreset::parse_str(preset.as_str()), Some(preset));
-                Ok(())
-            },
-        )?;
+            });
         assert_eq!(
             LinkRelationPreset::FEED_ORDER.len(),
             LinkRelationPreset::VARIANTS.len()
@@ -1671,6 +1676,5 @@ mod tests {
         filters.into_iter().for_each(|f| {
             assert_eq!(FileKindFilter::from_query(f.query_value()), f);
         });
-        Ok(())
     }
 }

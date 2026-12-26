@@ -1123,26 +1123,23 @@ pub fn CirclesView(
                         <section class="section-block" aria-label="Circle overview">
                             <SectionHead title="Overview">
                                 {move || (!is_archived.get()).then(|| {
-                                    let space_parsed = target_store
-                                        .with_value(|c| SpaceName::try_new(c.as_str()).ok());
-                                    space_parsed.map(|sp| {
-                                        let href = format!("/?space={}", sp.as_str());
-                                        view! {
-                                            <a
-                                                href=href
-                                                class="btn btn-sm"
-                                                on:click=move |ev: ev::MouseEvent| {
-                                                    if !crate::ui::consume_spa_click(&ev) {
-                                                        return;
-                                                    }
-                                                    on_open_space(sp.clone());
+                                    let sp = target_store.with_value(|c| SpaceName::from(c));
+                                    let href = format!("/?space={}", sp.as_str());
+                                    view! {
+                                        <a
+                                            href=href
+                                            class="btn btn-sm"
+                                            on:click=move |ev: ev::MouseEvent| {
+                                                if !crate::ui::consume_spa_click(&ev) {
+                                                    return;
                                                 }
-                                            >
-                                                <Icon name=IconName::FileText size=IconSize::Sm />
-                                                <span>"View documents"</span>
-                                            </a>
-                                        }
-                                    })
+                                                on_open_space(sp.clone());
+                                            }
+                                        >
+                                            <Icon name=IconName::FileText size=IconSize::Sm />
+                                            <span>"View documents"</span>
+                                        </a>
+                                    }
                                 })}
                             </SectionHead>
 

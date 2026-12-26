@@ -209,13 +209,7 @@ pub fn RelationsPanel(
             set_submit_error.set(Some("Cannot link a document to itself.".to_string()));
             return;
         }
-        let relation = match relation_input.get().to_link_relation() {
-            Ok(rel) => rel,
-            Err(err) => {
-                set_submit_error.set(Some(err.to_string()));
-                return;
-            }
-        };
+        let relation = relation_input.get().to_link_relation();
         let raw_note = note_input.get();
         let note = if raw_note.trim().is_empty() {
             None

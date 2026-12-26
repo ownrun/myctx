@@ -6,7 +6,7 @@ use myctx_store::circles::{
     InviteCircleMemberParams, LinkDocumentCircleParams,
 };
 use myctx_store::documents as documents_domain;
-use myctx_types::{AuthScope, LinkRelation, McpAuditReason, ShortDescription, SpaceName};
+use myctx_types::{AuthScope, CircleName, LinkRelation, McpAuditReason, ShortDescription};
 use rmcp::model::CallToolResult;
 
 use super::{
@@ -137,7 +137,7 @@ pub async fn manage_circle(
         "`include_archived` is only valid for `action: \"list\"`.",
     )?;
     let act = action.as_str();
-    let circle = SpaceName::try_new(require_field(
+    let circle = CircleName::try_new(require_field(
         input.circle.as_deref(),
         format!("`circle` is required for `action: \"{act}\"`."),
     )?)?
@@ -333,9 +333,9 @@ pub async fn manage_document_access(
     let target_circle = input
         .circle
         .as_deref()
-        .map(SpaceName::try_new)
+        .map(CircleName::try_new)
         .transpose()?
-        .map(SpaceName::into_inner);
+        .map(CircleName::into_inner);
     let role = input.role;
     let access = input.access;
     let ctx = rw_ctx(deps, auth, reason);

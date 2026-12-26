@@ -137,7 +137,7 @@ pub(super) fn UploadStagingAndProgress(
                         } else {
                             view! {
                                 <div>
-                                    <strong class="mono-wrap">{choice.filename.clone()}</strong>
+                                    <strong class="mono-wrap">{choice.filename.as_str().to_string()}</strong>
                                     <span class="muted u-ml-8">
                                         {format_bytes(choice.size_bytes)}
                                     </span>
@@ -306,7 +306,7 @@ pub(super) fn UploadStagingAndProgress(
             let title = st
                 .active_file
                 .as_ref()
-                .map(|f| f.filename.clone())
+                .map(|f| f.filename.as_str().to_string())
                 .or_else(|| st.active_session.as_ref().map(|s| s.filename.clone()))
                 .unwrap_or_else(|| "Upload".to_string());
             let size_only = st.active_file.as_ref().map(|f| format_bytes(f.size_bytes));

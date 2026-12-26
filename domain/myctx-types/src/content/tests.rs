@@ -115,6 +115,22 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
 
     let rel = LinkRelation::try_new("  Evidence_For ")?;
     assert_eq!(rel.as_str(), "evidence_for");
+    assert_eq!(rel, LinkRelation::evidence_for());
+    [
+        (LinkRelation::related_to(), "related_to"),
+        (LinkRelation::part_of(), "part_of"),
+        (LinkRelation::evidence_for(), "evidence_for"),
+        (LinkRelation::supersedes(), "supersedes"),
+    ]
+    .into_iter()
+    .try_for_each(|(preset, expected)| -> Result<(), LinkRelationError> {
+        assert_eq!(preset.as_str(), expected);
+        assert_eq!(LinkRelation::try_new(expected)?, preset);
+        Ok(())
+    })?;
+    let rel_json = serde_json::to_string(&rel)?;
+    assert_eq!(serde_json::from_str::<LinkRelation>(&rel_json)?, rel);
+    assert!(serde_json::from_str::<LinkRelation>("\"part-of\"").is_err());
     assert_eq!(LinkRelation::try_new("  "), Err(LinkRelationError::Empty));
     assert_eq!(
         LinkRelation::try_new("a".repeat(LinkRelation::MAX_CHARS + 1)),

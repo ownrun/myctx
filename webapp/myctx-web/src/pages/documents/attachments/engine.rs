@@ -171,13 +171,16 @@ impl UploadController {
         if !self.can_upload_untracked() || self.upload_state.get_untracked().phase.is_busy() {
             return;
         }
-        let filename = file.name();
-        if let Err(err) = UploadFilename::try_new(filename.clone()) {
-            let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                "Rejected filename '{filename}': {err}"
-            )));
-            return;
-        }
+        let raw_filename = file.name();
+        let filename = match UploadFilename::try_new(raw_filename.clone()) {
+            Ok(name) => name,
+            Err(err) => {
+                let _ = self.on_flash.try_run(FlashMessage::err(format!(
+                    "Rejected filename '{raw_filename}': {err}"
+                )));
+                return;
+            }
+        };
         let size_bytes = file.size() as u64;
         let max_bytes = self
             .uploads_store
@@ -261,18 +264,19 @@ impl UploadController {
             return;
         }
         let is_secret = self.choice_secret.get_untracked();
-        let description = self.choice_description.get_untracked();
-        if choice.resuming_session_id.is_none() {
-            let trimmed_desc = description.trim();
-            if !trimmed_desc.is_empty()
-                && let Err(err) = ShortDescription::try_truncated(trimmed_desc)
-            {
-                let _ = self.on_flash.try_run(FlashMessage::err(format!(
-                    "Invalid file description: {err}"
-                )));
-                return;
+        let raw_description = self.choice_description.get_untracked();
+        let description = match ShortDescription::try_truncated(&raw_description) {
+            Ok(desc) => desc,
+            Err(err) => {
+                if choice.resuming_session_id.is_none() {
+                    let _ = self.on_flash.try_run(FlashMessage::err(format!(
+                        "Invalid file description: {err}"
+                    )));
+                    return;
+                }
+                ShortDescription::default()
             }
-        }
+        };
         let Some(file) = self.pending_file_handle.try_get_value().flatten() else {
             self.set_pending_choice.set(None);
             return;
@@ -476,7 +480,7 @@ impl UploadController {
         let on_auth_err = self.on_auth_err;
 
         spawn_local(async move {
-            let desc = meta.description.trim();
+            let desc = meta.description.as_str();
             let res = client
                 .upload_document_file(document_id, &file)
                 .description((!desc.is_empty()).then_some(desc))
@@ -782,38 +786,11 @@ impl UploadController {
                     let _ = set_upload_state.try_update(|s| {
                         s.status_note = Some("Starting upload...".to_string());
                     });
-                    let filename = match UploadFilename::try_new(&meta.filename) {
-                        Ok(name) => name,
-                        Err(err) => {
-                            set_upload_state.update(|s| {
-                                s.phase = UploadPhase::Error;
-                                s.error_text = Some(format!("Invalid filename: {err}"));
-                                s.status_note = None;
-                            });
-                            run.finish();
-                            return;
-                        }
-                    };
-                    let desc = meta.description.trim();
-                    let description = if desc.is_empty() {
-                        None
-                    } else {
-                        match ShortDescription::try_truncated(desc) {
-                            Ok(d) => Some(d),
-                            Err(err) => {
-                                set_upload_state.update(|s| {
-                                    s.phase = UploadPhase::Error;
-                                    s.error_text = Some(format!("Invalid description: {err}"));
-                                    s.status_note = None;
-                                });
-                                run.finish();
-                                return;
-                            }
-                        }
-                    };
+                    let description =
+                        (!meta.description.is_empty()).then(|| meta.description.clone());
                     let init_req = MultipartInitRequest {
                         is_secret: meta.is_secret,
-                        filename,
+                        filename: meta.filename.clone(),
                         total_size_bytes: meta.size_bytes,
                         description,
                         mime_type: (!meta.mime_type.is_empty()).then(|| meta.mime_type.clone()),
@@ -870,10 +847,10 @@ impl UploadController {
                                 replace_file_id: meta.replace_file_id,
                                 replace_filename: meta.replace_filename.clone(),
                                 is_secret: meta.is_secret,
-                                description: meta.description.trim().to_string(),
+                                description: meta.description.as_str().to_string(),
                                 upload_id: init_resp.upload_id,
                                 document_id,
-                                filename: meta.filename.clone(),
+                                filename: meta.filename.as_str().to_string(),
                                 size: meta.size_bytes,
                                 last_modified: meta.last_modified,
                                 part_size_bytes: init_resp.part_size_bytes,

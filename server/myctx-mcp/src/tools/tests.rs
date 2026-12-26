@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use super::*;
 use crate::schema::documents::{
-    GetDocumentInput, ManageDocumentAction, ManageDocumentInput, OrientInput, SaveDocumentInput,
-    SearchDocumentsInput,
+    GetDocumentInput, ManageDocumentAction, ManageDocumentInput, OrientInput,
+    SaveDocumentCircleLink, SaveDocumentInput, SearchDocumentsInput,
 };
 use crate::schema::files::{CreateUploadLinkInput, GetFileInput, UploadFileInput};
 use crate::schema::secrets::GetSecretInput;
@@ -467,6 +467,85 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
     .err()
     .context("a source-only client cannot request a record field")?;
     assert_insufficient_scope(err, &["context:read"])?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn circle_tool_inputs_reject_reserved_circle_names_before_db_access() -> anyhow::Result<()> {
+    let (deps, _dir) = test_deps(false)?;
+    let ctx_rw_share = auth_with_scopes(&[
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::SharingWrite,
+    ])?;
+
+    let err = save_document(
+        &deps,
+        &ctx_rw_share,
+        SaveDocumentInput {
+            id: None,
+            expected_version: None,
+            space: None,
+            title: Some("Notes".to_string()),
+            body: Some("Body".to_string()),
+            tags: None,
+            search_aliases: None,
+            external_key: None,
+            starts_on: None,
+            ends_on: None,
+            clear_fields: None,
+            circles: Some(vec![SaveDocumentCircleLink {
+                circle: "postgres".to_string(),
+                access: None,
+            }]),
+            co_owners: None,
+            reason: "test reserved circle".to_string(),
+        },
+    )
+    .await
+    .err()
+    .context("save_document must reject reserved circle name")?;
+    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
+
+    let err = manage_circle(
+        &deps,
+        &ctx_rw_share,
+        ManageCircleInput {
+            action: ManageCircleAction::Create,
+            circle: Some("pg_admin".to_string()),
+            description: None,
+            auto_co_own: None,
+            member: None,
+            role: None,
+            include_archived: None,
+            confirm_share_secret: None,
+            reason: Some("test reserved circle".to_string()),
+        },
+    )
+    .await
+    .err()
+    .context("manage_circle must reject reserved circle name")?;
+    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
+
+    let err = manage_document_access(
+        &deps,
+        &ctx_rw_share,
+        ManageDocumentAccessInput {
+            id: Uuid::now_v7().to_string(),
+            action: ManageDocumentAccessAction::LinkCircle,
+            member: None,
+            role: None,
+            circle: Some("space_family".to_string()),
+            access: None,
+            confirm_share_secret: None,
+            reason: "test reserved circle".to_string(),
+        },
+    )
+    .await
+    .err()
+    .context("manage_document_access must reject reserved circle name")?;
+    assert_eq!(err.mcp_error_payload().error.code, ErrorCode::InvalidInput);
 
     Ok(())
 }

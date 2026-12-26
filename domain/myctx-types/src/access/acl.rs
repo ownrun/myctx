@@ -1,7 +1,12 @@
+use std::fmt;
+use std::ops::Deref;
+use std::str::FromStr;
+
 use nutype::nutype;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::auth::Username;
 use crate::macros::to_ascii_lowercase_string;
 
 // Access role on a document or circle (`read < write < owner`).
@@ -200,9 +205,11 @@ pub enum CircleNameError {
     InvalidStart,
     #[error("circle name must match ^[a-z][a-z0-9_-]*$")]
     InvalidCharacters,
+    #[error("circle name {0:?} is reserved and not allowed")]
+    Reserved(String),
 }
 
-/// Validated circle slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
+/// Validated circle slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased, never reserved).
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = CircleName::validate, error = CircleNameError),
@@ -227,13 +234,17 @@ pub struct CircleName(String);
 
 impl CircleName {
     fn validate(s: &str) -> Result<(), CircleNameError> {
-        // Every circle also names a space.
+        // Every circle also names a space and must match SQL `circles_name_check`.
         SpaceName::validate(s).map_err(|err| match err {
             SpaceNameError::Empty => CircleNameError::Empty,
             SpaceNameError::InvalidStart => CircleNameError::InvalidStart,
             SpaceNameError::InvalidCharacters => CircleNameError::InvalidCharacters,
             SpaceNameError::TooLong { max, actual } => CircleNameError::TooLong { max, actual },
-        })
+        })?;
+        if Username::is_reserved(s) {
+            return Err(CircleNameError::Reserved(s.to_string()));
+        }
+        Ok(())
     }
 
     pub fn as_str(&self) -> &str {
@@ -254,30 +265,18 @@ pub enum SpaceNameError {
 }
 
 /// Validated space slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
-#[nutype(
-    sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = SpaceName::validate, error = SpaceNameError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
 pub struct SpaceName(String);
 
 impl SpaceName {
     pub(super) const MAX_CHARS: usize = 63;
+
+    pub fn try_new(raw: impl Into<String>) -> Result<Self, SpaceNameError> {
+        let s = raw.into().trim().to_ascii_lowercase();
+        Self::validate(&s)?;
+        Ok(Self(s))
+    }
 
     fn validate(s: &str) -> Result<(), SpaceNameError> {
         let mut chars = s.chars();
@@ -307,8 +306,90 @@ impl SpaceName {
             .transpose()
     }
 
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+
     pub fn as_str(&self) -> &str {
-        self.as_ref()
+        &self.0
+    }
+}
+
+impl fmt::Display for SpaceName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for SpaceName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for SpaceName {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl FromStr for SpaceName {
+    type Err = SpaceNameError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_new(s)
+    }
+}
+
+impl TryFrom<String> for SpaceName {
+    type Error = SpaceNameError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl TryFrom<&str> for SpaceName {
+    type Error = SpaceNameError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for SpaceName {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+impl From<CircleName> for SpaceName {
+    fn from(circle: CircleName) -> Self {
+        Self(circle.into_inner())
+    }
+}
+
+impl From<&CircleName> for SpaceName {
+    fn from(circle: &CircleName) -> Self {
+        Self(circle.as_str().to_string())
+    }
+}
+
+impl From<Username> for SpaceName {
+    fn from(username: Username) -> Self {
+        Self(username.into_inner())
+    }
+}
+
+impl From<&Username> for SpaceName {
+    fn from(username: &Username) -> Self {
+        Self(username.as_str().to_string())
     }
 }
 

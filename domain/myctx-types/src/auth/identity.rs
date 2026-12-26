@@ -76,8 +76,8 @@ impl Username {
         Ok(())
     }
 
-    /// Reserved PostgreSQL and myctx static/system role names forbidden as usernames.
-    const RESERVED: &[&str] = &[
+    /// Reserved PostgreSQL and myctx static/system role names forbidden as usernames and circles.
+    pub(crate) const RESERVED: &[&str] = &[
         "postgres",
         "context",
         "myctx_mcp",
@@ -87,7 +87,7 @@ impl Username {
         "public",
     ];
 
-    fn is_reserved(s: &str) -> bool {
+    pub(crate) fn is_reserved(s: &str) -> bool {
         Self::RESERVED.contains(&s) || s.starts_with("space_") || s.starts_with("pg_")
     }
 

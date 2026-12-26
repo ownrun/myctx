@@ -1,9 +1,13 @@
 use std::collections::BTreeSet;
+use std::fmt;
+use std::ops::Deref;
+use std::str::FromStr;
 
 use nutype::nutype;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::ValidationError;
-use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
+use crate::macros::truncate_single_line;
 
 single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
@@ -179,30 +183,38 @@ pub enum LinkRelationError {
 }
 
 /// Typed document-link relation slug (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased).
-#[nutype(
-    sanitize(trim, with = to_ascii_lowercase_string),
-    validate(with = LinkRelation::validate, error = LinkRelationError),
-    derive(
-        Debug,
-        Clone,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        Display,
-        AsRef,
-        Deref,
-        TryFrom,
-        FromStr,
-        Serialize,
-        Deserialize,
-    )
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
 pub struct LinkRelation(String);
 
 impl LinkRelation {
     pub(super) const MAX_CHARS: usize = 32;
+
+    pub fn try_new(raw: impl Into<String>) -> Result<Self, LinkRelationError> {
+        let s = raw.into().trim().to_ascii_lowercase();
+        Self::validate(&s)?;
+        Ok(Self(s))
+    }
+
+    /// Preset relation `"related_to"`.
+    pub fn related_to() -> Self {
+        Self("related_to".to_string())
+    }
+
+    /// Preset relation `"part_of"`.
+    pub fn part_of() -> Self {
+        Self("part_of".to_string())
+    }
+
+    /// Preset relation `"evidence_for"`.
+    pub fn evidence_for() -> Self {
+        Self("evidence_for".to_string())
+    }
+
+    /// Preset relation `"supersedes"`.
+    pub fn supersedes() -> Self {
+        Self("supersedes".to_string())
+    }
 
     fn validate(s: &str) -> Result<(), LinkRelationError> {
         if s.is_empty() {
@@ -228,8 +240,66 @@ impl LinkRelation {
         Ok(())
     }
 
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+
     pub fn as_str(&self) -> &str {
-        self.as_ref()
+        &self.0
+    }
+}
+
+impl fmt::Display for LinkRelation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for LinkRelation {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for LinkRelation {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl FromStr for LinkRelation {
+    type Err = LinkRelationError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_new(s)
+    }
+}
+
+impl TryFrom<String> for LinkRelation {
+    type Error = LinkRelationError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl TryFrom<&str> for LinkRelation {
+    type Error = LinkRelationError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl<'de> Deserialize<'de> for LinkRelation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
     }
 }
 

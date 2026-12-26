@@ -22,8 +22,8 @@ use myctx_store::documents::{
 use myctx_store::files::{archive_file, restore_file};
 use myctx_store::{MemberOrder, classify_file_storage, load_my_circles, load_whoami};
 use myctx_types::{
-    AuthScope, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason, SourceUuid,
-    SpaceName, Tag,
+    AuthScope, CircleName, DocumentTitle, DocumentUuid, ExternalKey, FileUuid, McpAuditReason,
+    SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
@@ -706,7 +706,7 @@ fn parse_create_circles(
     let mut seen = HashSet::with_capacity(raw.len());
     raw.into_iter()
         .map(|link| {
-            let circle_name = SpaceName::try_new(&link.circle)?.into_inner();
+            let circle_name = CircleName::try_new(&link.circle)?.into_inner();
             if !seen.insert(circle_name.clone()) {
                 return Err(AppError::tool(
                     ErrorCode::InvalidInput,
