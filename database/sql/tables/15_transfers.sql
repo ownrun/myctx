@@ -8,7 +8,7 @@ CREATE TABLE mcp.blob_uploads (
   document_id uuid NOT NULL,
   replace_file_id uuid,
   capability_token_hash bytea CHECK (capability_token_hash IS NULL OR octet_length(capability_token_hash) = 32),
-  store_name text NOT NULL CHECK (store_name ~ '^[a-z][a-z0-9_]{0,31}$'),
+  store_name context.store_name NOT NULL,
   store_id uuid NOT NULL,
   blob_id uuid NOT NULL UNIQUE,
   s3_key text NOT NULL CHECK (btrim(s3_key) <> ''),
@@ -20,9 +20,9 @@ CREATE TABLE mcp.blob_uploads (
   chunk_size_bytes integer DEFAULT 1048576 NOT NULL CHECK (chunk_size_bytes = 1048576),
   chunks_per_part integer NOT NULL CHECK (chunks_per_part >= 5 AND chunks_per_part <= 5119),
   gen_id bigint NOT NULL CHECK (gen_id >= 1 AND gen_id <= '4294967295'::bigint),
-  gen_commitment text NOT NULL CHECK (gen_commitment ~ '^[0-9a-f]{64}$'),
+  gen_commitment context.generation_commitment NOT NULL,
   encrypted_dek bytea,
-  filename text NOT NULL,
+  filename context.upload_filename NOT NULL,
   description text DEFAULT '' NOT NULL,
   declared_mime_type text,
   resolved_mime_type text,
@@ -36,13 +36,13 @@ CREATE TABLE mcp.blob_uploads (
   in_flight_lease_epoch bigint DEFAULT 0 NOT NULL CHECK (in_flight_lease_epoch >= 0),
   in_flight_until timestamptz,
   sha256_checkpoint bytea CHECK (sha256_checkpoint IS NULL OR octet_length(sha256_checkpoint) = 106),
-  computed_sha256 text CHECK (computed_sha256 IS NULL OR computed_sha256 ~ '^[0-9a-f]{64}$'),
-  expected_sha256 text CHECK (expected_sha256 IS NULL OR expected_sha256 ~ '^[0-9a-f]{64}$'),
-  status text DEFAULT 'initializing' NOT NULL,
+  computed_sha256 context.sha256_hex,
+  expected_sha256 context.sha256_hex,
+  status context.multipart_upload_status DEFAULT 'initializing' NOT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   expires_at timestamptz NOT NULL,
-  agent_id text,
+  agent_id context.agent_id,
   is_secret boolean DEFAULT FALSE NOT NULL,
   declaration_digest bytea,
   CONSTRAINT blob_uploads_check CHECK (part_size_bytes = (chunks_per_part::bigint * chunk_size_bytes::bigint)),
@@ -88,15 +88,6 @@ CREATE TABLE mcp.blob_uploads (
   CONSTRAINT blob_uploads_check8 CHECK (
     (status NOT IN ('completing', 'object_committed', 'published'))
     OR next_part_number = (total_parts + 1) AND computed_sha256 IS NOT NULL AND resolved_mime_type IS NOT NULL
-  ),
-  CONSTRAINT blob_uploads_status_check CHECK (
-    status IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
-  ),
-  CONSTRAINT blob_uploads_filename_check CHECK (
-    filename <> ''
-    AND filename = btrim(filename)
-    AND char_length(filename) <= 1024
-    AND filename !~ '[[:cntrl:]]'
   )
 );
 CREATE INDEX idx_mcp_blob_uploads_sweeper ON mcp.blob_uploads (status, expires_at, updated_at)

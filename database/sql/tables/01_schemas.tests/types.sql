@@ -1,0 +1,78 @@
+-- Each type accepts the first list of values and refuses the second one.
+BEGIN;
+
+DO $$
+DECLARE
+  same_text constant text[] := ARRAY[
+    ' a', 'a ', E'a\nb', E'a\tb', 'a' || chr(127), 'a' || chr(133) || 'b', chr(160) || 'a', 'a' || chr(12288), chr(8232)
+  ];
+  same_name constant text[] := ARRAY['', 'A', '1a', '_a', 'a b', ' a', 'a ', 'a.', 'é', E'a\n'];
+  digest constant text := repeat('0a', 32);
+  bad_digest constant text[] := ARRAY['', repeat('a', 63), repeat('a', 65), repeat('A', 64), repeat('g', 64)];
+  t record;
+  untested text;
+  v text;
+BEGIN
+  CREATE TEMP TABLE cases (name text, good text[], bad text[]) ON COMMIT DROP;
+  INSERT INTO cases VALUES
+  ('line', ARRAY['', 'a', 'a b', 'Büro 東京'], same_text),
+  ('document_title', ARRAY['a', repeat('é', 300)], same_text || ARRAY['', repeat('é', 301)]),
+  ('display_name', ARRAY['', repeat('é', 120)], same_text || repeat('é', 121)),
+  ('short_description', ARRAY['', repeat('é', 500)], same_text || repeat('é', 501)),
+  ('audit_reason', ARRAY['a', repeat('é', 500)], same_text || ARRAY['', repeat('é', 501)]),
+  ('agent_name', ARRAY['a', repeat('é', 80)], same_text || ARRAY['', repeat('é', 81)]),
+  ('source_name', ARRAY['a', repeat('é', 120)], same_text || ARRAY['', repeat('é', 121)]),
+  ('upload_filename', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
+  ('external_key', ARRAY['a', repeat('é', 200)], same_text || ARRAY['', repeat('é', 201)]),
+  ('stored_oidc_issuer', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
+  ('oidc_subject', ARRAY['a', repeat('é', 512)], same_text || ARRAY['', repeat('é', 513)]),
+  ('username', ARRAY['a', 'a_1', repeat('a', 63)], same_name || ARRAY['a-b', repeat('a', 64)]),
+  ('space_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
+  ('circle_name', ARRAY['a', 'a_1-b', repeat('a', 63)], same_name || repeat('a', 64)),
+  ('link_relation', ARRAY['a', 'a_1', repeat('a', 32)], same_name || ARRAY['a-b', repeat('a', 33)]),
+  (
+    'store_name', ARRAY['a', 'a_1', 'inline_2', repeat('a', 32)],
+    same_name || ARRAY['a-b', repeat('a', 33), 'inline', 'sha256']
+  ),
+  (
+    'oidc_provider_id', ARRAY['a', '1a', 'a_1-b', repeat('a', 32)],
+    ARRAY['', 'A', '_a', '-a', ' a', 'a ', 'é', repeat('a', 33)]
+  ),
+  ('sha256_hex', ARRAY[digest], bad_digest),
+  ('agent_id', ARRAY[digest], bad_digest),
+  ('generation_commitment', ARRAY[digest], bad_digest),
+  (
+    'secret_field_key', ARRAY['a', ' a ', repeat('é', 128)],
+    ARRAY['', '  ', chr(160), E'a\nb', 'a' || chr(127), repeat('é', 129)]
+  ),
+  ('acl_role', ARRAY['read', 'write', 'owner'], ARRAY['', 'Read', 'admin']),
+  ('circle_access', ARRAY['read', 'write'], ARRAY['', 'Read', 'owner']),
+  ('approval_decision', ARRAY['pending', 'once', 'always'], ARRAY['', 'Once', 'never']),
+  ('source_kind', ARRAY['imap', 'paperless'], ARRAY['', 'IMAP', 'webdav']),
+  (
+    'multipart_upload_status',
+    ARRAY['initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted'],
+    ARRAY['', 'Open', 'closed']
+  ),
+  ('auth_transaction_purpose', ARRAY['login', 'invite', 'link', 'reauth'], ARRAY['', 'Login', 'logout']);
+
+  SELECT string_agg(typname, ', ') INTO untested FROM pg_type
+  WHERE typtype = 'd' AND typnamespace = 'context'::regnamespace AND typname NOT IN (SELECT name FROM cases);
+  ASSERT untested IS NULL, 'add cases for ' || untested;
+
+  FOR t IN SELECT * FROM cases LOOP
+    FOREACH v IN ARRAY t.good LOOP
+      EXECUTE format('SELECT %L::context.%I', v, t.name);
+    END LOOP;
+    FOREACH v IN ARRAY t.bad LOOP
+      BEGIN
+        EXECUTE format('SELECT %L::context.%I', v, t.name);
+      EXCEPTION WHEN check_violation THEN CONTINUE;
+      END;
+      RAISE EXCEPTION '% accepts %', t.name, quote_literal(v);
+    END LOOP;
+  END LOOP;
+END;
+$$;
+
+ROLLBACK;

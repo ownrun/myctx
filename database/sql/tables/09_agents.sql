@@ -4,11 +4,11 @@
 -- token refreshes and individual secret decisions never change the limits.
 CREATE TABLE vault.agents (
   user_id uuid NOT NULL,
-  agent_id text NOT NULL,
-  default_name text,
-  custom_name text,
-  issuer text,
-  subject text,
+  agent_id context.agent_id NOT NULL,
+  default_name context.agent_name,
+  custom_name context.agent_name,
+  issuer context.stored_oidc_issuer,
+  subject context.oidc_subject,
   client_id text,
   fallback_name boolean DEFAULT false NOT NULL,
   last_seen timestamptz,
@@ -17,12 +17,6 @@ CREATE TABLE vault.agents (
   access_revision bigint DEFAULT 0 NOT NULL,
   CONSTRAINT agent_names_pkey PRIMARY KEY (user_id, agent_id),
   CONSTRAINT agent_names_user_id_fkey FOREIGN KEY (user_id) REFERENCES context.users (id) ON DELETE CASCADE,
-  CONSTRAINT agent_names_custom_name_check CHECK (
-    char_length(custom_name) >= 1
-    AND char_length(custom_name) <= 80
-    AND custom_name = btrim(custom_name)
-    AND custom_name !~ '[[:cntrl:]]'
-  ),
   CONSTRAINT agent_identity CHECK (
     issuer IS null AND subject IS null AND client_id IS null AND default_name IS NOT null
     OR coalesce(issuer, '') <> ''
@@ -39,9 +33,9 @@ ALTER TABLE vault.agents ENABLE ROW LEVEL SECURITY;
 -- registration is created just because an MCP client initialized.
 CREATE TABLE vault.agent_hints (
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
-  agent_id text NOT NULL,
+  agent_id context.agent_id NOT NULL,
   binding text NOT NULL,
-  reported_name text NOT NULL CHECK (octet_length(reported_name) >= 1 AND octet_length(reported_name) <= 80),
+  reported_name context.agent_name NOT NULL,
   seen_at timestamptz DEFAULT clock_timestamp() NOT NULL,
   PRIMARY KEY (user_id, agent_id, binding)
 );
@@ -52,7 +46,7 @@ ALTER TABLE vault.agent_hints ENABLE ROW LEVEL SECURITY;
 -- different bearers to authorize a request. Do not store tokens or nonces.
 CREATE TABLE vault.agent_scopes (
   user_id uuid NOT NULL,
-  agent_id text NOT NULL,
+  agent_id context.agent_id NOT NULL,
   scopes text[] NOT NULL,
   expires_at timestamptz NOT NULL,
   PRIMARY KEY (user_id, agent_id, scopes),
@@ -63,7 +57,7 @@ ALTER TABLE vault.agent_scopes ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE vault.agent_documents (
   user_id uuid NOT NULL,
-  agent_id text NOT NULL,
+  agent_id context.agent_id NOT NULL,
   document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
   PRIMARY KEY (user_id, agent_id, document_id),
   CONSTRAINT agent_documents_user_id_agent_id_fkey FOREIGN KEY (user_id, agent_id)
@@ -73,8 +67,8 @@ ALTER TABLE vault.agent_documents ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE vault.agent_circles (
   user_id uuid NOT NULL,
-  agent_id text NOT NULL,
-  circle text NOT NULL,
+  agent_id context.agent_id NOT NULL,
+  circle context.circle_name NOT NULL,
   PRIMARY KEY (user_id, agent_id, circle),
   CONSTRAINT agent_circles_user_id_agent_id_fkey FOREIGN KEY (user_id, agent_id)
   REFERENCES vault.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,

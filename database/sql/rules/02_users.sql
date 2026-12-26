@@ -309,8 +309,8 @@ BEGIN
     RETURN QUERY
     SELECT
       v_existing.id,
-      v_existing.username,
-      v_existing.display_name,
+      v_existing.username::text,
+      v_existing.display_name::text,
       v_existing.enabled,
       FALSE;
     RETURN;
@@ -358,8 +358,8 @@ BEGIN
     RETURN QUERY
     SELECT
       v_existing.id,
-      v_existing.username,
-      v_existing.display_name,
+      v_existing.username::text,
+      v_existing.display_name::text,
       v_existing.enabled,
       FALSE;
     RETURN;
@@ -423,7 +423,7 @@ BEGIN
 
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'oidc_auto_provision', true);
-  PERFORM pg_catalog.set_config('myctx.reason', 'auto-provisioned via ' || v_issuer, true);
+  PERFORM pg_catalog.set_config('myctx.reason', left('auto-provisioned via ' || v_issuer, 500), true);
 
   BEGIN
     INSERT INTO context.users (username, display_name, enabled)
@@ -447,7 +447,7 @@ BEGIN
     )
     VALUES (
       'mcp.user_identities', 'INSERT', NULL, NULL, v_username,
-      NULL, 'oidc_auto_provision', 'auto-provisioned via ' || v_issuer,
+      NULL, 'oidc_auto_provision', left('auto-provisioned via ' || v_issuer, 500),
       ARRAY['issuer', 'subject'],
       NULL,
       jsonb_build_object('user_id', v_user_id, 'issuer', v_issuer, 'subject', v_subject)
@@ -495,7 +495,7 @@ GRANT EXECUTE ON FUNCTION mcp.provision_oidc_user(text, text, text, text, text, 
 CREATE FUNCTION mcp.redeem_invite(
   p_token_hash bytea, p_issuer text, p_subject text, p_email text DEFAULT ''::text, p_email_verified boolean
   DEFAULT false
-) RETURNS TABLE (user_id uuid, username text, display_name text)
+) RETURNS TABLE (user_id uuid, username context.username, display_name context.display_name)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
 DECLARE
   v_issuer          TEXT := btrim(COALESCE(p_issuer, ''));
@@ -907,8 +907,7 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_users_after_rename_space_sync();
 CREATE FUNCTION context.trg_users_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 BEGIN
-  NEW.username     := lower(btrim(COALESCE(NEW.username, '')));
-  NEW.display_name := btrim(COALESCE(NEW.display_name, ''));
+  NEW.display_name := COALESCE(NEW.display_name, '');
 
   IF TG_OP = 'INSERT' THEN
     -- Serialize users <-> circles namespace collision check under shared per-name advisory lock

@@ -182,11 +182,11 @@ BEGIN
 
   -- 7. An agent limited to some documents cannot see the other keys or take one of them.
   RESET ROLE;
-  INSERT INTO vault.agents (user_id, agent_id, default_name, selected_only) VALUES (v_mom, 'k-agent', 'Agent', true);
-  INSERT INTO vault.agent_documents (user_id, agent_id, document_id) VALUES (v_mom, 'k-agent', v_private);
+  INSERT INTO vault.agents (user_id, agent_id, default_name, selected_only) VALUES (v_mom, repeat('a', 64), 'Agent', true);
+  INSERT INTO vault.agent_documents (user_id, agent_id, document_id) VALUES (v_mom, repeat('a', 64), v_private);
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
-  PERFORM set_config('myctx.agent_id', 'k-agent', true);
+  PERFORM set_config('myctx.agent_id', repeat('a', 64), true);
   IF EXISTS (SELECT FROM context.document_keys)
      OR EXISTS (SELECT FROM context.find_document_by_key('k_mom', 'plan')) THEN
     RAISE EXCEPTION 'FAIL: a limited agent sees keys of other documents';

@@ -1,4 +1,5 @@
--- The schemas, and the functions that columns call. Changing one of these needs a migration.
+-- The schemas, the types of columns, and the functions that columns call.
+-- Changing one of these needs a migration.
 
 -- request_reported_name() names a table that comes later.
 SET LOCAL check_function_bodies = off;
@@ -7,6 +8,53 @@ CREATE SCHEMA context;
 CREATE SCHEMA vault;
 CREATE SCHEMA mcp;
 CREATE SCHEMA ingest;
+
+-- Types for text. The Rust type with the same name accepts the same values: `space_name` is
+-- `SpaceName`. Change both together.
+
+-- One line of text: no control characters, no space of any kind at the start or end.
+CREATE DOMAIN context.line AS text
+CHECK (value !~ '[\u0001-\u001f\u007f-\u009f]')
+CHECK (value !~ '^[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
+CHECK (value !~ '[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$');
+CREATE DOMAIN context.document_title AS context.line CHECK (char_length(value) BETWEEN 1 AND 300);
+CREATE DOMAIN context.display_name AS context.line CHECK (char_length(value) <= 120);
+CREATE DOMAIN context.short_description AS context.line CHECK (char_length(value) <= 500);
+CREATE DOMAIN context.audit_reason AS context.line CHECK (char_length(value) BETWEEN 1 AND 500);
+CREATE DOMAIN context.agent_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 80);
+CREATE DOMAIN context.source_name AS context.line CHECK (char_length(value) BETWEEN 1 AND 120);
+CREATE DOMAIN context.upload_filename AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
+CREATE DOMAIN context.external_key AS context.line CHECK (char_length(value) BETWEEN 1 AND 200);
+CREATE DOMAIN context.stored_oidc_issuer AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
+CREATE DOMAIN context.oidc_subject AS context.line CHECK (char_length(value) BETWEEN 1 AND 512);
+
+-- Names that start with a letter.
+CREATE DOMAIN context.username AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,62}$');
+CREATE DOMAIN context.space_name AS text CHECK (value ~ '^[a-z][a-z0-9_-]{0,62}$');
+CREATE DOMAIN context.circle_name AS context.space_name;
+CREATE DOMAIN context.link_relation AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,31}$');
+CREATE DOMAIN context.store_name AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,31}$' AND value NOT IN ('sha256', 'inline'));
+CREATE DOMAIN context.oidc_provider_id AS text CHECK (value ~ '^[a-z0-9][a-z0-9_-]{0,31}$');
+
+CREATE DOMAIN context.sha256_hex AS text CHECK (value ~ '^[0-9a-f]{64}$');
+CREATE DOMAIN context.agent_id AS context.sha256_hex;
+CREATE DOMAIN context.generation_commitment AS context.sha256_hex;
+
+-- Any character but control characters. Spaces alone are not a key.
+CREATE DOMAIN context.secret_field_key AS text
+CHECK (char_length(value) <= 128)
+CHECK (value !~ '[\u0001-\u001f\u007f-\u009f]')
+CHECK (value ~ '[^ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]');
+
+-- Closed lists.
+CREATE DOMAIN context.acl_role AS text CHECK (value IN ('read', 'write', 'owner'));
+CREATE DOMAIN context.circle_access AS text CHECK (value IN ('read', 'write'));
+CREATE DOMAIN context.approval_decision AS text CHECK (value IN ('pending', 'once', 'always'));
+CREATE DOMAIN context.source_kind AS text CHECK (value IN ('imap', 'paperless'));
+CREATE DOMAIN context.multipart_upload_status AS text CHECK (
+  value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
+);
+CREATE DOMAIN context.auth_transaction_purpose AS text CHECK (value IN ('login', 'invite', 'link', 'reauth'));
 
 -- Only the same bearer may supply a request's reported-name snapshot.
 -- A refreshed token may reuse the account's display label, never its nonce.

@@ -157,7 +157,7 @@ BEGIN
     -- Writes fail closed with 42501
     v_blocked := FALSE;
     BEGIN
-      INSERT INTO context.circles (name) VALUES ('__lc_probe_empty_guc');
+      INSERT INTO context.circles (name) VALUES ('probe_empty_guc');
     EXCEPTION WHEN insufficient_privilege THEN
       v_blocked := TRUE;
     END;
@@ -320,7 +320,7 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.reason', 'offline cli add user', true);
 
   INSERT INTO context.users (username, display_name, enabled)
-  VALUES ('  U7_Newbie  ', '  New Kid  ', TRUE)
+  VALUES ('u7_newbie', 'New Kid', TRUE)
   RETURNING id INTO v_newbie_uid;
 
   INSERT INTO context.users (username, display_name, enabled)
@@ -461,7 +461,7 @@ BEGIN
   END IF;
 
   -- Valid offline rename succeeds and syncs personal space (even with vaulted documents!)
-  UPDATE context.users SET username = '  U7_Rename_Dst  ' WHERE id = v_rename_uid;
+  UPDATE context.users SET username = 'u7_rename_dst' WHERE id = v_rename_uid;
 
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
@@ -526,8 +526,6 @@ BEGIN
     format('INSERT INTO context.documents (space, title, body, external_key) VALUES (''u7_member'', ''Planted'', %L, %L)',
            '- **Message-Keys:** email:' || v_key_src32 || ':000000000000000000000000', v_key_thread),
     format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)', v_rename_triage),
-    -- padded: trg_documents_before_write trims the key, so the guard must fire after it
-    format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)', '  ' || v_key_thread),
     format('INSERT INTO context.documents (space, title, external_key) VALUES (''u7_member'', ''Planted'', %L)',
            'paperless:' || v_key_src32 || ':2'),
     -- no such source
@@ -1035,6 +1033,13 @@ BEGIN
       RAISE EXCEPTION 'FAIL: slug % mapped to unsafe username %', v_text, v_prov_user;
     END IF;
   END LOOP;
+
+  -- The issuer can be longer than the reason in the history.
+  SELECT username INTO v_prov_user
+  FROM mcp.provision_oidc_user('https://' || repeat('i', 1008) || '.example', 'long-issuer', 'long_issuer', '', '', FALSE, '{}');
+  IF v_prov_user <> 'long_issuer' THEN
+    RAISE EXCEPTION 'FAIL: a long issuer mapped to username %', v_prov_user;
+  END IF;
 
   -- 7f. myctx_user CANNOT execute mcp.provision_oidc_user
   RESET SESSION AUTHORIZATION;

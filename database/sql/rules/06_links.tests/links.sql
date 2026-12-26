@@ -57,17 +57,17 @@ BEGIN
   VALUES (v_shared_ro, v_carol_uid, 'read');
 
   -- ==========================================================================
-  -- 2. Link / Normalization / Note Update / No-Op Audit Skip / Validation Guards
+  -- 2. Link / Note Update / No-Op Audit Skip / Validation Guards
   -- ==========================================================================
   INSERT INTO context.document_links (from_id, to_id, relation, note)
-  VALUES (v_home_doc2, v_home_doc, '  Evidence_For  ', '  Joint lease exhibit A  ');
+  VALUES (v_home_doc2, v_home_doc, 'evidence_for', 'Joint lease exhibit A');
 
   SELECT relation, note INTO v_rel, v_note
   FROM context.document_links
   WHERE from_id = v_home_doc2 AND to_id = v_home_doc;
 
   IF v_rel <> 'evidence_for' OR v_note <> 'Joint lease exhibit A' THEN
-    RAISE EXCEPTION 'FAIL: expected normalized relation/note, got % / %', v_rel, v_note;
+    RAISE EXCEPTION 'FAIL: expected the saved relation/note, got % / %', v_rel, v_note;
   END IF;
 
   SELECT COUNT(*) INTO v_audit_before
@@ -77,9 +77,9 @@ BEGIN
     RAISE EXCEPTION 'FAIL: expected 1 audit row on INSERT, got %', v_audit_before;
   END IF;
 
-  -- No-op UPDATE (same note after trim) must NOT emit an audit row
+  -- No-op UPDATE (same note) must NOT emit an audit row
   UPDATE context.document_links
-  SET note = '  Joint lease exhibit A  '
+  SET note = 'Joint lease exhibit A'
   WHERE from_id = v_home_doc2 AND to_id = v_home_doc AND relation = 'evidence_for';
 
   SELECT COUNT(*) INTO v_audit_after

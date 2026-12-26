@@ -27,7 +27,7 @@ CREATE TABLE context.embedding_users (
 ALTER TABLE context.embedding_users ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE context.embedding_circles (
-  circle text PRIMARY KEY REFERENCES context.circles (name) ON DELETE CASCADE,
+  circle context.circle_name PRIMARY KEY REFERENCES context.circles (name) ON DELETE CASCADE,
   include_files boolean DEFAULT FALSE NOT NULL
 );
 ALTER TABLE context.embedding_circles ENABLE ROW LEVEL SECURITY;

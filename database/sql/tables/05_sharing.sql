@@ -2,7 +2,7 @@
 
 CREATE TABLE context.document_members (
   document_id uuid NOT NULL REFERENCES context.documents (id),
-  role text NOT NULL CHECK (role IN ('owner', 'write', 'read')),
+  role context.acl_role NOT NULL,
   from_version integer DEFAULT 1 NOT NULL CHECK (from_version >= 1),
   from_secret_version integer DEFAULT 1 NOT NULL CHECK (from_secret_version >= 1),
   added_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
@@ -15,8 +15,8 @@ ALTER TABLE context.document_members ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE context.document_circles (
   document_id uuid NOT NULL REFERENCES context.documents (id),
-  circle text NOT NULL REFERENCES context.circles (name),
-  access text DEFAULT 'write' NOT NULL CHECK (access IN ('write', 'read')),
+  circle context.circle_name NOT NULL REFERENCES context.circles (name),
+  access context.circle_access DEFAULT 'write' NOT NULL,
   from_version integer DEFAULT 1 NOT NULL CHECK (from_version >= 1),
   from_secret_version integer DEFAULT 1 NOT NULL CHECK (from_secret_version >= 1),
   added_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,

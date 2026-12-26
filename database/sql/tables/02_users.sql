@@ -2,27 +2,23 @@
 
 CREATE TABLE context.users (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
-  username text NOT NULL UNIQUE,
-  display_name text DEFAULT '' NOT NULL CHECK (char_length(display_name) <= 120),
+  username context.username NOT NULL UNIQUE,
+  display_name context.display_name DEFAULT '' NOT NULL,
   enabled boolean DEFAULT true NOT NULL,
   tokens_valid_after timestamptz DEFAULT '-infinity' NOT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   merged_into_user_id uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   limit_new_agents boolean DEFAULT false NOT NULL,
-  CONSTRAINT chk_context_users_no_self_merge CHECK (merged_into_user_id IS null OR merged_into_user_id <> id),
-  CONSTRAINT users_username_check CHECK (
-    username ~ '^[a-z][a-z0-9_]*$'
-    AND char_length(username) <= 63
-  )
+  CONSTRAINT chk_context_users_no_self_merge CHECK (merged_into_user_id IS null OR merged_into_user_id <> id)
 );
 CREATE INDEX idx_context_users_enabled ON context.users (id) WHERE enabled;
 COMMENT ON TABLE context.users IS
 'SQL-managed user accounts with immutable UUIDv7 id, renameable unique username, enabled flag, tokens_valid_after cutoff, and optional merged_into_user_id tombstone. Runtime proxy reads solely via mcp.users_ro; account lifecycle operations run offline via CLI.';
 
 CREATE TABLE mcp.user_identities (
-  issuer text NOT NULL CHECK (btrim(issuer) <> '' AND issuer = btrim(issuer)),
-  subject text NOT NULL CHECK (btrim(subject) <> '' AND subject = btrim(subject)),
+  issuer context.stored_oidc_issuer NOT NULL,
+  subject context.oidc_subject NOT NULL,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   email text DEFAULT '' NOT NULL CHECK (char_length(email) <= 320),
   created_at timestamptz DEFAULT now() NOT NULL,
@@ -47,7 +43,7 @@ CREATE TABLE mcp.user_invites (
   redeemed_at timestamptz,
   revoked_at timestamptz,
   created_at timestamptz DEFAULT now() NOT NULL,
-  allowed_issuer text,
+  allowed_issuer context.stored_oidc_issuer,
   expected_email text,
   CONSTRAINT user_invites_check CHECK (redeemed_at IS null OR revoked_at IS null)
 );
@@ -62,8 +58,8 @@ CREATE TABLE mcp.web_sessions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   token_hash bytea NOT NULL CHECK (octet_length(token_hash) = 32) UNIQUE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
-  identity_issuer text NOT NULL CHECK (btrim(identity_issuer) <> ''),
-  identity_subject text NOT NULL CHECK (btrim(identity_subject) <> ''),
+  identity_issuer context.stored_oidc_issuer NOT NULL,
+  identity_subject context.oidc_subject NOT NULL,
   upstream_sid text,
   csrf_secret bytea NOT NULL CHECK (octet_length(csrf_secret) = 32),
   authenticated_at timestamptz NOT NULL,
@@ -89,8 +85,8 @@ COMMENT ON TABLE mcp.web_sessions IS
 CREATE TABLE mcp.auth_transactions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   tx_hash bytea NOT NULL CHECK (octet_length(tx_hash) = 32) UNIQUE,
-  purpose text NOT NULL,
-  provider_id text NOT NULL CHECK (btrim(provider_id) <> ''),
+  purpose context.auth_transaction_purpose NOT NULL,
+  provider_id context.oidc_provider_id NOT NULL,
   state_hash bytea NOT NULL CHECK (octet_length(state_hash) = 32) UNIQUE,
   nonce text NOT NULL CHECK (btrim(nonce) <> ''),
   pkce_verifier text NOT NULL CHECK (btrim(pkce_verifier) <> ''),
@@ -100,15 +96,14 @@ CREATE TABLE mcp.auth_transactions (
   require_fresh_auth boolean DEFAULT false NOT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,
   expires_at timestamptz NOT NULL,
-  consumed_at timestamptz,
-  CONSTRAINT auth_transactions_purpose_check CHECK (purpose IN ('login', 'invite', 'link', 'reauth'))
+  consumed_at timestamptz
 );
 CREATE INDEX idx_mcp_auth_transactions_expires ON mcp.auth_transactions (expires_at);
 COMMENT ON TABLE mcp.auth_transactions IS
 'Durable single-use OIDC PKCE / invite / identity-link / fresh-reauth transactions bound to browser cookies. Accessed solely by myctx_mcp.';
 
 CREATE TABLE mcp.logout_token_jtis (
-  issuer text NOT NULL CHECK (btrim(issuer) <> ''),
+  issuer context.stored_oidc_issuer NOT NULL,
   jti text NOT NULL CHECK (btrim(jti) <> ''),
   expires_at timestamptz NOT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,
@@ -124,7 +119,7 @@ CREATE TABLE mcp.auth_audit_log (
   user_id uuid REFERENCES context.users (id) ON DELETE SET NULL,
   action text NOT NULL CHECK (btrim(action) <> '' AND char_length(action) <= 64),
   actor text NOT NULL CHECK (btrim(actor) <> '' AND char_length(actor) <= 128),
-  provider_id text CHECK (provider_id IS null OR char_length(provider_id) <= 64),
+  provider_id context.oidc_provider_id,
   session_id uuid,
   details jsonb DEFAULT '{}' NOT NULL CHECK (jsonb_typeof(details) = 'object')
 );
