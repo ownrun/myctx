@@ -4,13 +4,13 @@ use std::fs;
 use anyhow::{Context, Result};
 use clap::Args;
 use myctx_core::config::{Config, load_secrets_key_from_env};
+use myctx_core::schema::{self, loaded_rules_version, rules_version};
+pub use myctx_core::schema::{MIGRATOR, up_migrations};
 use myctx_files::assert_db_owner_context;
 use myctx_store::secrets::{self, SecretCipher};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection as _, PgPool, Row};
 use uuid::Uuid;
-
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../postgres/migrations");
 
 /// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`server/myctx/sql/roles.sql`).
 pub const ROLES_SQL: &str = include_str!("../../sql/roles.sql");
@@ -120,29 +120,11 @@ pub async fn assert_owner_role(pool: &PgPool) -> Result<String> {
 }
 
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
-    // sqlx locks only the migrations. Overlapping jobs would fail in the grants after them.
-    // Closing the connection releases the lock, also after an error.
-    let mut lock = pool.acquire().await?.detach();
-    sqlx::query("SELECT pg_advisory_lock(hashtextextended('myctx.migrate', 0))")
-        .execute(&mut lock)
-        .await
-        .context("failed to wait for another migration")?;
-    MIGRATOR
-        .run(pool)
-        .await
-        .context("failed to apply sqlx migrations")?;
-    // pgvector may have been installed after the schema was migrated.
-    sqlx::query("SELECT context.enable_native_embeddings()")
-        .execute(pool)
-        .await
-        .context("failed to enable native embedding storage")?;
-    // The roles may have been created after the schema was migrated.
-    sqlx::query("SELECT context.grant_static_roles()")
-        .execute(pool)
-        .await
-        .context("failed to apply object grants")?;
-    lock.close().await?;
-    println!("Migrations are up to date.");
+    // Closing the connection releases the locks, also after an error.
+    let mut conn = pool.acquire().await?.detach();
+    schema::migrate(&mut conn).await?;
+    conn.close().await?;
+    println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
 }
 
@@ -232,7 +214,7 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Refuse a database whose applied migrations are not exactly the ones of this binary.
+/// Refuse a database whose migrations or access rules are not exactly the ones of this binary.
 pub async fn check_schema_version(pool: &PgPool) -> Result<()> {
     let mut applied: HashMap<i64, (Vec<u8>, bool)> =
         sqlx::query_as("SELECT version, checksum, success FROM public._sqlx_migrations")
@@ -257,6 +239,10 @@ pub async fn check_schema_version(pool: &PgPool) -> Result<()> {
             "the database has migration {unknown}, which this myctx version does not know. Start the version that applied it, or undo that upgrade first"
         );
     }
+    anyhow::ensure!(
+        loaded_rules_version(pool).await? == Some(rules_version()),
+        "the access rules in the database are not the ones of this myctx version. Run `myctx db migrate` as the database owner"
+    );
     Ok(())
 }
 
@@ -280,13 +266,6 @@ pub async fn cmd_encrypt_secrets(pool: &PgPool) -> Result<()> {
         cipher.key_id()
     );
     Ok(())
-}
-
-/// Iterator over embedded forward migrations only (excludes paired `.down.sql` entries).
-pub fn up_migrations() -> impl Iterator<Item = &'static sqlx::migrate::Migration> {
-    MIGRATOR
-        .iter()
-        .filter(|m| m.migration_type.is_up_migration())
 }
 
 /// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.
@@ -410,12 +389,11 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
         );
     }
 
-    MIGRATOR
-        .undo(pool, target)
-        .await
-        .context("failed to revert sqlx migrations")?;
+    let mut conn = pool.acquire().await?.detach();
+    schema::revert(&mut conn, target).await?;
+    conn.close().await?;
     println!(
-        "Reverted {} migration(s) down to version {target}.",
+        "Reverted {} migration(s) down to version {target}. Now nobody but the owner has access. Run `myctx db migrate` of the version you go back to.",
         to_revert.len()
     );
     cmd_status(pool).await

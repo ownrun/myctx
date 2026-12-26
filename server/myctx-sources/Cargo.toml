@@ -39,7 +39,7 @@ webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-myctx-postgres-tests = { workspace = true }
+myctx-database-tests = { workspace = true }
 rstest = { workspace = true }
 
 [lints]

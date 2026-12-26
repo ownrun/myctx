@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use axum::{Json, Router, routing::post};
 use myctx_core::config::EmbeddingBackend;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_postgres_tests::enroll_embeddings;
+use myctx_database_tests::enroll_embeddings;
 use myctx_store::embeddings::{model_identity, run_indexer};
 use serde_json::{Value, json};
 use sqlx::Executor as _;

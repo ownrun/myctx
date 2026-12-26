@@ -147,19 +147,6 @@ pub async fn existing_secrets(env: &TestServer) -> Result<()> {
     .fetch_one(&owner)
     .await?;
     assert!(enabled);
-
-    // An older version could not read the values.
-    let revert = myctx::RevertArgs {
-        database_url: None,
-        steps: None,
-        to: Some(20261225000005),
-        dry_run: false,
-        yes: true,
-    };
-    let refused = myctx::cmd_revert(&owner, &revert).await;
-    assert!(
-        refused.is_err_and(|error| format!("{error:#}").contains("secret values are encrypted"))
-    );
     owner.close().await;
     Ok(())
 }

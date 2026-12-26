@@ -2814,11 +2814,11 @@ dependencies = [
  "jsonwebtoken",
  "myctx-blobs",
  "myctx-core",
+ "myctx-database-tests",
  "myctx-files",
  "myctx-http",
  "myctx-mcp",
  "myctx-oauth",
- "myctx-postgres-tests",
  "myctx-sources",
  "myctx-store",
  "myctx-test-support",
@@ -2857,7 +2857,7 @@ dependencies = [
  "myctx",
  "myctx-blobs",
  "myctx-core",
- "myctx-postgres-tests",
+ "myctx-database-tests",
  "myctx-test-support",
  "myctx-types",
  "reqwest",
@@ -2970,6 +2970,7 @@ version = "0.1.9"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "hex",
  "ipnet",
  "jiff",
  "jiff-sqlx",
@@ -2980,11 +2981,28 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "strum",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "myctx-database-tests"
+version = "0.1.9"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "myctx",
+ "myctx-config",
+ "myctx-core",
+ "percent-encoding",
+ "sqlx",
+ "tokio",
+ "url",
  "uuid",
 ]
 
@@ -3001,7 +3019,7 @@ dependencies = [
  "jiff-sqlx",
  "myctx-blobs",
  "myctx-core",
- "myctx-postgres-tests",
+ "myctx-database-tests",
  "myctx-types",
  "rand",
  "reqwest",
@@ -3123,24 +3141,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "myctx-postgres-tests"
-version = "0.1.9"
-dependencies = [
- "anyhow",
- "futures-util",
- "jiff",
- "jiff-sqlx",
- "myctx",
- "myctx-config",
- "myctx-types",
- "percent-encoding",
- "sqlx",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "myctx-sources"
 version = "0.1.9"
 dependencies = [
@@ -3156,7 +3156,7 @@ dependencies = [
  "mail-parser",
  "myctx-blobs",
  "myctx-core",
- "myctx-postgres-tests",
+ "myctx-database-tests",
  "myctx-types",
  "rand",
  "reqwest",
@@ -3188,7 +3188,7 @@ dependencies = [
  "jiff",
  "jiff-sqlx",
  "myctx-core",
- "myctx-postgres-tests",
+ "myctx-database-tests",
  "myctx-types",
  "rand",
  "reqwest",
@@ -3219,11 +3219,11 @@ dependencies = [
  "jsonwebtoken",
  "myctx-blobs",
  "myctx-core",
+ "myctx-database-tests",
  "myctx-files",
  "myctx-http",
  "myctx-mcp",
  "myctx-oauth",
- "myctx-postgres-tests",
  "myctx-sources",
  "myctx-types",
  "reqwest",

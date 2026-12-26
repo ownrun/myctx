@@ -8,7 +8,7 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use myctx_core::config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_postgres_tests::enroll_embeddings;
+use myctx_database_tests::enroll_embeddings;
 use myctx_store::documents::{
     DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_search_documents,
 };

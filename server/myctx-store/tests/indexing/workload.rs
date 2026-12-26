@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
-use myctx_postgres_tests::{allow_temporary_objects, enroll_embeddings};
+use myctx_database_tests::{allow_temporary_objects, enroll_embeddings};
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_search_previews,
     query_lexical_in_tx,

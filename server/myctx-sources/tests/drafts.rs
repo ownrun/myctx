@@ -1,5 +1,5 @@
 use anyhow::Result;
-use myctx_postgres_tests::isolated;
+use myctx_database_tests::isolated;
 use myctx_sources::SourceDraft;
 use myctx_types::UserId;
 use sqlx::PgPool;

@@ -4,7 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/search-benchmarks.yml"
-      - "postgres/migrations/**"
+      - "database/sql/migrations/**"
+      - "database/sql/rules/**"
       - "domain/myctx-types/src/content/search.rs"
       - "server/myctx-store/src/documents.rs"
       - "server/myctx-store/src/search_*.sql"

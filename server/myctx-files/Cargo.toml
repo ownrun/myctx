@@ -35,7 +35,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 age = { workspace = true }
 myctx-blobs = { workspace = true, features = ["test-util"] }
-myctx-postgres-tests = { workspace = true }
+myctx-database-tests = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

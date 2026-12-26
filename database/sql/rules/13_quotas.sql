@@ -1,0 +1,154 @@
+-- How storage is counted and limited.
+
+CREATE FUNCTION context._quota_charge(p_user uuid, p_resource text, delta bigint) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE
+  limits RECORD;
+  bucket TIMESTAMP;
+  account UUID;
+  total BIGINT;
+BEGIN
+  IF delta = 0 THEN RETURN; END IF;
+  SELECT * INTO limits FROM context._quota_limits(p_user, p_resource);
+  FOREACH account IN ARRAY ARRAY[NULL::uuid, p_user] LOOP
+    INSERT INTO context.quota_usage(user_id, resource, used)
+    VALUES (account, p_resource, 0) ON CONFLICT DO NOTHING;
+    IF p_resource = 'embedding_bytes' AND account IS NULL THEN
+      -- Read the clock after waiting so a queued request cannot undo rollover.
+      PERFORM 1 FROM context.quota_usage
+      WHERE user_id IS NULL AND resource = p_resource FOR UPDATE;
+      bucket := date_trunc(limits.period, clock_timestamp() AT TIME ZONE 'UTC');
+    END IF;
+    UPDATE context.quota_usage
+    SET used = CASE WHEN period_start IS DISTINCT FROM bucket THEN delta ELSE used + delta END,
+        period_start = bucket
+    WHERE resource = p_resource AND (user_id = account OR (account IS NULL AND user_id IS NULL))
+    RETURNING used INTO STRICT total;
+    IF delta > 0 AND total > (CASE WHEN account IS NULL THEN limits.server_cap ELSE limits.user_cap END) THEN
+      RAISE EXCEPTION 'Quota exceeded' USING ERRCODE = 'LC429', DETAIL = p_resource;
+    END IF;
+    EXIT WHEN p_user IS NULL;
+  END LOOP;
+END;
+$$;
+
+CREATE FUNCTION context._quota_limits(
+  p_user uuid, p_resource text, OUT server_cap bigint, OUT user_cap bigint, OUT period text
+) RETURNS record
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog AS $$
+DECLARE
+  cfg JSONB := nullif(current_setting('myctx.quotas', true), '')::jsonb;
+  account TEXT;
+BEGIN
+  IF cfg IS NULL THEN RETURN; END IF;
+  IF cfg->'users' <> '{}'::jsonb THEN
+    SELECT username INTO account FROM context.users WHERE id = p_user;
+  END IF;
+  server_cap := (cfg->'server'->>p_resource)::bigint;
+  user_cap := coalesce(cfg->'users'->account->>p_resource, cfg->'per_user'->>p_resource)::bigint;
+  period := coalesce(cfg->>'period', 'month');
+END;
+$$;
+
+CREATE FUNCTION context.reserve_embedding_bytes(p_bytes bigint, p_document uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  account UUID := context._acting_enabled_user_id();
+BEGIN
+  IF account IS NULL OR NOT context.has_scope('context:read') OR p_bytes IS NULL OR p_bytes <= 0 THEN
+    RAISE insufficient_privilege;
+  END IF;
+  IF p_document IS NOT NULL THEN
+    SELECT o.user_id INTO account
+    FROM context.documents i JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
+    WHERE i.id = p_document AND context.has_scope('context:write')
+      AND context.embedding_access(i.space) >= 2 AND context.my_document_access(i.id) >= 2
+      AND NOT ('no-embed' = ANY(i.tags));
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  END IF;
+  PERFORM context._quota_charge(account, 'embedding_bytes', p_bytes);
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.reserve_embedding_bytes(bigint,uuid) TO myctx_user;
+
+CREATE FUNCTION context.upload_budget(
+  new_document boolean, edited_document uuid, OUT file_bytes bigint, OUT content_bytes bigint
+) RETURNS record
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  uploader UUID := context._acting_enabled_user_id();
+  creator UUID := uploader;
+  prior BIGINT := 0;
+  account UUID;
+  limits RECORD;
+  available BIGINT;
+  metric TEXT;
+BEGIN
+  IF uploader IS NULL OR NOT context.has_scope('vault:write') THEN
+    RAISE insufficient_privilege;
+  END IF;
+  IF edited_document IS NOT NULL THEN
+    SELECT o.user_id, octet_length(i.title)::bigint + octet_length(i.body) INTO creator, prior
+    FROM context.documents i JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
+    WHERE i.id = edited_document AND i.archived_at IS NULL AND context.has_scope('context:write')
+      AND context.my_document_access(i.id) >= 2;
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  END IF;
+  FOREACH metric IN ARRAY ARRAY['documents','content_bytes','file_bytes'] LOOP
+    CONTINUE WHEN metric = 'documents' AND NOT new_document;
+    CONTINUE WHEN metric = 'content_bytes' AND NOT new_document AND edited_document IS NULL;
+    account := CASE WHEN metric = 'file_bytes' THEN uploader ELSE creator END;
+    SELECT * INTO limits FROM context._quota_limits(account, metric);
+    available := least(
+      limits.server_cap - coalesce((SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource = metric), 0),
+      CASE WHEN account IS NOT NULL THEN limits.user_cap -
+        coalesce((SELECT used FROM context.quota_usage WHERE user_id = account AND resource = metric), 0) END);
+    IF metric = 'documents' AND available <= 0 THEN
+      RAISE EXCEPTION 'Quota exceeded' USING ERRCODE = 'LC429', DETAIL = metric;
+    ELSIF metric = 'content_bytes' AND available IS NOT NULL THEN
+      content_bytes := prior + greatest(0, available);
+    ELSIF metric = 'file_bytes' AND available IS NOT NULL THEN
+      file_bytes := greatest(0, available);
+    END IF;
+  END LOOP;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.upload_budget(boolean,uuid) TO myctx_vault;
+
+-- context.quota_objects has row security and no policy, so only its owner can use it.
+-- context.quota_usage has row security and no policy, so only its owner can use it.
+
+CREATE FUNCTION context.track_storage_quota() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+  resource TEXT := TG_ARGV[0];
+  account UUID;
+  delta BIGINT;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    account := context.acting_user_id();
+    INSERT INTO context.quota_objects VALUES (resource, NEW.id, account);
+  ELSIF TG_OP = 'DELETE' THEN
+    DELETE FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id
+    RETURNING user_id INTO STRICT account;
+  ELSE
+    SELECT user_id INTO STRICT account FROM context.quota_objects WHERE kind = resource AND object_id = OLD.id;
+  END IF;
+  IF resource = 'content_bytes' THEN
+    IF TG_OP <> 'UPDATE' THEN
+      PERFORM context._quota_charge(account, 'documents', CASE WHEN TG_OP = 'INSERT' THEN 1 ELSE -1 END);
+    END IF;
+    delta := coalesce(octet_length(NEW.title)::bigint + octet_length(NEW.body), 0)
+           - coalesce(octet_length(OLD.title)::bigint + octet_length(OLD.body), 0);
+  ELSE
+    delta := coalesce(NEW.size_bytes, NEW.external_size_bytes, 0)
+           - coalesce(OLD.size_bytes, OLD.external_size_bytes, 0);
+  END IF;
+  PERFORM context._quota_charge(account, resource, delta);
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER track_document_quota AFTER INSERT OR DELETE OR UPDATE OF title, body ON context.documents
+  FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
+CREATE TRIGGER track_file_quota AFTER INSERT OR DELETE OR UPDATE OF data, external_size_bytes ON vault.files
+  FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('file_bytes');

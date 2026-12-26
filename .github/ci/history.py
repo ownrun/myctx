@@ -9,20 +9,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
 
 
+# This migration replaced all the ones before it.
+BASELINE = 20261227000001
+
+
+def version(path):
+    return int(Path(path).name.split("_")[0])
+
+
 def migrations(ref, *, allow_legacy=False, cwd=None):
     tree = subprocess.check_output(
-        ["git", "ls-tree", "-r", "--full-tree", ref, "--", "postgres/migrations", "migrations"],
+        ["git", "ls-tree", "-r", "--full-tree", ref, "--", "database/sql/migrations", "postgres/migrations", "migrations"],
         text=True, cwd=cwd,
     )
     files = {}
     for line in tree.splitlines():
         entry, path = line.split("\t", 1)
-        # Earlier tags and base commits stored the same files at the repository root.
-        if path.startswith("migrations/"):
+        # Earlier tags and base commits stored the same files in other folders.
+        if not path.startswith("database/"):
             if not allow_legacy:
-                raise SystemExit(f"Move {path} to postgres/migrations/")
-            path = "postgres/" + path
-        if not allow_legacy and not re.fullmatch(r"postgres/migrations/[0-9]+_[a-z0-9_]+\.(up|down)\.sql", path):
+                raise SystemExit(f"Move {path} to database/sql/migrations/")
+            path = "database/sql/" + path.removeprefix("postgres/")
+        if not allow_legacy and not re.fullmatch(r"database/sql/migrations/[0-9]+_[a-z0-9_]+\.(up|down)\.sql", path):
             raise SystemExit(f"Invalid migration path: {path}")
         if path.endswith(".up.sql"):
             if path in files:
@@ -32,12 +40,14 @@ def migrations(ref, *, allow_legacy=False, cwd=None):
 
 
 def check_history(old, current):
+    last = max(map(version, old), default=-1)
+    if BASELINE in map(version, current):
+        old = {path: digest for path, digest in old.items() if version(path) >= BASELINE}
     changed = sorted(path for path, digest in old.items() if current.get(path) != digest)
     if changed:
         raise SystemExit("Add a new migration instead of changing migration history: " + ", ".join(changed))
-    last = max((int(Path(p).name.split("_")[0]) for p in old), default=-1)
     for path in current.keys() - old.keys():
-        if int(Path(path).name.split("_")[0]) <= last:
+        if version(path) <= last:
             raise SystemExit(f"New migration must follow version {last}: {path}")
 
 

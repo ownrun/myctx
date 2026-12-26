@@ -8,7 +8,8 @@ on:
       - "Cargo.toml"
       - "examples/**"
       # The demos create their databases from these files.
-      - "postgres/migrations/**"
+      - "database/sql/migrations/**"
+      - "database/sql/rules/**"
       - "server/myctx/sql/**"
   push:
     branches: [main]
@@ -16,7 +17,8 @@ on:
       - ".github/workflows/examples.yml"
       - "Cargo.toml"
       - "examples/**"
-      - "postgres/migrations/**"
+      - "database/sql/migrations/**"
+      - "database/sql/rules/**"
       - "server/myctx/sql/**"
   schedule:
     # Weekly, for other server changes

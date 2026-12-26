@@ -14,7 +14,7 @@ use myctx::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx::{ModelAction, run_models};
 use myctx_api_tests::{with_configured_server, with_server};
 use myctx_blobs::LocalPlaintextBlobStore;
-use myctx_postgres_tests::enroll_embeddings;
+use myctx_database_tests::enroll_embeddings;
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
 use rstest::rstest;
 use serde_json::{Value, json};

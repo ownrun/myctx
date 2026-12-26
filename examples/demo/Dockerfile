@@ -12,9 +12,10 @@ COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/
 COPY webapp/myctx-text/src/lib.rs ./webapp/myctx-text/src/
 COPY webapp/myctx-web/Cargo.toml ./webapp/myctx-web/
 COPY webapp/myctx-web/src/main.rs ./webapp/myctx-web/src/
-COPY postgres/Cargo.toml ./postgres/
-COPY postgres/src/lib.rs ./postgres/src/
-COPY postgres/migrations ./postgres/migrations
+COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
+COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/
+COPY database/sql/migrations ./database/sql/migrations
+COPY database/sql/rules ./database/sql/rules
 ENV CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 
 FROM builder-base AS builder-browser
@@ -23,14 +24,14 @@ COPY webapp/myctx-web/dist ./webapp/myctx-web/dist
 # Refresh workspace inputs so Cargo rebuilds local crates and reuses dependencies.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
-    find domain server webapp/myctx-web/dist postgres/migrations -type f -exec touch {} + && \
+    find domain server webapp/myctx-web/dist database -type f -exec touch {} + && \
     MYCTX_REQUIRE_WEB_DIST=1 cargo build --locked -p myctx && install -s target/debug/myctx /myctx && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 
 FROM builder-base AS builder-agent
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
-    find domain server postgres/migrations -type f -exec touch {} + && \
+    find domain server database -type f -exec touch {} + && \
     cargo build --locked -p myctx && install -s target/debug/myctx /myctx && \
     mkdir -p /var/lib/myctx/blobs/sha256 /var/lib/myctx/blobs/.tmp
 

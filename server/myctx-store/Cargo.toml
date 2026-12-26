@@ -28,7 +28,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
-myctx-postgres-tests = { workspace = true }
+myctx-database-tests = { workspace = true }
 rstest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

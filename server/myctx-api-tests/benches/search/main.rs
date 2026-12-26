@@ -13,7 +13,7 @@ use myctx::config::EmbeddingBackend;
 use myctx::store::embeddings::model_identity;
 use myctx::types::FILE_EXTRACTOR_VERSION;
 use myctx_api_tests::with_configured_server;
-use myctx_postgres_tests::{begin_role_tx, enroll_embeddings};
+use myctx_database_tests::{begin_role_tx, enroll_embeddings};
 use myctx_test_support::fixtures::{TestServer, WebClient, json_str};
 use serde_json::{Value, json};
 use sqlx::{Executor as _, PgPool};

@@ -1,0 +1,337 @@
+use anyhow::{Context, Result};
+use myctx::{
+    RevertArgs, SearchLanguagesArgs, check_schema_version, cmd_migrate, cmd_revert,
+    cmd_search_languages,
+};
+use myctx_database_tests::{exclusive, isolated};
+use sqlx::{Connection, Executor, PgConnection, PgPool};
+
+#[tokio::test]
+async fn migrator_and_revert() -> Result<()> {
+    exclusive(async |db| {
+        let ctx_pool = myctx::connect(&db.owner_url).await?;
+        let error = cmd_migrate(&ctx_pool)
+            .await
+            .err()
+            .context("loaded the rules without the roles")?;
+        assert!(format!("{error:#}").contains("Create the roles first"));
+
+        db.admin.execute(myctx::ROLES_SQL).await?;
+        // roles.sql revokes this too, but an upgrade through `db bootstrap` does not run it again.
+        db.admin
+            .execute(sqlx::AssertSqlSafe(format!(
+                "GRANT TEMPORARY ON DATABASE {} TO PUBLIC",
+                db.name
+            )))
+            .await?;
+        cmd_migrate(&ctx_pool).await?;
+        let languages: Vec<String> =
+            sqlx::query_scalar("SELECT unnest(languages)::text FROM context.search_settings")
+                .fetch_all(&ctx_pool)
+                .await?;
+        assert_eq!(languages, ["english"]);
+        let temporary: bool = sqlx::query_scalar(
+            "SELECT has_database_privilege('public', current_database(), 'TEMP')",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert!(!temporary, "the rules left TEMPORARY to PUBLIC");
+        cmd_migrate(&ctx_pool).await?;
+
+        // Search languages are an owner-set deployment setting; `--set` reindexes.
+        cmd_search_languages(
+            &ctx_pool,
+            &SearchLanguagesArgs {
+                database_url: None,
+                set: Some(vec!["english".to_string(), " german ".to_string()]),
+            },
+        )
+        .await?;
+        let languages: Vec<String> = sqlx::query_scalar(
+            "SELECT u.cfg::text FROM context.search_settings s
+             CROSS JOIN LATERAL unnest(s.languages) WITH ORDINALITY AS u(cfg, ord) ORDER BY u.ord",
+        )
+        .fetch_all(&ctx_pool)
+        .await?;
+        assert_eq!(languages, vec!["english".to_string(), "german".to_string()]);
+        cmd_search_languages(
+            &ctx_pool,
+            &SearchLanguagesArgs {
+                database_url: None,
+                set: Some(vec![String::new()]),
+            },
+        )
+        .await?;
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT cardinality(languages)::bigint FROM context.search_settings",
+        )
+        .fetch_one(&ctx_pool)
+        .await?;
+        assert_eq!(remaining, 0);
+        assert!(
+            cmd_search_languages(
+                &ctx_pool,
+                &SearchLanguagesArgs {
+                    database_url: None,
+                    set: Some(vec!["no_such_configuration".to_string()]),
+                },
+            )
+            .await
+            .is_err()
+        );
+
+        // The baseline must protect the customized search configuration.
+        let revert_err = cmd_revert(
+            &ctx_pool,
+            &RevertArgs {
+                database_url: None,
+                steps: None,
+                to: Some(0),
+                dry_run: false,
+                yes: true,
+            },
+        )
+        .await
+        .err()
+        .context("expected revert to protect the existing configuration")?;
+        let msg = format!("{revert_err:#}");
+        assert!(
+            msg.contains("Cannot revert the initial schema with data in context.search_settings"),
+            "unexpected revert error: {msg}"
+        );
+        // A refused revert keeps the rules.
+        check_schema_version(&ctx_pool).await?;
+        ctx_pool.close().await;
+        Ok(())
+    })
+    .await
+}
+
+async fn policies(pool: &PgPool) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM pg_policy")
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Act on a database as if another version had loaded its rules.
+const OTHER_RULES: &str = "COMMENT ON SCHEMA context IS 'access rules of another version'";
+
+#[tokio::test]
+async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = myctx::connect(&db.owner_url).await?;
+        let expected = policies(&owner).await?;
+        owner
+            .execute(
+                "CREATE FUNCTION context.obsolete() RETURNS int LANGUAGE sql AS 'SELECT 1';
+                 GRANT EXECUTE ON FUNCTION context.obsolete() TO myctx_user;
+                 CREATE POLICY obsolete ON context.documents USING (true);
+                 GRANT DELETE ON context.documents TO myctx_user",
+            )
+            .await?;
+        owner.execute(OTHER_RULES).await?;
+
+        // Something outside the application uses a rule, so it cannot be removed.
+        owner
+            .execute("CREATE VIEW public.report AS SELECT * FROM context.catalog")
+            .await?;
+        let error = cmd_migrate(&owner)
+            .await
+            .err()
+            .context("removed a view that something else uses")?;
+        assert!(
+            format!("{error:#}").contains("other objects depend on them"),
+            "{error:#}"
+        );
+        assert_eq!(policies(&owner).await?, expected + 1);
+        owner.execute("DROP VIEW public.report").await?;
+
+        cmd_migrate(&owner).await?;
+        check_schema_version(&owner).await?;
+        assert_eq!(policies(&owner).await?, expected);
+        let left: bool = sqlx::query_scalar(
+            "SELECT to_regproc('context.obsolete') IS NOT NULL
+               OR has_table_privilege('myctx_user', 'context.documents', 'DELETE')",
+        )
+        .fetch_one(&owner)
+        .await?;
+        assert!(!left, "an old rule or grant survived the upgrade");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+const EMBEDDINGS: &str = "
+    INSERT INTO context.users(username) VALUES ('ana');
+    INSERT INTO context.documents(space,title) VALUES ('ana','Plan');
+    INSERT INTO vault.files(document_id,filename,mime_type,data)
+      SELECT id,'plan.txt','text/plain','text' FROM context.documents;
+    INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
+      SELECT id,'compatible/v1/3/upgrade',0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.documents;
+    INSERT INTO context.target_embeddings
+      (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+      SELECT document_id,'compatible/v1/2/upgrade',id,filename,0,0,0,0,0,ARRAY[-0.5,3]::real[] FROM vault.files";
+
+// An existing deployment can install pgvector after its last upgrade.
+#[tokio::test]
+async fn embeddings_move_to_pgvector() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = myctx::connect(&db.owner_url).await?;
+        owner.execute(EMBEDDINGS).await?;
+        let check = async |storage: &str| -> Result<()> {
+            let preserved: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                   SELECT FROM context.document_embeddings d JOIN context.target_embeddings t USING (document_id)
+                   WHERE pg_typeof(d.embedding)=to_regtype($1) AND pg_typeof(t.embedding)=to_regtype($1)
+                     AND d.embedding::real[]=ARRAY[0.25,-1,2]::real[]
+                     AND t.embedding::real[]=ARRAY[-0.5,3]::real[]
+                 )",
+            )
+            .bind(storage)
+            .fetch_one(&owner)
+            .await?;
+            assert!(preserved, "expected both embeddings as {storage}");
+            Ok(())
+        };
+        check("real[]").await?;
+        db.admin.execute("CREATE EXTENSION vector").await?;
+        cmd_migrate(&owner).await?;
+        check("public.vector").await?;
+        // The next version loads its rules on the converted tables.
+        owner.execute(OTHER_RULES).await?;
+        cmd_migrate(&owner).await?;
+        check("public.vector").await?;
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = myctx::connect(&db.owner_url).await?;
+        db.create_user("ana").await?;
+        let key = "SELECT encode(key_bytes, 'hex') FROM mcp.approval_binding_key";
+        let before: String = sqlx::query_scalar(key).fetch_one(&owner).await?;
+        owner.execute("COMMENT ON SCHEMA context IS NULL").await?;
+        // The last version before the baseline, then an older one whose tables differ.
+        for (version, supported) in [
+            (20261225000001_i64, false),
+            (20261226000003, true),
+            (20261226000004, true),
+        ] {
+            sqlx::query("UPDATE public._sqlx_migrations SET version = $1, checksum = 'old'")
+                .bind(version)
+                .execute(&owner)
+                .await?;
+            let upgraded = cmd_migrate(&owner).await;
+            if supported {
+                upgraded?;
+                check_schema_version(&owner).await?;
+            } else {
+                let error = upgraded.err().context("upgraded tables it does not know")?;
+                assert!(format!("{error:#}").contains("CHANGELOG.md"), "{error:#}");
+                let kept: i64 = sqlx::query_scalar("SELECT version FROM public._sqlx_migrations")
+                    .fetch_one(&owner)
+                    .await?;
+                assert_eq!(kept, version);
+            }
+        }
+        let users: i64 = sqlx::query_scalar("SELECT count(*) FROM context.users")
+            .fetch_one(&owner)
+            .await?;
+        assert_eq!(users, 1);
+        let after: String = sqlx::query_scalar(key).fetch_one(&owner).await?;
+        assert_eq!(after, before, "the key that signs approvals changed");
+        owner.close().await;
+        Ok(())
+    })
+    .await
+}
+
+/// Load the SQL files of a folder in one transaction.
+async fn load(conn: &mut PgConnection, folder: &str) -> Result<()> {
+    let mut files =
+        std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+    files.sort();
+    let mut tx = conn.begin().await?;
+    for file in files {
+        let sql = std::fs::read_to_string(&file)?;
+        tx.execute(sqlx::AssertSqlSafe(sql))
+            .await
+            .with_context(|| format!("loading {}", file.display()))?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn describe(conn: &mut PgConnection) -> Result<Vec<(String, String)>> {
+    // Print every name with its schema.
+    conn.execute("SET search_path = pg_catalog").await?;
+    Ok(
+        sqlx::query_as(include_str!("../../sql/tests/helpers/list_objects.sql"))
+            .fetch_all(conn)
+            .await?,
+    )
+}
+
+// database/sql/tables/ is what people read. The migrations are what an installation runs.
+#[tokio::test]
+async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
+    for pgvector in [false, true] {
+        isolated(async |migrated| {
+            if pgvector {
+                migrated.admin.execute("CREATE EXTENSION vector").await?;
+            }
+            migrated.prepare().await?;
+            let actual = describe(&mut PgConnection::connect(&migrated.owner_url).await?).await?;
+            migrated
+                .with_sibling(async |declared| {
+                    if pgvector {
+                        declared.admin.execute("CREATE EXTENSION vector").await?;
+                    }
+                    let mut conn = PgConnection::connect(&declared.owner_url).await?;
+                    load(&mut conn, "../sql/tables").await?;
+                    load(&mut conn, "../sql/rules").await?;
+                    conn.execute("SELECT context.enable_native_embeddings()")
+                        .await?;
+                    let expected = describe(&mut conn).await?;
+                    // `off` while loading, because functions name others that come later.
+                    conn.execute(
+                        "DO $$ DECLARE f regprocedure; BEGIN
+                           FOR f IN SELECT oid FROM pg_proc WHERE pronamespace::regnamespace::text
+                             IN ('context', 'vault', 'mcp', 'ingest') LOOP
+                             EXECUTE pg_get_functiondef(f);
+                           END LOOP;
+                         END $$",
+                    )
+                    .await
+                    .context("a function does not compile")?;
+                    let missing = |from: &[(String, String)], other: &[(String, String)]| {
+                        from.iter()
+                            .filter(|row| !other.contains(row))
+                            .map(|(item, definition)| format!("  {item}: {definition}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    anyhow::ensure!(
+                        actual == expected,
+                        "database/sql/tables/ and database/sql/migrations/ differ (pgvector: {pgvector}).\nOnly in tables/:\n{}\nOnly in migrations/:\n{}",
+                        missing(&expected, &actual),
+                        missing(&actual, &expected)
+                    );
+                    Ok(())
+                })
+                .await
+        })
+        .await?;
+    }
+    Ok(())
+}

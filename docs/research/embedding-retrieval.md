@@ -10,8 +10,8 @@ a full page does not establish that the right documents were found.
 
 ## 2. Experiment
 
-Run the [benchmark](../../postgres/benchmarks/embedding_retrieval.sql) with
-`psql -X -f postgres/benchmarks/embedding_retrieval.sql` as the test administrator
+Run the [benchmark](../../database/sql/benchmarks/embedding_retrieval.sql) with
+`psql -X -f database/sql/benchmarks/embedding_retrieval.sql` as the test administrator
 on an empty migrated PostgreSQL database with native pgvector storage.
 The transaction rolls back. Check that both plans use the HNSW index.
 

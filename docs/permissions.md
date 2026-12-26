@@ -222,7 +222,7 @@ A server role that can reach these tables sees everyone's rows. The server filte
 
 File links, setup links, quotas and the indexing queue have no grants at all. The server reaches them only through functions.
 
-See the [role definitions](../server/myctx/sql/roles.sql) and [migrations](../postgres/migrations/) for the exact grants.
+See the [role definitions](../server/myctx/sql/roles.sql) and the [rules](../database/sql/rules/) for the exact grants and policies.
 
 <a name="documents-circles-and-sharing"></a>
 

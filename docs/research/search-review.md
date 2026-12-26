@@ -17,7 +17,7 @@ checked the old copy, so every ranking change had to be made twice.
 
 The old copy could not simply be dropped because several of the 21 layered
 grant functions named it. A
-[migration](../../postgres/migrations/20261223000002_single_search_path.up.sql)
+[migration](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/migrations/20261223000002_single_search_path.up.sql)
 merges those layers, removes the old copy and makes `context.search` a
 wrapper over the app's search. The suites check what users get.
 
@@ -25,7 +25,7 @@ wrapper over the app's search. The suites check what users get.
 
 Page text had to contain the query's exact characters in order. Notes match
 by words, stems and unaccented letters. A
-[migration](../../postgres/migrations/20261223000003_page_words.up.sql)
+[migration](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/migrations/20261223000003_page_words.up.sql)
 now matches pages by words too, in both document search and Files. One test
 page contained "Annual rental", a line break, "agreement for the Café in
 Zürich", "Total  amount due" with two spaces, and "Policy DEMO-1042".
@@ -86,7 +86,7 @@ previews and 85 ms on semantic ranking. Repeats waited 170 to 250 ms for the
 encoder.
 
 A text file is stored as one page, and a preview read all of it. A
-[migration](../../postgres/migrations/20261224000002_page_sections.up.sql)
+[migration](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/migrations/20261224000002_page_sections.up.sql)
 now stores the words of each part of a long page. A preview picks the best part
 from them and reads only that part: first one with the words together, then one
 with all of them, then one with any. For 16 made-up files with 1.8 million
@@ -110,7 +110,7 @@ The wait depends on [who hosts the model](embedding-hosts.md).
 ## 7. Checking relevance
 
 The [quality study](search-quality.md) ran in a lab on private data and
-cannot be repeated here. The [relevance suite](../../postgres/tests/35_relevance.sql)
+cannot be repeated here. The [relevance suite](../../database/sql/tests/35_relevance.sql)
 holds a small fictional library and the document a person would expect first
 for each query. It runs with the other SQL suites. Add a query there before
 tuning the ranking. It is too small to compare two good rankings, and it
