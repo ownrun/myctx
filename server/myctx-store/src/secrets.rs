@@ -10,16 +10,16 @@ use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 pub use myctx_core::types::ApprovalDecision as SecretApprovalDecision;
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId,
-    SecretFieldKey, SecretRequestUuid, SpaceName, StoredOidcIssuer,
+    AgentId, AgentName, ApprovalUuid, AuthScope, ConnectionId, DocumentUuid, FileUuid,
+    SecretFieldId, SecretFieldKey, SecretRequestUuid, SecretUpsertOutcome, SpaceName,
+    StoredOidcIssuer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool, Row};
-use uuid::Uuid;
 
 use crate::{has_scope, lock_active_document_for_share, vault_secret_privileges};
 
@@ -99,10 +99,7 @@ impl fmt::Debug for UpsertSecretParams {
 pub struct UpsertSecretResult {
     pub document_id: DocumentUuid,
     pub version: i32,
-    pub outcome: &'static str,
-    pub changed: bool,
-    pub keys: Vec<String>,
-    pub merge: bool,
+    pub outcome: SecretUpsertOutcome,
     pub updated_at: Timestamp,
     pub updated_by: String,
 }
@@ -130,7 +127,7 @@ pub async fn reveal_secret(
                     ));
                 }
 
-                let has_context_read = has_scope(tx, "context:read").await?;
+                let has_context_read = has_scope(tx, AuthScope::ContextRead).await?;
 
                 struct LoadedSecretRow {
                     document_id: DocumentUuid,
@@ -417,29 +414,13 @@ pub async fn secret_reads(
                         .map_err(AppError::from_sqlx)?
                         .into_iter()
                         .map(|row| {
-                            let agent_id = row
-                                .get::<Option<String>, _>("agent_id")
-                                .map(myctx_types::AgentId::try_new)
-                                .transpose()
-                                .map_err(|err| {
-                                    AppError::Internal(anyhow::anyhow!(
-                                        "invalid agent_id in vault.secret_reads: {err}"
-                                    ))
-                                })?;
-                            let person =
-                                myctx_types::Username::try_new(row.get::<String, _>("person"))
-                                    .map_err(|err| {
-                                        AppError::Internal(anyhow::anyhow!(
-                                            "invalid person in vault.secret_reads: {err}"
-                                        ))
-                                    })?;
                             Ok(SecretRead {
                                 read_at: row.timestamp("read_at"),
-                                person,
+                                person: row.validated("person")?,
                                 keys: row.get("keys"),
                                 filename: row.get("filename"),
                                 in_console: row.get("in_console"),
-                                agent_id,
+                                agent_id: row.opt_validated("agent_id")?,
                                 agent_name: row.get("agent_name"),
                             })
                         })
@@ -470,7 +451,7 @@ pub async fn upsert_secret(
                     ));
                 }
 
-                let has_context_write = has_scope(tx, "context:write").await?;
+                let has_context_write = has_scope(tx, AuthScope::ContextWrite).await?;
 
                 // Verify parent document write access and active status.
                 let document_row = sqlx::query(
@@ -566,7 +547,6 @@ pub async fn upsert_secret(
                             $conflict,
                             " RETURNING version, updated_at,
                                context.person_name(updated_by) AS updated_by,
-                               ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys,
                                EXISTS (SELECT FROM jsonb_object_keys(data) AS k
                                        WHERE NOT (coalesce(old.data, '{}'::jsonb) ? k)) AS added_key"
                         )
@@ -603,19 +583,16 @@ pub async fn upsert_secret(
                 };
 
                 let new_version: i32 = row.get("version");
-                let (outcome, changed) = match existing_version {
-                    None => ("created", true),
-                    Some(prev) if new_version > prev => ("updated", true),
-                    Some(_) => ("unchanged", false),
+                let outcome = match existing_version {
+                    None => SecretUpsertOutcome::Created,
+                    Some(prev) if new_version > prev => SecretUpsertOutcome::Updated,
+                    Some(_) => SecretUpsertOutcome::Unchanged,
                 };
 
                 Ok((UpsertSecretResult {
                     document_id: params.document_id,
                     version: new_version,
                     outcome,
-                    changed,
-                    keys: row.get("keys"),
-                    merge: params.merge,
                     updated_at: row.timestamp("updated_at"),
                     updated_by: row.get("updated_by"),
                 }, row.get::<bool, _>("added_key")))
@@ -800,20 +777,37 @@ async fn encrypt_table(
     cipher: &SecretCipher,
     table: &'static str,
 ) -> anyhow::Result<usize> {
-    let plain: Vec<(Uuid, i32, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT t.document_id, t.version, f.key, f.value::text
+    struct PlainField {
+        document_id: DocumentUuid,
+        version: i32,
+        key: String,
+        json: String,
+    }
+
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT t.document_id, t.version, f.key, f.value::text AS value_json
          FROM {table} t CROSS JOIN LATERAL jsonb_each(t.data) f
          WHERE (f.value #>> '{{}}') !~ '^v1:[0-9a-f]{{16}}:[A-Za-z0-9_-]+$'
             OR jsonb_typeof(f.value) <> 'string'"
     )))
     .fetch_all(&mut *tx)
     .await?;
-    let sealed = plain
-        .iter()
-        .map(|(document, _, key, json)| {
-            cipher.seal(DocumentUuid::from_non_nil(*document)?, key, json.as_bytes())
+    let plain: Vec<PlainField> = rows
+        .into_iter()
+        .map(|row| -> anyhow::Result<PlainField> {
+            Ok(PlainField {
+                document_id: row.entity_uuid("document_id")?,
+                version: row.try_get("version")?,
+                key: row.try_get("key")?,
+                json: row.try_get("value_json")?,
+            })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let sealed = plain
+        .iter()
+        .map(|field| cipher.seal(field.document_id, &field.key, field.json.as_bytes()))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let doc_ids: Vec<DocumentUuid> = plain.iter().map(|field| field.document_id).collect();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} t SET data = t.data || n.data
          FROM (SELECT document_id, version, jsonb_object_agg(key, value) AS data
@@ -822,9 +816,14 @@ async fn encrypt_table(
                GROUP BY document_id, version) n
          WHERE t.document_id = n.document_id AND t.version = n.version"
     )))
-    .bind(plain.iter().map(|row| row.0).collect::<Vec<_>>())
-    .bind(plain.iter().map(|row| row.1).collect::<Vec<_>>())
-    .bind(plain.iter().map(|row| row.2.as_str()).collect::<Vec<_>>())
+    .bind(to_raw_uuids(&doc_ids))
+    .bind(plain.iter().map(|field| field.version).collect::<Vec<_>>())
+    .bind(
+        plain
+            .iter()
+            .map(|field| field.key.as_str())
+            .collect::<Vec<_>>(),
+    )
     .bind(&sealed)
     .execute(&mut *tx)
     .await?;
@@ -1232,7 +1231,7 @@ pub async fn revoke_approvals(
                 // Serialize the comparison with new decisions as well as reads.
                 sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
                     .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
-                let raw_ids: Vec<Uuid> = sqlx::query_scalar(
+                let ids: Vec<ApprovalUuid> = sqlx::query(
                     "SELECT a.id FROM vault.secret_approvals a
                      LEFT JOIN context.documents i ON i.id = a.document_id
                      LEFT JOIN vault.secrets s ON s.document_id = i.id AND coalesce((s.key_versions ->> a.key_name)::integer,s.version) = a.secret_version
@@ -1255,8 +1254,10 @@ pub async fn revoke_approvals(
                 })
                 .fetch_all(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?;
-                let ids: Vec<ApprovalUuid> = collect_entity_uuids(raw_ids)?;
+                .map_err(AppError::from_sqlx)?
+                .into_iter()
+                .map(|r| r.entity_uuid("id"))
+                .collect::<Result<Vec<_>, AppError>>()?;
                 let changed = || {
                     AppError::Conflict(
                         "Access changed. Refresh and review the grants again.".into(),

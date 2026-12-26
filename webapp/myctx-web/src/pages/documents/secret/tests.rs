@@ -1,11 +1,13 @@
 use myctx_types::{AgentId, ApprovalUuid, ConnectionId, DocumentUuid, FileUuid, SecretFieldId};
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
+use myctx_wire::content::SecretUpsertOutcome;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::model::{
     MAX_KEY_CHARS, SecretFieldRow, SecretFieldsError, extract_secret_entries, format_secret_val,
-    granted_agents_by_field, secret_data_to_rows, validate_secret_rows,
+    granted_agents_by_field, restored_message, saved_message, secret_data_to_rows,
+    validate_secret_rows,
 };
 
 const AGENT_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -339,4 +341,24 @@ fn granted_agents_by_field_filters_fallbacks_and_deduplicates() -> anyhow::Resul
         ])
     );
     Ok(())
+}
+
+#[test]
+fn messages_say_whether_a_save_made_a_new_version() {
+    use SecretUpsertOutcome::{Created, Unchanged, Updated};
+
+    assert_eq!(saved_message(Created, 1), "Added vault secret (v1).");
+    assert_eq!(saved_message(Updated, 2), "Saved vault secret (v2).");
+    assert_eq!(
+        saved_message(Unchanged, 2),
+        "Nothing changed. The vault secret is still v2."
+    );
+    assert_eq!(
+        restored_message(Updated, 1, 3),
+        "Restored vault secret from v1 as v3."
+    );
+    assert_eq!(
+        restored_message(Unchanged, 1, 2),
+        "Nothing changed. v2 already has the values of v1."
+    );
 }

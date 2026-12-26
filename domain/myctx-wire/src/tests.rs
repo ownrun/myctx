@@ -580,6 +580,7 @@ fn enum_string_and_serde_representations_stay_in_lockstep() -> Result<(), Box<dy
     assert_lockstep_variants(ApprovalAction::VARIANTS)?;
     assert_lockstep_variants(ApprovalDecision::VARIANTS)?;
     assert_lockstep_variants(ListingMode::VARIANTS)?;
+    assert_lockstep_variants(myctx_types::SecretUpsertOutcome::VARIANTS)?;
     assert_eq!(ApprovalAction::RevokeField.as_str(), "revoke_field");
     assert_eq!(ApprovalDecision::Pending.as_str(), "pending");
     assert_eq!(ListingMode::Expiring.as_str(), "expiring");

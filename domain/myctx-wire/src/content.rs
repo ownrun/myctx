@@ -4,7 +4,7 @@ use jiff::Timestamp;
 pub use myctx_types::{
     AclRole, ApprovalAction, DocumentLinkDirection, DocumentSortOrder, FileKind, FileStorageKind,
     ListingMode, MultipartUploadStatus, OriginFilter, PreviewKind, RelatedDocumentKind,
-    SearchMatch,
+    SearchMatch, SecretUpsertOutcome,
 };
 use myctx_types::{
     AgentName, ApprovalUuid, AuditReason, CircleName, DocumentTitle, DocumentUuid, FileUuid,
@@ -428,6 +428,7 @@ impl fmt::Debug for PutSecretRequest {
 pub struct PutSecretResponse {
     pub document_id: DocumentUuid,
     pub version: i32,
+    pub outcome: SecretUpsertOutcome,
     pub updated_by: String,
     pub updated_at: Timestamp,
 }
