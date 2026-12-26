@@ -71,9 +71,6 @@ CREATE TABLE context.target_embeddings (
   label text NOT NULL,
   page_no integer NOT NULL CHECK (page_no >= 0 AND page_no <= 100),
   extractor integer NOT NULL,
-  CONSTRAINT target_embeddings_document_source_key UNIQUE NULLS NOT DISTINCT (
-    document_id, model, file_id, label, extractor, page_no, chunk_no
-  ),
   CONSTRAINT target_embeddings_check CHECK (page_no = 0 AND extractor = 0 OR file_id IS NOT NULL AND extractor > 0),
   CONSTRAINT document_embeddings_check CHECK (end_char >= start_char),
   CONSTRAINT document_embeddings_chunk_no_check CHECK (chunk_no >= 0),
@@ -94,6 +91,10 @@ CREATE TABLE context.target_embeddings (
   CONSTRAINT document_embeddings_model_check CHECK (length(model) >= 1 AND length(model) <= 128),
   CONSTRAINT document_embeddings_start_char_check CHECK (start_char >= 0)
 );
+-- A label can be too long for an index entry, so index its hash.
+CREATE UNIQUE INDEX target_embeddings_source ON context.target_embeddings (
+  document_id, model, file_id, md5(label), extractor, page_no, chunk_no
+) NULLS NOT DISTINCT;
 CREATE INDEX target_embeddings_file ON context.target_embeddings (file_id);
 ALTER TABLE context.target_embeddings ENABLE ROW LEVEL SECURITY;
 

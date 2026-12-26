@@ -546,7 +546,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
                 }
             }
         })
-        .layer(DefaultBodyLimit::max(512)),
+        .layer(DefaultBodyLimit::max(2048)),
     );
 
     let boundary = "----lc-gw-limit";
@@ -593,7 +593,7 @@ async fn gateway_multipart_checks_framing_and_final_filename() -> anyhow::Result
     //    `multipart.next_field()` and MUST map to 413 Payload Too Large (not 400).
     let oversized_preamble = format!(
         "{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.4\n%%EOF\r\n--{boundary}--\r\n",
-        "x".repeat(512),
+        "x".repeat(2048),
     );
     let resp_413 = app
         .clone()

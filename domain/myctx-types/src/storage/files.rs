@@ -182,7 +182,10 @@ single_line_validator!(UploadFilename, UploadFilenameError, "filename");
 pub struct UploadFilename(String);
 
 impl UploadFilename {
-    pub const MAX_CHARS: usize = 200;
+    pub const MAX_CHARS: usize = 1024;
+    /// Common file systems allow no longer names.
+    const MAX_DOWNLOAD_BYTES: usize = 255;
+    const MAX_EXTENSION_CHARS: usize = 16;
 
     /// Discard the client-side path, then validate the entire submitted basename.
     pub fn try_from_path(raw: &str) -> Result<Self, UploadFilenameError> {
@@ -198,15 +201,42 @@ impl UploadFilename {
             .trim()
     }
 
-    /// Best-effort basename for external metadata. Callers choose a fallback for empty names.
+    /// Best-effort basename for external metadata. A long name keeps its extension.
+    /// Callers choose a fallback for empty names.
     pub fn sanitize_truncated(raw: &str) -> Option<String> {
+        Self::shorten(raw, Self::MAX_CHARS, |_| 1)
+    }
+
+    /// A basename that common file systems can save. A long name keeps its extension.
+    pub fn for_download(raw: &str) -> Option<String> {
+        Self::shorten(raw, Self::MAX_DOWNLOAD_BYTES, char::len_utf8)
+    }
+
+    fn shorten(raw: &str, max: usize, width: fn(char) -> usize) -> Option<String> {
+        let size = |text: &str| text.chars().map(width).sum::<usize>();
         let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-        let mut name: String = Self::basename(&cleaned)
+        let name = Self::basename(&cleaned);
+        if size(name) <= max {
+            return (!name.is_empty()).then(|| name.to_owned());
+        }
+        let (stem, extension) = name
+            .rsplit_once('.')
+            .filter(|(_, extension)| {
+                (1..=Self::MAX_EXTENSION_CHARS).contains(&extension.chars().count())
+                    && extension.chars().all(char::is_alphanumeric)
+            })
+            .map_or((name, String::new()), |(stem, extension)| {
+                (stem, format!(".{extension}"))
+            });
+        let room = max - size(&extension);
+        let short: String = stem
             .chars()
-            .take(Self::MAX_CHARS)
+            .scan(0, |used, c| {
+                *used += width(c);
+                (*used <= room).then_some(c)
+            })
             .collect();
-        name.truncate(name.trim_end().len());
-        (!name.is_empty()).then_some(name)
+        Some(format!("{}{extension}", short.trim_end()))
     }
 
     pub fn as_str(&self) -> &str {

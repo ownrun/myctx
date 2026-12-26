@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow. A shortened name keeps its extension.
+
+`myctx db revert` stops if a file has a name of more than 200 characters.
+
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
 - Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database. When you upgrade and use another login, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
 - The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before. After the upgrade nothing uses the role `myctx_vault`. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`.
@@ -32,7 +36,7 @@ Follow the [upgrade guide](docs/operations.md#upgrade), with these extra steps w
    DATABASE_URL="postgresql:///context?host=/run/postgresql" target/release/myctx db migrate
    ```
 
-   Then return to the new version and continue with the upgrade guide. Without this step the new `myctx db migrate` stops and changes nothing.
+   Then return to the new version and continue with the upgrade guide. This step cuts file names to 200 characters, including the extension. Without it the new `myctx db migrate` stops and changes nothing.
 3. If your server ever stored secrets, [encrypt them](#encrypt-existing-secrets) after `myctx db migrate`.
 
 ### Encrypt existing secrets

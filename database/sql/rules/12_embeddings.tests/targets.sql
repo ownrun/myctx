@@ -115,6 +115,12 @@ BEGIN
     RAISE EXCEPTION 'removed key still indexed';
   END IF;
   SET LOCAL ROLE myctx_user;
+  UPDATE vault.files SET filename=(SELECT string_agg(chr(19968+n*7919%20000),'') FROM generate_series(1,1024) n)
+    WHERE id=attachment;
+  INSERT INTO context.target_embeddings
+    (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
+    SELECT doc,'compatible/v1/3/test',id,filename,0,0,0,0,0,ARRAY[1,0,0]::real[]
+    FROM vault.files WHERE id=attachment;
   UPDATE context.documents SET tags=ARRAY['no-embed'] WHERE id=doc;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN

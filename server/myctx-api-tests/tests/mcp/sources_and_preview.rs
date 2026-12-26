@@ -1148,7 +1148,7 @@ async fn verify_content_preview_api(
     // 6. Verify root Console `/` + `/api/content/*` + `/api/auth` work when `[sources] enabled = false`
     verify_preview_disabled_sources_and_triage_check(env, &alice.cookie).await?;
 
-    let upload = |data: &[u8], path: &str| {
+    let upload = |name: &str, data: &[u8], path: &str| {
         env.http
             .post(env.url(path))
             .header(header::COOKIE, &alice.cookie)
@@ -1161,11 +1161,11 @@ async fn verify_content_preview_api(
             .body(build_multipart_body(
                 "testUpload",
                 &[],
-                Some(("file", "solo-proof.pdf", "application/pdf", data)),
+                Some(("file", name, "application/pdf", data)),
             ))
     };
     assert!(
-        upload(b"", "/api/content/files")
+        upload("solo-proof.pdf", b"", "/api/content/files")
             .send()
             .await?
             .status()
@@ -1175,7 +1175,22 @@ async fn verify_content_preview_api(
         .get_json("/api/content/documents?q=solo-proof")
         .await?;
     assert!(json_arr(&missing, "documents")?.is_empty());
-    let res = upload(fx.inline_pdf_bytes, "/api/content/files")
+    // A title is shorter than the longest file name.
+    let long_name = format!("{}.pdf", "n".repeat(1020));
+    let res = upload(&long_name, fx.inline_pdf_bytes, "/api/content/files")
+        .send()
+        .await?;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let long: Value = res.json().await?;
+    assert_eq!(long["filename"], long_name);
+    let doc = alice
+        .get_json(&format!(
+            "/api/content/documents/{}",
+            json_uuid(&long, "document_id")?
+        ))
+        .await?;
+    assert_eq!(doc["title"], "n".repeat(300));
+    let res = upload("solo-proof.pdf", fx.inline_pdf_bytes, "/api/content/files")
         .send()
         .await?;
     assert_eq!(res.status(), StatusCode::CREATED);
@@ -1344,9 +1359,13 @@ async fn verify_content_preview_api(
     assert_eq!(hit["kind"], "secret_file");
     assert_eq!(hit["file_id"], file_id.to_string());
     assert!(hit.get("excerpt").is_none());
-    let private = upload(fx.inline_pdf_bytes, "/api/content/files?is_secret=true")
-        .send()
-        .await?;
+    let private = upload(
+        "solo-proof.pdf",
+        fx.inline_pdf_bytes,
+        "/api/content/files?is_secret=true",
+    )
+    .send()
+    .await?;
     assert_eq!(private.status(), StatusCode::CREATED);
     let private: Value = private.json().await?;
     let detail = alice
@@ -1366,6 +1385,7 @@ async fn verify_content_preview_api(
     alice.decide_secret(&pending, "always").await?;
     let approved = env.tool_ok(alice_jwt, "get_secret", args).await?;
     let replacement = upload(
+        "solo-proof.pdf",
         fx.inline_pdf_bytes,
         &format!("/api/content/documents/{document}/files?replace_file_id={old}"),
     )

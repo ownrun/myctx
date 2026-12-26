@@ -9,7 +9,8 @@ use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::{AuthUser, BlobRef, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuditReason, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName, UploadFilename,
+    AuditReason, DocumentTitle, DocumentUuid, FileUuid, Sha256Hex, ShortDescription, SpaceName,
+    UploadFilename,
 };
 use serde::Serialize;
 use sqlx::Row;
@@ -271,7 +272,7 @@ impl UploadDestination {
                     "INSERT INTO context.documents (space, title, body)
                      VALUES (context.acting_user(), $1, '') RETURNING id, space",
                 )
-                .bind(filename)
+                .bind(DocumentTitle::try_truncated(filename)?.as_str())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;

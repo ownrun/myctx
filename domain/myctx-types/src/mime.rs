@@ -131,7 +131,7 @@ pub fn default_extension_for_mime(mime_type: &str) -> &'static str {
     }
 }
 
-/// Best-effort cleanup for external attachments and download headers.
+/// Best-effort cleanup for external attachments.
 /// User uploads use the strict UploadFilename constructors instead.
 pub fn sanitize_filename(raw: &str, fallback_mime: &str) -> String {
     UploadFilename::sanitize_truncated(raw)
@@ -231,6 +231,41 @@ mod tests {
     )]
     fn sanitize_filename_cases(#[case] raw: &str, #[case] mime: &str, #[case] expected: &str) {
         assert_eq!(sanitize_filename(raw, mime), expected);
+    }
+
+    #[rstest]
+    #[case::fits(1019, ".docx", 1019, ".docx")]
+    #[case::too_long(1020, ".docx", 1019, ".docx")]
+    #[case::last_extension(1100, ".tar.gz", 1021, ".gz")]
+    #[case::no_extension(1100, "", 1024, "")]
+    #[case::sentence_is_no_extension(1019, ". See the notes", 1019, ". See")]
+    #[case::too_long_to_be_an_extension(1100, ".abcdefghijklmnopq", 1024, "")]
+    fn shortened_filenames_keep_their_extension(
+        #[case] stem: usize,
+        #[case] end: &str,
+        #[case] kept: usize,
+        #[case] kept_end: &str,
+    ) {
+        assert_eq!(
+            sanitize_filename(&format!("{}{end}", "界".repeat(stem)), "text/plain"),
+            format!("{}{kept_end}", "界".repeat(kept))
+        );
+    }
+
+    #[rstest]
+    #[case::fits(83, ".docx", 83, ".docx")]
+    #[case::too_long(84, ".docx", 83, ".docx")]
+    #[case::no_extension(1024, "", 85, "")]
+    fn download_names_fit_in_255_bytes(
+        #[case] stem: usize,
+        #[case] end: &str,
+        #[case] kept: usize,
+        #[case] kept_end: &str,
+    ) {
+        assert_eq!(
+            UploadFilename::for_download(&format!("{}{end}", "界".repeat(stem))),
+            Some(format!("{}{kept_end}", "界".repeat(kept)))
+        );
     }
 
     #[test]

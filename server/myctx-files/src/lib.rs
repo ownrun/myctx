@@ -46,7 +46,7 @@ pub use rotate::{
 pub use security::{
     INLINE_PREVIEW_MIMES, SniffedMime, enforce_upload_mime_policy, extract_and_validate_filename,
     format_bytes, is_inline_preview_allowed, normalize_and_validate_mime_type,
-    resolve_and_enforce_upload_policy, resolve_upload_mime, sanitize_filename, sniff_mime,
+    resolve_and_enforce_upload_policy, resolve_upload_mime, sniff_mime,
 };
 pub use state::{FilesState, LinkMultipartInput, ReservedUpload};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};

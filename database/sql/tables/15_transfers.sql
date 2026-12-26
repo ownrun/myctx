@@ -95,7 +95,7 @@ CREATE TABLE mcp.blob_uploads (
   CONSTRAINT blob_uploads_filename_check CHECK (
     filename <> ''
     AND filename = btrim(filename)
-    AND char_length(filename) <= 200
+    AND char_length(filename) <= 1024
     AND filename !~ '[[:cntrl:]]'
   )
 );
