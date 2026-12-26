@@ -291,6 +291,21 @@ mod tests {
 
     use super::*;
 
+    // Every stored PDF goes to this address, so it must not leave the host.
+    #[rstest::rstest]
+    #[case::compose("http://pdf:8092/extract", true)]
+    #[case::ipv4("http://127.0.0.1:8092/extract", true)]
+    #[case::ipv6("http://[::1]:8092/extract", true)]
+    #[case::other_host("http://pdf.example.com:8092/extract", false)]
+    #[case::host_in_user("http://pdf@pdf.example.com/extract", false)]
+    #[case::user("http://alice@pdf:8092/extract", false)]
+    #[case::other_scheme("https://pdf:8092/extract", false)]
+    #[case::other_path("http://pdf:8092/", false)]
+    #[case::query("http://pdf:8092/extract?to=example.com", false)]
+    fn only_a_local_service_reads_pdfs(#[case] address: &str, #[case] allowed: bool) {
+        assert_eq!(Extractor::local_endpoint(address.into()).is_ok(), allowed);
+    }
+
     #[tokio::test]
     async fn text_is_bounded_utf8_and_never_needs_a_sidecar() -> Result<()> {
         let worker = Extractor {

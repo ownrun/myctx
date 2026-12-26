@@ -9,29 +9,19 @@ use myctx_database_tests::isolated;
 use sqlx::PgPool;
 use tokio::process::Command;
 
-async fn wait_for_log(log: &Path, text: &str) -> Result<()> {
+async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
-        while !fs::read_to_string(log)?.contains(text) {
+        while !done().await? {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Ok(())
     })
     .await
-    .with_context(|| format!("no {text:?} in the log"))?
-}
-
-async fn while_running(
-    database: &str,
-    args: &[&str],
-    ready: &str,
-    check: impl AsyncFnOnce(&Path) -> Result<()>,
-) -> Result<()> {
-    let dir = TestTempDir::new("cli-worker")?;
-    while_running_in(dir.path(), database, args, ready, check).await
+    .with_context(|| format!("timed out waiting for {what}"))?
 }
 
 /// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
-async fn while_running_in(
+async fn while_running(
     dir: &Path,
     database: &str,
     args: &[&str],
@@ -65,18 +55,17 @@ blob_dir = "{}"
         .stderr(File::create(dir.join("errors"))?)
         .kill_on_drop(true)
         .spawn()?;
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while !fs::read_to_string(&log)?.contains(ready) {
-            if let Some(status) = process.try_wait()? {
-                let errors = fs::read_to_string(dir.join("errors"))?;
-                anyhow::bail!("{args:?}: {status}: {errors}");
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    wait_for(&format!("{args:?} to log {ready:?}"), async || {
+        if fs::read_to_string(&log)?.contains(ready) {
+            return Ok(true);
         }
-        Ok(())
+        if let Some(status) = process.try_wait()? {
+            let errors = fs::read_to_string(dir.join("errors"))?;
+            anyhow::bail!("{args:?}: {status}: {errors}");
+        }
+        Ok(false)
     })
-    .await
-    .with_context(|| format!("{args:?} did not log {ready:?}"))??;
+    .await?;
     check(&log).await?;
 
     let pid = process.id().context("already stopped")?.to_string();
@@ -112,49 +101,50 @@ async fn cleaned_up(admin: &PgPool) -> Result<bool> {
     )
 }
 
-async fn wait_for_clean_up(admin: &PgPool) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while !cleaned_up(admin).await? {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        anyhow::Ok(())
-    })
-    .await
-    .context("the expired row is still there")?
-}
-
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18"]
 async fn background_jobs_run_only_where_requested() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
+        let dir = TestTempDir::new("cli-worker")?;
         let without_jobs = "background jobs do not run in this process";
 
         add_expired_row(&db.admin).await?;
-        while_running(&url, &["serve"], "myctx listening", async |log| {
-            let log = fs::read_to_string(log)?;
-            assert!(log.contains(without_jobs), "{log}");
-            // The clean-up starts at once, so it would be done by now.
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            assert!(!cleaned_up(&db.admin).await?);
-            Ok(())
-        })
+        while_running(
+            dir.path(),
+            &url,
+            &["serve"],
+            "myctx listening",
+            async |log| {
+                let log = fs::read_to_string(log)?;
+                assert!(log.contains(without_jobs), "{log}");
+                // The clean-up starts at once, so it would be done by now.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert!(!cleaned_up(&db.admin).await?);
+                Ok(())
+            },
+        )
         .await?;
 
-        while_running(&url, &["worker"], "myctx worker started", async |_log| {
-            wait_for_clean_up(&db.admin).await
-        })
+        while_running(
+            dir.path(),
+            &url,
+            &["worker"],
+            "myctx worker started",
+            async |_log| wait_for("the clean-up", async || cleaned_up(&db.admin).await).await,
+        )
         .await?;
 
         add_expired_row(&db.admin).await?;
         while_running(
+            dir.path(),
             &url,
             &["serve", "--with-worker"],
             "myctx listening",
             async |log| {
                 let log = fs::read_to_string(log)?;
                 assert!(!log.contains(without_jobs), "{log}");
-                wait_for_clean_up(&db.admin).await
+                wait_for("the clean-up", async || cleaned_up(&db.admin).await).await
             },
         )
         .await
@@ -178,8 +168,9 @@ async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()
         };
         set_migrated(false).await?;
 
+        let dir = TestTempDir::new("cli-worker")?;
         let ready = "myctx listening";
-        let refused = while_running(&url, &["serve"], ready, async |_log| Ok(())).await;
+        let refused = while_running(dir.path(), &url, &["serve"], ready, async |_log| Ok(())).await;
         let error = format!(
             "{:#}",
             refused.err().context("served an unfinished database")?
@@ -187,13 +178,17 @@ async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()
         assert!(error.contains("Run `myctx db migrate`"), "{error}");
 
         while_running(
+            dir.path(),
             &url,
             &["serve", "--wait-for-db-secs", "60"],
             "database not ready; retrying",
             async |log| {
                 assert!(!fs::read_to_string(log)?.contains(ready));
                 set_migrated(true).await?;
-                wait_for_log(log, ready).await
+                wait_for("the server", async || {
+                    Ok(fs::read_to_string(log)?.contains(ready))
+                })
+                .await
             },
         )
         .await
@@ -217,37 +212,30 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
                INSERT INTO context.documents (space, title) VALUES ('alice', 'Packing list') RETURNING id
              ), blob AS (
                INSERT INTO vault.blobs (sha256, size_bytes, uri)
-               VALUES ($1, octet_length($2), 'blob:sha256/' || $1) RETURNING sha256
+               VALUES ($1, octet_length($2), $3) RETURNING sha256
              )
              INSERT INTO vault.files (document_id, filename, mime_type, checksum)
              SELECT id, 'poles.txt', 'text/plain', sha256 FROM document, blob",
         )
         .bind(stored.sha256_hex.as_str())
         .bind(contents)
+        .bind(stored.blob_ref.to_uri())
         .execute(&db.admin)
         .await?;
 
-        while_running_in(
+        while_running(
             dir.path(),
             &url,
             &["worker"],
             "myctx worker started",
             async |_log| {
-                let text = async || {
-                    sqlx::query_scalar::<_, String>("SELECT body FROM vault.file_pages")
-                        .fetch_optional(&db.admin)
-                        .await
-                };
-                tokio::time::timeout(Duration::from_secs(20), async {
-                    while text().await?.is_none() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    anyhow::Ok(())
+                wait_for("the text of the file", async || {
+                    let saved = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT FROM vault.file_pages WHERE body = $1)",
+                    );
+                    Ok(saved.bind(contents).fetch_one(&db.admin).await?)
                 })
                 .await
-                .context("the worker did not read the file")??;
-                assert_eq!(text().await?.as_deref(), Some(contents));
-                Ok(())
             },
         )
         .await
