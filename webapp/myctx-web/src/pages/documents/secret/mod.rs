@@ -255,7 +255,11 @@ pub fn SecretPanel(
     });
     let owned_secret = Memo::new(move |_| {
         let read_here = reads_made.get();
-        doc.with(|d| (d.can_reveal_secret && d.my_access.is_owner()).then_some((d.id, read_here)))
+        doc.with(|d| {
+            // can_reveal_secret is only about fields. A document can have just a secret file.
+            ((d.can_reveal_secret || d.has_secret) && d.my_access.is_owner())
+                .then_some((d.id, read_here))
+        })
     });
 
     let open_editor = move |sec: &SecretRevealResponse| {

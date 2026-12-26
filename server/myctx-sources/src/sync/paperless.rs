@@ -378,7 +378,10 @@ async fn insert_on_demand_paperless_in_tx(
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-        if !payload.ocr.is_empty() {
+        // Page text belongs to stored contents, and a reference has none.
+        if let Some(checksum) = checksum
+            && !payload.ocr.is_empty()
+        {
             sqlx::query(
                 "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
                  VALUES ($1,$2,$3,1,$4)",

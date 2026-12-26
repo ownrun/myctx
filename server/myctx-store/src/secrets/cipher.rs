@@ -1,48 +1,16 @@
-use std::str::FromStr;
-
 use aes_gcm::aead::{Aead as _, KeyInit as _, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use myctx_config::Config;
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentUuid, EncryptedValue};
 use rand::RngExt as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 const NONCE_BYTES: usize = 12;
-
-/// A stored value: `v1:<key ID>:<nonce and ciphertext>`. The check only keeps plain text out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EncryptedValue(String);
-
-#[derive(Debug, thiserror::Error)]
-#[error("the secret value is not encrypted")]
-pub struct NotEncrypted;
-
-impl EncryptedValue {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for EncryptedValue {
-    type Err = NotEncrypted;
-
-    fn from_str(text: &str) -> Result<Self, NotEncrypted> {
-        if !text.starts_with("v1:")
-            || text.chars().count() < 21
-            || !text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
-        {
-            return Err(NotEncrypted);
-        }
-        Ok(Self(text.to_owned()))
-    }
-}
 
 /// Encrypts secret field values with AES-256-GCM before they reach PostgreSQL.
 ///
@@ -101,7 +69,7 @@ impl SecretCipher {
         stored: &EncryptedValue,
     ) -> Result<Value> {
         let (key_id, payload) = stored
-            .0
+            .as_str()
             .strip_prefix("v1:")
             .and_then(|text| text.split_once(':'))
             .context("the stored secret value is damaged")?;

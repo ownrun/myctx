@@ -500,6 +500,19 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
         assert!(refused.is_err_and(|error| error.to_string().contains("encrypt-secrets")));
         plain.rollback().await?;
 
+        // An administrator can have deleted the fields of a document. Then none may come back.
+        let mut deleted = owner.begin().await?;
+        deleted.execute("DELETE FROM vault.secrets").await?;
+        deleted.execute(up.sql.clone()).await?;
+        let kept: (i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE e.archived_at IS NULL)
+             FROM vault.entries e JOIN vault.field_versions v ON v.entry_id = e.id",
+        )
+        .fetch_one(&mut *deleted)
+        .await?;
+        assert_eq!(kept, (5, 0));
+        deleted.rollback().await?;
+
         cmd_migrate(&owner).await?;
         let rows = "SELECT concat_ws(' ', e.name, v.revision, split_part(v.value,':',3),
                       CASE WHEN v.replaced_at IS NOT NULL THEN 'replaced' WHEN e.archived_at IS NULL THEN 'current'
@@ -565,6 +578,25 @@ async fn each_version_of_a_secret_field_becomes_a_row() -> Result<()> {
         cmd_migrate(&owner).await?;
         let again: Vec<String> = sqlx::query_scalar(rows).fetch_all(&owner).await?;
         assert_eq!(again, expected);
+
+        // One save can remove a field and add another with its name.
+        let mut ana = db.admin.begin().await?;
+        ana.execute(
+            "SELECT set_config('myctx.user_id', id::text, true), set_config('myctx.scopes', 'console:full', true)
+               FROM context.users WHERE username = 'ana';
+             UPDATE vault.entries SET archived_at = now() WHERE name = 'code' AND archived_at IS NULL;
+             SELECT vault.save_field(id, 'code', 'v1:0123456789abcdef:new') FROM context.documents",
+        )
+        .await?;
+        ana.commit().await?;
+        cmd_revert(&owner, &to_old_tables).await?;
+        let codes: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', version, split_part(data->>'code', ':', 3))
+             FROM vault.secret_versions WHERE version > 4 ORDER BY version",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(codes, ["5 dd", "6 new"]);
         owner.close().await;
         Ok(())
     })

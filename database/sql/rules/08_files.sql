@@ -62,6 +62,9 @@ BEGIN
   IF p_replaces IS NULL THEN
     INSERT INTO vault.entries (id, document_id, kind, is_secret) VALUES (entry, p_document, 'file', p_is_secret);
   ELSE
+    -- Removing the file waits for this. Everyone locks the version before the entry.
+    PERFORM FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
+      WHERE v.id = p_replaces FOR NO KEY UPDATE OF v, e;
     SELECT e.id, v.revision, e.is_secret INTO entry, last, secret
       FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
       WHERE v.id = p_replaces AND e.document_id = p_document AND v.replaced_at IS NULL AND e.archived_at IS NULL;
@@ -164,8 +167,8 @@ $$;
 GRANT EXECUTE ON FUNCTION vault.can_add_version(uuid) TO myctx_user;
 CREATE POLICY file_versions_add ON vault.file_versions FOR INSERT WITH CHECK (vault.can_add_version(entry_id));
 CREATE POLICY field_versions_add ON vault.field_versions FOR INSERT WITH CHECK (vault.can_add_version(entry_id));
--- PostgreSQL asks for the right to change a row before it locks one. Indexing locks the version it
--- reads. The check refuses every real change.
+-- PostgreSQL asks for the right to change a row before it locks one. Indexing, replacing and removing
+-- lock the current version. The check refuses every real change.
 GRANT UPDATE (entry_id) ON vault.file_versions TO myctx_user;
 CREATE POLICY file_versions_lock ON vault.file_versions FOR UPDATE
 USING (vault.can_add_version(entry_id)) WITH CHECK (false);

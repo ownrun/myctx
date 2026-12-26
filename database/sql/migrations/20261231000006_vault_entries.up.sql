@@ -114,6 +114,7 @@ WITH events AS (
 numbered AS (
   SELECT
     *,
+    document_id NOT IN (SELECT s.document_id FROM vault.secrets s) AS deleted,
     uuidv7() AS id,
     count(*) FILTER (WHERE value IS NOT NULL AND continued IS NOT TRUE)
       OVER (PARTITION BY document_id, name ORDER BY version) AS series
@@ -127,7 +128,8 @@ SELECT
   version,
   changed_at,
   changed_by,
-  ended,
+  -- An administrator may have deleted all fields of a document. Their history is still there.
+  coalesce(ended, CASE WHEN deleted THEN now() END) AS ended,
   value,
   coalesce(continues, FALSE) AS replaced,
   first_value(id) OVER s AS entry_id,
@@ -155,7 +157,7 @@ SELECT
   CASE WHEN m.replaced THEN m.ended END,
   m.changed_by,
   m.changed_at
-FROM field_map m JOIN vault.secrets s USING (document_id);
+FROM field_map m LEFT JOIN vault.secrets s USING (document_id);
 
 -- Requests and one-time approvals last only minutes, and the server is stopped.
 ALTER TABLE vault.secret_approvals DROP CONSTRAINT approval_target,

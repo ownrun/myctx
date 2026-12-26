@@ -307,7 +307,7 @@ impl AppError {
                         } else if detail == "vault_access_denied"
                             // shortcut: PostgreSQL names the table of a row rule only in the
                             // message. Another server language gives the general error below.
-                            || ["table \"files\"", "table \"secrets\""]
+                            || ["table \"entries\"", "table \"file_versions\"", "table \"field_versions\""]
                                 .iter()
                                 .any(|table| db_err.message().contains(table))
                         {

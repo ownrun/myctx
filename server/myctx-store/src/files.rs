@@ -61,8 +61,10 @@ pub async fn archive_file(
                 let updated = sqlx::query(
                     "UPDATE vault.entries e
                      SET archived_at = now()
-                     FROM vault.file_versions f
-                     WHERE f.id = $1::uuid AND f.entry_id = e.id AND f.replaced_at IS NULL
+                     -- The lock waits for a new version that is being saved.
+                     FROM (SELECT v.id, v.entry_id, v.filename FROM vault.file_versions v
+                           WHERE v.id = $1::uuid AND v.replaced_at IS NULL FOR SHARE) f
+                     WHERE f.entry_id = e.id
                        AND ($2::uuid IS NULL OR e.document_id = $2::uuid)
                        AND e.archived_at IS NULL
                      RETURNING f.id, e.document_id, f.filename, e.archived_at",

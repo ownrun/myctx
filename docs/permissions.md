@@ -419,7 +419,7 @@ Do not put sensitive information in names.
 
 Without [a key](operations/secrets.md#enable-secrets), the server refuses to show, change or hand out the value of a secret field. Names of saved fields stay visible as above. Secret files, their approvals and the list of assistants work without a key. Only the server checks this.
 
-The server encrypts secret values before it stores them, and PostgreSQL refuses a value that is not encrypted. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
+The server encrypts secret values before it stores them, and PostgreSQL refuses a value without the form of an encrypted one. [What is encrypted](operations/secrets.md#what-is-encrypted) lists what stays readable in the database.
 
 ### 5.3 Approvals
 
@@ -524,7 +524,7 @@ Every tool also needs the person's role from the tables above.
 | `import_source_document` | `sources:write` + `context:write`. Without `vault:write` the attachments are left out |
 | `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments |
 
-Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: `get_secret` and the source tools are hidden only when the server has them turned off.
+Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off.
 
 ### 6.4 Where the console and assistants differ
 
@@ -582,7 +582,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
 | Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's sources. Function checks that the source is unchanged |
-| Reading text out of files | Each enabled person | `console:full` if secrets are allowed. Otherwise `context:read`, `vault:read` and `vault:write` | Row rule: files on active documents they can edit |
+| Reading text out of files | Each enabled person | `console:full` | Row rule: files on active documents they can edit |
 | Indexing documents for semantic search | An enrolled person who can edit the document | `context:read` and `context:write` | Function and row rule |
 | Indexing files and names | The same | `console:full` | Function and row rule. Only the server leaves out secret files and names |
 | Cleaning up old sessions, links and uploads | No one: runs as the server login | - | Expired or stale entries |
@@ -639,6 +639,7 @@ Row rules decide this. Only document versions and, for owners, reads of secret f
 | Circles and their members | Members, with `context:read` | All |
 | Files | Readers, with `vault:read`. Secret files only in the console | Since access started |
 | Secret fields | Readers, only in the console | Since access started |
+| Reads of secrets | Owners, and each person their own, only in the console | Since access started |
 | Accounts, invites and sign-ins | The person, only in the console | All |
 
 <a name="checked-only-by-the-server"></a>

@@ -105,6 +105,12 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RESET ROLE;
   UPDATE vault.file_versions SET size_bytes = 5 WHERE id = file;
+  -- Someone who got access after the file was replaced can read this record.
+  IF (SELECT array_agg(k ORDER BY k) FROM (SELECT jsonb_object_keys(new_data || old_data) k FROM context.audit_log
+        WHERE document_id = doc AND table_name = 'vault.entries' AND action = 'UPDATE') r)
+     IS DISTINCT FROM ARRAY['entry_id', 'size_bytes', 'version_id'] THEN
+    RAISE EXCEPTION 'the record of a new size repeats the rest of the version';
+  END IF;
 END;
 $$;
 ROLLBACK;

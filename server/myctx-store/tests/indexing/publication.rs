@@ -79,14 +79,25 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
         .await?;
         assert_ne!(old, next);
 
+        let mut link_tx = env.begin_vault_tx().await?;
         // The same worker must finish its first pass before it can publish
         // a second document. This prevents a premature negative assertion.
         let marker = insert_document(env, "Marker").await?;
-        resume.notify_one();
-        while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM context.document_embeddings WHERE document_id=$1)",
+        // A link to another system has no contents, only a name.
+        let link: Uuid = sqlx::query_scalar(
+            "SELECT vault.save_file($1,'lease.pdf','application/pdf',NULL,p_external_uri=>'paperless:doc/1')",
         )
         .bind(marker)
+        .fetch_one(&mut *link_tx)
+        .await?;
+        link_tx.commit().await?;
+        resume.notify_one();
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM context.document_embeddings WHERE document_id=$1)
+                AND EXISTS (SELECT FROM context.target_embeddings WHERE file_id=$2)",
+        )
+        .bind(marker)
+        .bind(link)
         .fetch_one(db)
         .await?
         {
@@ -115,7 +126,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
     }
 }
 
-async fn insert_document(env: &StoreFixture, title: &str) -> Result<Uuid> {
+pub async fn insert_document(env: &StoreFixture, title: &str) -> Result<Uuid> {
     let mut tx = env.begin_vault_tx().await?;
     let doc = sqlx::query_scalar(
         "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),$1) RETURNING id",

@@ -71,6 +71,7 @@ BEGIN
     'mime_type', ARRAY['a/b', 'application/pdf', 'image/svg+xml', repeat('a', 126) || '/b'],
     ARRAY['', 'a', 'a/', '/b', 'a/b/c', 'A/b', 'a/b; c=d', ' a/b', 'a/b ', '.a/b', repeat('a', 127) || '/b']
   ),
+  (
     'encrypted_value', ARRAY['v1:00000000000000aa:x-_9'],
     ARRAY['', 'a', 'v1:00aa:x', 'v1:00000000000000aa:', 'v1:a password with spaces']
   ),

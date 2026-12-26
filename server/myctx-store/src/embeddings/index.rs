@@ -379,7 +379,8 @@ async fn index_target(
                 let live = if let Some(id) = file {
                     sqlx::query_scalar::<_, i32>(
                         "SELECT 1 FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
-                         WHERE f.id=$1 AND e.document_id=$2 AND f.filename=$3 AND f.checksum=$4
+                         WHERE f.id=$1 AND e.document_id=$2 AND f.filename=$3
+                           AND f.checksum IS NOT DISTINCT FROM $4
                            AND f.replaced_at IS NULL AND e.archived_at IS NULL AND (NOT e.is_secret OR $5)
                          FOR SHARE",
                     )

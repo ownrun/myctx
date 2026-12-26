@@ -146,6 +146,11 @@ USING (
   (table_name <> 'vault.secrets' AND (table_name <> 'vault.entries' OR action <> 'READ'))
   OR context.has_scope('console:full')
 );
+-- Only owners see who else opened a secret.
+CREATE POLICY secret_reads ON context.audit_log AS RESTRICTIVE FOR SELECT
+USING (
+  action <> 'READ' OR changed_by = context.acting_user_id() OR context.my_document_access(document_id) >= 3
+);
 CREATE POLICY entry_history ON context.audit_log AS RESTRICTIVE FOR SELECT
 USING (
   table_name NOT IN ('vault.files', 'vault.entries')
@@ -475,6 +480,11 @@ BEGIN
         ELSE ARRAY['filename', 'description', 'mime_type', 'external_uri', 'size_bytes', 'checksum'] END;
       IF TG_OP <> 'INSERT' THEN v_old := vault.version_record(v_entry, OLD); END IF;
       IF TG_OP <> 'DELETE' THEN v_new := vault.version_record(v_entry, NEW); END IF;
+      -- This version can be older than someone's access, who can read the new record. Name only the size.
+      IF TG_OP = 'UPDATE' THEN
+        v_old := jsonb_build_object('entry_id', v_entry.id, 'version_id', OLD.id, 'size_bytes', OLD.size_bytes);
+        v_new := jsonb_build_object('entry_id', v_entry.id, 'version_id', NEW.id, 'size_bytes', NEW.size_bytes);
+      END IF;
     ELSE
       v_changed := ARRAY['name', 'value'];
       v_new := jsonb_build_object('entry_id', v_entry.id, 'version_id', CASE TG_OP WHEN 'DELETE' THEN OLD.id ELSE NEW.id END,

@@ -65,7 +65,6 @@ INSERT INTO allowed VALUES
   ('mcp.redeem_invite(bytea,text,text,text,boolean)'),
   ('mcp.unlink_oidc_identity(uuid,text,text)'),
   ('vault.log_opened(uuid[])'),
-  ('vault.log_secret_file_read(uuid)'),
   ('vault.log_secret_read(uuid[])');
 
 -- It must see or change something that the caller may not.

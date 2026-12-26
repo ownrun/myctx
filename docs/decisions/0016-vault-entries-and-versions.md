@@ -52,7 +52,8 @@ a password.
 - **Saving the same value again changes nothing**, so approvals stay. The server decrypts
   and compares, as today.
 - **Removing an entry archives it**, with all its versions. Its approvals end. It can be
-  restored, unless another current field has its name.
+  restored, unless another current field has its name. The console restores a value: it becomes
+  the current value of the field with that name.
 - **Saving a field locks the document** (`FOR NO KEY UPDATE`). Other saves of fields, new shares and
   requests of assistants wait for it. This keeps the size limit for fields exact, and a request
   never misses a field that is being saved.

@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::fmt;
 
 use anyhow::Context as _;
-use cipher::EncryptedValue;
 pub use cipher::SecretCipher;
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
@@ -12,9 +11,9 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 pub use myctx_types::ApprovalDecision as SecretApprovalDecision;
 use myctx_types::{
-    AUDIT_ACTOR_UI, AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, FieldVersionUuid,
-    FileUuid, SecretFieldId, SecretFieldKey, SecretRequestUuid, SecretUpsertOutcome, SpaceName,
-    StoredOidcIssuer,
+    AUDIT_ACTOR_UI, AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, EncryptedValue,
+    FieldVersionUuid, FileUuid, SecretFieldId, SecretFieldKey, SecretRequestUuid,
+    SecretUpsertOutcome, SpaceName, StoredOidcIssuer,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -472,8 +471,10 @@ pub async fn protect_file(
             Box::pin(async move {
                 let changed = sqlx::query(
                     "UPDATE vault.entries e SET is_secret = $2
-                     FROM vault.file_versions f
-                     WHERE f.id = $1 AND f.entry_id = e.id AND f.replaced_at IS NULL
+                     -- The lock waits for a new version that is being saved.
+                     FROM (SELECT v.entry_id, v.checksum FROM vault.file_versions v
+                           WHERE v.id = $1 AND v.replaced_at IS NULL FOR SHARE) f
+                     WHERE f.entry_id = e.id
                        AND e.archived_at IS NULL AND e.is_secret <> $2
                        AND context.has_scope('console:full') AND context.my_document_access(e.document_id) >= 3
                        AND EXISTS (SELECT FROM context.documents i WHERE i.id = e.document_id

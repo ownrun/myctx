@@ -120,7 +120,7 @@ BEGIN
   IF NOT FOUND THEN RETURN; END IF;
   IF a.decision='once' THEN DELETE FROM vault.secret_approvals WHERE id=a.id; END IF;
   PERFORM vault.audit_secret_access(a,'read');
-  RETURN QUERY SELECT f.filename::text,f.mime_type,f.size_bytes,f.checksum::text,b.uri,b.data
+  RETURN QUERY SELECT f.filename,f.mime_type,f.size_bytes,f.checksum::text,b.uri,b.data
     FROM vault.file_versions f JOIN vault.blobs b ON b.sha256=f.checksum WHERE f.id=p_file;
 END;
 $$;
@@ -192,15 +192,21 @@ $$;
 GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid[]) TO myctx_user;
 
 -- A viewer loads one file with many requests, so count those of 10 minutes as one. Other files
--- are not recorded.
+-- are not recorded. This runs as the caller, so it does not tell whether a hidden file exists.
 CREATE FUNCTION vault.log_secret_file_read(p_file uuid) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  uid uuid := context._acting_enabled_user_id();
-  doc uuid := (SELECT e.document_id FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-               WHERE f.id = p_file AND e.is_secret);
+  uid uuid := context.acting_user_id();
+  doc uuid;
+  secret boolean;
 BEGIN
-  IF doc IS NULL THEN RETURN; END IF;
+  SELECT e.document_id, e.is_secret INTO doc, secret
+    FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = p_file;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'permission denied for vault secret read audit' USING ERRCODE = '42501', DETAIL = 'vault_access_denied';
+  ELSIF NOT secret THEN
+    RETURN;
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(concat(uid, p_file), 508));
   IF NOT EXISTS (
     SELECT FROM context.audit_log

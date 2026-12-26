@@ -31,7 +31,8 @@ CREATE TABLE vault.secret_versions (
 CREATE INDEX idx_vault_secret_versions_document_ver ON vault.secret_versions (document_id, version DESC);
 ALTER TABLE vault.secret_versions ENABLE ROW LEVEL SECURITY;
 
--- A new version begins when the one before it ends. The audit log knows who removed a field.
+-- A new version begins when the one before it ends, also if one save removed a field and added
+-- another with its name. The audit log knows who removed a field.
 CREATE TEMP TABLE fields ON COMMIT DROP AS
 SELECT
   v.id,
@@ -41,7 +42,13 @@ SELECT
   v.value::text AS value,
   v.created_by,
   coalesce(v.replaced_at, e.archived_at) AS ended,
-  coalesce(lag(v.replaced_at) OVER (PARTITION BY v.entry_id ORDER BY v.revision), v.created_at) AS began,
+  coalesce(
+    lag(v.replaced_at) OVER (PARTITION BY v.entry_id ORDER BY v.revision),
+    greatest(
+      v.created_at,
+      lag(e.archived_at) OVER (PARTITION BY e.document_id, e.name ORDER BY v.created_at, v.revision)
+    )
+  ) AS began,
   (
     SELECT a.changed_by FROM context.audit_log a
     WHERE

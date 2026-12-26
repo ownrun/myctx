@@ -118,7 +118,7 @@ Then, as the [database owner](docs/operations.md#run-administration-commands):
    myctx migrate-blobs --from database --to STORE
    ```
 
-`myctx db revert` stops if a document has the same contents twice or a file name has more than 200 characters. After it, one save that changed several secret fields can appear as several versions. The current values stay the same. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`. Nothing uses this role after the upgrade.
+`myctx db revert` stops if a document has the same contents or the same link to another system twice, or a file name has more than 200 characters. After it, one save that changed several secret fields can appear as several versions. The current values stay the same. Once you are sure you will not go back to v0.1.10, you can run `DROP ROLE myctx_vault` as `postgres`. Nothing uses this role after the upgrade.
 
 ## v0.1.10
 

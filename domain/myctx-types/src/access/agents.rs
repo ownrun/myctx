@@ -122,6 +122,37 @@ impl ConnectionId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the secret value is not encrypted")]
+pub struct EncryptedValueError;
+
+/// A stored secret value: `v1:<key ID>:<nonce and ciphertext>`. The check only keeps plain text out.
+#[nutype(
+    validate(with = EncryptedValue::validate, error = EncryptedValueError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, FromStr)
+)]
+pub struct EncryptedValue(String);
+
+impl EncryptedValue {
+    const MIN_CHARS: usize = 21;
+
+    fn validate(text: &str) -> Result<(), EncryptedValueError> {
+        if !text.starts_with("v1:")
+            || text.chars().count() < Self::MIN_CHARS
+            || !text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+        {
+            return Err(EncryptedValueError);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SecretFieldKeyError {
     #[error("Secret field keys must not be empty.")]
     Empty,
