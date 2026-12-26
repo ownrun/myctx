@@ -1,8 +1,9 @@
 # Search benchmark
 
-The [benchmark](search/main.rs) sends authenticated Console and MCP searches
+The [benchmark](search/main.rs) sends authenticated Console and MCP requests
 through the application over loopback HTTP to show whether a change made
-search slower. It needs a disposable PostgreSQL cluster using the
+them slower. It covers search, the document and file lists, related documents
+and saving a long note. It needs a disposable PostgreSQL cluster using the
 [project image](../../../examples/compose.postgres.yaml) with
 `shared_preload_libraries=pg_stat_statements`, and its administrator URL in
 `MYCTX_TEST_ADMIN_URL`.
