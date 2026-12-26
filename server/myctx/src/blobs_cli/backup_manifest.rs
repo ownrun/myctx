@@ -10,10 +10,9 @@ use myctx_blobs::{
     check_local_plaintext_no_encrypted_artifacts, read_and_validate_marker,
     validate_local_store_dirfd_overlaps,
 };
+use myctx_core::config::{Config, LOCAL_STORE_MARKER_FILE, StoreConfig};
 use myctx_types::StoreName;
 use serde::{Deserialize, Serialize};
-
-use crate::config::{Config, LOCAL_STORE_MARKER_FILE, StoreConfig};
 
 /// Single local store summary emitted by `myctx backup-manifest`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

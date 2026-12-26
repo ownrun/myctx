@@ -15,6 +15,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_core::config::{Config, LOCAL_STORE_MARKER_FILE};
+use myctx_core::db::DbPools;
+use myctx_files::FilesState;
+use myctx_http::ConsoleState;
+use myctx_http::file_links;
+use myctx_http::oauth;
+use myctx_oauth::OAuthState;
+use myctx_sources::SourcesHandle;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{
@@ -24,16 +32,6 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
-
-use crate::config::{Config, LOCAL_STORE_MARKER_FILE};
-use crate::db::DbPools;
-use crate::files::FilesState;
-use crate::http::file_links;
-use crate::http::oauth;
-use crate::http::{self as myctx_http, ConsoleState};
-use crate::mcp;
-use crate::oauth::OAuthState;
-use crate::sources::SourcesHandle;
 
 const HEADER_REQUEST_ID: &str = "x-request-id";
 const HEADER_MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -115,7 +113,7 @@ pub fn build_app(components: ServerComponents) -> Result<Router> {
     let registry = files.transfers.registry().cloned();
 
     // 2. /mcp Streamable HTTP service (Bearer auth -> concurrency/timeout -> security headers -> strict CORS).
-    let mcp_service = mcp::streamable_http_service_with_registry(
+    let mcp_service = myctx_mcp::streamable_http_service_with_registry(
         config.clone(),
         pools.clone(),
         blobs.clone(),
@@ -470,14 +468,14 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
     use myctx_blobs::LocalPlaintextBlobStore;
+    use myctx_core::config::{Config, RuntimeSecrets};
+    use myctx_core::db::DbPools;
+    use myctx_http::oauth::www_authenticate_header;
+    use myctx_oauth::OAuthState;
     use sqlx::postgres::PgPoolOptions;
     use tower::ServiceExt as _;
 
     use super::*;
-    use crate::config::{Config, RuntimeSecrets};
-    use crate::db::DbPools;
-    use crate::http::oauth::www_authenticate_header;
-    use crate::oauth::OAuthState;
 
     fn test_app() -> anyhow::Result<(Router, Arc<Config>, myctx_blobs::test_helpers::TestTempDir)> {
         test_app_with_provider("127.0.0.1:8085")
@@ -1196,9 +1194,8 @@ blob_dir = "{}"
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
+        use myctx_core::config::{RecipientPolicy, StoreSecrets};
         use myctx_types::{AgeRecipient, StoreId, StoreName};
-
-        use crate::config::{RecipientPolicy, StoreSecrets};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("readyz-multi")?;
         let cas_dir = base.join("cas");

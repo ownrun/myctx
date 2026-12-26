@@ -7,18 +7,18 @@ use age::secrecy::ExposeSecret as _;
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use myctx::blobs_cli::{VerifyBlobsOptions, run_keys_init_encrypted, run_verify_blobs_encrypted};
-use myctx::config::{Config, S3Credentials, StoreSecrets};
-use myctx::db::TxContext;
-use myctx::error::{AppError, UploadErrorCode};
-use myctx::files::{
+use myctx::server::{ServerComponents, build_app};
+use myctx_blobs::MockS3Server;
+use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
+use myctx_core::config::{Config, S3Credentials, StoreSecrets};
+use myctx_core::db::TxContext;
+use myctx_core::error::{AppError, UploadErrorCode};
+use myctx_core::types::{BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller,
     commit_staged_upload_with_file_id, hash_capability_token,
 };
-use myctx::oauth::OAuthState;
-use myctx::server::{ServerComponents, build_app};
-use myctx::types::{BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
-use myctx_blobs::MockS3Server;
-use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
+use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
 use myctx_test_support::fixtures::{
     FULL_MCP_SCOPES, TEST_OIDC_ISSUER, TestServer, default_test_runtime_secrets, mint_web_cookie,
@@ -1735,7 +1735,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         &write_ctx,
         CommitUploadParams {
             is_secret: false,
-            destination: myctx::files::UploadDestination::Existing(
+            destination: myctx_files::UploadDestination::Existing(
                 myctx_types::DocumentUuid::from_non_nil(bob_document)?,
             ),
             filename: "bob-sweeper-first.pdf".to_string(),

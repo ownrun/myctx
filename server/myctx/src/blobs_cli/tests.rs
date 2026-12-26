@@ -9,14 +9,15 @@ use myctx_blobs::{
     ParsedIdentities, S3Client, S3KeyEnvelopeBackend, decrypt_gen_kek_envelope,
     encrypt_gen_kek_envelope, encrypt_lcb2_bytes,
 };
-use myctx_core::config::{Config, EncryptedStoreCliTarget, RecipientPolicy};
+use myctx_core::config::{
+    Config, EncryptedStoreCliTarget, LOCAL_STORE_MARKER_FILE, RecipientPolicy,
+};
+use myctx_core::types::BlobRef;
 use myctx_types::{AgeRecipient, BlobId, GenerationCommitment, StoreId, StoreName};
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use super::*;
-use crate::config::LOCAL_STORE_MARKER_FILE;
-use crate::types::BlobRef;
 
 fn no_fs_read(_: &str) -> std::io::Result<String> {
     Err(std::io::Error::new(ErrorKind::NotFound, "unused"))

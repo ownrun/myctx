@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use myctx::admin_cli::database;
-use myctx::store::secrets::{SecretCipher, check_encryption, encrypt_existing};
+use myctx_store::secrets::{SecretCipher, check_encryption, encrypt_existing};
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::DocumentUuid;
 use serde_json::{Value, json};

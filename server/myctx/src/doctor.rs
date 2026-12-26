@@ -9,16 +9,16 @@ use myctx_blobs::{
     check_local_plaintext_no_encrypted_artifacts, decrypt_gen_kek_envelope,
     read_and_validate_marker, validate_local_store_dirfd_overlaps,
 };
-use myctx_types::StoreName;
-use secrecy::ExposeSecret as _;
-
-use crate::config::{
+use myctx_core::config::{
     ClientAuthMethod, Config, LocalEncryptedConfig, LocalPlaintextConfig, ProviderRegistrationMode,
     RecipientPolicy, S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     verify_s3_credentials_file_modes,
 };
-use crate::db::DbPools;
-use crate::oauth::probe_oidc_provider_discovery_and_jwks;
+use myctx_core::db::DbPools;
+use myctx_oauth::probe_oidc_provider_discovery_and_jwks;
+use myctx_types::StoreName;
+use secrecy::ExposeSecret as _;
+
 use crate::self_check::boot_self_check;
 
 /// Outcome of one diagnostic check in `myctx doctor`.
@@ -694,12 +694,12 @@ mod tests {
     use axum::{Json, Router};
     use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
     use jsonwebtoken::{Algorithm, EncodingKey};
+    use myctx_core::config::RuntimeSecrets;
+    use myctx_oauth::probe_oidc_discovery_and_jwks;
     use secrecy::SecretString;
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::config::RuntimeSecrets;
-    use crate::oauth::probe_oidc_discovery_and_jwks;
 
     const ED25519_PKCS8_PREFIX: [u8; 16] = [
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
@@ -1092,9 +1092,8 @@ enabled = {enabled}
 
         use age::secrecy::ExposeSecret as _;
         use myctx_blobs::{GenKekEnvelope, encrypt_gen_kek_envelope, init_local_encrypted_store};
+        use myctx_core::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
         use myctx_types::{AgeRecipient, StoreId};
-
-        use crate::config::{LOCAL_STORE_MARKER_FILE, StoreSecrets};
 
         let base = myctx_blobs::test_helpers::TestTempDir::new("doc-ro")?;
         let cas_dir = base.join("cas");

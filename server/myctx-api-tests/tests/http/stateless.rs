@@ -4,15 +4,15 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::body::Body;
 use http::{Method, Request, StatusCode, header};
-use myctx::config::DbRole;
-use myctx::db::DbPools;
-use myctx::files::{
+use myctx_api_tests::with_server;
+use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_core::config::DbRole;
+use myctx_core::db::DbPools;
+use myctx_files::{
     ApprovedDownload, FilesState, MintUploadRequest, UploadLinkTarget, UploadState,
     hash_capability_token,
 };
-use myctx::http::file_links::router;
-use myctx_api_tests::with_server;
-use myctx_blobs::LocalPlaintextBlobStore;
+use myctx_http::file_links::router;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_types::{AgentId, AuthScope, EffectiveScopes};
 use rstest::rstest;
@@ -410,12 +410,12 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
         .await?;
     let successor = peer.reserve_upload(token).await?;
     let stale: Result<(), _> = abandoned
-        .run(async { Err(myctx::error::AppError::BadRequest("late error".into())) })
+        .run(async { Err(myctx_core::error::AppError::BadRequest("late error".into())) })
         .await;
     assert!(stale.is_err());
     assert!(issuer.reserve_upload(token).await.is_err());
     let failed: Result<(), _> = successor
-        .run(async { Err(myctx::error::AppError::BadRequest("retry".into())) })
+        .run(async { Err(myctx_core::error::AppError::BadRequest("retry".into())) })
         .await;
     assert!(failed.is_err());
     assert_eq!(
@@ -567,7 +567,11 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     for _ in 0..5 {
         let reservation = issuer.reserve_upload(retry_token).await?;
         let err: Result<(), _> = reservation
-            .run(async { Err(myctx::error::AppError::BadRequest("invalid upload".into())) })
+            .run(async {
+                Err(myctx_core::error::AppError::BadRequest(
+                    "invalid upload".into(),
+                ))
+            })
             .await;
         assert!(err.is_err());
     }

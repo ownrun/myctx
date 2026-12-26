@@ -4,9 +4,9 @@ use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use axum::Router;
-use myctx::config::EmbeddingBackend;
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::SourcesHandle;
+use myctx_core::config::EmbeddingBackend;
+use myctx_sources::SourcesHandle;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 
 fn app(env: &TestServer) -> Result<Router> {

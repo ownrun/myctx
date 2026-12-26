@@ -4,7 +4,7 @@ use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
 use myctx::admin_cli::database::connect;
 use myctx::admin_cli::users::{UsersUpdateArgs, update_user};
-use myctx::sources::{
+use myctx_sources::{
     EndpointBinding, ImapCredentials, ImapTlsMode, PaperlessCredentials, PaperlessEndpointBinding,
     SourceCipher,
 };
