@@ -42,7 +42,7 @@ Add `compose.pdf.yaml` to `COMPOSE_FILE` in `examples/integrations/docker/.env` 
 ```sh
 cd examples/integrations/docker
 docker compose build pdf
-docker compose up -d pdf myctx
+docker compose up -d pdf worker
 ```
 
 OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-eng tesseract-ocr-deu`) and `OCR_LANGUAGES` (`eng+deu`). On systemd, bind the extractor to loopback and set `MYCTX_PDF_EXTRACTOR_URL=http://127.0.0.1:8092/extract`.
@@ -59,7 +59,7 @@ For a new installation, follow [embeddings and semantic search](../setup.md#embe
 
 **What happens to your text**
 
-1. **Saving.** A save queues the document in PostgreSQL. A background worker cuts it into overlapping passages, sends them to the encoder and stores one vector per passage. Attachments and their pages follow the same path.
+1. **Saving.** A save queues the document in PostgreSQL. The [worker](../operations.md#background-jobs) cuts it into overlapping passages, sends them to the encoder and stores one vector per passage. Attachments and their pages follow the same path.
 2. **Searching.** The encoder turns the query into one vector. PostgreSQL compares it with the stored vectors the caller may read and merges the result with keyword matches. A search makes at most one encoder request.
 3. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute.
 
@@ -129,14 +129,14 @@ For a new database, follow the [Compose](../setup.md#compose-with-semantic-searc
 After [configuring the overlay and provider](../setup.md#compose-with-semantic-search), run these commands from `examples/integrations/docker` during maintenance.
 
 ```sh
-docker compose stop myctx
+docker compose stop myctx worker
 docker compose up -d --wait postgres
 docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1 < enable-vector.sql
 docker compose run --rm admin db migrate
-docker compose up -d --wait --force-recreate myctx
+docker compose up -d --wait --force-recreate myctx worker
 ```
 
-For an existing systemd installation, stop myctx, [enable pgvector and configure the service](../setup.md#systemd-embeddings), then [run the owner migration and check](../setup.md#prepare-postgresql). Run `sudo systemctl daemon-reload` and `sudo systemctl restart myctx`.
+For an existing systemd installation, stop myctx, [enable pgvector and configure the service](../setup.md#systemd-embeddings), then [run the owner migration and check](../setup.md#prepare-postgresql). [Make the unit of the worker again](../setup.md#systemd-worker), then start `myctx` and `myctx-worker`.
 
 Run the migration even if the schema was already current when you enabled pgvector. It converts any existing embedding arrays to native vectors without contacting the encoder. Allow time and disk space for both table rewrites. Keep pgvector installed while the database contains native vectors, including when semantic search is disabled.
 
@@ -182,7 +182,7 @@ WHERE e.document_id = i.id AND i.space = :'space';
 
 ### 4.5 Check indexing
 
-Changes to document text, filenames and secret field names wake the relevant local workers after commit. Updating a secret value alone leaves the workers idle. Multipart uploads wake them when the file is published. When extraction saves new pages, it wakes the embedding worker again.
+A separate worker checks for changes every 15 seconds and for new files every 30 seconds. With `serve --with-worker`, changes to document text, filenames and secret field names wake it at once. Updating a secret value alone does not. When extraction saves new pages, it wakes the embedding job.
 
 PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker can retry. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 
@@ -211,7 +211,7 @@ These messages appear at the default level. They never contain query text, docum
 
 | Message | Meaning |
 | --- | --- |
-| `embedding worker started` | Names the profile, provider and model in use. If it is missing, semantic search is off. |
+| `embedding worker started` | In the log of the [worker](../operations.md#background-jobs). Names the profile, provider and model in use. If it is missing, nothing is indexed. |
 | `semantic search failed, using keyword results` | `stage` tells where. `encoder` is the provider, `configuration` means the active model differs from the server's settings, and the others are database errors. |
 | `embedding worker pass failed` | Indexing could not finish a document. `error` has the reason. |
 | `indexing paused` | The [embedding budget](quotas.md) is used up, or the model was retired. Logged once until indexing resumes. |

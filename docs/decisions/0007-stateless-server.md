@@ -141,9 +141,14 @@ bytes separately. A database rollback cannot undo an object-store write.
 
 ### 2.3 How does indexing recover?
 
+The server handles requests only. `myctx worker` runs all
+[background jobs](../operations.md#background-jobs), so indexing takes
+no memory or connections from requests, and each can restart alone. A small installation can run both in one
+process, but has to ask for it with `serve --with-worker`.
+
 Workers poll PostgreSQL for
 [embedding jobs](0006-search-execution.md#25-when-changes-become-searchable).
-A local wakeup shortens the wait. A lease reserves a job for one worker.
+In one process, a wakeup shortens the wait. A lease reserves a job for one worker.
 
 ```mermaid
 sequenceDiagram
@@ -219,7 +224,7 @@ work, the decision belongs in PostgreSQL.
 | Sign-in transactions, web sessions, logout replay records, grants, audit, source schedules and cursors | Already in PostgreSQL. Keep the existing authorities. |
 | [OIDC metadata and public keys](../../server/myctx-oauth/src/broker/oidc.rs) | Refresh locally with bounded lifetimes. A cold start reloads public data. Continue verifying each token. |
 | [Upload locks](../../server/myctx-files/src/multipart/upload.rs) and [sync locks](../../server/myctx-sources/src/sync/locks.rs) | Local guards reject redundant work early. Database claims or advisory locks coordinate processes. Local guards cannot be required for correctness. |
-| [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each replica may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
+| [Multipart cleanup](../../server/myctx-files/src/multipart/sweeper.rs) and [auth pruning](../../server/myctx-oauth/src/broker/session.rs) | Each worker may schedule cleanup. Coordinate destructive operations in PostgreSQL and tolerate repeated cleanup. |
 | Pools, HTTP clients, stream buffers, transfer slots and inference limits | Recreate on restart. Each process protects its own resources. |
 | [S3 conditional write support](../../server/myctx-blobs/src/s3_store.rs) | A replica can rediscover provider capabilities on its first write. Every staging attempt still needs its own object key. |
 | [Blob storage](../operations/storage.md) and [maintenance locks](../../server/myctx-blobs/src/safe_fs/locks.rs) | Use shared S3 across hosts. Local stores require a common persistent root and operating-system locks on one host. Never put local encrypted stores on a network share. |

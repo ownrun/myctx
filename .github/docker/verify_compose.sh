@@ -61,14 +61,15 @@ docker compose exec -T myctx /usr/local/bin/myctx local-qualify --store local
 # so no PDF sidecar is needed and a cached page cannot mask a lost volume.
 docker compose down
 cat >> docker-compose.override.yml <<'YAML'
+  worker:
     environment:
       MYCTX_PDF_EXTRACTOR_URL: http://127.0.0.1:8092/extract
 YAML
-docker compose up -d --wait --wait-timeout 90 --pull never myctx
+docker compose up -d --wait --wait-timeout 90 --pull never myctx worker
 docker compose run --rm --pull never admin db check
 check_health
 persist false
-# Verify the server itself resolved, read and indexed the persisted attachment.
+# Verify that the worker resolved, read and indexed the persisted attachment.
 for _ in {1..30}; do
   indexed=$(docker compose exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U postgres -d context -c "
     SELECT p.body FROM vault.file_pages p JOIN vault.files f ON f.id=p.file_id AND f.checksum=p.checksum
@@ -78,5 +79,5 @@ for _ in {1..30}; do
   fi
   sleep 1
 done
-echo "Server did not index the persisted attachment after restart" >&2
+echo "The worker did not index the persisted attachment after restart" >&2
 exit 1

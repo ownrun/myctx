@@ -111,4 +111,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["/usr/local/bin/myctx", "healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/myctx"]
-CMD ["serve"]
+# One container does everything, unless the command says otherwise.
+CMD ["serve", "--with-worker"]

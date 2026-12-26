@@ -6,6 +6,8 @@ use super::*;
 fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Result<()> {
     [
         vec!["myctx", "serve"],
+        vec!["myctx", "serve", "--with-worker"],
+        vec!["myctx", "worker"],
         vec!["myctx", "doctor"],
         vec!["myctx", "healthcheck"],
         vec![
@@ -1003,11 +1005,11 @@ async fn database_wait_is_explicit_and_bounded() -> Result<()> {
     let Command::Serve(defaults) = Cli::try_parse_from(["myctx", "serve"])?.command else {
         anyhow::bail!("unexpected command")
     };
-    assert!(defaults.wait_for_database(connect).await.is_err());
+    assert!(defaults.startup.wait_for_database(connect).await.is_err());
     assert_eq!(attempts.get(), 1);
     attempts.set(0);
-    let Command::Serve(startup) =
-        Cli::try_parse_from(["myctx", "serve", "--wait-for-db-secs", "30"])?.command
+    let Command::Worker(startup) =
+        Cli::try_parse_from(["myctx", "worker", "--wait-for-db-secs", "30"])?.command
     else {
         anyhow::bail!("unexpected command")
     };

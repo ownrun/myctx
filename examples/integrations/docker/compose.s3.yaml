@@ -1,7 +1,7 @@
 # Optional encrypted "myb2" store in examples/config/config.toml.
 # See docs/setup.md#encrypted-s3-storage before starting the app.
 services:
-  myctx:
+  myctx: &myctx
     environment:
       MYCTX_STORE_MYB2_ACCESS_KEY_ID_FILE: /etc/myctx/s3_access_key_id
       MYCTX_STORE_MYB2_SECRET_ACCESS_KEY_FILE: /etc/myctx/s3_secret_access_key
@@ -13,6 +13,7 @@ services:
         target: /etc/myctx/s3_secret_access_key
       - source: s3_identity
         target: /etc/myctx/blobs-pq.key
+  worker: *myctx
 
 secrets:
   s3_access_key_id:

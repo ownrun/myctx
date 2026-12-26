@@ -21,11 +21,22 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 - The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before.
 - Commands that work on data, such as `myctx gc-blobs` and `myctx users`, stop if the database belongs to another version of myctx. `myctx db check` now fails in that case too.
 
+### Background jobs
+
+`myctx serve` no longer runs background jobs. The new command `myctx worker` indexes files and documents, syncs sources and deletes expired data. To run everything in one process as before, use `myctx serve --with-worker`. The image does this unless you give it another command. See [background jobs](docs/operations.md#background-jobs).
+
 ### Upgrade from v0.1.10
 
 Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
 
 If you use another login for the database, for example for backups, monitoring or as an administrator without superuser, run `GRANT CONNECT ON DATABASE context TO` that login once.
+
+Decide where the [background jobs](docs/operations.md#background-jobs) run. Without this step, new documents do not reach semantic search and sources no longer sync by themselves:
+
+- **Compose:** the new `docker-compose.yml` has a `worker` service. Settings that you added to `myctx` in your own override file also have to be there. Start both with `docker compose up -d --wait myctx worker`.
+- **systemd:** [add the second unit](docs/setup.md#systemd-worker), or add `--with-worker` after `serve` in the unit you have.
+- **Railway, and other setups with their own start command:** add `--with-worker` after `serve`.
+- **The one-click Compose stack, Coolify and Dokploy:** nothing to do.
 
 **Never run `myctx gc-blobs` of v0.1.10 or earlier on the upgraded database. It would delete the stored files.** It looks for them where the old version kept them, finds none in use and does not notice the upgrade. If a scheduled job runs it, stop that job before the upgrade and give it the new version before you start it again.
 

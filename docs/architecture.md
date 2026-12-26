@@ -12,6 +12,8 @@ One Rust binary serves:
 - **MCP endpoint** ([`server/myctx-mcp/`](../server/myctx-mcp/)): stateless Streamable HTTP `/mcp` tools.
 - **File services** ([`server/myctx-files/`](../server/myctx-files/)): file storage, transfer limits and redemption of short-lived capabilities.
 
+Background work such as indexing and source syncs runs in [its own process](operations.md#background-jobs) from the same program, or inside the server if you ask for it.
+
 PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the server:
 
 - **Identity provider** (required): OIDC login and MCP OAuth 2.1 tokens ([Decision 0002](decisions/0002-external-authorization.md)).

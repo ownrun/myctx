@@ -106,7 +106,7 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    #   -e DATABASE_URL_FILE=/run/secrets/owner_url \
    #   myctx verify-blobs --all-stores
    docker compose run --rm myctx doctor
-   docker compose up -d --wait myctx
+   docker compose up -d --wait myctx worker
    ```
 
 5. Once myctx is running, [test access](#test-access).
@@ -131,8 +131,8 @@ Use a clean checkout of the same release, without `pgdata` or `myctx_state` volu
    )
    ```
 
-3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd unit, `secrets_key`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
-4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and [test access](#test-access).
+3. Restore local stores, `/etc/myctx/config.toml`, `/etc/myctx/env`, the systemd units, `secrets_key`, `sources_key`, and private `age` identities (`0400` or `0600`). Recreate `.tmp` and `.maintenance.lock` as in [2.1](#restore-docker-compose); the service user owns them and each `0700` `<blob_dir>`. Run `sudo systemctl daemon-reload`.
+4. Complete the [offline checks](#post-restore-checks). Run `myctx db check` (and `myctx verify-blobs --all-stores` for encrypted stores) as `context` and `myctx doctor` as `myctx_mcp`. After they pass, start `myctx.service` and `myctx-worker.service` and [test access](#test-access).
 
 <a name="23-post-restore-checks"></a>
 <a name="post-restore-checks"></a>

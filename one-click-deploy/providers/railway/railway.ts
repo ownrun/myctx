@@ -32,7 +32,7 @@ export default defineRailway(() => {
 
   const app = service("myctx", {
     source: myctx,
-    start: "/usr/local/bin/myctx serve --wait-for-db-secs 240",
+    start: "/usr/local/bin/myctx serve --with-worker --wait-for-db-secs 240",
     healthcheck: "/healthz",
     healthcheckTimeout: 300,
     env: {

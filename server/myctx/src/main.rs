@@ -46,6 +46,8 @@ use myctx_blobs::{
     run_s3_provider_qualification,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
@@ -65,9 +67,15 @@ struct Cli {
 enum Command {
     /// Start the HTTP MCP resource server, Web Console BFF, and file gateway
     ///
+    /// Background jobs run in `myctx worker`, or here with --with-worker.
+    ///
     /// Set MYCTX_CONFIG_TOML for inline non-secret configuration. If present,
     /// it takes precedence over the configuration file selected by MYCTX_CONFIG.
-    Serve(StartupArgs),
+    Serve(ServeArgs),
+    /// Run the background jobs: index files and embeddings, sync sources and clean up expired data
+    ///
+    /// Uses the configuration and environment of the server. Opens no port.
+    Worker(StartupArgs),
     /// Initialize PostgreSQL, manage migrations and check the database
     #[command(subcommand)]
     Db(DbCommand),
@@ -520,11 +528,15 @@ async fn main() -> Result<()> {
     {
         anyhow::bail!("could not load .env file");
     }
-    if !matches!(cli.command, Command::Serve(_) | Command::SyncSources(_)) {
+    if !matches!(
+        cli.command,
+        Command::Serve(_) | Command::Worker(_) | Command::SyncSources(_)
+    ) {
         init_command_tracing();
     }
     match cli.command {
-        Command::Serve(startup) => cmd_serve(startup).await,
+        Command::Serve(args) => cmd_serve(args).await,
+        Command::Worker(startup) => cmd_worker(startup).await,
         Command::Db(command) | Command::LegacyDb(command) => command.run().await,
         Command::Embeddings(args) => {
             with_owner_pool(args.database.database_url.as_deref(), async |pool| {
@@ -591,6 +603,15 @@ fn init_tracing() {
 }
 
 #[derive(Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    startup: StartupArgs,
+    /// Also run the background jobs of `myctx worker` in this process
+    #[arg(long)]
+    with_worker: bool,
+}
+
+#[derive(Args)]
 struct StartupArgs {
     /// Retry database startup checks for up to this many seconds when services start together.
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=3600))]
@@ -645,30 +666,141 @@ async fn connect_database(config: &Config) -> Result<(DbPools, Vec<myctx::db::Db
     Ok((pools, enabled_users))
 }
 
-#[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
-async fn cmd_serve(startup: StartupArgs) -> Result<()> {
-    init_tracing();
+/// What the server and the worker both need.
+struct Runtime {
+    config: Arc<Config>,
+    pools: DbPools,
+    enabled_users: Vec<myctx::db::DbUser>,
+    blobs: Arc<dyn BlobStore>,
+    oauth: Arc<OAuthState>,
+    files: Arc<FilesState>,
+    sync: Option<Arc<SourceSyncEngine>>,
+}
 
-    let mut config = Config::load_from_env()?;
-    config.verify_runtime_prereqs()?;
-    let (pools, enabled_users) = startup
-        .wait_for_database(|| async {
-            let (pools, enabled_users) = connect_database(&config).await?;
-            database::check_secret_key(&config, pools.main_pool()).await?;
-            if config.sources.enabled {
-                verify_ingest_schema(&pools).await?;
-            }
-            Ok((pools, enabled_users))
+impl Runtime {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the check for unencrypted values belongs to no person"
+    )]
+    async fn start(startup: &StartupArgs) -> Result<Self> {
+        let mut config = Config::load_from_env()?;
+        config.verify_runtime_prereqs()?;
+        let (pools, enabled_users) = startup
+            .wait_for_database(|| async {
+                let (pools, enabled_users) = connect_database(&config).await?;
+                database::check_secret_key(&config, pools.main_pool()).await?;
+                if config.sources.enabled {
+                    verify_ingest_schema(&pools).await?;
+                }
+                Ok((pools, enabled_users))
+            })
+            .await?;
+
+        let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
+        let blobs: Arc<dyn BlobStore> = store_registry.clone();
+        // Drop and zeroize all raw age private identities immediately after eager boot validation.
+        config.secrets.drop_store_identities();
+        let config = Arc::new(config);
+        let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
+        let files = Arc::new(FilesState::with_registry(
+            config.clone(),
+            pools.clone(),
+            store_registry.clone(),
+        ));
+        let sync = if config.sources.enabled {
+            let key = config.secrets.parse_sources_key()?.context(
+                "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY",
+            )?;
+            let cipher = Arc::new(SourceCipher::new(&key)?);
+            Some(Arc::new(
+                SourceSyncEngine::new(config.clone(), pools.clone(), blobs.clone(), cipher)
+                    .with_registry(store_registry),
+            ))
+        } else {
+            None
+        };
+        Ok(Self {
+            config,
+            pools,
+            enabled_users,
+            blobs,
+            oauth,
+            files,
+            sync,
         })
-        .await?;
+    }
 
-    let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
-    let blobs: Arc<dyn BlobStore> = store_registry.clone();
-    // Drop and zeroize all raw age private identities immediately after eager boot validation.
-    config.secrets.drop_store_identities();
-    let config = Arc::new(config);
-    let oauth = Arc::new(OAuthState::new(config.clone(), pools.clone())?);
-    oauth
+    /// Start all work that no request waits for.
+    #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
+    fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
+        let Self { config, pools, .. } = self;
+        let embeddings_on = config.embeddings.mode != myctx::config::EmbeddingMode::Off;
+        let allow_secrets = config.server.allow_secrets;
+        let mut jobs = JoinSet::new();
+        if let Some(extractor) = myctx::pdf::Extractor::configured(allow_secrets, embeddings_on)? {
+            jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));
+        }
+        if embeddings_on {
+            jobs.spawn(myctx_store::embeddings::run_indexer(
+                config.secrets.embedding_profiles.clone(),
+                allow_secrets,
+                pools.clone(),
+                shutdown.clone(),
+            ));
+        }
+        jobs.spawn(run_prune_loop(
+            self.oauth.clone(),
+            pools.main_pool().clone(),
+            Duration::from_secs(60),
+            shutdown.clone(),
+        ));
+        jobs.spawn(
+            self.files
+                .transfers
+                .clone()
+                .run_background_sweeper(Duration::from_secs(3600), shutdown.clone()),
+        );
+        if let Some(sync) = &self.sync {
+            jobs.spawn(sync.clone().run_background_loop(shutdown.clone()));
+        }
+        Ok(jobs)
+    }
+}
+
+/// Let the jobs finish what they are doing.
+async fn finish_jobs(mut jobs: JoinSet<()>) {
+    while let Some(result) = jobs.join_next().await {
+        if let Err(error) = result {
+            tracing::error!(%error, "background job failed");
+        }
+    }
+}
+
+async fn cmd_worker(startup: StartupArgs) -> Result<()> {
+    init_tracing();
+    let runtime = Runtime::start(&startup).await?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
+    tracing::info!(jobs = jobs.len(), "myctx worker started");
+    // The jobs only return after a shutdown. If one stops, exit so that the service restarts.
+    let outcome = tokio::select! {
+        () = shutdown_signal() => Ok(()),
+        result = jobs.join_next() => Err(match result {
+            Some(Err(error)) => anyhow::Error::new(error).context("a background job failed"),
+            _ => anyhow::anyhow!("a background job stopped"),
+        }),
+    };
+    shutdown_tx.send_replace(true);
+    finish_jobs(jobs).await;
+    runtime.pools.close().await;
+    outcome
+}
+
+async fn cmd_serve(args: ServeArgs) -> Result<()> {
+    init_tracing();
+    let runtime = Runtime::start(&args.startup).await?;
+    runtime
+        .oauth
         .discover_all_oidc_providers()
         .await
         .into_iter()
@@ -682,53 +814,24 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
                 );
             }
         });
-    let files = Arc::new(FilesState::with_registry(
-        config.clone(),
-        pools.clone(),
-        store_registry.clone(),
-    ));
-    let transfers = files.transfers.clone();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let pdf_handle = myctx::pdf::Extractor::configured(
-        config.server.allow_secrets,
-        config.embeddings.mode != myctx::config::EmbeddingMode::Off,
-    )?
-    .map(|extractor| {
-        tokio::spawn(extractor.run(pools.clone(), blobs.clone(), shutdown_rx.clone()))
-    });
-    let embeddings_handle = tokio::spawn(myctx_store::embeddings::run_indexer(
-        if config.embeddings.mode == myctx::config::EmbeddingMode::Off {
-            Default::default()
-        } else {
-            config.secrets.embedding_profiles.clone()
-        },
-        config.server.allow_secrets,
-        pools.clone(),
-        shutdown_rx.clone(),
-    ));
-    let auth_prune_handle = tokio::spawn(run_prune_loop(
-        oauth.clone(),
-        pools.main_pool().clone(),
-        Duration::from_secs(60),
-        shutdown_rx.clone(),
-    ));
-    let sweeper_handle = tokio::spawn(
-        transfers.run_background_sweeper(Duration::from_secs(3600), shutdown_rx.clone()),
-    );
-    let (sources, sync_handle) = if config.sources.enabled {
-        let key = config.secrets.parse_sources_key()?.context(
-            "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY",
-        )?;
-        let cipher = Arc::new(SourceCipher::new(&key)?);
-        let sync_engine = Arc::new(
-            SourceSyncEngine::new(config.clone(), pools.clone(), blobs.clone(), cipher)
-                .with_registry(store_registry),
-        );
-        let handle = tokio::spawn(sync_engine.clone().run_background_loop(shutdown_rx));
-        (Some(SourcesHandle { sync: sync_engine }), Some(handle))
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let jobs = if args.with_worker {
+        runtime.spawn_jobs(&shutdown_rx)?
     } else {
-        (None, None)
+        tracing::info!(
+            "background jobs do not run in this process. Run `myctx worker` as well, or start with --with-worker"
+        );
+        JoinSet::new()
     };
+    let Runtime {
+        config,
+        pools,
+        enabled_users,
+        blobs,
+        oauth,
+        files,
+        sync,
+    } = runtime;
 
     let app = build_app(ServerComponents {
         config: config.clone(),
@@ -736,7 +839,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         oauth,
         files,
         blobs,
-        sources,
+        sources: sync.map(|sync| SourcesHandle { sync }),
     })?;
 
     let bind_addr = config.server.bind_addr;
@@ -764,19 +867,7 @@ async fn cmd_serve(startup: StartupArgs) -> Result<()> {
         .context("HTTP server exited with error")?;
 
     shutdown_tx.send_replace(true);
-    for (name, task) in [
-        ("PDF extractor", pdf_handle),
-        ("embeddings", Some(embeddings_handle)),
-        ("auth pruning", Some(auth_prune_handle)),
-        ("sweeper", Some(sweeper_handle)),
-        ("source sync", sync_handle),
-    ] {
-        if let Some(handle) = task
-            && let Err(err) = handle.await
-        {
-            tracing::error!(name, error = %err, "background task failed during shutdown");
-        }
-    }
+    finish_jobs(jobs).await;
 
     tracing::info!("draining database pools");
     pools.close().await;
@@ -795,7 +886,7 @@ async fn run_prune_loop(
     oauth: Arc<OAuthState>,
     pool: sqlx::PgPool,
     interval: Duration,
-    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

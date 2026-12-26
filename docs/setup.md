@@ -198,11 +198,11 @@ docker compose config -q
 docker compose up -d --wait postgres
 docker compose run --rm admin db migrate
 docker compose run --rm admin db check
-docker compose up -d --wait myctx
+docker compose up -d --wait myctx worker
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-Only the one-off `admin` container mounts `secrets/owner_url`. The service runs as unprivileged `myctx_mcp`.
+Only the one-off `admin` container mounts `secrets/owner_url`. The services run as unprivileged `myctx_mcp`. `worker` runs the [background jobs](operations.md#background-jobs).
 
 <a name="enable-https"></a>
 
@@ -343,6 +343,19 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now myctx.service
 ```
 
+<a name="systemd-worker"></a>
+
+The [background jobs](operations.md#background-jobs) run in a second service. Make its unit from the one you just edited. Repeat this when you change that unit.
+
+```sh
+sed -e 's/^Description=.*/Description=myctx Worker\nPartOf=myctx.service/' -e 's/myctx serve/myctx worker/' \
+  /etc/systemd/system/myctx.service | sudo tee /etc/systemd/system/myctx-worker.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now myctx-worker.service
+```
+
+Stopping or restarting `myctx` also stops or restarts the worker. After a stop, start both.
+
 Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
 </details>
@@ -398,7 +411,7 @@ When a token is required, store it in a file owned by the service user with mode
 If you already have data, [back up and test the upgrade](operations/search.md#compose-with-semantic-search) before changing the live deployment. Use the startup commands in that runbook after steps 1-3.
 
 1. In `examples/integrations/docker`, edit the generated `config.toml` as above. Set `COMPOSE_FILE=docker-compose.yml:compose.embeddings.yaml` in `.env`, [combining overlays](#compose-overlays) if needed.
-2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For a named host or Workers AI, replace the three provider entries under `services.myctx.environment` in [the overlay](../examples/integrations/docker/compose.embeddings.yaml) with its two settings in YAML form (`KEY: "value"`).
+2. For an OpenAI-compatible encoder, append the three provider settings above to `.env`. For a named host or Workers AI, replace the three provider entries under `myctx` in [the overlay](../examples/integrations/docker/compose.embeddings.yaml) with its two settings in YAML form (`KEY: "value"`).
 3. If using a token, put it in `secrets/encoder_token`. Uncomment both `secrets:` blocks and their contents in the overlay. For OpenAI-compatible authentication also uncomment `MYCTX_EMBEDDING_TOKEN_FILE`. File mounts can retain host permissions. Set ownership for the non-root user in the image, accounting for any UID mapping.
 4. For a fresh database, run `docker compose config -q` and [start PostgreSQL and myctx](#start-postgresql-and-myctx). On an empty volume the embeddings overlay runs [`enable-vector.sql`](../examples/integrations/docker/enable-vector.sql) automatically.
 

@@ -579,6 +579,8 @@ An import that you or an assistant start uses the caller's own scopes and limits
 
 ### 7.3 Work without a request
 
+The [worker](operations.md#background-jobs) does this work, with the same database login as the server.
+
 | Work | Acts as | Scopes | Limited by |
 | --- | --- | --- | --- |
 | Mail sync | The source's owner | Read and write for `context`, `vault` and `sources` | Own personal space only, by server. Row rules limit it to the owner's sources. Function checks that the source is unchanged |

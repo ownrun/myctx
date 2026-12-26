@@ -31,7 +31,7 @@ config+=$(printf '\n[files]\nblob_dir = "%s/blobs"\n' "$scratch")
 
 # Force the least convenient order. The server must wait until migration.
 env -i MYCTX_CONFIG_TOML="$config" MYCTX_DB_URL="postgresql://myctx_mcp:$RUNTIME_PASSWORD@$pg/context" \
-    "$binary" serve --wait-for-db-secs 240 >server.log 2>&1 &
+    "$binary" serve --with-worker --wait-for-db-secs 240 >server.log 2>&1 &
 server=$!
 kill -0 "$server"
 env -i PGHOST=127.0.0.1 PGPORT="${pg##*:}" POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
