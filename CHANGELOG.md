@@ -57,6 +57,8 @@ Secret values, including their earlier versions, are now encrypted in the databa
 
 `myctx --version` prints the version.
 
+The one-click install with bundled sign-in now uses Rauthy 0.38.5, which fixes several [security problems](https://github.com/sebadob/rauthy/releases/tag/v0.38.5). An existing install keeps its version until you change it: [back up](docs/operations/backup-and-restore.md#back-up-the-instance), set the image tag in its `rauthy.yaml` to `0.38.5` and run `docker compose up -d --wait`. For a new install, download `install.py` again, because an older copy looks for a file that has a new name.
+
 Text files that are not UTF-8 are now indexed as far as they can be read. A file that cannot be read at all, such as a damaged PDF, is tried again once a day instead of every minute.
 
 The space menus on Documents and Files offer the spaces of documents that others shared directly with you, also when you are in no circle. The filter on Files keeps its focus when you clear it.

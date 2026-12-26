@@ -1,4 +1,5 @@
 # Overlay for compose.yaml + https.yaml. Only Caddy can reach Rauthy.
+# Dependabot reads only files with "compose" in the name.
 services:
   caddy:
     networks:
@@ -89,7 +90,7 @@ services:
         TOML
 
   rauthy:
-    image: ghcr.io/sebadob/rauthy:0.38.4
+    image: ghcr.io/sebadob/rauthy:0.38.5
     command: ["serve", "--config-file", "/settings/rauthy.toml"]
     restart: unless-stopped
     depends_on:
