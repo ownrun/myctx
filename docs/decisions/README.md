@@ -9,6 +9,8 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
+**Proposed** &nbsp; [Keep files and secret fields in one table](0016-one-table-for-vault-items.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
