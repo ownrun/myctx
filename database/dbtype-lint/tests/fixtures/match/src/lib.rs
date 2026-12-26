@@ -14,7 +14,6 @@ macro_rules! single_line {
     };
 }
 
-#[dbtype("app.items.title")]
 #[nutype(sanitize(trim), validate(with = Title::validate, error = TitleError))]
 pub struct Title(String);
 
@@ -22,7 +21,6 @@ impl Title {
     const MAX: usize = 20;
 }
 
-#[dbtype("app.store_name", "app.items.store")]
 #[nutype(validate(with = StoreName::validate, error = StoreNameError))]
 pub struct StoreName(String);
 
@@ -50,9 +48,35 @@ impl StoreName {
     }
 }
 
-#[dbtype("app.items.role")]
+/// Only the standard library.
+pub struct OrderCode(String);
+
+impl std::str::FromStr for OrderCode {
+    type Err = OrderCodeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else {
+            return Err(OrderCodeError);
+        };
+        if !first.is_ascii_uppercase() || !chars.all(|c| c.is_ascii_digit()) || s.len() > 5 {
+            return Err(OrderCodeError);
+        }
+        Ok(Self(s.to_owned()))
+    }
+}
+
 #[strum(serialize_all = "snake_case")]
 pub enum Role {
     Read,
     ReadWrite,
 }
+
+#[sqlx(rename_all = "kebab-case")]
+pub enum Mood {
+    VeryHappy,
+    Sad,
+}
+
+/// No SQL type has this name, so nothing is compared.
+pub struct Unrelated(u8);

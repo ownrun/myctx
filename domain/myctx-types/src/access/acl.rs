@@ -7,7 +7,6 @@ use crate::macros::to_ascii_lowercase_string;
 // Access role on a document or circle (`read < write < owner`).
 // Note: kept as a non-doc comment so `schemars` does not repeat a description string
 // on every inlined MCP tool parameter.
-#[dbtype::dbtype("context.circle_members.role", "context.document_members.role")]
 #[derive(
     Debug,
     Clone,
@@ -76,7 +75,6 @@ impl AclRole {
 // Access level granted when linking a document to a circle (`read < write`).
 // Note: kept as a non-doc comment so `schemars` does not repeat a description string
 // on every inlined MCP tool parameter.
-#[dbtype::dbtype("context.document_circles.access")]
 #[derive(
     Debug,
     Clone,
@@ -115,7 +113,6 @@ impl CircleAccess {
 }
 
 /// Persisted decision state of a secret approval row (`pending`, `once`, `always`).
-#[dbtype::dbtype("vault.secret_approvals.decision")]
 #[derive(
     Debug,
     Clone,
@@ -206,7 +203,6 @@ pub enum CircleNameError {
 }
 
 /// Validated circle slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
-#[dbtype::dbtype("context.circles.name", "mcp.user_invites.starter_circles")]
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = CircleName::validate, error = CircleNameError),
@@ -258,12 +254,6 @@ pub enum SpaceNameError {
 }
 
 /// Validated space slug (`^[a-z][a-z0-9_-]{0,62}$`, trimmed and ASCII-lowercased).
-#[dbtype::dbtype(
-    "context.documents.space",
-    "context.document_keys.space",
-    "context.audit_log.space",
-    "vault.secret_versions.space"
-)]
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = SpaceName::validate, error = SpaceNameError),

@@ -8,7 +8,6 @@ use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
 single_line_validator!(DocumentTitle, DocumentTitleError, "Document title");
 
 /// A user-supplied title for a document or import override.
-#[dbtype::dbtype("context.documents.title")]
 #[nutype(
     sanitize(trim),
     validate(with = DocumentTitle::validate, error = DocumentTitleError),
@@ -58,7 +57,6 @@ impl DocumentTitle {
 single_line_validator!(Tag, TagError, "tag");
 
 /// Normalized lowercase tag (`1..=64` Unicode scalar chars, trimmed, Unicode-lowercased, no control chars).
-#[dbtype::dbtype("context.documents.tags")]
 #[nutype(
     sanitize(trim, lowercase),
     validate(with = Tag::validate, error = TagError),
@@ -127,11 +125,6 @@ impl Tag {
 single_line_validator!(ExternalKey, ExternalKeyError, "external_key");
 
 /// Stable idempotent document key (`1..=200` chars, trimmed, no control chars).
-#[dbtype::dbtype(
-    "context.documents.external_key",
-    "context.document_keys.key",
-    "ingest.email_triage.external_key"
-)]
 #[nutype(
     sanitize(trim),
     validate(with = ExternalKey::validate, error = ExternalKeyError),
@@ -186,7 +179,6 @@ pub enum LinkRelationError {
 }
 
 /// Typed document-link relation slug (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased).
-#[dbtype::dbtype("context.document_links.relation")]
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = LinkRelation::validate, error = LinkRelationError),
@@ -250,12 +242,6 @@ pub enum ShortDescriptionError {
 }
 
 /// Validated short text annotation such as a circle description or link note.
-#[dbtype::dbtype(
-    "context.circles.description",
-    "context.document_links.note",
-    "vault.files.description",
-    "mcp.blob_uploads.description"
-)]
 #[nutype(
     sanitize(trim),
     validate(with = ShortDescription::validate, error = ShortDescriptionError),
@@ -314,11 +300,6 @@ impl ShortDescription {
 single_line_validator!(AuditReason, AuditReasonError, "audit reason");
 
 /// Audit reason for console/admin/circle/content mutations (`1..=500` chars, trimmed, no control chars).
-#[dbtype::dbtype(
-    "context.audit_log.change_reason",
-    "vault.secret_versions.change_reason",
-    "mcp.blob_uploads.reason"
-)]
 #[nutype(
     sanitize(trim),
     validate(with = AuditReason::validate, error = AuditReasonError),

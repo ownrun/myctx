@@ -26,8 +26,10 @@ pub struct Unreadable {
 pub enum Kind {
     /// The rules accept different values.
     Differ,
-    /// One side does not exist.
+    /// An SQL type has no Rust type of the same name.
     Missing,
+    /// A text column does not say what it holds with a type.
+    Unnamed,
     /// The linter cannot read a rule, so the pair is not checked.
     NotChecked,
 }
@@ -63,6 +65,7 @@ impl Printer {
         let label = match finding.kind {
             Kind::Differ => self.paint("1;31", "differ"),
             Kind::Missing => self.paint("1;31", "missing"),
+            Kind::Unnamed => self.paint("1;33", "unnamed"),
             Kind::NotChecked => self.paint("1;33", "not checked"),
         };
         let mut out = format!("{label}: {}\n", self.paint("1", &finding.title));

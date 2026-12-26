@@ -145,12 +145,6 @@ single_line_validator!(StoredOidcIssuer, StoredOidcIssuerError, "OIDC issuer");
 
 /// Stored OIDC issuer lookup key (`1..=1024` printable chars, trimmed verbatim without stripping trailing `/`).
 /// Used when unlinking pre-existing rows in `mcp.user_identities` (including `__legacy__` or non-canonical rows).
-#[dbtype::dbtype(
-    "mcp.user_identities.issuer",
-    "mcp.web_sessions.identity_issuer",
-    "mcp.logout_token_jtis.issuer",
-    "mcp.user_invites.allowed_issuer"
-)]
 #[nutype(
     sanitize(trim),
     validate(with = StoredOidcIssuer::validate, error = StoredOidcIssuerError),
@@ -194,7 +188,6 @@ pub enum OidcSubjectError {
 }
 
 /// Non-empty OIDC `sub` identifier (`1..=512` chars, exact match with no leading/trailing whitespace or control characters).
-#[dbtype::dbtype("mcp.user_identities.subject", "mcp.web_sessions.identity_subject")]
 #[nutype(
     validate(with = OidcSubject::validate, error = OidcSubjectError),
     derive(
@@ -261,7 +254,6 @@ pub enum OidcProviderIdError {
 }
 
 /// Stable OIDC provider identifier (`^[a-z0-9][a-z0-9_-]{0,31}$`, trimmed and lowercased).
-#[dbtype::dbtype("mcp.auth_transactions.provider_id", "mcp.auth_audit_log.provider_id")]
 #[nutype(
     sanitize(trim, lowercase),
     validate(with = OidcProviderId::validate, error = OidcProviderIdError),

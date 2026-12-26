@@ -1,4 +1,5 @@
-//! Read the rules of marked Rust types: `nutype` newtypes with a `validate` function, and enums.
+//! Read the rules of Rust types: enums, `nutype` newtypes, and newtypes that check their text in
+//! `FromStr`, `TryFrom` or a constructor.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,8 +12,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::{
     Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, FnArg, ImplItem, Item, ItemEnum,
-    ItemStruct, Lit, LitStr, Meta, Pat, Path as SynPath, RangeLimits, Signature, Stmt, Token, Type,
-    UnOp,
+    ItemStruct, Lit, Meta, Pat, Path as SynPath, RangeLimits, Signature, Stmt, Token, Type, UnOp,
 };
 
 use crate::report::{Finding, Kind, Place, Unreadable};
@@ -27,11 +27,9 @@ enum Definition {
 }
 
 #[derive(Debug)]
-pub struct Marked {
+pub struct RustType {
     pub name: String,
     pub place: Place,
-    /// The SQL types and columns named by `#[dbtype(...)]`.
-    pub targets: Vec<(String, Place)>,
     definition: Definition,
     path: FilePath,
 }
@@ -46,7 +44,7 @@ struct Function {
 /// The source of a crate.
 #[derive(Debug, Default)]
 pub struct Crate {
-    pub types: Vec<Marked>,
+    pub types: Vec<RustType>,
     /// By type, or an empty name for free functions, and by name.
     functions: BTreeMap<(String, String), Function>,
     constants: BTreeMap<(String, String), Expr>,
@@ -128,12 +126,12 @@ impl Crate {
                 self.read_items(path, items);
             }
             Item::Struct(item) => {
-                let (name, attributes) = (item.ident.clone(), item.attrs.clone());
-                self.read_type(path, &name, &attributes, Definition::Struct(item));
+                let name = item.ident.clone();
+                self.read_type(path, &name, Definition::Struct(item));
             }
             Item::Enum(item) => {
-                let (name, attributes) = (item.ident.clone(), item.attrs.clone());
-                self.read_type(path, &name, &attributes, Definition::Enum(item));
+                let name = item.ident.clone();
+                self.read_type(path, &name, Definition::Enum(item));
             }
             Item::Fn(item) => {
                 let function = Function {
@@ -148,9 +146,17 @@ impl Crate {
                 let key = (String::new(), item.ident.to_string());
                 self.constants.insert(key, *item.expr);
             }
-            Item::Impl(item) if item.trait_.is_none() => {
+            Item::Impl(item) => {
                 let Type::Path(ty) = &*item.self_ty else {
                     return;
+                };
+                // Of the traits, only those that make the type from a text matter.
+                let made_from = match &item.trait_ {
+                    None => None,
+                    Some((_, path, _)) => match conversion(path) {
+                        Some(name) => Some(name),
+                        None => return,
+                    },
                 };
                 let ty = last_segment(&ty.path);
                 item.items.into_iter().for_each(|item| match item {
@@ -160,7 +166,10 @@ impl Crate {
                             block: item.block,
                             path: Arc::clone(path),
                         };
-                        let name = function.signature.ident.to_string();
+                        let name = made_from.map_or_else(
+                            || function.signature.ident.to_string(),
+                            ToOwned::to_owned,
+                        );
                         self.functions.insert((ty.clone(), name), function);
                     }
                     ImplItem::Const(item) => {
@@ -184,67 +193,48 @@ impl Crate {
         });
     }
 
-    fn read_type(
-        &mut self,
-        path: &FilePath,
-        name: &syn::Ident,
-        attributes: &[Attribute],
-        definition: Definition,
-    ) {
-        let marks = attributes
-            .iter()
-            .filter(|attribute| last_segment(attribute.path()) == "dbtype")
-            .map(|attribute| {
-                attribute.parse_args_with(Punctuated::<LitStr, Token![,]>::parse_terminated)
-            });
-        let marks: Result<Vec<_>, _> = marks.collect();
-        match marks {
-            Ok(marks) if marks.is_empty() => {}
-            Ok(marks) => self.types.push(Marked {
-                name: name.to_string(),
-                place: place(path, name.span()),
-                targets: marks
-                    .into_iter()
-                    .flatten()
-                    .map(|target| (target.value(), place(path, target.span())))
-                    .collect(),
-                definition,
-                path: Arc::clone(path),
-            }),
-            Err(err) => self.findings.push(Finding {
-                kind: Kind::NotChecked,
-                title: format!("cannot read the mark of {name}"),
-                places: vec![(
-                    place(path, err.span()),
-                    "write #[dbtype(\"schema.name\")]".into(),
-                )],
-                notes: Vec::new(),
-            }),
-        }
+    fn read_type(&mut self, path: &FilePath, name: &syn::Ident, definition: Definition) {
+        self.types.push(RustType {
+            name: name.to_string(),
+            place: place(path, name.span()),
+            definition,
+            path: Arc::clone(path),
+        });
     }
 
     /// Which texts the type stores: what `validate` accepts, after the clean-up.
-    pub fn rule(&self, marked: &Marked) -> Result<Rule, Unreadable> {
-        match &marked.definition {
-            Definition::Struct(item) => self.newtype_rule(marked, item),
-            Definition::Enum(item) => enum_rule(&marked.path, item),
+    pub fn rule(&self, ty: &RustType) -> Result<Rule, Unreadable> {
+        match &ty.definition {
+            Definition::Struct(item) => self.newtype_rule(ty, item),
+            Definition::Enum(item) => enum_rule(&ty.path, item),
         }
     }
 
-    fn newtype_rule(&self, marked: &Marked, item: &ItemStruct) -> Result<Rule, Unreadable> {
+    fn newtype_rule(&self, ty: &RustType, item: &ItemStruct) -> Result<Rule, Unreadable> {
         let refuse = |span: Span, what: &str| Unreadable {
             what: what.to_owned(),
-            place: place(&marked.path, span),
+            place: place(&ty.path, span),
         };
         let Some(nutype) = item
             .attrs
             .iter()
             .find(|attribute| last_segment(attribute.path()) == "nutype")
         else {
-            return Err(refuse(
-                item.ident.span(),
-                "only nutype types and enums can be read",
-            ));
+            let found = CONSTRUCTORS.iter().find(|name| {
+                self.functions
+                    .contains_key(&(ty.name.clone(), (**name).to_owned()))
+            });
+            return match found {
+                Some(name) => self.validate(
+                    &ty.name,
+                    &syn::Ident::new(name, item.ident.span()).into(),
+                    &ty.path,
+                ),
+                None => Err(refuse(
+                    item.ident.span(),
+                    "cannot find where this type checks its text",
+                )),
+            };
         };
         let list = |attribute: &Meta| match attribute {
             Meta::List(list) => list
@@ -271,11 +261,9 @@ impl Crate {
                         (true, None) if step.path().is_ident("lowercase") => {
                             Rule::every(Set::of(|c| c.to_lowercase().eq([c])))
                         }
-                        (true, Some(Expr::Path(function))) => {
-                            self.clean_up(marked, &function.path)?
-                        }
+                        (true, Some(Expr::Path(function))) => self.clean_up(ty, &function.path)?,
                         (false, Some(Expr::Path(function))) => {
-                            self.validate(&marked.name, &function.path, &marked.path)?
+                            self.validate(&ty.name, &function.path, &ty.path)?
                         }
                         (false, None) if step.path().is_ident("error") => Rule::any(),
                         _ => return Err(refuse(step.span(), "cannot read this step")),
@@ -286,8 +274,8 @@ impl Crate {
     }
 
     /// A clean-up function that only calls `to_ascii_lowercase`.
-    fn clean_up(&self, marked: &Marked, path: &SynPath) -> Result<Rule, Unreadable> {
-        let key = function_key(&marked.name, path);
+    fn clean_up(&self, ty: &RustType, path: &SynPath) -> Result<Rule, Unreadable> {
+        let key = function_key(&ty.name, path);
         let body = self
             .functions
             .get(&key)
@@ -301,7 +289,7 @@ impl Crate {
             }
             _ => Err(Unreadable {
                 what: "cannot tell what this function changes".to_owned(),
-                place: place(&marked.path, path.span()),
+                place: place(&ty.path, path.span()),
             }),
         }
     }
@@ -343,6 +331,32 @@ impl Crate {
     }
 }
 
+/// Where a newtype can check its text, in the order of preference.
+const CONSTRUCTORS: &[&str] = &[
+    "from_str",
+    "try_from",
+    "try_from_string",
+    "try_new",
+    "new",
+    "parse",
+];
+
+/// The name for the function of a trait that makes a type from a text.
+fn conversion(path: &SynPath) -> Option<&'static str> {
+    let last = path.segments.last()?;
+    let from = last
+        .arguments
+        .to_token_stream()
+        .to_string()
+        .replace(' ', "");
+    match last.ident.to_string().as_str() {
+        "FromStr" => Some("from_str"),
+        "TryFrom" if from.ends_with("str>") => Some("try_from"),
+        "TryFrom" if from.ends_with("String>") => Some("try_from_string"),
+        _ => None,
+    }
+}
+
 fn function_key(ty: &str, path: &SynPath) -> (String, String) {
     let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
     match &names[..] {
@@ -357,28 +371,38 @@ fn enum_rule(path: &FilePath, item: &ItemEnum) -> Result<Rule, Unreadable> {
         what: what.to_owned(),
         place: place(path, span),
     };
-    let option = |attributes: &[Attribute], name: &str| {
-        attributes
-            .iter()
-            .filter(|attribute| attribute.path().is_ident("strum"))
-            .filter_map(|attribute| {
-                attribute
-                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                    .ok()
-            })
-            .flatten()
-            .find_map(|option| match option {
-                Meta::NameValue(pair) if pair.path.is_ident(name) => match pair.value {
-                    Expr::Lit(value) => match value.lit {
-                        Lit::Str(text) => Some(text.value()),
+    // The libraries that turn an enum into a text. For a database, sqlx decides first.
+    let option = |attributes: &[Attribute], names: &[(&str, &str)]| {
+        names.iter().find_map(|(library, name)| {
+            attributes
+                .iter()
+                .filter(|attribute| attribute.path().is_ident(library))
+                .filter_map(|attribute| {
+                    attribute
+                        .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                        .ok()
+                })
+                .flatten()
+                .find_map(|option| match option {
+                    Meta::NameValue(pair) if pair.path.is_ident(name) => match pair.value {
+                        Expr::Lit(value) => match value.lit {
+                            Lit::Str(text) => Some(text.value()),
+                            _ => None,
+                        },
                         _ => None,
                     },
                     _ => None,
-                },
-                _ => None,
-            })
+                })
+        })
     };
-    let style = option(&item.attrs, "serialize_all");
+    let style = option(
+        &item.attrs,
+        &[
+            ("sqlx", "rename_all"),
+            ("strum", "serialize_all"),
+            ("serde", "rename_all"),
+        ],
+    );
     let words = item.variants.iter().map(|variant| {
         if !variant.fields.is_empty() {
             return Err(refuse(
@@ -386,29 +410,57 @@ fn enum_rule(path: &FilePath, item: &ItemEnum) -> Result<Rule, Unreadable> {
                 "a variant with fields is not one text",
             ));
         }
-        let name = variant.ident.to_string();
-        let own = option(&variant.attrs, "to_string").or(option(&variant.attrs, "serialize"));
-        match (own, style.as_deref()) {
-            (Some(text), _) => Ok(text),
-            (None, Some("lowercase")) => Ok(name.to_lowercase()),
-            (None, Some("snake_case")) => Ok(snake_case(&name)),
-            _ => Err(refuse(
+        let own = option(
+            &variant.attrs,
+            &[
+                ("sqlx", "rename"),
+                ("strum", "to_string"),
+                ("strum", "serialize"),
+                ("serde", "rename"),
+            ],
+        );
+        let styled = || styled(&variant.ident.to_string(), style.as_deref()?);
+        own.or_else(styled).ok_or_else(|| {
+            refuse(
                 variant.span(),
-                "cannot tell the text of this variant",
-            )),
-        }
+                "cannot tell the text of this variant, name it with rename",
+            )
+        })
     });
     Ok(Rule::listed(words.collect::<Result<Vec<_>, _>>()?))
 }
 
-fn snake_case(name: &str) -> String {
-    name.char_indices().fold(String::new(), |mut out, (at, c)| {
-        if at > 0 && c.is_ascii_uppercase() {
-            out.push('_');
-        }
-        out.push(c.to_ascii_lowercase());
-        out
-    })
+/// The name of a variant in the style of `rename_all`.
+fn styled(name: &str, style: &str) -> Option<String> {
+    let capitals: Vec<bool> = name.chars().map(|c| c.is_ascii_uppercase()).collect();
+    // The libraries do not agree where the words of a name like `HTTPError` begin.
+    let is_clear = name.is_ascii() && !capitals.windows(2).any(|pair| pair == [true, true]);
+    let split = |separator: char| {
+        name.char_indices().fold(String::new(), |mut out, (at, c)| {
+            if at > 0 && c.is_ascii_uppercase() {
+                out.push(separator);
+            }
+            out.push(c.to_ascii_lowercase());
+            out
+        })
+    };
+    match style {
+        "lowercase" => Some(name.to_lowercase()),
+        "UPPERCASE" => Some(name.to_uppercase()),
+        "PascalCase" => Some(name.to_owned()),
+        "camelCase" if is_clear => Some(
+            name.chars()
+                .take(1)
+                .map(|c| c.to_ascii_lowercase())
+                .chain(name.chars().skip(1))
+                .collect(),
+        ),
+        "snake_case" if is_clear => Some(split('_')),
+        "kebab-case" if is_clear => Some(split('-')),
+        "SCREAMING_SNAKE_CASE" if is_clear => Some(split('_').to_uppercase()),
+        "SCREAMING-KEBAB-CASE" if is_clear => Some(split('-').to_uppercase()),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -483,13 +535,37 @@ impl Reader<'_> {
             Expr::Try(inner) => self.result(&inner.expr),
             Expr::MethodCall(call) if call.method == "map_err" => self.result(&call.receiver),
             Expr::Call(ExprCall { func, args, .. }) => match &**func {
-                Expr::Path(function) if function.path.is_ident("Ok") => Ok(Rule::any()),
+                Expr::Path(function) if function.path.is_ident("Ok") => {
+                    if args.iter().all(|value| self.is_unchanged(value)) {
+                        return Ok(Rule::any());
+                    }
+                    self.refuse(value.span(), "cannot tell if this changes the text")
+                }
                 Expr::Path(function) if args.len() == 1 && args.iter().all(|a| self.is_text(a)) => {
                     self.source.validate(self.ty, &function.path, self.path)
                 }
                 _ => self.refuse(value.span(), "cannot read this result"),
             },
             _ => self.refuse(value.span(), "cannot read this result"),
+        }
+    }
+
+    /// `()`, or the type around the text as it came in: `Self(s.to_owned())`.
+    fn is_unchanged(&self, value: &Expr) -> bool {
+        const COPIES: &[&str] = &["to_owned", "to_string", "into", "clone"];
+        match value {
+            Expr::Tuple(tuple) => tuple.elems.is_empty(),
+            Expr::MethodCall(call) => {
+                COPIES.contains(&call.method.to_string().as_str()) && self.is_text(&call.receiver)
+            }
+            Expr::Call(call) => {
+                let is_wrapper = matches!(&*call.func, Expr::Path(function)
+                    if function.path.is_ident("Self")
+                        || function.path.is_ident(self.ty)
+                        || function.path.to_token_stream().to_string() == "String :: from");
+                is_wrapper && call.args.iter().all(|value| self.is_unchanged(value))
+            }
+            _ => self.is_text(value),
         }
     }
 

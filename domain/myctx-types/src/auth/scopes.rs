@@ -7,7 +7,6 @@ use crate::access::AgentId;
 
 /// Canonical OAuth / RLS capability scopes enforced across Rust handlers and PostgreSQL 18
 /// `AS RESTRICTIVE` policies.
-#[dbtype::dbtype("vault.agent_scopes.scopes")]
 #[derive(
     Debug,
     Clone,

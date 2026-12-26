@@ -1,4 +1,4 @@
-//! Compare the rules of Rust types with those of the SQL types and columns that hold their values.
+//! Compare SQL types with the Rust types of the same name: `space_name` and `SpaceName`.
 //! Reads only source files, both as syntax trees.
 
 pub mod report;
@@ -6,17 +6,17 @@ pub mod rule;
 pub mod rust;
 pub mod sql;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use report::{Finding, Kind};
-use rule::differences;
+use report::{Finding, Kind, Unreadable};
+use rule::{Rule, differences};
 
 #[derive(Debug)]
 pub struct Report {
-    /// Pairs of a Rust type and an SQL name with the same rule.
+    /// Pairs of an SQL type and a Rust type with the same rule.
     pub matches: Vec<(String, String)>,
     pub findings: Vec<Finding>,
     pub shared_checks: usize,
@@ -44,8 +44,8 @@ fn files(path: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
     Ok(nested.concat())
 }
 
-/// Compare the `CREATE DOMAIN` and `CREATE TABLE` statements below `sql` with the crate at `rust`.
-pub fn check(sql: &[PathBuf], rust: &Path) -> anyhow::Result<Report> {
+/// Compare the types and tables below `sql` with the crates, folders or files in `rust`.
+pub fn check(sql: &[PathBuf], rust: &[PathBuf]) -> anyhow::Result<Report> {
     let mut sources = BTreeMap::new();
     let mut load = |paths: Vec<PathBuf>| {
         paths
@@ -68,12 +68,31 @@ pub fn check(sql: &[PathBuf], rust: &Path) -> anyhow::Result<Report> {
         .for_each(|(path, text)| schema.read(path, text));
 
     let mut source = rust::Crate::default();
-    load(files(&rust.join("src"), "rs")?)?
+    let rust_paths: Vec<_> = rust
+        .iter()
+        .map(|path| {
+            let source = path.join("src");
+            files(if source.is_dir() { &source } else { path }, "rs")
+        })
+        .collect::<anyhow::Result<_>>()?;
+    load(rust_paths.concat())?
         .iter()
         .for_each(|(path, text)| source.read(path, text));
     source.expand_macros();
 
-    let (matches, findings) = compare(&schema, &source);
+    let mut findings = [&schema.findings[..], &source.findings[..]].concat();
+    let mut matches = Vec::new();
+    schema
+        .items
+        .iter()
+        .filter(|(_, item)| item.is_type)
+        .for_each(|(name, item)| {
+            let (pairs, found) = compare(&schema, &source, name, item);
+            matches.extend(pairs);
+            findings.extend(found);
+        });
+    findings.extend(unnamed(&schema));
+    findings.sort_by_key(|finding| finding.kind);
     Ok(Report {
         matches,
         findings,
@@ -82,94 +101,128 @@ pub fn check(sql: &[PathBuf], rust: &Path) -> anyhow::Result<Report> {
     })
 }
 
-fn compare(schema: &sql::Schema, source: &rust::Crate) -> (Vec<(String, String)>, Vec<Finding>) {
-    let mut findings = [&schema.findings[..], &source.findings[..]].concat();
-    let mut matches = Vec::new();
-    source.types.iter().for_each(|ty| {
-        let rust_rule = source.rule(ty);
-        if let Err(err) = &rust_rule {
-            findings.push(Finding {
-                kind: Kind::NotChecked,
-                title: format!("cannot read the Rust rule of {}", ty.name),
-                places: vec![(err.place.clone(), err.what.clone())],
-                notes: Vec::new(),
-            });
-        }
-        ty.targets.iter().for_each(|(name, mark)| {
-            let Some(item) = schema.items.get(name) else {
-                findings.push(Finding {
-                    kind: Kind::Missing,
-                    title: format!("{} names {name}, which is not in the SQL files", ty.name),
-                    places: vec![(mark.clone(), "no such SQL type or text column".into())],
-                    notes: Vec::new(),
-                });
-                return;
-            };
-            let sql_rule = match schema.rule(name) {
-                Ok(rule) => rule,
-                Err(err) => {
-                    findings.push(Finding {
-                        kind: Kind::NotChecked,
-                        title: format!("cannot read the SQL rule of {name} for {}", ty.name),
-                        places: vec![(err.place, err.what)],
-                        notes: Vec::new(),
-                    });
-                    return;
-                }
-            };
-            let Ok(rust_rule) = rust_rule.clone() else {
-                return;
-            };
-            let notes = differences(&sql_rule, &rust_rule);
-            if notes.is_empty() {
-                matches.push((ty.name.clone(), name.clone()));
-                return;
-            }
-            let (sql_place, sql_label) = match &item.checks[..] {
-                [(_, place), ..] => (place.clone(), "the SQL rule"),
-                [] if item.base.is_some() => (item.place.clone(), "the SQL type"),
-                [] => (item.place.clone(), "this column has no rule"),
-            };
-            findings.push(Finding {
-                kind: Kind::Differ,
-                title: format!("{} and {name} accept different values", ty.name),
-                places: vec![
-                    (ty.place.clone(), "the Rust type".to_owned()),
-                    (sql_place, sql_label.to_owned()),
-                ],
-                notes,
-            });
-        });
-    });
+/// The name without schema, separators and capitals. `context.space_name` and `SpaceName` are equal.
+fn plain(name: &str) -> String {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    last.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
 
-    let named: BTreeSet<_> = source
+/// The usual Rust name for an SQL type, for messages.
+fn rust_name(name: &str) -> String {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    last.split('_')
+        .flat_map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_ascii_uppercase());
+            first.into_iter().chain(chars)
+        })
+        .collect()
+}
+
+fn not_checked(title: String, err: Unreadable) -> Finding {
+    Finding {
+        kind: Kind::NotChecked,
+        title,
+        places: vec![(err.place, err.what)],
+        notes: Vec::new(),
+    }
+}
+
+/// Compare one SQL type with all Rust types of the same name.
+fn compare(
+    schema: &sql::Schema,
+    source: &rust::Crate,
+    name: &str,
+    item: &sql::Item,
+) -> (Vec<(String, String)>, Vec<Finding>) {
+    let partners: Vec<_> = source
         .types
         .iter()
-        .flat_map(|ty| ty.targets.iter().map(|(name, _)| name.as_str()))
+        .filter(|ty| plain(&ty.name) == plain(name))
         .collect();
-    let has_rule = |item: &sql::Item| item.is_domain || !item.checks.is_empty();
-    // Types that only serve as a base for others need no Rust type.
-    let bases: BTreeSet<_> = schema
-        .items
-        .values()
-        .filter(|item| item.is_domain)
-        .filter_map(|item| item.base.as_deref())
-        .collect();
-    let unnamed = schema.items.iter().filter(|(name, item)| {
-        has_rule(item)
-            && !item.is_reference
-            && !named.contains(name.as_str())
-            && !bases.contains(name.as_str())
+    if partners.is_empty() && !schema.is_text(item) {
+        return Default::default();
+    }
+    let sql_rule = match schema.rule(item) {
+        Ok(rule) => rule,
+        Err(err) => {
+            let finding = not_checked(format!("cannot read the rule of the SQL type {name}"), err);
+            return (Vec::new(), vec![finding]);
+        }
+    };
+    if partners.is_empty() {
+        // A type without a rule is for free text. One that only others build on is not used itself.
+        let is_free = differences(&sql_rule, &Rule::any()).is_empty();
+        let is_base = schema
+            .items
+            .values()
+            .any(|other| other.is_type && schema.base(other) == Some(name));
+        if is_free || is_base {
+            return Default::default();
+        }
+        let finding = Finding {
+            kind: Kind::Missing,
+            title: format!("the SQL type {name} has no Rust type"),
+            places: vec![(
+                item.place.clone(),
+                format!("there is no Rust type {}", rust_name(name)),
+            )],
+            notes: Vec::new(),
+        };
+        return (Vec::new(), vec![finding]);
+    }
+    let mut matches = Vec::new();
+    let mut findings = Vec::new();
+    partners.into_iter().for_each(|ty| {
+        let rust_rule = match source.rule(ty) {
+            Ok(rule) => rule,
+            Err(err) => {
+                let title = format!("cannot read the rule of the Rust type {}", ty.name);
+                findings.push(not_checked(title, err));
+                return;
+            }
+        };
+        let notes = differences(&sql_rule, &rust_rule);
+        if notes.is_empty() {
+            matches.push((name.to_owned(), ty.name.clone()));
+            return;
+        }
+        findings.push(Finding {
+            kind: Kind::Differ,
+            title: format!("{name} and {} accept different values", ty.name),
+            places: vec![
+                (item.place.clone(), "the SQL type".to_owned()),
+                (ty.place.clone(), "the Rust type".to_owned()),
+            ],
+            notes,
+        });
     });
-    findings.extend(unnamed.map(|(name, item)| Finding {
-        kind: Kind::Missing,
-        title: format!("{name} has a rule but no Rust type"),
-        places: vec![(
-            item.place.clone(),
-            format!("no Rust type has #[dbtype(\"{name}\")]"),
-        )],
-        notes: Vec::new(),
-    }));
-    findings.sort_by_key(|finding| finding.kind);
     (matches, findings)
+}
+
+/// Text columns that do not leave their rule to a type.
+fn unnamed(schema: &sql::Schema) -> Vec<Finding> {
+    schema
+        .items
+        .iter()
+        .filter(|(_, item)| !item.is_type && !item.is_reference && schema.is_text(item))
+        .filter_map(|(name, item)| {
+            let label = match (schema.base(item), &item.checks[..]) {
+                // For a list, the type is about its elements and the rule about their number.
+                (Some(_), checks) if checks.is_empty() || item.is_array => return None,
+                (Some(base), _) => format!("this column adds a rule to {base}"),
+                (None, []) => "this column takes any text".to_owned(),
+                (None, _) => "this column has a rule of its own".to_owned(),
+            };
+            Some(Finding {
+                kind: Kind::Unnamed,
+                title: format!("{name} needs a type of its own"),
+                places: vec![(item.place.clone(), label)],
+                notes: Vec::new(),
+            })
+        })
+        .collect()
 }

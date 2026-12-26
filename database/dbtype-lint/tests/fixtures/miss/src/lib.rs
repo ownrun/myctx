@@ -1,4 +1,3 @@
-#[dbtype("app.name", "app.nmae")]
 #[nutype(validate(with = Name::validate, error = NameError))]
 pub struct Name(String);
 
@@ -18,35 +17,27 @@ impl Name {
     }
 }
 
-#[dbtype("app.color")]
 #[strum(serialize_all = "lowercase")]
 pub enum Color {
     Red,
     Blue,
 }
 
-#[dbtype("app.items.note")]
-#[nutype(validate(with = Note::validate, error = NoteError))]
-pub struct Note(String);
+/// Changes the text on the way in.
+pub struct Changing(String);
 
-impl Note {
-    fn validate(s: &str) -> Result<(), NoteError> {
+impl TryFrom<&str> for Changing {
+    type Error = ChangingError;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
         if s.is_empty() {
-            return Err(NoteError);
+            return Err(ChangingError);
         }
-        Ok(())
+        Ok(Self(s.to_uppercase()))
     }
 }
 
-#[dbtype("app.lower")]
-#[nutype(validate(with = Lower::validate, error = LowerError))]
-pub struct Lower(String);
-
-impl Lower {
-    fn validate(s: &str) -> Result<(), LowerError> {
-        if s.starts_with("x") {
-            return Err(LowerError);
-        }
-        Ok(())
-    }
+/// Another thing with the same name as an SQL type.
+pub struct Reader {
+    file: File,
 }

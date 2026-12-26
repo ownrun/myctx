@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 use sqlparser::ast::{
-    AlterTableOperation, BinaryOperator, CheckConstraint, ColumnOption, DataType, Expr, Ident,
-    InTarget, Spanned as _, Statement, TableConstraint, Value,
+    AlterTableOperation, ArrayElemTypeDef, BinaryOperator, CharacterLength, CheckConstraint,
+    ColumnOption, DataType, Expr, Ident, InTarget, ObjectName, Spanned as _, Statement,
+    TableConstraint, UserDefinedTypeRepresentation, Value,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::keywords::Keyword;
@@ -17,17 +18,27 @@ use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 use crate::report::{Finding, Kind, Place, Unreadable};
 use crate::rule::{Rule, Set};
 
-/// An SQL type (`CREATE DOMAIN`) or a text column.
+/// An SQL type or a column.
 #[derive(Debug)]
 pub struct Item {
     pub place: Place,
-    pub is_domain: bool,
-    /// The type that this one is based on, if it is not a built-in one.
-    pub base: Option<String>,
+    /// A type (`CREATE DOMAIN` or `CREATE TYPE ... AS ENUM`), not a column.
+    pub is_type: bool,
+    /// The type of the values. For a list, the type of its elements.
+    data_type: ValueType,
     pub is_array: bool,
     /// A foreign key repeats a value of another column.
     pub is_reference: bool,
     pub checks: Vec<(Expr, Place)>,
+}
+
+#[derive(Debug)]
+enum ValueType {
+    /// A built-in text type, or an enum with its values.
+    Text(Rule),
+    /// Another type by name. Types of extensions are not in the files.
+    Named(String),
+    Other,
 }
 
 #[derive(Debug, Default)]
@@ -101,10 +112,26 @@ impl Schema {
         let [(verb, start), (object, _)] = words[..] else {
             return;
         };
-        let (Keyword::CREATE | Keyword::ALTER, Keyword::TABLE | Keyword::DOMAIN) = (verb, object)
-        else {
-            return;
+        let is_relevant = match (verb, object) {
+            (Keyword::CREATE, Keyword::TABLE | Keyword::DOMAIN | Keyword::TYPE) => true,
+            // Owners, defaults and storage settings say nothing about values.
+            (Keyword::ALTER, Keyword::TABLE | Keyword::DOMAIN | Keyword::TYPE) => {
+                tokens.iter().any(|token| match &token.token {
+                    Token::Word(word) => {
+                        matches!(
+                            word.keyword,
+                            Keyword::ADD | Keyword::DROP | Keyword::RENAME | Keyword::TYPE
+                        ) && token.span != start
+                            && word.keyword != object
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
         };
+        if !is_relevant {
+            return;
+        }
         let parsed = Parser::new(&PostgreSqlDialect {})
             .with_tokens_with_locations(tokens.to_vec())
             .parse_statement();
@@ -116,24 +143,38 @@ impl Schema {
                     };
                     Some(checked(file, check))
                 });
-                let (base, is_array, _) = data_type(&domain.data_type);
+                let (data_type, is_array) = value_type(&domain.data_type);
                 let item = Item {
                     place: file.place(domain.name.span()),
-                    is_domain: true,
-                    base,
+                    is_type: true,
+                    data_type,
                     is_array,
                     is_reference: false,
                     checks: checks.collect(),
                 };
-                self.items.insert(domain.name.to_string(), item);
+                self.items.insert(key(&domain.name), item);
+            }
+            Ok(Statement::CreateType {
+                name,
+                representation,
+            }) => {
+                if let Some(UserDefinedTypeRepresentation::Enum { labels }) = representation {
+                    let words = labels.into_iter().map(|label| label.value);
+                    let item = Item {
+                        place: file.place(name.span()),
+                        is_type: true,
+                        data_type: ValueType::Text(Rule::listed(words)),
+                        is_array: false,
+                        is_reference: false,
+                        checks: Vec::new(),
+                    };
+                    self.items.insert(key(&name), item);
+                }
             }
             Ok(Statement::CreateTable(table)) => {
-                let name = table.name.to_string();
+                let name = key(&table.name);
                 table.columns.iter().for_each(|column| {
-                    let (base, is_array, is_text) = data_type(&column.data_type);
-                    if !is_text {
-                        return;
-                    }
+                    let (data_type, is_array) = value_type(&column.data_type);
                     let options = column.options.iter().map(|option| &option.option);
                     let checks = options.clone().filter_map(|option| match option {
                         ColumnOption::Check(check) => Some(checked(file, check)),
@@ -141,15 +182,15 @@ impl Schema {
                     });
                     let item = Item {
                         place: file.place(column.name.span),
-                        is_domain: false,
-                        base,
+                        is_type: false,
+                        data_type,
                         is_array,
                         is_reference: options
                             .clone()
                             .any(|option| matches!(option, ColumnOption::ForeignKey(_))),
                         checks: checks.collect(),
                     };
-                    self.items.insert(format!("{name}.{}", column.name), item);
+                    self.items.insert(column_key(&name, &column.name), item);
                 });
                 let columns: Vec<_> = table.columns.iter().map(|c| c.name.clone()).collect();
                 table
@@ -158,7 +199,7 @@ impl Schema {
                     .for_each(|constraint| self.constrain(file, &name, &columns, constraint));
             }
             Ok(Statement::AlterTable(alter)) => {
-                let name = alter.name.to_string();
+                let name = key(&alter.name);
                 let prefix = format!("{name}.");
                 let columns: Vec<_> = self
                     .items
@@ -166,17 +207,23 @@ impl Schema {
                     .filter_map(|item| item.strip_prefix(&prefix))
                     .map(Ident::new)
                     .collect();
-                alter.operations.iter().for_each(|operation| {
-                    if let AlterTableOperation::AddConstraint { constraint, .. } = operation {
-                        self.constrain(file, &name, &columns, constraint);
-                    }
-                });
+                alter
+                    .operations
+                    .iter()
+                    .for_each(|operation| match operation {
+                        AlterTableOperation::AddConstraint { constraint, .. } => {
+                            self.constrain(file, &name, &columns, constraint);
+                        }
+                        AlterTableOperation::AddColumn { .. }
+                        | AlterTableOperation::DropColumn { .. }
+                        | AlterTableOperation::RenameColumn { .. }
+                        | AlterTableOperation::DropConstraint { .. } => {
+                            self.refuse(file.place(start), "a change of a table", NOT_CURRENT);
+                        }
+                        _ => {}
+                    });
             }
-            Ok(_) => self.refuse(
-                file.place(start),
-                "this statement",
-                "write the type as it is now, with CREATE DOMAIN",
-            ),
+            Ok(_) => self.refuse(file.place(start), "a change of a type", NOT_CURRENT),
             Err(err) => self.refuse(file.place(start), "this statement", &err.to_string()),
         }
     }
@@ -191,7 +238,7 @@ impl Schema {
     ) {
         match constraint {
             TableConstraint::ForeignKey(key) => key.columns.iter().for_each(|column| {
-                if let Some(item) = self.items.get_mut(&format!("{table}.{column}")) {
+                if let Some(item) = self.items.get_mut(&column_key(table, column)) {
                     item.is_reference = true;
                 }
             }),
@@ -210,12 +257,12 @@ impl Schema {
                     })
                     .collect();
                 if let [column] = used[..] {
-                    if let Some(item) = self.items.get_mut(&format!("{table}.{column}")) {
+                    if let Some(item) = self.items.get_mut(&column_key(table, column)) {
                         item.checks.push(checked(file, check));
                     }
                 } else if used
                     .iter()
-                    .any(|column| self.items.contains_key(&format!("{table}.{column}")))
+                    .any(|column| self.items.contains_key(&column_key(table, column)))
                 {
                     self.shared_checks += 1;
                 }
@@ -224,56 +271,101 @@ impl Schema {
         }
     }
 
-    /// The complete rule of a type or column, with the rules of the types it builds on.
-    pub fn rule(&self, name: &str) -> Result<Rule, Unreadable> {
-        let Some(item) = self.items.get(name) else {
-            return Ok(Rule::any());
-        };
-        let refuse = |what: String| Unreadable {
-            what,
+    /// The type with this name, which can leave out the schema.
+    fn find_type(&self, name: &str) -> Option<&str> {
+        let suffix = format!(".{name}");
+        let is_match = |found: &&String| *found == name || found.ends_with(&suffix);
+        self.items
+            .iter()
+            .filter(|(_, item)| item.is_type)
+            .map(|(found, _)| found)
+            .find(is_match)
+            .map(String::as_str)
+    }
+
+    /// The type from the files that an item is based on.
+    pub fn base(&self, item: &Item) -> Option<&str> {
+        match &item.data_type {
+            ValueType::Named(name) => self.find_type(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the values are texts. Rules about numbers, for example, are not compared.
+    pub fn is_text(&self, item: &Item) -> bool {
+        match &item.data_type {
+            ValueType::Text(_) => true,
+            ValueType::Named(name) => self
+                .find_type(name)
+                .and_then(|name| self.items.get(name))
+                .is_some_and(|item| self.is_text(item)),
+            ValueType::Other => false,
+        }
+    }
+
+    /// The complete rule of a type, with the rules of the types it builds on.
+    pub fn rule(&self, item: &Item) -> Result<Rule, Unreadable> {
+        let refuse = |what: &str| Unreadable {
+            what: what.to_owned(),
             place: item.place.clone(),
         };
-        let base = match &item.base {
-            None => Rule::any(),
-            Some(base) if self.items.contains_key(base) => self.rule(base)?,
-            Some(base) => return Err(refuse(format!("the type {base} is not in the SQL files"))),
+        let base = match (&item.data_type, self.base(item)) {
+            (ValueType::Text(rule), _) => rule.clone(),
+            (_, Some(base)) => self
+                .items
+                .get(base)
+                .map_or_else(|| Ok(Rule::any()), |base| self.rule(base))?,
+            _ => return Err(refuse("only types for text can be compared")),
         };
-        if item.is_array && !item.checks.is_empty() {
-            return Err(refuse("this rule is about a list, not one text".to_owned()));
+        if item.is_array {
+            return Err(refuse("this type holds a list, not one text"));
         }
-        let subject = if item.is_domain {
-            "value"
-        } else {
-            name.rsplit('.').next().unwrap_or(name)
-        };
         item.checks.iter().try_fold(base, |rule, (check, place)| {
-            let path = &place.path;
-            let reader = Reader { subject, path };
+            let reader = Reader { path: &place.path };
             Ok(rule.and(reader.read(check)?))
         })
     }
+}
+
+const NOT_CURRENT: &str =
+    "give the tables and types as they are now, for example from pg_dump --schema-only";
+
+/// Names without quotes and in lower case, as PostgreSQL reads them.
+fn key(name: &ObjectName) -> String {
+    name.to_string().replace('"', "").to_lowercase()
+}
+
+fn column_key(table: &str, column: &Ident) -> String {
+    format!("{table}.{}", column.value.to_lowercase())
 }
 
 fn checked(file: &File<'_>, check: &CheckConstraint) -> (Expr, Place) {
     ((*check.expr).clone(), file.place(check.expr.span()))
 }
 
-/// The custom base type, whether it is a list, and whether it holds text.
-fn data_type(data_type: &DataType) -> (Option<String>, bool, bool) {
-    let name = data_type.to_string().to_lowercase();
-    let (element, is_array) = match name.strip_suffix("[]") {
-        Some(element) => (element.to_owned(), true),
-        None => (name, false),
+/// The type of the values, and whether there is a list of them.
+fn value_type(data_type: &DataType) -> (ValueType, bool) {
+    let value = match data_type {
+        DataType::Array(ArrayElemTypeDef::SquareBracket(element, _)) => {
+            return (value_type(element).0, true);
+        }
+        DataType::Text => ValueType::Text(Rule::any()),
+        DataType::Varchar(length)
+        | DataType::CharVarying(length)
+        | DataType::CharacterVarying(length) => ValueType::Text(match length {
+            Some(CharacterLength::IntegerLength { length, .. }) => {
+                Rule::length(0, usize::try_from(*length).ok())
+            }
+            _ => Rule::any(),
+        }),
+        DataType::Custom(name, _) => ValueType::Named(key(name)),
+        _ => ValueType::Other,
     };
-    let is_text = element == "text";
-    // Custom types have a schema. Those of extensions, such as vectors, hold no text rules.
-    let is_custom = matches!(data_type, DataType::Custom(..)) && element.contains('.');
-    (is_custom.then_some(element), is_array, is_text || is_custom)
+    (value, false)
 }
 
+/// Reads the rules of a type, where the text is called `VALUE`.
 struct Reader<'a> {
-    /// The name of the value in the rule.
-    subject: &'a str,
     path: &'a Arc<Path>,
 }
 
@@ -285,22 +377,31 @@ impl Reader<'_> {
         })
     }
 
+    /// Compare the expression with a form. pg_dump adds casts to text, which change nothing.
     fn is(&self, expr: &Expr, form: &str) -> bool {
-        let expected = form.replace('@', self.subject);
-        expr.to_string().to_lowercase().replace(' ', "") == expected
+        let text = bare(expr).to_string().to_lowercase();
+        let text = text.replace("::text", "").replace("(value)::", "value::");
+        text.replace([' '], "").replace("((value))", "(value)") == form
     }
 
     fn is_length(&self, expr: &Expr) -> bool {
-        self.is(expr, "char_length(@)") || self.is(expr, "length(@)")
+        self.is(expr, "char_length(value)") || self.is(expr, "length(value)")
     }
 
     fn text(&self, expr: &Expr) -> Result<String, Unreadable> {
-        match expr {
+        match bare(expr) {
             Expr::Value(value) => match &value.value {
                 Value::SingleQuotedString(text) => Ok(text.clone()),
                 other => self.refuse(expr, format!("expected a text, found {other}")),
             },
             other => self.refuse(expr, format!("expected a text, found {other}")),
+        }
+    }
+
+    fn array(&self, expr: &Expr) -> Result<Vec<String>, Unreadable> {
+        match bare(expr) {
+            Expr::Array(words) => words.elem.iter().map(|word| self.text(word)).collect(),
+            _ => self.refuse(expr, "expected a list of texts"),
         }
     }
 
@@ -324,7 +425,7 @@ impl Reader<'_> {
                 left,
                 op: Op::Or,
                 right,
-            } if self.is(left, "@isnull") => self.read(right),
+            } if self.is(left, "valueisnull") => self.read(right),
             Expr::BinaryOp { left, op, right } if self.is_length(left) => {
                 let limit = self.number(right)?;
                 match op {
@@ -349,7 +450,7 @@ impl Reader<'_> {
                 target: InTarget::List(words),
                 negated,
                 ..
-            } if self.is(subject, "@") => {
+            } if self.is(subject, "value") => {
                 let words: Vec<_> = words
                     .iter()
                     .map(|word| self.text(word))
@@ -360,11 +461,23 @@ impl Reader<'_> {
                     Rule::listed(words)
                 })
             }
-            Expr::BinaryOp { left, op, right } if self.is(left, "@") => match op {
+            // pg_dump writes IN and NOT IN like this.
+            Expr::AnyOp {
+                left,
+                compare_op: Op::Eq,
+                right,
+                ..
+            } if self.is(left, "value") => Ok(Rule::listed(self.array(right)?)),
+            Expr::AllOp {
+                left,
+                compare_op: Op::NotEq,
+                right,
+            } if self.is(left, "value") => Ok(Rule::except(self.array(right)?)),
+            Expr::BinaryOp { left, op, right } if self.is(left, "value") => match op {
                 Op::PGRegexMatch => self.pattern(right, true),
                 Op::PGRegexNotMatch => self.pattern(right, false),
-                Op::Eq if self.is(right, "btrim(@)") => Ok(Rule::trimmed(&space())),
-                Op::Eq if self.is(right, "lower(@)") => self.refuse(
+                Op::Eq if self.is(right, "btrim(value)") => Ok(Rule::trimmed(&space())),
+                Op::Eq if self.is(right, "lower(value)") => self.refuse(
                     expr,
                     "lower() depends on the Unicode version of the database",
                 ),
@@ -379,7 +492,7 @@ impl Reader<'_> {
                 left,
                 op: Op::NotEq,
                 right,
-            } if self.is(left, "btrim(@)") && self.is(right, "''") => Ok(Rule::beyond(space())),
+            } if self.is(left, "btrim(value)") && self.is(right, "''") => Ok(Rule::beyond(space())),
             _ => self.refuse(expr, "cannot read this rule"),
         }
     }
@@ -453,6 +566,19 @@ impl Reader<'_> {
             );
         }
         Ok(())
+    }
+}
+
+/// The expression without brackets and casts to text.
+fn bare(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Nested(inner) => bare(inner),
+        Expr::Cast {
+            expr: inner,
+            data_type,
+            ..
+        } if data_type.to_string().to_lowercase().starts_with("text") => bare(inner),
+        _ => expr,
     }
 }
 

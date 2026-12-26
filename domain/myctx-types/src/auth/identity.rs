@@ -19,7 +19,6 @@ pub enum UsernameError {
 }
 
 /// Validated renameable unique SQL username / logical actor slug (`^[a-z][a-z0-9_]{0,62}$`).
-#[dbtype::dbtype("context.users.username")]
 #[nutype(
     sanitize(trim),
     validate(with = Username::validate, error = UsernameError),
@@ -150,7 +149,6 @@ pub enum DisplayNameError {
 }
 
 /// Human-friendly display name (`0..=120` Unicode scalar chars, trimmed, no control chars).
-#[dbtype::dbtype("context.users.display_name")]
 #[nutype(
     sanitize(trim),
     validate(with = DisplayName::validate, error = DisplayNameError),

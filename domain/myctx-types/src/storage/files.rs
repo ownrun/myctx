@@ -79,7 +79,6 @@ impl PreviewKind {
 }
 
 /// Persisted lifecycle state of a resumable multipart upload in `mcp.blob_uploads`.
-#[dbtype::dbtype("mcp.blob_uploads.status")]
 #[derive(
     Debug,
     Clone,
@@ -160,7 +159,6 @@ impl StoreKind {
 single_line_validator!(UploadFilename, UploadFilenameError, "filename");
 
 /// Validated attachment filename (trimmed, nonempty, no control characters).
-#[dbtype::dbtype("vault.files.filename", "mcp.blob_uploads.filename")]
 #[nutype(
     sanitize(trim),
     validate(with = UploadFilename::validate, error = UploadFilenameError),
@@ -255,13 +253,6 @@ pub enum Sha256HexError {
 }
 
 /// Strictly validated 64-character lowercase SHA-256 hex digest (`[0-9a-f]{64}`).
-#[dbtype::dbtype(
-    "vault.blobs.sha256",
-    "mcp.blob_uploads.computed_sha256",
-    "mcp.blob_uploads.expected_sha256",
-    "vault.files.checksum",
-    "vault.file_pages.checksum"
-)]
 #[nutype(
     validate(with = Sha256Hex::validate, error = Sha256HexError),
     derive(
