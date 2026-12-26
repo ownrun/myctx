@@ -8,12 +8,12 @@ use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
-    BlobPutResult, BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    MultipartUploadStatus, lcb2_ciphertext_len,
+    BlobPutResult, BlobRef, FileStorageKind, LCB2_FOOTER_BYTES, MultipartUploadStatus,
+    lcb2_ciphertext_len,
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AgentId, AuditReason, AuthScope, BlobId, DocumentUuid, EffectiveScopes, FileUuid,
+    AgentId, AuditReason, AuthScope, BlobId, DocumentUuid, EffectiveScopes, FileUuid, MimeType,
     ShortDescription, StoreId, StoreName, TokenHash, UploadUuid, UserId,
 };
 use rand::Rng as _;
@@ -31,7 +31,7 @@ use super::types::{
     is_definite_business_rejection, is_definite_complete_rejection, load_completed_parts,
     parse_session_row,
 };
-use crate::security::{extract_and_validate_filename, normalize_and_validate_mime_type};
+use crate::security::extract_and_validate_filename;
 use crate::upload::{
     CommitUploadParams, ReplaceMissingBehavior, UploadDestination, UploadedFileResult,
     commit_staged_upload_with_file_id,
@@ -300,7 +300,7 @@ impl FileTransfers {
         let description = ShortDescription::try_truncated(&input.description)?;
         let declared_mime_type = match input.declared_mime_type.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
-                let norm = normalize_and_validate_mime_type(raw).ok_or_else(|| {
+                let norm = MimeType::from_header(raw).map_err(|_invalid| {
                     AppError::BadRequest(
                         "Invalid mime_type format (expected lowercase type/subtype such as application/pdf)."
                             .to_string(),
@@ -433,19 +433,17 @@ impl FileTransfers {
             "INSERT INTO mcp.blob_uploads (
                id, file_id, user_id, actor, document_id, replace_file_id, capability_token_hash,
                store_name, store_id, blob_id, s3_key, s3_upload_id,
-               upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
-               gen_id, gen_commitment, encrypted_dek,
+               chunks_per_part, gen_id, gen_commitment, encrypted_dek,
                filename, description, declared_mime_type, reason,
                total_size_bytes, part_size_bytes, total_parts,
                next_part_number, expected_sha256, status, expires_at, agent_id, is_secret
              ) VALUES (
                $1, $2, $3, $4, $5, $6, $7,
                $8, $9, $10, $11, NULL,
-               'proxied', 'encrypted', 2, $12, $13,
-               $14, $15, $16,
-               $17, $18, $19, $20,
-               $21, $22, $23,
-               1, $24, 'initializing', $25, $26, $27
+               $12, $13, $14, $15,
+               $16, $17, $18, $19,
+               $20, $21, $22,
+               1, $23, 'initializing', $24, $25, $26
              )",
         )
         .bind(upload_id.as_uuid())
@@ -459,14 +457,13 @@ impl FileTransfers {
         .bind(store_id.as_uuid())
         .bind(blob_id.as_uuid())
         .bind(&s3_key)
-        .bind(LCB2_CHUNK_BYTES as i32)
         .bind(chunks_per_part_i32)
         .bind(i64::from(gen_id))
         .bind(gen_commitment.as_hex())
         .bind(&wrapped_dek[..])
         .bind(filename.as_str())
         .bind(description.as_str())
-        .bind(declared_mime_type.as_deref())
+        .bind(declared_mime_type.as_ref().map(MimeType::as_str))
         .bind(reason.as_str())
         .bind(total_size_i64)
         .bind(part_size_i64)

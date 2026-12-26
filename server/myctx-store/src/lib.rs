@@ -10,7 +10,9 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{AuthScope, CircleName, DocumentUuid, FileUuid, SpaceName, UserId, Username};
+use myctx_types::{
+    AuthScope, CircleName, DocumentUuid, FileUuid, PageNumber, SpaceName, UserId, Username,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
@@ -456,7 +458,7 @@ pub struct FileMatch {
     pub file: RawFileRow,
     pub title: Option<String>,
     pub space: SpaceName,
-    pub page: Option<i32>,
+    pub page: Option<PageNumber>,
     pub excerpt: Option<String>,
 }
 
@@ -614,7 +616,11 @@ pub async fn browse_files(
                 file: map_raw_file_row(r)?,
                 title: r.get("title"),
                 space: r.validated("space")?,
-                page: r.get("page_no"),
+                page: r
+                    .get::<Option<i32>, _>("page_no")
+                    .map(PageNumber::try_new)
+                    .transpose()
+                    .map_err(|e| AppError::Internal(e.into()))?,
                 excerpt: r.get("excerpt"),
             })
         })

@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use myctx_core::config::{BgeM3Host, EmbeddingBackend, check_owner_only_file_mode};
+use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -84,12 +85,14 @@ fn decode_compatible(bytes: &[u8], expected: usize, dimensions: usize) -> Result
 }
 
 /// Stable vector identity and shape shared by registration and inference.
-pub fn model_identity(provider: &EmbeddingBackend) -> (String, i32) {
+pub fn model_identity(
+    provider: &EmbeddingBackend,
+) -> Result<(EmbeddingModelKey, i32), EmbeddingModelKeyError> {
     let dimensions = match provider {
         EmbeddingBackend::Cloudflare { .. } | EmbeddingBackend::BgeM3 { .. } => DIMENSIONS,
         EmbeddingBackend::OpenAiCompatible { dimensions, .. } => *dimensions,
     };
-    (provider.model_key(), dimensions as i32)
+    Ok((provider.model_key()?, dimensions as i32))
 }
 
 /// Provider and model names for logs and command output.
@@ -150,16 +153,18 @@ pub async fn check_provider(backend: &EmbeddingBackend) -> Result<ProviderCheck>
 
 /// Only use direct, stateless inference. Never log inputs, responses, or credentials.
 pub(super) trait EmbeddingProvider: Sync {
-    fn model_key(&self) -> String;
+    fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError>;
     async fn encode(&self, texts: &[&str], deadline: Duration) -> Result<Vec<Embedding>>;
 }
 
 impl EmbeddingProvider for EmbeddingBackend {
-    fn model_key(&self) -> String {
+    fn model_key(&self) -> Result<EmbeddingModelKey, EmbeddingModelKeyError> {
         // Includes the passage layout version. Bump when the input changes.
         match self {
             // Hosts of the same model share its vectors.
-            Self::Cloudflare { .. } | Self::BgeM3 { .. } => "cloudflare/bge-m3/v1".into(),
+            Self::Cloudflare { .. } | Self::BgeM3 { .. } => {
+                EmbeddingModelKey::try_new("cloudflare/bge-m3/v1")
+            }
             Self::OpenAiCompatible {
                 endpoint,
                 model,
@@ -170,10 +175,10 @@ impl EmbeddingProvider for EmbeddingBackend {
                 digest.update(endpoint.as_str());
                 digest.update([0]);
                 digest.update(model);
-                format!(
+                EmbeddingModelKey::try_new(format!(
                     "compatible/v1/{dimensions}/{}",
                     hex::encode(digest.finalize())
-                )
+                ))
             }
         }
     }

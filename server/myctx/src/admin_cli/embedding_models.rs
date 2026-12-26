@@ -114,7 +114,7 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
     match action {
         ModelAction::Add { name } | ModelAction::Activate { name } => {
             let backend = profiles.get(name).context("unknown deployment profile")?;
-            let (key, dimensions) = model_identity(backend);
+            let (key, dimensions) = model_identity(backend)?;
             let trusted = backend.accepts_protected_inputs();
             anyhow::ensure!(
                 sqlx::query_scalar::<_, bool>("SELECT to_regtype('public.vector') IS NOT NULL")
@@ -140,7 +140,7 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT(name) DO UPDATE SET state='indexing',purged_at=NULL
                     WHERE m.state='retired' AND m.model=excluded.model AND m.trusted_local=excluded.trusted_local
                     AND m.dimensions=excluded.dimensions")
-                    .bind(name.as_str()).bind(&key).bind(dimensions).bind(trusted).bind(state.as_str()).execute(&mut *tx).await?;
+                    .bind(name.as_str()).bind(key.as_str()).bind(dimensions).bind(trusted).bind(state.as_str()).execute(&mut *tx).await?;
                 anyhow::ensure!(
                     result.rows_affected() == 1,
                     "profile already registered or identity changed"
@@ -148,7 +148,7 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
             } else {
                 anyhow::ensure!(sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM context.embedding_models
                     WHERE name=$1 AND model=$2 AND dimensions=$3 AND trusted_local=$4 AND state IN ('indexing','standby'))")
-                    .bind(name.as_str()).bind(&key).bind(dimensions).bind(trusted).fetch_one(&mut *tx).await?,
+                    .bind(name.as_str()).bind(key.as_str()).bind(dimensions).bind(trusted).fetch_one(&mut *tx).await?,
                     "activation requires a matching indexing or standby profile");
                 let (_, pending) = coverage(&mut tx, &key, trusted).await?;
                 anyhow::ensure!(

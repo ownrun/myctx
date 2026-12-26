@@ -95,8 +95,8 @@ pub fn validate_triage_external_key(
 }
 
 const DISMISS_TRIAGE_SQL: &str =
-    "INSERT INTO ingest.email_triage (source_id, external_key, owner_user_id, status)
-         VALUES ($1, $2, context.acting_user_id(), 'dismissed')
+    "INSERT INTO ingest.email_triage (source_id, external_key, owner_user_id)
+         VALUES ($1, $2, context.acting_user_id())
          ON CONFLICT (source_id, external_key) DO NOTHING";
 
 const UNDISMISS_TRIAGE_SQL: &str = "DELETE FROM ingest.email_triage
@@ -220,8 +220,7 @@ pub async fn list_dismissed_keys(
     let rows = sqlx::query(
         "SELECT external_key
          FROM ingest.email_triage
-         WHERE external_key = ANY($1)
-           AND status = 'dismissed'",
+         WHERE external_key = ANY($1)",
     )
     .bind(keys)
     .fetch_all(&mut *tx)

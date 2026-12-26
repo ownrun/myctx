@@ -9,7 +9,7 @@ CREATE TABLE ingest.sources (
   config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
   credentials_enc bytea NOT NULL CHECK (octet_length(credentials_enc) > 0),
   credentials_nonce bytea NOT NULL CHECK (octet_length(credentials_nonce) = 12),
-  key_version smallint DEFAULT 1 NOT NULL CHECK (key_version >= 1),
+  key_version context.credential_key_version DEFAULT 1 NOT NULL,
   enabled boolean DEFAULT true NOT NULL,
   last_sync_at timestamptz,
   last_success_at timestamptz,
@@ -20,8 +20,7 @@ CREATE TABLE ingest.sources (
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
-  CONSTRAINT chk_ingest_sources_aad_owner_non_empty CHECK (btrim(aad_owner) <> ''),
-  CONSTRAINT chk_ingest_sources_key_version CHECK (key_version IN (1, 2))
+  CONSTRAINT chk_ingest_sources_aad_owner_non_empty CHECK (btrim(aad_owner) <> '')
 );
 CREATE INDEX idx_ingest_sources_due ON ingest.sources (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_sources_owner_name ON ingest.sources (owner_user_id, lower(name));
@@ -31,14 +30,11 @@ COMMENT ON TABLE ingest.sources IS
 
 CREATE TABLE ingest.imap_cursors (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
-  folder text NOT NULL,
+  folder context.imap_folder NOT NULL,
   uidvalidity context.imap_uid_validity,
   last_uid context.imap_uid,
   updated_at timestamptz DEFAULT now() NOT NULL,
-  PRIMARY KEY (source_id, folder),
-  CONSTRAINT imap_cursors_folder_check CHECK (
-    folder <> '' AND folder = btrim(folder) AND char_length(folder) <= 200 AND folder !~ '[[:cntrl:]]'
-  )
+  PRIMARY KEY (source_id, folder)
 );
 ALTER TABLE ingest.imap_cursors ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.imap_cursors IS
@@ -47,7 +43,6 @@ COMMENT ON TABLE ingest.imap_cursors IS
 CREATE TABLE ingest.email_triage (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
   external_key context.external_key NOT NULL,
-  status text DEFAULT 'dismissed' NOT NULL CHECK (status = 'dismissed'),
   dismissed_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   PRIMARY KEY (source_id, external_key),

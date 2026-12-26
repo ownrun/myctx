@@ -1,3 +1,5 @@
+use nutype::nutype;
+
 use crate::storage::{UploadFilename, UploadFilenameError};
 
 /// Strict 6-type allowlist permitted for `Content-Disposition: inline` previews.
@@ -11,9 +13,6 @@ pub const INLINE_PREVIEW_MIMES: &[&str] = &[
     "image/webp",
     "image/heic",
 ];
-
-/// Maximum length accepted for a normalized `type/subtype` MIME string.
-const MAX_MIME_TYPE_LEN: usize = 128;
 
 /// Result of magic-byte sniffing against the strict 6-format upload allowlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,34 +56,79 @@ pub fn is_inline_preview_allowed(mime_type: &str) -> bool {
     INLINE_PREVIEW_MIMES.contains(&normalized.as_str())
 }
 
-/// Normalize and validate a MIME type string against `vault.files`'s PostgreSQL CHECK regex:
-/// `^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$`.
-/// Strips parameters (`; charset=utf-8`), trims whitespace, and lowercases.
-pub fn normalize_and_validate_mime_type(raw: &str) -> Option<String> {
-    let media_type = raw.split(';').next()?.trim().to_ascii_lowercase();
-    if media_type.is_empty() || media_type.len() > MAX_MIME_TYPE_LEN {
-        return None;
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MimeTypeError {
+    #[error("MIME type exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("MIME type must be a lowercase type/subtype such as application/pdf")]
+    InvalidFormat,
+}
+
+/// Lowercase `type/subtype` without parameters.
+#[nutype(
+    sanitize(trim, lowercase),
+    validate(with = MimeType::validate, error = MimeTypeError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct MimeType(String);
+
+impl MimeType {
+    const MAX_CHARS: usize = 128;
+
+    /// Drop parameters such as `; charset=utf-8`.
+    pub fn from_header(raw: &str) -> Result<Self, MimeTypeError> {
+        Self::try_new(
+            raw.split_once(';')
+                .map_or(raw, |(media_type, _)| media_type),
+        )
     }
-    let (ty, sub) = media_type.split_once('/')?;
-    if sub.contains('/') {
-        return None;
-    }
-    let valid_part = |part: &str| -> bool {
-        let mut bytes = part.bytes();
-        let Some(first) = bytes.next() else {
-            return false;
-        };
-        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-            return false;
+
+    fn validate(s: &str) -> Result<(), MimeTypeError> {
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(MimeTypeError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
         }
-        bytes.all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'_' | b'-')
-        })
-    };
-    if valid_part(ty) && valid_part(sub) {
-        Some(media_type)
-    } else {
-        None
+        let Some((kind, subtype)) = s.split_once('/') else {
+            return Err(MimeTypeError::InvalidFormat);
+        };
+        Self::validate_part(kind)?;
+        Self::validate_part(subtype)?;
+        Ok(())
+    }
+
+    fn validate_part(part: &str) -> Result<(), MimeTypeError> {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            return Err(MimeTypeError::InvalidFormat);
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !chars.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '+' | '_' | '-')
+            })
+        {
+            return Err(MimeTypeError::InvalidFormat);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
     }
 }
 
@@ -298,7 +342,13 @@ mod tests {
     #[case::rejects_leading_dot(".text/plain", None)]
     #[case::rejects_space("text/pl ain", None)]
     #[case::rejects_control("text/plain\r\nX-Bad: 1", None)]
-    fn normalize_and_validate_mime_type_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
-        assert_eq!(normalize_and_validate_mime_type(raw).as_deref(), expected);
+    fn mime_type_cases(#[case] raw: &str, #[case] expected: Option<&str>) {
+        assert_eq!(
+            MimeType::from_header(raw)
+                .ok()
+                .as_deref()
+                .map(String::as_str),
+            expected
+        );
     }
 }

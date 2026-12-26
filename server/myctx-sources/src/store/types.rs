@@ -6,13 +6,13 @@ use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
 use myctx_types::{
-    ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, Tag, UserId, Username,
+    CredentialKeyVersion, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, Tag,
+    UserId, Username,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{
-    CredentialKeyVersion, EndpointBinding, ImapCredentials, PaperlessCredentials,
-    PaperlessEndpointBinding, SourceCipher,
+    EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
 };
 use crate::paperless::validate_and_normalize_base_url;
 

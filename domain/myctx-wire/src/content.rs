@@ -8,8 +8,8 @@ pub use myctx_types::{
 };
 use myctx_types::{
     AgentName, ApprovalUuid, AuditReason, CircleName, DocumentBody, DocumentTitle, DocumentUuid,
-    FileUuid, LinkRelation, SecretFieldKey, Sha256Hex, ShortDescription, SourcePrefix, SpaceName,
-    StoreName, UploadFilename, UploadUuid, Username,
+    FileUuid, LinkRelation, PageNumber, SecretFieldKey, Sha256Hex, ShortDescription, SourcePrefix,
+    SpaceName, StoreName, UploadFilename, UploadUuid, Username,
 };
 use serde::{Deserialize, Serialize};
 
@@ -450,7 +450,7 @@ pub struct ContentFileView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileListEntry {
-    pub page: Option<i32>,
+    pub page: Option<PageNumber>,
     pub excerpt: Option<String>,
     #[serde(flatten)]
     pub file: ContentFileView,

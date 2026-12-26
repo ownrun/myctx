@@ -29,7 +29,7 @@ jobs:
         run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
 
       - name: Compare SQL types with the Rust types of the same name
-        uses: ownrun/dbtype-lint@d926ea05aa918a5a60ae4cd00485de624829ba3e # v0.2.0
+        uses: ownrun/dbtype-lint@a699817f4ada5bcf1a79df57c4c87a1e81ac50f1 # main after v0.2.0
         with:
           sql: database/sql/tables
           rust: domain/myctx-types

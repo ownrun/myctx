@@ -349,7 +349,7 @@ pub async fn list_user_identities(
         .map(|r| UserIdentityListItem {
             issuer: r.get("issuer"),
             subject: r.get("subject"),
-            email: r.get("email"),
+            email: r.get::<Option<_>, _>("email").unwrap_or_default(),
             email_verified: r.get("email_verified"),
             tokens_valid_after: r.opt_timestamp("tokens_valid_after"),
             created_at: r.timestamp("created_at"),
@@ -363,8 +363,12 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
     assert_owner(pool).await?;
     let issuer = OidcIssuer::try_new(&args.issuer)?.into_inner();
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
-    let email = args.email.trim().to_string();
-    if args.email_verified && email.is_empty() {
+    let email = Some(args.email.trim())
+        .filter(|email| !email.is_empty())
+        .map(OidcEmail::try_new)
+        .transpose()?
+        .map(OidcEmail::into_inner);
+    if args.email_verified && email.is_none() {
         anyhow::bail!("--email-verified requires a non-empty --email");
     }
 
@@ -403,7 +407,8 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
         .await?;
         if let Some(other_uid) = conflicting {
             anyhow::bail!(
-                "verified email {email:?} is already linked to another user ({other_uid}); use `myctx users merge` instead"
+                "verified email {:?} is already linked to another user ({other_uid}); use `myctx users merge` instead",
+                args.email.trim()
             );
         }
     }

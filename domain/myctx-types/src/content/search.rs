@@ -1,6 +1,27 @@
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::FileUuid;
+
+/// Page of a file with extracted text. The server reads no more pages than this.
+#[nutype(
+    validate(greater_or_equal = 1, less_or_equal = 100),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        TryFrom,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct PageNumber(i32);
 
 /// Structured hit explaining why a document matched a search query (attachment, secret file,
 /// or secret field key). Never contains secret values.
@@ -14,13 +35,13 @@ pub enum SearchMatch {
         file_id: FileUuid,
         filename: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        page: Option<u32>,
+        page: Option<PageNumber>,
     },
     File {
         file_id: FileUuid,
         filename: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        page: Option<u32>,
+        page: Option<PageNumber>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         excerpt: Option<String>,
     },
@@ -64,7 +85,7 @@ impl SearchMatch {
         }
     }
 
-    pub fn page(&self) -> Option<u32> {
+    pub fn page(&self) -> Option<PageNumber> {
         match self {
             Self::File { page, .. } | Self::SecretFile { page, .. } => *page,
             Self::SecretField { .. } => None,

@@ -15,11 +15,8 @@ use myctx_core::error::AppError;
 use myctx_core::types::BlobPutResult;
 use myctx_files::ReservedUpload;
 use myctx_files::upload::UploadedFileResult;
-use myctx_files::{
-    extract_and_validate_filename, format_bytes, normalize_and_validate_mime_type,
-    resolve_upload_mime,
-};
-use myctx_types::{ShortDescription, UploadFilename};
+use myctx_files::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
+use myctx_types::{MimeType, ShortDescription, UploadFilename};
 use serde::Deserialize;
 use tokio_util::io::StreamReader;
 
@@ -271,7 +268,7 @@ impl LinkBody {
                 if text.is_empty() {
                     None
                 } else {
-                    Some(normalize_and_validate_mime_type(text).ok_or_else(|| {
+                    Some(MimeType::from_header(text).map(MimeType::into_inner).map_err(|_invalid| {
                         AppError::BadRequest(
                             "Invalid Content-Type header (expected lowercase type/subtype such as application/pdf or text/plain).".into(),
                         )

@@ -13,7 +13,7 @@ use myctx_store::documents::{
     DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_search_documents,
 };
 use myctx_store::embeddings::model_identity;
-use myctx_types::EffectiveScopes;
+use myctx_types::{EffectiveScopes, PageNumber};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
@@ -88,7 +88,7 @@ async fn with_search(
             dimensions: 4,
             token_file: None,
         };
-        let (model, _) = model_identity(&backend);
+        let (model, _) = model_identity(&backend)?;
         let mut secrets = RuntimeSecrets::empty_for_db_url(env.proxy_url.clone());
         secrets
             .embedding_profiles
@@ -228,7 +228,7 @@ async fn check_file_only(
         let matches = hits[0].matches.as_deref().context("file-only hits")?;
         assert_eq!(matches.len(), 3);
         assert_eq!(matches[0].filename(), Some("report.pdf"));
-        assert_eq!(matches[0].page(), Some(page as u32));
+        assert_eq!(matches[0].page(), PageNumber::try_new(page).ok());
         if query == "zircon" {
             assert_eq!(matches[0].excerpt(), Some("zircon page 1"));
         } else {
@@ -258,7 +258,7 @@ async fn protected_passage_requires_approval_at_display_time() -> Result<()> {
             let matches = row.matches.context("missing protected passage")?;
             assert!(matches!(
                 matches[0],
-                myctx_core::types::SearchMatch::SecretFile { page: Some(3), .. }
+                myctx_core::types::SearchMatch::SecretFile { page: Some(page), .. } if page.into_inner() == 3
             ));
             assert!(matches[0].excerpt().is_none());
             anyhow::Ok(())
@@ -297,7 +297,7 @@ async fn check_attachments(
         &[myctx_core::types::SearchMatch::File {
             file_id: id,
             filename: "review.txt".to_string(),
-            page: Some(3),
+            page: PageNumber::try_new(3).ok(),
             excerpt: None,
         }]
     );

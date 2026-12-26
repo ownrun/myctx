@@ -5,12 +5,12 @@ use myctx_types::{
     DocumentTitleError, DocumentUuidError, EmailDomainError, EmbeddingProfileError,
     ExternalKeyError, FileUuidError, GenerationCommitmentError, ImapFolderError, ImapUidError,
     ImapUidValidityError, InvalidScopeCombination, InviteTtlHoursError, LinkRelationError,
-    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, QuotaResource,
-    S3BucketError, S3PrefixError, S3RegionError, SecretFieldKeyError, SecretRequestUuidError,
-    SessionUuidError, Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError,
-    SourceUuidError, SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError,
-    StoredOidcIssuerError, TagError, UploadFilenameError, UploadUuidError, UserIdError,
-    UsernameError, ValidationError,
+    MimeTypeError, OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError,
+    QuotaResource, S3BucketError, S3PrefixError, S3RegionError, SecretFieldKeyError,
+    SecretRequestUuidError, SessionUuidError, Sha256HexError, ShortDescriptionError,
+    SourceNameError, SourcePrefixError, SourceUuidError, SpaceNameError, StoreBlobUriError,
+    StoreIdError, StoreNameError, StoredOidcIssuerError, TagError, UploadFilenameError,
+    UploadUuidError, UserIdError, UsernameError, ValidationError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -622,6 +622,7 @@ impl_from_validation_error!(
     SourcePrefixError,
     UploadFilenameError,
     EmbeddingProfileError,
+    MimeTypeError,
     ShortDescriptionError,
     Sha256HexError,
     OidcProviderIdError,

@@ -271,7 +271,7 @@ fn search_match_and_secret_file_ref_roundtrip() -> anyhow::Result<()> {
         SearchMatch::SecretFile {
             file_id,
             filename: "id-card.pdf".to_string(),
-            page: Some(2),
+            page: PageNumber::try_new(2).ok(),
         },
         SearchMatch::File {
             file_id,
@@ -290,7 +290,7 @@ fn search_match_and_secret_file_ref_roundtrip() -> anyhow::Result<()> {
 
     assert_eq!(samples[1].file_id(), Some(file_id));
     assert_eq!(samples[1].filename(), Some("id-card.pdf"));
-    assert_eq!(samples[1].page(), Some(2));
+    assert_eq!(samples[1].page(), PageNumber::try_new(2).ok());
     assert_eq!(samples[1].excerpt(), None);
     assert_eq!(samples[1].label(), "Secret file: id-card.pdf (page 2)");
     assert_eq!(samples[1].unique_key(), format!("sfile:{file_id}:2"));

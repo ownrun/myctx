@@ -164,7 +164,7 @@ BEGIN
     v_issuer,
     v_subject,
     p_user_id,
-    CASE WHEN v_email_verified THEN v_email ELSE '' END,
+    CASE WHEN v_email_verified THEN v_email END,
     v_email_verified,
     now()
   )
@@ -435,7 +435,7 @@ BEGIN
       v_issuer,
       v_subject,
       v_user_id,
-      CASE WHEN v_email_verified THEN v_email ELSE '' END,
+      CASE WHEN v_email_verified THEN v_email END,
       v_email_verified,
       now()
     );
@@ -603,7 +603,7 @@ BEGIN
     v_issuer,
     v_subject,
     v_user.id,
-    CASE WHEN v_email_verified THEN v_email ELSE '' END,
+    CASE WHEN v_email_verified THEN v_email END,
     v_email_verified,
     now()
   )

@@ -3,7 +3,7 @@ use std::fmt;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result};
-use myctx_types::SourceUuid;
+use myctx_types::{CredentialKeyVersion, SourceUuid};
 use rand::RngExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -11,36 +11,6 @@ use sha2::{Digest as _, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::store::ImapTlsMode;
-
-/// Authenticated encryption key/AAD schema version persisted in `ingest.sources.key_version`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i16)]
-pub enum CredentialKeyVersion {
-    /// Legacy AAD binding `(owner_role, source_id)` (read-compatible).
-    V1Legacy = 1,
-    /// Current AAD binding `(owner_role, source_id, host, port, tls_mode)`.
-    V2EndpointBound = 2,
-}
-
-impl CredentialKeyVersion {
-    pub const fn as_i16(self) -> i16 {
-        self as i16
-    }
-}
-
-impl TryFrom<i16> for CredentialKeyVersion {
-    type Error = anyhow::Error;
-
-    fn try_from(value: i16) -> Result<Self> {
-        match value {
-            1 => Ok(Self::V1Legacy),
-            2 => Ok(Self::V2EndpointBound),
-            other => Err(anyhow::anyhow!(
-                "unsupported credentials key_version {other} (expected 1 or 2)"
-            )),
-        }
-    }
-}
 
 /// Typed endpoint identity bound into AES-256-GCM AAD (`CredentialKeyVersion::V2EndpointBound`).
 #[derive(Debug, Clone, Copy)]

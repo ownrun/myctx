@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
         None => Results::new(),
     };
     let backend = encoder().await?;
-    let model = model_identity(&backend).0;
+    let model = model_identity(&backend)?.0;
     let mut results = Results::new();
     for &(mode, cases) in MODES {
         with_configured_server(

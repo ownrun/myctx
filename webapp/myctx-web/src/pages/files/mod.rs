@@ -314,10 +314,7 @@ pub fn FilesView(
             .get()
             .into_iter()
             .filter(|e| e.file.preview_kind.is_some() && e.file.downloadable)
-            .map(|e| {
-                PreviewTarget::new(e.file, None)
-                    .with_page(e.page.and_then(|p| u32::try_from(p).ok()))
-            })
+            .map(|e| PreviewTarget::new(e.file, None).with_page(e.page))
             .collect::<Vec<_>>()
     });
 

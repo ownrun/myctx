@@ -9,7 +9,7 @@ use myctx_store::documents::{
     query_lexical_in_tx,
 };
 use myctx_store::{FileSearch, browse_files};
-use myctx_types::EffectiveScopes;
+use myctx_types::{EffectiveScopes, PageNumber};
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;
@@ -500,9 +500,9 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     let matches = hits[0].matches.as_deref().context("missing file hits")?;
     assert_eq!(matches.len(), FILES as usize);
     assert!(
-        matches
-            .iter()
-            .all(|m| m.page() == Some(1) && m.excerpt() == Some("zircon page 1"))
+        matches.iter().all(
+            |m| m.page() == PageNumber::try_new(1).ok() && m.excerpt() == Some("zircon page 1")
+        )
     );
 
     tx.execute("RESET ROLE").await?;
@@ -531,7 +531,7 @@ async fn attachment_window(env: &StoreFixture) -> Result<()> {
     mixed[0].matches = Some(vec![myctx_core::types::SearchMatch::File {
         file_id: matches[0].file_id().context("missing file_id")?,
         filename: matches[0].filename().unwrap_or_default().to_string(),
-        page: Some(2),
+        page: PageNumber::try_new(2).ok(),
         excerpt: None,
     }]);
     tx.execute("SET LOCAL ROLE myctx_user").await?;
@@ -640,7 +640,7 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
         let matches: Vec<_> = found
             .files
             .iter()
-            .map(|f| (f.file.filename.as_str(), f.page))
+            .map(|f| (f.file.filename.as_str(), f.page.map(PageNumber::into_inner)))
             .collect();
         assert_eq!(
             matches,

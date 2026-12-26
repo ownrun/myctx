@@ -351,22 +351,10 @@ BEGIN
     RAISE EXCEPTION 'FAIL: cross-source external_key was accepted into ingest.email_triage';
   END IF;
 
-  -- Reject invalid status value
-  v_blocked := FALSE;
-  BEGIN
-    INSERT INTO ingest.email_triage (owner_user_id, source_id, external_key, status)
-    VALUES (v_alice_uid, v_source_id, 'email:' || replace(v_source_id::text, '-', '') || ':fedcba9876543210fedcba98', 'snoozed');
-  EXCEPTION WHEN check_violation THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: invalid status was accepted into ingest.email_triage';
-  END IF;
-
   -- Reject UPDATE on ingest.email_triage (least-privilege: SELECT, INSERT, DELETE ONLY)
   v_blocked := FALSE;
   BEGIN
-    UPDATE ingest.email_triage SET status = 'dismissed' WHERE source_id = v_source_id;
+    UPDATE ingest.email_triage SET dismissed_at = now() WHERE source_id = v_source_id;
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;

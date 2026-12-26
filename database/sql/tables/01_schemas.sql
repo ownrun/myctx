@@ -27,6 +27,10 @@ CREATE DOMAIN context.upload_filename AS context.line CHECK (char_length(value) 
 CREATE DOMAIN context.external_key AS context.line CHECK (char_length(value) BETWEEN 1 AND 200);
 CREATE DOMAIN context.stored_oidc_issuer AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.oidc_subject AS context.line CHECK (char_length(value) BETWEEN 1 AND 512);
+CREATE DOMAIN context.embedding_model_key AS context.line CHECK (char_length(value) BETWEEN 1 AND 128);
+CREATE DOMAIN context.imap_folder AS context.line
+CHECK (char_length(value) BETWEEN 1 AND 200)
+CHECK (value = 'INBOX' OR value !~ '^[Ii][Nn][Bb][Oo][Xx]$');
 
 -- Any text. Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
 CREATE DOMAIN context.document_body AS text CHECK (char_length(value) <= 250000);
@@ -52,6 +56,16 @@ CHECK (char_length(value) <= 128)
 CHECK (value !~ '[\u0001-\u001f\u007f-\u009f]')
 CHECK (value ~ '[^ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]');
 
+-- One @ between a name and a domain. Capital letters stay as they came. The server also checks that
+-- the domain can be a real one.
+CREATE DOMAIN context.oidc_email AS text
+CHECK (char_length(value) <= 320)
+CHECK (value !~ '[\u0001-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
+CHECK (value ~ '^[^@]+@[^@]+$');
+CREATE DOMAIN context.mime_type AS text
+CHECK (char_length(value) <= 128)
+CHECK (value ~ '^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$');
+
 -- Closed lists.
 CREATE DOMAIN context.acl_role AS text CHECK (value IN ('read', 'write', 'owner'));
 CREATE DOMAIN context.circle_access AS text CHECK (value IN ('read', 'write'));
@@ -74,6 +88,8 @@ CREATE DOMAIN context.token_hash AS bytea CHECK (octet_length(value) = 32);
 -- Numbers.
 CREATE DOMAIN context.imap_uid AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 CREATE DOMAIN context.imap_uid_validity AS bigint CHECK (value BETWEEN 1 AND 4294967295);
+CREATE DOMAIN context.credential_key_version AS smallint CHECK (value IN (1, 2));
+CREATE DOMAIN context.page_number AS integer CHECK (value BETWEEN 1 AND 100);
 
 -- Only the same bearer may supply a request's reported-name snapshot.
 -- A refreshed token may reuse the account's display label, never its nonce.

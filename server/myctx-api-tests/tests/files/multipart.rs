@@ -2571,7 +2571,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         "INSERT INTO mcp.blob_uploads (
            id, file_id, user_id, actor, document_id, capability_token_hash,
            store_name, store_id, blob_id, s3_key, s3_upload_id,
-           upload_mode, encryption_mode, format_version, chunk_size_bytes, chunks_per_part,
+           chunks_per_part,
            gen_id, gen_commitment, encrypted_dek,
            filename, description, reason,
            total_size_bytes, part_size_bytes, total_parts,
@@ -2579,7 +2579,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
          ) VALUES (
            $1, $2, $3, 'claude-mcp', $4, $5,
            'myb2', $6, $7, 'prod/blobs/00/00/stale', NULL,
-           'proxied', 'encrypted', 2, 1048576, 5,
+           5,
            1, $8, $9,
            'stale.pdf', '', 'stale test',
            5242880, 5242880, 1,

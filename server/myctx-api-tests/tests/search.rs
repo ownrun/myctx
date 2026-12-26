@@ -490,12 +490,12 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
 )]
 async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend) -> Result<()> {
     let mut worker = PgConnection::connect(&env.proxy_url).await?;
-    let (model, _) = model_identity(&backend);
+    let (model, _) = model_identity(&backend)?;
     let claim = || {
         sqlx::query_scalar::<_, Uuid>(
             "SELECT ticket FROM mcp.claim_embedding_work('default',$1,false,false,$2)",
         )
-        .bind(&model)
+        .bind(model.as_str())
         .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
     };
     let ticket = claim().fetch_one(&mut worker).await?;
