@@ -334,7 +334,7 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.lock_embedding_page(uuid, uuid, integer, integer) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.lock_embedding_page(uuid, uuid, integer, integer) TO myctx_user;
 
 -- Call after locking the source and before inserting the first vector.
 -- Queue rows remain private. A worker can lock only its own current job.
@@ -410,7 +410,7 @@ USING (
 
 -- context.target_embeddings
 GRANT SELECT ON context.target_embeddings TO myctx_user;
-GRANT INSERT ON context.target_embeddings TO myctx_vault;
+GRANT INSERT ON context.target_embeddings TO myctx_user;
 -- Keep the parent document's RLS in force as the caller. Use a non-null
 -- key for field names since SQL IN never matches NULL against NULL.
 CREATE POLICY target_read ON context.target_embeddings FOR SELECT

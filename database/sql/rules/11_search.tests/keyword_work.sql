@@ -18,7 +18,7 @@ DECLARE
   fetched bigint;
   hits bigint;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -36,7 +36,7 @@ BEGIN
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     VALUES(own_file,'old-checksum',1,1,'Needle stale');
   SET LOCAL track_functions = 'all';
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   SET LOCAL myctx.keyword_search = 'on';
 
@@ -62,7 +62,7 @@ BEGIN
   IF checks<>0 OR parents<>0 OR batches<>1 THEN
     RAISE EXCEPTION 'unexpected keyword work: % scalar checks, % parent lookups, % batches',checks,parents,batches;
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
 
   -- No enrollment. The earliest matching physical page wins.
   SELECT * INTO STRICT found FROM pg_temp.search_targets('needle',true,1);
@@ -87,7 +87,7 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE context.users SET enabled=false WHERE id=uid;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF EXISTS (SELECT FROM context.search_readable_documents()) OR EXISTS (SELECT FROM vault.file_pages) THEN
     RAISE EXCEPTION 'disabled account retained keyword access';
   END IF;

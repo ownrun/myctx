@@ -161,30 +161,16 @@ pub async fn revoke_user_sessions(
         let user = resolve_user(&mut *tx, raw, true).await?;
         sqlx::query(
             "UPDATE context.users
-             SET tokens_valid_after = GREATEST(
-               date_trunc('second', now()) + interval '1 second',
-               CASE
-                 WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
-                 ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
-               END
-             )
+             SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)
              WHERE id = $1",
         )
         .bind(user.id.as_uuid())
         .execute(&mut *tx)
         .await?;
-        let revoked: i64 = sqlx::query_scalar(
-            "WITH revoked AS (
-               UPDATE mcp.web_sessions
-               SET revoked_at = now()
-               WHERE user_id = $1 AND revoked_at IS NULL
-               RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-             )
-             SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
-        )
-        .bind(user.id.as_uuid())
-        .fetch_one(&mut *tx)
-        .await?;
+        let revoked: i64 = sqlx::query_scalar("SELECT mcp.revoke_web_sessions($1)")
+            .bind(user.id.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
         RevokeSessionsOutcome {
             users_updated: 1,
             web_sessions_revoked: revoked.max(0) as u64,
@@ -192,25 +178,13 @@ pub async fn revoke_user_sessions(
     } else {
         let updated = sqlx::query(
             "UPDATE context.users
-             SET tokens_valid_after = GREATEST(
-               date_trunc('second', now()) + interval '1 second',
-               CASE
-                 WHEN tokens_valid_after = '-infinity'::TIMESTAMPTZ THEN '-infinity'::TIMESTAMPTZ
-                 ELSE date_trunc('second', tokens_valid_after) + interval '1 second'
-               END
-             )",
+             SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)",
         )
         .execute(&mut *tx)
         .await?
         .rows_affected();
         let revoked: i64 = sqlx::query_scalar(
-            "WITH revoked AS (
-               UPDATE mcp.web_sessions
-               SET revoked_at = now()
-               WHERE revoked_at IS NULL
-               RETURNING (idle_expires_at > now() AND absolute_expires_at > now()) AS was_active
-             )
-             SELECT COUNT(*) FILTER (WHERE was_active)::bigint FROM revoked",
+            "SELECT COALESCE(sum(mcp.revoke_web_sessions(id)), 0)::bigint FROM context.users",
         )
         .fetch_one(&mut *tx)
         .await?;

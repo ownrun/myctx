@@ -17,7 +17,7 @@ use myctx_types::{
 use tokio::sync::watch;
 
 use super::import::{
-    StagedAttachment, check_vault_files_insert_privilege_in_tx, insert_staged_attachments_in_tx,
+    StagedAttachment, can_add_files_in_tx, insert_staged_attachments_in_tx,
     stage_attachments_for_import,
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
@@ -664,7 +664,7 @@ impl SourceSyncEngine {
                     }
 
                     let can_access_vault = if has_attachments {
-                        check_vault_files_insert_privilege_in_tx(tx).await?
+                        can_add_files_in_tx(tx).await?
                     } else {
                         false
                     };

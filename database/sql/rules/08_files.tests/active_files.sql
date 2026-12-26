@@ -9,7 +9,6 @@ INSERT INTO context.users (username) VALUES ('b_alice'), ('b_bob'), ('b_carol');
 DO $$
 DECLARE
   v_alice_uid    UUID := context.resolve_user_id('b_alice');
-  v_bob_uid      UUID := context.resolve_user_id('b_bob');
   v_carol_uid    UUID := context.resolve_user_id('b_carol');
   v_cols         TEXT[];
   v_expected     TEXT[] := ARRAY[
@@ -55,15 +54,12 @@ BEGIN
   END IF;
 
   -- 3. Verify static role privileges on vault.active_files
-  IF NOT pg_catalog.has_table_privilege('myctx_vault', 'vault.active_files', 'SELECT') THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault lacks SELECT on vault.active_files';
-  END IF;
-  IF pg_catalog.has_table_privilege('myctx_user', 'vault.active_files', 'SELECT') THEN
-    RAISE EXCEPTION 'FAIL: myctx_user must NOT have SELECT on vault.active_files';
+  IF NOT pg_catalog.has_table_privilege('myctx_user', 'vault.active_files', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL: myctx_user lacks SELECT on vault.active_files';
   END IF;
 
   -- 4. Insert documents and vault.files as b_alice (scoped vault+context access)
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 's3-phase1-test', true);
@@ -155,17 +151,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: b_carol saw % rows in b_alice private vault.active_files', v_cnt;
   END IF;
 
-  -- 7. Verify non-vault myctx_user cannot read vault.active_files
-  SET LOCAL ROLE myctx_user;
-  PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM 1 FROM vault.active_files LIMIT 1;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user was allowed to SELECT vault.active_files';
+  -- 7. No vault:read, no rows, also for the owner
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read', true);
+  SELECT count(*) INTO v_cnt FROM vault.active_files;
+  IF v_cnt <> 0 THEN
+    RAISE EXCEPTION 'FAIL: a token without vault:read saw % vault.active_files', v_cnt;
   END IF;
 
 END $$;

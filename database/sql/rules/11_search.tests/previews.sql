@@ -30,7 +30,7 @@ DECLARE
     headline oid := 'context.search_headline(text,tsquery,regconfig[])'::regprocedure;
     v integer;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     PERFORM set_config('myctx.user_id',alice::text,true);
     SET LOCAL myctx.scopes = 'console:full';
     -- A multibyte body, with the space in the quoted phrase on a block boundary.
@@ -110,7 +110,7 @@ BEGIN
         RAISE EXCEPTION 'custom configuration retained an unsafe map';
     END IF;
     PERFORM context.search_set_languages('{}'::regconfig[]);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF NOT EXISTS (SELECT FROM context.preview_passages WHERE document_id=doc AND languages='{}')
        OR (SELECT version FROM context.documents WHERE id=doc) <> v THEN
         RAISE EXCEPTION 'language rebuild missed map or changed version';
@@ -127,7 +127,7 @@ BEGIN
     END IF;
     RESET ROLE;
     DELETE FROM context.circle_members WHERE circle='map_family' AND user_id=bob;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF EXISTS (SELECT FROM context.preview_passages WHERE document_id=shared) THEN
         RAISE EXCEPTION 'revoked circle member retained passage access';
     END IF;

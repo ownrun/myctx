@@ -339,7 +339,7 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
         "bootstrap",
         "migrate",
         "revert",
-        "roles-sql",
+        "setup-sql",
         "status",
         "check",
     ]
@@ -367,12 +367,13 @@ fn database_commands_are_grouped_and_legacy_forms_still_parse() -> Result<()> {
 }
 
 #[test]
-fn roles_sql_and_revert_cli_parsing() -> Result<()> {
-    let roles_cmd = Cli::try_parse_from(["myctx", "db", "roles-sql"])?;
-    assert!(matches!(
-        roles_cmd.command,
-        Command::Db(DbCommand::RolesSql)
-    ));
+fn setup_sql_and_revert_cli_parsing() -> Result<()> {
+    // Guides of older versions use the old name.
+    ["setup-sql", "roles-sql"].iter().try_for_each(|name| {
+        let setup = Cli::try_parse_from(["myctx", "db", name])?;
+        assert!(matches!(setup.command, Command::Db(DbCommand::SetupSql)));
+        anyhow::Ok(())
+    })?;
 
     let rev_default = Cli::try_parse_from(["myctx", "db", "revert", "--dry-run"])?;
     match rev_default.command {

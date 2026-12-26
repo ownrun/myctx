@@ -75,7 +75,7 @@ pub async fn migrate(conn: &mut PgConnection) -> Result<()> {
                 .await
                 .with_context(|| {
                     format!(
-                        "failed to load the access rules ({}). Create the roles first with `myctx db roles-sql`",
+                        "failed to load the access rules ({}). Create the roles first with `myctx db setup-sql`",
                         file.description
                     )
                 })?;

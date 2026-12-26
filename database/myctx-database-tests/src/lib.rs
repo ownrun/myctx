@@ -196,7 +196,7 @@ async fn with_roles(
     let mut roles = ROLES.lock().await;
     roles.active -= 1;
     let cleanup = if roles.active == 0 {
-        pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_vault, myctx_user, context")
+        pool.execute("DROP ROLE IF EXISTS myctx_mcp, myctx_user, context")
             .await
             .map(|_| ())
             .context("dropping test roles")
@@ -209,8 +209,10 @@ async fn with_roles(
 
 async fn create_owner(pool: &PgPool) -> Result<String> {
     let existing: Vec<String> = sqlx::query_scalar(
-        "SELECT rolname::text FROM pg_roles WHERE rolname IN ('context','myctx_user','myctx_vault','myctx_mcp')",
-    ).fetch_all(pool).await?;
+        "SELECT rolname::text FROM pg_roles WHERE rolname IN ('context','myctx_user','myctx_mcp')",
+    )
+    .fetch_all(pool)
+    .await?;
     anyhow::ensure!(
         existing.is_empty(),
         "Test cluster already has myctx roles: {existing:?}"
@@ -265,7 +267,7 @@ pub async fn begin_role_tx<'a>(
     Ok(tx)
 }
 
-const ROLES_SQL: &str = include_str!("../../../server/myctx/sql/roles.sql");
+const SETUP_SQL: &str = include_str!("../../sql/setup.sql");
 
 impl TestDatabase {
     // A restore needs a second database under the same cluster roles.
@@ -291,9 +293,9 @@ impl TestDatabase {
     }
 
     pub async fn prepare(&self) -> Result<String> {
-        // roles.sql grants access in each database but also updates cluster-wide settings.
+        // setup.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
-        self.admin.execute(ROLES_SQL).await?;
+        self.admin.execute(SETUP_SQL).await?;
         let mut owner = PgConnection::connect(&self.owner_url).await?;
         myctx_core::schema::migrate(&mut owner).await?;
         owner.close().await?;
@@ -320,7 +322,7 @@ pub async fn allow_temporary_objects(admin: &PgPool) -> Result<()> {
     admin
         .execute(
             "DO $$ BEGIN
-               EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO myctx_user, myctx_vault',
+               EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO myctx_user',
                               current_database());
              END $$",
         )

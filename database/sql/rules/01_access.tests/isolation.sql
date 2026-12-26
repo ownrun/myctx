@@ -1,4 +1,4 @@
--- RLS, Circle & Personal Isolation, Vault Capability Roles, and Zero-DDL Circles
+-- RLS, Circle & Personal Isolation, and Zero-DDL Circles
 
 BEGIN;
 
@@ -21,7 +21,7 @@ DECLARE
   v_blocked    BOOLEAN;
 BEGIN
   -- 0. Alice (vault-enabled session) creates two SQL-managed circles (ZERO superuser DDL!): t_family and t_parents
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -76,7 +76,7 @@ BEGIN
 
   -- 2. Bob (vault-enabled) sees t_family + t_parents + family vault, NOT t_alice (documents, vault, audit, search)
   RESET ROLE;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
 
   SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_alice_id;
@@ -139,7 +139,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: alice saw bob personal document or its audit history';
   END IF;
 
-  -- 3. Kid without vault role/scopes (myctx_user + context:read,context:write) sees t_family + personal t_kid_novault ONLY
+  -- 3. Kid without vault scopes (context:read,context:write) sees t_family + personal t_kid_novault ONLY
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_kid_uid::text, true);
@@ -161,13 +161,8 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_fam_id AND table_name LIKE 'vault.%';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault audit_log entries'; END IF;
 
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM count(*) FROM vault.secret_versions;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-vault role accessed vault.secret_versions'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.secret_versions;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault.secret_versions'; END IF;
 
   v_blocked := FALSE;
   BEGIN
@@ -175,7 +170,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-vault role executed vault.log_secret_read'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-vault user executed vault.log_secret_read'; END IF;
 
 END $$;
 

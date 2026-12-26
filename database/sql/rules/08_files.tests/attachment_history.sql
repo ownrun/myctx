@@ -15,7 +15,7 @@ DECLARE
   code jsonb;
   before_join integer;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   SET LOCAL myctx.actor='revision-test';
   SET LOCAL myctx.reason='verify revision lifetimes';

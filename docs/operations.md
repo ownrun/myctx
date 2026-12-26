@@ -136,15 +136,15 @@ Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun
    `git stash show -p` lists your edits. Make them again in the new files. Then set `MYCTX_IMAGE` in `.env` to the new version.
 3. For an [image-only installation initialized by bootstrap](setup.md#database-bootstrap), run the same setup job with the new image and the saved secrets. It checks the installation and applies pending migrations. Keep the app stopped until the job succeeds, then continue at step 5. Bootstrap does not pause existing clients or reset roles. Follow any release-specific role changes first.
 
-   For manual installations, re-apply roles as PostgreSQL superuser.
+   For manual installations, re-apply roles as PostgreSQL superuser, or as the [administrator that ran the setup](setup.md#prepare-postgresql).
 
    ```sh
    # Docker Compose:
-   docker compose run --rm -T myctx db roles-sql | \
+   docker compose run --rm -T myctx db setup-sql | \
      docker compose exec -T postgres psql -U postgres -d context -v ON_ERROR_STOP=1
 
    # Host:
-   /usr/local/bin/myctx db roles-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
+   /usr/local/bin/myctx db setup-sql | sudo -u postgres psql -d context -v ON_ERROR_STOP=1
    ```
 
 4. As [database owner](#run-administration-commands), run `myctx db status`, `myctx db migrate`, `myctx db check`.

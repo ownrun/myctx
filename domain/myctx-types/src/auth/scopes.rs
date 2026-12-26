@@ -209,19 +209,6 @@ impl EffectiveScopes {
         self.grants.contains(&AuthScope::ConsoleFull)
     }
 
-    /// Returns `true` when database transactions need `myctx_vault` (`vault:read`,
-    /// `vault:write`, or `console:full`).
-    pub fn needs_vault_role(&self) -> bool {
-        self.grants.contains(&AuthScope::ConsoleFull)
-            || self.grants.contains(&AuthScope::VaultRead)
-            || self.grants.contains(&AuthScope::VaultWrite)
-    }
-
-    /// Alias for `needs_vault_role()` checking whether scopes intersect vault capabilities.
-    pub fn intersects_vault(&self) -> bool {
-        self.needs_vault_role()
-    }
-
     /// Comma-separated GUC value written into `myctx.scopes`.
     pub fn to_guc_value(&self) -> String {
         let scopes: Vec<_> = self.grants.iter().map(|s| s.as_str()).collect();

@@ -13,7 +13,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', ids->>'au_owner', true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.circles (name) VALUES ('au_circle'), ('au_other');
   INSERT INTO context.circle_members (circle, user_id, role) VALUES ('au_circle', (ids->>'au_reader')::uuid, 'read');
   INSERT INTO context.documents (space, title) VALUES ('au_owner', 'Shared') RETURNING id INTO doc;
@@ -47,7 +47,7 @@ BEGIN
       $q$DELETE FROM context.document_circles WHERE document_id = $1 AND circle = 'au_circle'$q$)
   ) t(name, expected, query) LOOP
     BEGIN
-      SET LOCAL ROLE myctx_vault;
+      SET LOCAL ROLE myctx_user;
       EXECUTE change.query USING doc, ids;
       RESET ROLE;
       SELECT string_agg(concat_ws(' ', action, table_name, space), ', ' ORDER BY id) INTO entries

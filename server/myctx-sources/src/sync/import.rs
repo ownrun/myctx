@@ -588,7 +588,7 @@ pub async fn preflight_import(
                                 )));
                             }
                             let can_access_vault = if check_vault {
-                                check_vault_files_insert_privilege_in_tx(tx).await?
+                                can_add_files_in_tx(tx).await?
                             } else {
                                 false
                             };
@@ -1045,7 +1045,7 @@ async fn verify_new_document_preflight_in_tx(
         verify_link_target_exists_in_tx(tx, to_id).await?;
     }
     if check_vault {
-        check_vault_files_insert_privilege_in_tx(tx).await
+        can_add_files_in_tx(tx).await
     } else {
         Ok(false)
     }
@@ -1291,29 +1291,13 @@ struct ExistingThreadUpdate {
     messages_imported: usize,
 }
 
-pub async fn check_vault_files_insert_privilege_in_tx(
+pub async fn can_add_files_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<bool, AppError> {
-    let row = sqlx::query(
-        "SELECT
-           pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE') AS has_vault_schema,
-           context.has_scope('vault:write') AS has_vault_write",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    let has_vault_schema: bool = row.get("has_vault_schema");
-    let has_vault_write: bool = row.get("has_vault_write");
-    if has_vault_schema && has_vault_write {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')",
-        )
+    sqlx::query_scalar("SELECT context.has_scope('vault:write')")
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
-    } else {
-        Ok(false)
-    }
 }
 
 pub async fn insert_staged_attachments_in_tx(

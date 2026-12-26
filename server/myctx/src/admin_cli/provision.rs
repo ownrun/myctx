@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, Connection, PgConnection};
 
-use super::bootstrap::{ROLES_SQL, cmd_check, cmd_migrate, owner_pool_options};
+use super::bootstrap::{SETUP_SQL, cmd_check, cmd_migrate, owner_pool_options};
 
 #[derive(Debug, Clone, Args)]
 pub struct BootstrapArgs {
@@ -107,7 +107,7 @@ async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<
     let mut tx = admin.begin().await?;
     let empty: bool = sqlx::query_scalar(
         "SELECT pg_get_userbyid(d.datdba) = 'postgres'
-                AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user', 'myctx_vault'))
+                AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user'))
                 AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_'
                                 AND nspname NOT IN ('information_schema', 'public'))
                 AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
@@ -123,18 +123,11 @@ async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<
         empty,
         "refusing to set up a database that is not empty, or a server that already has myctx roles. If myctx is installed here, check CONTEXT_OWNER_PASSWORD"
     );
-    sqlx::raw_sql(ROLES_SQL).execute(&mut *tx).await?;
+    sqlx::raw_sql(SETUP_SQL).execute(&mut *tx).await?;
     // Utility statements take no bind parameters. A verifier has no character that needs escaping.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "ALTER ROLE context PASSWORD '{}';
-         ALTER ROLE myctx_mcp PASSWORD '{}';
-         ALTER ROLE context SET search_path = public;
-         CREATE EXTENSION pg_trgm SCHEMA public;
-         CREATE EXTENSION unaccent SCHEMA public;
-         -- Without superuser, only a member of the new owner can hand over the database.
-         GRANT context TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
-         ALTER DATABASE context OWNER TO context;
-         REVOKE context FROM CURRENT_USER;",
+         ALTER ROLE myctx_mcp PASSWORD '{}'",
         scram_verifier(owner)?,
         scram_verifier(runtime)?,
     )))

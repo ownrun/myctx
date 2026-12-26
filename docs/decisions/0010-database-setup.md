@@ -1,10 +1,10 @@
 # Set up the database once, then leave the administrator out
 
-**Accepted.** `roles.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. The rest is not built
+**Accepted.** `setup.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. `setup.sql` is the one definition of the setup. The shared access check and verified remote connections are not built
 
 ## 1. Context
 
-myctx needs four PostgreSQL roles, two extensions and a database owned by
+myctx needs its own PostgreSQL roles, two extensions and a database owned by
 `context`. The steps are written down several times: in `db bootstrap`, in
 the Compose and demo scripts and in the setup guide.
 
@@ -32,15 +32,15 @@ nothing.
 | Migrate, grant, check and restore | `context` | Every release |
 | Serve | `myctx_mcp` | Always |
 
-- **One definition.** `roles.sql` holds the roles, extensions, database owner
-  and search path for every kind of installation. It is for a new database
-  only, pins its own `search_path` and calls nothing that `context` owns.
+- **One definition.** `setup.sql` holds the roles, extensions, database owner
+  and search path for every kind of installation. Running it again corrects
+  them. It pins its own `search_path` and calls nothing that `context` owns.
 - **Real logins.** Owner commands require a session that logged in as
   `context`. They refuse the administrator, also after `SET ROLE`.
 - **Bootstrap logs in as the owner first.** If that works, it migrates and
   checks, and the administrator never connects. If the login is refused and an
   administrator password is set, it sets up the database in one transaction,
-  but only if the database is empty and none of the four roles exist.
+  but only if the database is empty and none of its roles exist.
   Otherwise it reports the wrong password. It never resets a password or
   enables a login that someone disabled.
 - **No marker.** The owner of the database is the state.
@@ -62,7 +62,7 @@ nothing.
 
 - **One command for every installation.** On a systemd host each role is a
   separate system user without a password, so one process cannot log in as
-  all of them. Those hosts run the same `roles.sql` and `db migrate`.
+  all of them. Those hosts run the same `setup.sql` and `db migrate`.
 - **Keep the marker in a role comment.** It works on managed services, but only
   protects the first start and needs a second lookup for older installations.
 - **Let a server run on a newer schema.** It would allow replacing instances one

@@ -26,7 +26,7 @@ DECLARE
   v_blocked       BOOLEAN;
   v_leaked        BOOLEAN;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'ci-test-agent', true);

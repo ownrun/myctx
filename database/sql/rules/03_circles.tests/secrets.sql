@@ -22,7 +22,7 @@ BEGIN
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: reported a secret that does not exist'; END IF;
   PERFORM set_config('myctx.user_id', v_dad::text, true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"code":"v1:0000000000000000:1234"}');
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);

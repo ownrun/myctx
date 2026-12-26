@@ -42,7 +42,7 @@ async fn cli_lifecycle() -> Result<()> {
         };
         check_failure("missing table context.users")?;
         check_failure("MISSING [")?;
-        let roles = run(&["db", "roles-sql"])?;
+        let roles = run(&["db", "setup-sql"])?;
         let mut tx = db.admin.begin().await?;
         tx.execute(sqlx::AssertSqlSafe(roles.as_str())).await?;
         tx.rollback().await?;

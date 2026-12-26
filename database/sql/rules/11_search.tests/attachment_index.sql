@@ -18,7 +18,7 @@ DECLARE
   hits bigint;
   scope text;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -41,7 +41,7 @@ BEGIN
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
        + pg_stat_get_xact_tuples_fetched('vault.file_pages'::regclass)
        + pg_stat_get_xact_tuples_returned('vault.file_pages'::regclass) INTO fetched;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   SELECT w.doc_id,context.keyword_evidence(w.doc_id,w.evidence,'NEEDLE',1) AS matches INTO STRICT hit
     FROM context.keyword_window('NEEDLE',NULL,NULL,false,10,NULL,true,false,NULL,NULL,true,1,true,'relevance') w;
   IF hit.doc_id IS DISTINCT FROM doc OR hit.matches->0->>'excerpt' IS DISTINCT FROM 'Extra needle 7'
@@ -57,7 +57,7 @@ BEGIN
   IF scans<2 OR fetched>32 THEN
     RAISE EXCEPTION 'keyword window used % index scans and read % pages',scans,fetched;
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF (SELECT count(*) FROM context.keyword_window('ordinary',NULL,NULL,false,10,NULL,true,false,
                                                 NULL,NULL,true,1,true,'relevance')
       WHERE evidence->0->>'page'='1')<>10 THEN
@@ -138,7 +138,7 @@ DECLARE
 BEGIN
   -- Dead rows from other suites would make a full scan look expensive.
   TRUNCATE vault.file_pages;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',context.resolve_user_id('long_page_owner')::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -156,7 +156,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   scans := pg_stat_get_xact_numscans('vault.file_pages_terms'::regclass);
   loaded := pg_stat_get_xact_numscans(text_index);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF (SELECT count(*) FROM context.keyword_window('longneedle',NULL,NULL,false,10,NULL,true,false,
                                                  NULL,NULL,true,1,true,'relevance'))<>1 THEN
     RAISE EXCEPTION 'wrong long page match';

@@ -11,7 +11,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
       AND status = 'object_committed'
   );
 $$;
-GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user, myctx_vault;
+GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user;
 
 CREATE FUNCTION mcp.check_file_published(p_file_id uuid, p_external_uri text) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -40,14 +40,13 @@ SELECT
   external_size_bytes
 FROM vault.files
 WHERE archived_at IS null;
-GRANT SELECT ON vault.active_files TO myctx_vault;
+GRANT SELECT ON vault.active_files TO myctx_user;
 
 -- vault.files
-GRANT SELECT, INSERT, UPDATE ON vault.files TO myctx_vault;
+GRANT SELECT, INSERT, UPDATE ON vault.files TO myctx_user;
 CREATE POLICY rls_vault_files_insert ON vault.files FOR INSERT
 WITH CHECK (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 2
 );
 CREATE POLICY rls_vault_files_scope_insert ON vault.files AS RESTRICTIVE FOR INSERT
@@ -59,7 +58,7 @@ USING (context.has_scope('vault:write'))
 WITH CHECK (context.has_scope('vault:write'));
 CREATE POLICY rls_vault_files_select ON vault.files FOR SELECT
 USING (
-  (SELECT context.my_is_enabled() AND has_schema_privilege(current_user, 'vault', 'USAGE'))
+  (SELECT context.my_is_enabled())
   AND CASE
     WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on' AND context.has_scope('context:read'))
       THEN document_id IN (SELECT context.search_readable_documents())
@@ -69,12 +68,10 @@ USING (
 CREATE POLICY rls_vault_files_update ON vault.files FOR UPDATE
 USING (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 2
 )
 WITH CHECK (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 2
 );
 CREATE POLICY secret_files_select ON vault.files AS RESTRICTIVE FOR SELECT
@@ -92,7 +89,7 @@ USING (archived_at IS null OR archived_at >= context.my_document_added_at(docume
 WITH CHECK (true);
 
 -- vault.file_pages
-GRANT SELECT, INSERT ON vault.file_pages TO myctx_vault;
+GRANT SELECT, INSERT ON vault.file_pages TO myctx_user;
 CREATE POLICY file_pages_insert ON vault.file_pages FOR INSERT
 WITH CHECK (EXISTS (
   SELECT FROM vault.active_files f
@@ -224,7 +221,7 @@ BEGIN
     -- Storage maintenance can still move the bytes to another store.
     IF OLD.superseded AND pg_trigger_depth() = 1 AND
        (NEW.is_secret IS DISTINCT FROM OLD.is_secret OR
-        current_user IN ('myctx_vault','myctx_user')) THEN
+        current_user = 'myctx_user') THEN
       RAISE EXCEPTION 'Edit the current attachment instead' USING ERRCODE='42501';
     END IF;
     IF NEW.attachment_id IS DISTINCT FROM OLD.attachment_id OR NEW.revision <> OLD.revision

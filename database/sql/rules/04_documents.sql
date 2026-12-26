@@ -192,15 +192,12 @@ USING (
 
 CREATE FUNCTION context.trg_guard_vault_space_move() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
-DECLARE
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
 BEGIN
   IF NEW.space IS DISTINCT FROM OLD.space
      AND pg_trigger_depth() = 1
-     AND v_pg_role NOT IN ('postgres', 'context')
+     AND NOT context.is_operator()
      AND (
-       NOT pg_catalog.has_schema_privilege(v_pg_role, 'vault', 'USAGE')
-       OR NOT context.my_is_enabled()
+       NOT context.my_is_enabled()
        OR NOT context.has_scope('vault:write')
      ) THEN
     IF EXISTS (SELECT 1 FROM vault.secrets WHERE document_id = OLD.id)
@@ -278,7 +275,6 @@ LANGUAGE plpgsql SET search_path = pg_catalog, context, public AS $$
 DECLARE
   v_internal CONSTANT TEXT[] := ARRAY['search_aliases', 'search_tsv', 'search_text', 'updated_at', 'updated_by', 'created_at', 'created_by', 'version', 'acl_ready'];
   v_actor              UUID := context.acting_person();
-  v_pg_role            TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_searchable_changed BOOLEAN;
   v_meaningful_changed BOOLEAN;
 BEGIN
@@ -308,7 +304,7 @@ BEGIN
     END IF;
 
     -- Direct user updates (pg_trigger_depth() = 1) require document owner for space or archive transitions
-    IF pg_trigger_depth() = 1 AND v_pg_role NOT IN ('postgres', 'context') THEN
+    IF pg_trigger_depth() = 1 AND NOT context.is_operator() THEN
       IF NEW.space IS DISTINCT FROM OLD.space AND context.my_document_access(OLD.id) < 3 THEN
         RAISE EXCEPTION 'Only a document owner can change document space'
           USING ERRCODE = '42501', DETAIL = 'owner_access_required';
@@ -362,10 +358,8 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_documents_before_write();
 -- passes: console:full grants every scope.
 CREATE FUNCTION context.trg_guard_sharing_space_move() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  v_pg_role text := coalesce(nullif(nullif(current_setting('role',true),'none'),''),session_user);
 BEGIN
-  IF pg_trigger_depth() = 1 AND v_pg_role NOT IN ('postgres','context')
+  IF pg_trigger_depth() = 1 AND NOT context.is_operator()
      AND NOT context.has_scope('sharing:write') THEN
     RAISE EXCEPTION 'permission denied: changing document space requires sharing:write'
       USING ERRCODE = '42501', DETAIL = 'sharing_scope_required';
@@ -386,11 +380,10 @@ EXECUTE FUNCTION context.trg_guard_sharing_space_move();
 CREATE FUNCTION context.trg_documents_source_key_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  v_pg_role text := coalesce(nullif(nullif(current_setting('role',true),'none'),''),session_user);
   v_src text := substring(NEW.external_key from '^(?:email|thread|paperless):([0-9a-f]{32}):');
 BEGIN
   -- Depth > 1 is trg_document_circles_after_delete_space_sync appending ':detached:' to an existing key.
-  IF v_src IS NULL OR pg_trigger_depth() <> 1 OR v_pg_role IN ('postgres','context') THEN
+  IF v_src IS NULL OR pg_trigger_depth() <> 1 OR context.is_operator() THEN
     RETURN NEW;
   END IF;
   -- An unchanged key passes, so other writers can still edit an imported record.

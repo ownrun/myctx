@@ -2,13 +2,9 @@
 set -euo pipefail
 cd /demo
 export PGDATABASE=context
-psql -X -q -v ON_ERROR_STOP=1 -f roles.sql
+psql -X -q -v ON_ERROR_STOP=1 -f setup.sql
 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
-CREATE EXTENSION pg_trgm;
-CREATE EXTENSION unaccent;
 CREATE EXTENSION vector WITH SCHEMA public;
-ALTER DATABASE context OWNER TO context;
-ALTER ROLE context SET search_path = public;
 ALTER ROLE myctx_mcp PASSWORD 'demo-runtime';
 SQL
 # The server starts only on exactly its own migrations and rules. Record them as `myctx db migrate` would.

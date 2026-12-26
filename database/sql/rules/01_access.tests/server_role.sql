@@ -52,8 +52,8 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(current_user, 'myctx_user', 'SET') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp lacks SET membership on myctx_user';
   END IF;
-  IF NOT pg_catalog.pg_has_role(current_user, 'myctx_vault', 'SET') THEN
-    RAISE EXCEPTION 'FAIL: myctx_mcp lacks SET membership on myctx_vault';
+  IF NOT pg_catalog.pg_has_role(current_user, 'myctx_user', 'SET') THEN
+    RAISE EXCEPTION 'FAIL: myctx_mcp lacks SET membership on myctx_user';
   END IF;
 
   -- Schema/table ACLs must block all access to context.* & vault.* before role switch
@@ -410,7 +410,7 @@ BEGIN
 
   -- 3. Atomic 1-RTT user role switch via mcp.users_ro (identical to DbPools::with_user_tx)
   PERFORM
-    pg_catalog.set_config('role', 'myctx_vault', true),
+    pg_catalog.set_config('role', 'myctx_user', true),
     pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true),
     pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
@@ -427,7 +427,7 @@ BEGIN
 
   -- Mutual isolation: switched capability role CANNOT access mcp.* or context.users!
   IF pg_catalog.has_schema_privilege(current_user, 'mcp', 'USAGE') THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault unexpectedly has USAGE on schema mcp';
+    RAISE EXCEPTION 'FAIL: myctx_user unexpectedly has USAGE on schema mcp';
   END IF;
 
   v_blocked := FALSE;
@@ -437,7 +437,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read context.users directly';
+    RAISE EXCEPTION 'FAIL: myctx_user read context.users directly';
   END IF;
 
   v_blocked := FALSE;
@@ -447,7 +447,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read mcp.web_sessions';
+    RAISE EXCEPTION 'FAIL: myctx_user read mcp.web_sessions';
   END IF;
 
   v_blocked := FALSE;
@@ -457,7 +457,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read mcp.users_ro';
+    RAISE EXCEPTION 'FAIL: myctx_user read mcp.users_ro';
   END IF;
 
   v_blocked := FALSE;
@@ -467,7 +467,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read mcp.auth_transactions';
+    RAISE EXCEPTION 'FAIL: myctx_user read mcp.auth_transactions';
   END IF;
 
   v_blocked := FALSE;
@@ -477,7 +477,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read mcp.logout_token_jtis';
+    RAISE EXCEPTION 'FAIL: myctx_user read mcp.logout_token_jtis';
   END IF;
 
   v_blocked := FALSE;
@@ -487,7 +487,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault read mcp.auth_audit_log';
+    RAISE EXCEPTION 'FAIL: myctx_user read mcp.auth_audit_log';
   END IF;
 
   -- Insert document + check context.acting_user() attribution in tamper-proof audit_log
@@ -522,7 +522,7 @@ BEGIN
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   PERFORM
-    pg_catalog.set_config('role', 'myctx_vault', true),
+    pg_catalog.set_config('role', 'myctx_user', true),
     pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true),
     pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -578,8 +578,8 @@ BEGIN
     RAISE EXCEPTION 'FAIL: disabled t_mcp_alice still matched enabled lookup in mcp.users_ro';
   END IF;
 
-  -- Belt-and-suspenders: even if myctx_vault + console:full are set manually, disabled user fails closed across ALL RLS!
-  PERFORM pg_catalog.set_config('role', 'myctx_vault', true);
+  -- Belt-and-suspenders: even if myctx_user + console:full are set manually, disabled user fails closed across ALL RLS!
+  PERFORM pg_catalog.set_config('role', 'myctx_user', true);
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   IF context.my_is_enabled() THEN

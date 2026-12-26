@@ -18,7 +18,7 @@ DECLARE
   counts integer[];
   filters jsonb := '{"model":"compatible/v1/3/test","extractors":[0,1],"protected":true,"tags":[]}';
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -97,7 +97,7 @@ BEGIN
   PERFORM set_config('myctx.embedding_search',filters::text,true);
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=false WHERE user_id=owner_id;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF EXISTS (SELECT FROM context.visible_embedding_targets())
      OR EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN
     RAISE EXCEPTION 'withdrawn file enrollment retained indexed sources';

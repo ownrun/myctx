@@ -1,13 +1,14 @@
 -- Who is asking and what they can reach. Every other rule builds on this file.
 
--- A temporary type can shadow a built-in one inside a function with owner rights and run its CHECK
--- as the owner. The server creates no temporary objects.
+-- Other logins of the PostgreSQL server have no business here. A temporary type can shadow a
+-- built-in one inside a function with owner rights and run its CHECK as the owner. The server
+-- creates no temporary objects.
 DO $$ BEGIN
-  EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_mcp', current_database());
 END $$;
 
-GRANT USAGE ON SCHEMA context TO myctx_user;
-GRANT USAGE ON SCHEMA vault TO myctx_vault;
+GRANT USAGE ON SCHEMA context, vault TO myctx_user;
 GRANT USAGE ON SCHEMA mcp TO myctx_mcp;
 GRANT USAGE ON SCHEMA ingest TO myctx_mcp, myctx_user;
 
@@ -20,17 +21,29 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.acting_user() TO myctx_user;
 
+-- The role of the caller. Inside a function with owner rights, current_user is the owner.
+CREATE FUNCTION context.caller_role() RETURNS text
+LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
+  SELECT COALESCE(NULLIF(NULLIF(current_setting('role', true), 'none'), ''), session_user);
+$$;
+
+-- Someone who works on the database directly. No request ever has these roles.
+CREATE FUNCTION context.is_operator() RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
+  SELECT context.caller_role() IN ('postgres', 'context');
+$$;
+GRANT EXECUTE ON FUNCTION context.caller_role(), context.is_operator() TO myctx_user;
+
 -- Who to record for a change. NULL means the administrator or, if allowed, the server itself.
 CREATE FUNCTION context.acting_person(p_allow_server boolean DEFAULT false) RETURNS uuid
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_user_id UUID := context.acting_user_id();
   v_actor   UUID := context._acting_enabled_user_id();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
 BEGIN
   IF v_actor IS NOT NULL
-     OR v_pg_role IN ('postgres', 'context')
-     OR p_allow_server AND v_pg_role = 'myctx_mcp' AND v_user_id IS NULL THEN
+     OR context.is_operator()
+     OR p_allow_server AND context.caller_role() = 'myctx_mcp' AND v_user_id IS NULL THEN
     RETURN v_actor;
   END IF;
   IF v_user_id IS NOT NULL THEN
@@ -267,7 +280,7 @@ LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
     ORDER BY 1
   )
 $$;
-GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean, boolean) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.agent_scope_subset(text[], boolean, boolean) TO myctx_user;
 
 -- Re-evaluate the ceiling in PostgreSQL for every transaction, including
 -- previously minted file capabilities and resumed multipart uploads.
@@ -444,7 +457,6 @@ CREATE FUNCTION context.vault_parent_document_meta(
 ) RETURNS TABLE (id uuid, space text, archived_at timestamp with time zone, access_level smallint)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_uid     UUID := context._acting_enabled_user_id();
   v_req_sc  TEXT := CASE WHEN COALESCE(p_require_write, FALSE) THEN 'vault:write' ELSE 'vault:read' END;
   v_min_lvl SMALLINT := CASE WHEN COALESCE(p_require_write, FALSE) THEN 2 ELSE 1 END;
@@ -452,7 +464,6 @@ DECLARE
 BEGIN
   IF p_document_id IS NULL
      OR v_uid IS NULL
-     OR NOT pg_catalog.has_schema_privilege(v_pg_role, 'vault', 'USAGE')
      OR NOT context.has_scope(v_req_sc) THEN
     RETURN;
   END IF;
@@ -468,7 +479,7 @@ BEGIN
   WHERE i.id = p_document_id;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.vault_parent_document_meta(uuid, boolean) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.vault_parent_document_meta(uuid, boolean) TO myctx_user;
 
 CREATE FUNCTION context.search_readable_documents() RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

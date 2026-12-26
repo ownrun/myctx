@@ -304,7 +304,7 @@ CREATE FUNCTION context.trg_recheck_document_owner() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   IF pg_trigger_depth() = 1
-     AND coalesce(nullif(nullif(current_setting('role',true),'none'),''),session_user) NOT IN ('postgres','context')
+     AND NOT context.is_operator()
      AND context.my_document_access(NEW.document_id) < 3 THEN
     RAISE EXCEPTION 'permission denied: only an owner can share document %', NEW.document_id
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';

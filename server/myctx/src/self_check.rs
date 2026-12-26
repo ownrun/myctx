@@ -154,142 +154,132 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         }
     }
 
-    // Stage 2: O(1) verification of static capability roles (`myctx_user` & `myctx_vault`)
+    // Stage 2: O(1) verification of the request role `myctx_user`
     // using OID overloads so zero schema USAGE on `context`/`vault` for `myctx_mcp` is preserved.
-    for role_name in ["myctx_user", "myctx_vault"] {
-        let target = sqlx::query(
-            "SELECT
-               r.rolsuper,
-               r.rolbypassrls,
-               r.rolcanlogin,
-               pg_catalog.pg_has_role(current_user, r.oid, 'SET') AS can_set,
-               COALESCE((
-                 SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
-                 FROM pg_catalog.pg_namespace n WHERE n.nspname = 'context'
-               ), FALSE) AS has_context,
-               COALESCE((
-                 SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
-                 FROM pg_catalog.pg_namespace n WHERE n.nspname = 'vault'
-               ), FALSE) AS has_vault,
-               COALESCE((
-                 SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
-                 FROM pg_catalog.pg_namespace n WHERE n.nspname = 'mcp'
-               ), FALSE) AS has_mcp
-             FROM pg_catalog.pg_roles r
-             WHERE r.rolname = $1",
+    let role_name = "myctx_user";
+    let target = sqlx::query(
+        "SELECT
+           r.rolsuper,
+           r.rolbypassrls,
+           r.rolcanlogin,
+           pg_catalog.pg_has_role(current_user, r.oid, 'SET') AS can_set,
+           COALESCE((
+             SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
+             FROM pg_catalog.pg_namespace n WHERE n.nspname = 'context'
+           ), FALSE) AS has_context,
+           COALESCE((
+             SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
+             FROM pg_catalog.pg_namespace n WHERE n.nspname = 'vault'
+           ), FALSE) AS has_vault,
+           COALESCE((
+             SELECT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
+             FROM pg_catalog.pg_namespace n WHERE n.nspname = 'mcp'
+           ), FALSE) AS has_mcp
+         FROM pg_catalog.pg_roles r
+         WHERE r.rolname = $1",
+    )
+    .bind(role_name)
+    .fetch_optional(pools.main_pool())
+    .await
+    .with_context(|| format!("boot self-check failed inspecting role {role_name:?}"))?
+    .with_context(|| {
+        format!(
+            "boot self-check failed: static role {role_name:?} does not exist (run: myctx db setup-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)"
         )
-        .bind(role_name)
-        .fetch_optional(pools.main_pool())
-        .await
-        .with_context(|| format!("boot self-check failed inspecting role {role_name:?}"))?
-        .with_context(|| {
-            format!(
-                "boot self-check failed: static role {role_name:?} does not exist (run: myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1, then myctx db migrate)"
-            )
-        })?;
+    })?;
 
-        let target_super: bool = target.get("rolsuper");
-        let target_bypass: bool = target.get("rolbypassrls");
-        let target_login: bool = target.get("rolcanlogin");
-        let can_set: bool = target.get("can_set");
-        let target_has_context: bool = target.get("has_context");
-        let target_has_vault: bool = target.get("has_vault");
-        let target_has_mcp: bool = target.get("has_mcp");
+    let target_super: bool = target.get("rolsuper");
+    let target_bypass: bool = target.get("rolbypassrls");
+    let target_login: bool = target.get("rolcanlogin");
+    let can_set: bool = target.get("can_set");
+    let target_has_context: bool = target.get("has_context");
+    let target_has_vault: bool = target.get("has_vault");
+    let target_has_mcp: bool = target.get("has_mcp");
 
-        if target_super || target_bypass || target_login {
+    if target_super || target_bypass || target_login {
+        anyhow::bail!(
+            "boot self-check failed: static role {role_name:?} must be NOSUPERUSER, NOBYPASSRLS, NOLOGIN (super={target_super}, bypassrls={target_bypass}, login={target_login})"
+        );
+    }
+    if !can_set {
+        anyhow::bail!(
+            "boot self-check failed: myctx_mcp lacks SET membership on static role {role_name:?}"
+        );
+    }
+    if !target_has_context || !target_has_vault {
+        anyhow::bail!(
+            "boot self-check failed: static role {role_name:?} lacks USAGE on schema context or vault"
+        );
+    }
+    if target_has_mcp {
+        anyhow::bail!(
+            "boot self-check failed: static role {role_name:?} must NOT have USAGE on schema mcp"
+        );
+    }
+    // It must not hold direct grants on `context.users`.
+    for priv_name in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+        if role_has_table_priv_oid(pools, role_name, "context", "users", priv_name).await? {
             anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} must be NOSUPERUSER, NOBYPASSRLS, NOLOGIN (super={target_super}, bypassrls={target_bypass}, login={target_login})"
+                "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on context.users"
             );
         }
-        if !can_set {
-            anyhow::bail!(
-                "boot self-check failed: myctx_mcp lacks SET membership on static role {role_name:?}"
-            );
-        }
-        if !target_has_context {
-            anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} lacks USAGE on schema context"
-            );
-        }
-        if target_has_mcp {
-            anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} must NOT have USAGE on schema mcp"
-            );
-        }
-        let expect_vault = role_name == "myctx_vault";
-        if target_has_vault != expect_vault {
-            anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} vault USAGE mismatch (expected={expect_vault}, actual={target_has_vault})"
-            );
-        }
+    }
 
-        // Neither capability role may hold direct grants on `context.users`.
+    // It must not hold direct table grants on `mcp.blob_uploads` /
+    // `mcp.blob_upload_parts` or EXECUTE on `mcp.check_file_published(uuid, text)`.
+    for tbl in ["blob_uploads", "blob_upload_parts"] {
         for priv_name in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
-            if role_has_table_priv_oid(pools, role_name, "context", "users", priv_name).await? {
+            if role_has_table_priv_oid(pools, role_name, "mcp", tbl, priv_name).await? {
                 anyhow::bail!(
-                    "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on context.users"
+                    "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on mcp.{tbl}"
                 );
             }
         }
+    }
+    if role_has_function_priv_oid(
+        pools,
+        role_name,
+        "mcp",
+        "check_file_published",
+        "uuid, text",
+        "EXECUTE",
+    )
+    .await?
+    {
+        anyhow::bail!(
+            "boot self-check failed: static role {role_name:?} must NOT have EXECUTE on mcp.check_file_published(uuid, text)"
+        );
+    }
 
-        // Neither capability role may hold direct table grants on `mcp.blob_uploads` /
-        // `mcp.blob_upload_parts` or EXECUTE on `mcp.check_file_published(uuid, text)`.
-        for tbl in ["blob_uploads", "blob_upload_parts"] {
-            for priv_name in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
-                if role_has_table_priv_oid(pools, role_name, "mcp", tbl, priv_name).await? {
-                    anyhow::bail!(
-                        "boot self-check failed: static role {role_name:?} must NOT have direct {priv_name} grant on mcp.{tbl}"
-                    );
-                }
-            }
-        }
-        if role_has_function_priv_oid(
-            pools,
-            role_name,
-            "mcp",
-            "check_file_published",
-            "uuid, text",
-            "EXECUTE",
-        )
-        .await?
-        {
-            anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} must NOT have EXECUTE on mcp.check_file_published(uuid, text)"
-            );
-        }
+    // It must have EXECUTE on `context.assert_upload_publishable(uuid, text)`.
+    if !role_has_function_priv_oid(
+        pools,
+        role_name,
+        "context",
+        "assert_upload_publishable",
+        "uuid, text",
+        "EXECUTE",
+    )
+    .await?
+    {
+        anyhow::bail!(
+            "boot self-check failed: static role {role_name:?} lacks EXECUTE on context.assert_upload_publishable(uuid, text)"
+        );
+    }
 
-        // Both capability roles must have EXECUTE on `context.assert_upload_publishable(uuid, text)`.
-        if !role_has_function_priv_oid(
-            pools,
-            role_name,
-            "context",
-            "assert_upload_publishable",
-            "uuid, text",
-            "EXECUTE",
-        )
-        .await?
-        {
-            anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} lacks EXECUTE on context.assert_upload_publishable(uuid, text)"
-            );
-        }
-
-        // Both capability roles must have SELECT ONLY (no write) on `context.user_directory`.
-        let dir_sel =
-            role_has_table_priv_oid(pools, role_name, "context", "user_directory", "SELECT")
-                .await?;
-        let dir_write =
-            role_has_table_priv_oid(pools, role_name, "context", "user_directory", "INSERT")
+    // It must have SELECT ONLY (no write) on `context.user_directory`.
+    let dir_sel =
+        role_has_table_priv_oid(pools, role_name, "context", "user_directory", "SELECT").await?;
+    let dir_write =
+        role_has_table_priv_oid(pools, role_name, "context", "user_directory", "INSERT").await?
+            || role_has_table_priv_oid(pools, role_name, "context", "user_directory", "UPDATE")
                 .await?
-                || role_has_table_priv_oid(pools, role_name, "context", "user_directory", "UPDATE")
-                    .await?
-                || role_has_table_priv_oid(pools, role_name, "context", "user_directory", "DELETE")
-                    .await?;
-        if !dir_sel || dir_write {
-            anyhow::bail!(
-                "boot self-check failed: static role {role_name:?} must have SELECT ONLY on context.user_directory (select={dir_sel}, write={dir_write})"
-            );
-        }
+            || role_has_table_priv_oid(pools, role_name, "context", "user_directory", "DELETE")
+                .await?;
+    if !dir_sel || dir_write {
+        anyhow::bail!(
+            "boot self-check failed: static role {role_name:?} must have SELECT ONLY on context.user_directory (select={dir_sel}, write={dir_write})"
+        );
     }
 
     // Verify `myctx_user` table grants (OID overloads).
@@ -343,29 +333,29 @@ pub async fn boot_self_check(pools: &DbPools) -> Result<Vec<DbUser>> {
         );
     }
 
-    // Verify `myctx_vault` vault table grants (OID overloads).
+    // Verify vault table grants (OID overloads).
     for tbl in ["secrets", "files"] {
         let rw =
-            role_has_table_priv_oid(pools, "myctx_vault", "vault", tbl, "SELECT, INSERT, UPDATE")
+            role_has_table_priv_oid(pools, "myctx_user", "vault", tbl, "SELECT, INSERT, UPDATE")
                 .await?;
-        let del = role_has_table_priv_oid(pools, "myctx_vault", "vault", tbl, "DELETE").await?;
+        let del = role_has_table_priv_oid(pools, "myctx_user", "vault", tbl, "DELETE").await?;
         if !rw || del {
             anyhow::bail!(
-                "boot self-check failed: myctx_vault must have SELECT/INSERT/UPDATE and NO DELETE on vault.{tbl} (rw={rw}, del={del})"
+                "boot self-check failed: myctx_user must have SELECT/INSERT/UPDATE and NO DELETE on vault.{tbl} (rw={rw}, del={del})"
             );
         }
     }
     let sv_sel =
-        role_has_table_priv_oid(pools, "myctx_vault", "vault", "secret_versions", "SELECT").await?;
+        role_has_table_priv_oid(pools, "myctx_user", "vault", "secret_versions", "SELECT").await?;
     let sv_ins =
-        role_has_table_priv_oid(pools, "myctx_vault", "vault", "secret_versions", "INSERT").await?;
+        role_has_table_priv_oid(pools, "myctx_user", "vault", "secret_versions", "INSERT").await?;
     let sv_upd =
-        role_has_table_priv_oid(pools, "myctx_vault", "vault", "secret_versions", "UPDATE").await?;
+        role_has_table_priv_oid(pools, "myctx_user", "vault", "secret_versions", "UPDATE").await?;
     let sv_del =
-        role_has_table_priv_oid(pools, "myctx_vault", "vault", "secret_versions", "DELETE").await?;
+        role_has_table_priv_oid(pools, "myctx_user", "vault", "secret_versions", "DELETE").await?;
     if !sv_sel || sv_ins || sv_upd || sv_del {
         anyhow::bail!(
-            "boot self-check failed: myctx_vault must have SELECT ONLY on vault.secret_versions"
+            "boot self-check failed: myctx_user must have SELECT ONLY on vault.secret_versions"
         );
     }
 
@@ -598,7 +588,7 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
         }
     }
 
-    // 3b. READ ONLY probe as `myctx_vault`:
+    // 3b. READ ONLY probe as `myctx_user`:
     //     - empty/invalid `myctx.user_id` sees 0 rows across context.* and vault.*
     //     - `myctx.scopes = 'vault:read'` cannot read `context.documents` or `context.user_directory`.
     for (bad_guc, scopes_val) in [("", ""), ("not-a-uuid", ""), ("", "vault:read")] {
@@ -606,11 +596,11 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
             .main_pool()
             .begin_with("BEGIN TRANSACTION READ ONLY")
             .await
-            .context("boot self-check empty-GUC probe failed to begin tx (myctx_vault)")?;
+            .context("boot self-check empty-GUC probe failed to begin tx (myctx_user)")?;
 
         sqlx::query(
             "SELECT
-               pg_catalog.set_config('role', 'myctx_vault', true),
+               pg_catalog.set_config('role', 'myctx_user', true),
                pg_catalog.set_config('myctx.user_id', $1, true),
                pg_catalog.set_config('myctx.scopes', $2, true),
                pg_catalog.set_config('myctx.caller', 'background', true),
@@ -620,7 +610,7 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
         .bind(scopes_val)
         .execute(&mut *tx)
         .await
-        .context("boot self-check empty-GUC probe failed switching to myctx_vault")?;
+        .context("boot self-check empty-GUC probe failed switching to myctx_user")?;
 
         let has_ctx_read: bool = sqlx::query_scalar("SELECT context.has_scope('context:read')")
             .fetch_one(&mut *tx)
@@ -652,12 +642,12 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
         roll_back(tx).await;
         if dir_cnt != 0 || documents_cnt != 0 || secrets_cnt != 0 || files_cnt != 0 || sv_cnt != 0 {
             anyhow::bail!(
-                "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as myctx_vault leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
+                "boot self-check failed: probe ({bad_guc:?}, scopes={scopes_val:?}) SELECT as myctx_user leaked rows (user_directory={dir_cnt}, documents={documents_cnt}, secrets={secrets_cnt}, files={files_cnt}, secret_versions={sv_cnt})"
             );
         }
     }
 
-    // 3c. READ WRITE probe as `myctx_vault` with empty/invalid GUC: INSERT into context.documents MUST fail with 42501.
+    // 3c. READ WRITE probe as `myctx_user` with empty/invalid GUC: INSERT into context.documents MUST fail with 42501.
     for bad_guc in ["", "not-a-uuid"] {
         let mut tx = pools
             .main_pool()
@@ -667,7 +657,7 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
 
         sqlx::query(
             "SELECT
-               pg_catalog.set_config('role', 'myctx_vault', true),
+               pg_catalog.set_config('role', 'myctx_user', true),
                pg_catalog.set_config('myctx.user_id', $1, true),
                pg_catalog.set_config('myctx.scopes', '', true),
                pg_catalog.set_config('search_path', 'pg_catalog, context, public', true)",
@@ -675,7 +665,7 @@ async fn probe_empty_guc_fail_closed(pools: &DbPools) -> Result<()> {
         .bind(bad_guc)
         .execute(&mut *tx)
         .await
-        .context("boot self-check empty-GUC write probe failed switching to myctx_vault")?;
+        .context("boot self-check empty-GUC write probe failed switching to myctx_user")?;
 
         let insert_res = sqlx::query(
             "INSERT INTO context.documents (space, title, body) VALUES ('__lc_probe_empty_guc', 'probe', 'probe')",
@@ -799,7 +789,7 @@ pub async fn verify_ingest_schema(pools: &DbPools) -> Result<()> {
     )
     .fetch_all(pools.main_pool())
     .await
-    .context("ingest self-check failed (run `myctx db roles-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`, then `myctx db migrate`)")?;
+    .context("ingest self-check failed (run `myctx db setup-sql | psql -U postgres -d context -v ON_ERROR_STOP=1`, then `myctx db migrate`)")?;
     if !problems.is_empty() {
         anyhow::bail!("ingest self-check failed: {}", problems.join("; "));
     }

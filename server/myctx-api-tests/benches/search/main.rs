@@ -198,7 +198,7 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
 async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
     let pool = &env.ephemeral_admin_pool;
     enroll_embeddings(pool, env.alice_id.as_uuid()).await?;
-    let mut tx = begin_role_tx(pool, "myctx_vault", env.alice_id.as_uuid()).await?;
+    let mut tx = begin_role_tx(pool, "myctx_user", env.alice_id.as_uuid()).await?;
     sqlx::query(
         "SELECT set_config('bench.docs',$1,true),set_config('bench.reader',$2,true),
                 set_config('bench.other',$3,true),set_config('bench.model',$4,true),

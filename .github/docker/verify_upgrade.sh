@@ -68,7 +68,7 @@ SQL
       sql "$db" -v seed=false < .github/docker/fixtures/persistence.sql
       continue
     fi
-    "${admin[@]}" db roles-sql | sql "$db"
+    "${admin[@]}" db setup-sql | sql "$db"
     "${admin[@]}" db migrate
     "${admin[@]}" db check
     sql "$db" -v seed=false < .github/docker/fixtures/persistence.sql

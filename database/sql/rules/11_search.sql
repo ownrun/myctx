@@ -314,7 +314,7 @@ DECLARE
     eligible uuid[];
     active uuid[];
     window_size integer := greatest(1,least(requested,100));
-    ordinary boolean := current_setting('role',true)='myctx_vault' AND context.has_scope('vault:read');
+    ordinary boolean := context.has_scope('vault:read');
 BEGIN
     SELECT array_agg(a.doc),array_agg(a.access_level) INTO readable,levels FROM context._search_access() a;
     access_us := greatest(0,extract(epoch FROM clock_timestamp()-started)*1000000)::bigint;
@@ -426,8 +426,7 @@ DECLARE
     matches jsonb;
 BEGIN
     IF NOT (hints @> '[{"kind":"file"}]') THEN RETURN hints; END IF;
-    IF NOT (has_schema_privilege(current_user,'vault','USAGE') AND
-        context.has_scope('vault:read') AND context.has_scope('context:read')) THEN RETURN NULL; END IF;
+    IF NOT (context.has_scope('vault:read') AND context.has_scope('context:read')) THEN RETURN NULL; END IF;
     query := context.page_query(q);
     -- Resolve JSON casts before the RLS barriers so the file and page
     -- primary keys can be probed with typed parameters.
@@ -719,8 +718,7 @@ CREATE FUNCTION context.search_ordinary_files(
 LANGUAGE plpgsql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
 DECLARE previous text := current_setting('myctx.keyword_search',true);
 BEGIN
-    IF NOT (has_schema_privilege(current_user,'vault','USAGE')
-        AND context.has_scope('context:read') AND context.has_scope('vault:read')) THEN
+    IF NOT (context.has_scope('context:read') AND context.has_scope('vault:read')) THEN
         RETURN;
     END IF;
     PERFORM set_config('myctx.keyword_search','on',true);
@@ -786,14 +784,14 @@ BEGIN
     RETURN result;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.page_query(text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.page_query(text) TO myctx_user;
 
 -- The same without prepared sections.
 CREATE FUNCTION context.page_excerpt(body text, q text) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT context.page_excerpt(body,q,NULL)
 $$;
-GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text) TO myctx_user;
 
 CREATE FUNCTION context._protected_in_scope(
   needle text, query tsquery, ver integer, docs uuid[]
@@ -875,7 +873,7 @@ BEGIN
     RETURN btrim(regexp_replace(substr(part,greatest(1,pos-60),200),'\s+',' ','g'));
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text, tsvector[]) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text, tsvector[]) TO myctx_user;
 
 -- context.search_settings
 GRANT SELECT ON context.search_settings TO myctx_user;
@@ -890,7 +888,7 @@ CREATE POLICY read_titles ON context.title_terms FOR SELECT
 USING (document_id IN (SELECT context.search_readable_documents()));
 
 -- vault.file_terms
-GRANT SELECT ON vault.file_terms TO myctx_vault;
+GRANT SELECT ON vault.file_terms TO myctx_user;
 CREATE POLICY read_file_terms ON vault.file_terms FOR SELECT
 USING (file_id IN (
   SELECT id FROM vault.files

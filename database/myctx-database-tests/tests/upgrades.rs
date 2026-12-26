@@ -7,6 +7,128 @@ use myctx_database_tests::{describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
+async fn setup_sql_sets_up_and_corrects() -> Result<()> {
+    exclusive(async |db| {
+        db.prepare().await?;
+        db.admin
+            .execute(sqlx::AssertSqlSafe(format!(
+                "DROP EXTENSION pg_trgm, unaccent CASCADE;
+                 ALTER DATABASE {name} OWNER TO CURRENT_USER;
+                 GRANT ALL ON DATABASE {name} TO PUBLIC;
+                 GRANT CREATE ON SCHEMA public TO PUBLIC;
+                 ALTER ROLE context SUPERUSER;
+                 ALTER ROLE myctx_mcp INHERIT CREATEROLE CREATEDB NOLOGIN CONNECTION LIMIT 7;
+                 ALTER ROLE myctx_user LOGIN INHERIT BYPASSRLS REPLICATION;
+                 GRANT myctx_user TO myctx_mcp WITH INHERIT TRUE, ADMIN TRUE;
+                 ALTER ROLE myctx_mcp RESET ALL",
+                name = db.name
+            )))
+            .await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
+
+        let roles: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' ', rolname,
+                CASE WHEN rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+                       OR rolbypassrls THEN 'powerful' END,
+                CASE WHEN rolcanlogin THEN 'login' END,
+                CASE WHEN rolinherit THEN 'inherit' END,
+                rolconnlimit)
+             FROM pg_roles WHERE rolname ~ '^(context|myctx_.*)$' ORDER BY rolname",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        // A disabled login and a changed connection limit stay.
+        assert_eq!(
+            roles,
+            [
+                "context login inherit -1",
+                "myctx_mcp 7",
+                "myctx_user -1"
+            ]
+        );
+        let wrong: Vec<String> = sqlx::query_scalar(
+            "SELECT what FROM (VALUES
+               ('owner', (SELECT datdba = 'context'::regrole FROM pg_database
+                          WHERE datname = current_database())),
+               ('extensions', (SELECT count(*) = 2 FROM pg_extension
+                               WHERE extname IN ('pg_trgm', 'unaccent'))),
+               ('open database', NOT has_database_privilege('public', current_database(),
+                                                            'CONNECT, TEMP, CREATE')),
+               ('server login', has_database_privilege('myctx_mcp', current_database(), 'CONNECT')),
+               ('open schema', NOT has_schema_privilege('public', 'public', 'CREATE')),
+               ('membership', (SELECT bool_and(set_option AND NOT inherit_option AND NOT admin_option)
+                               FROM pg_auth_members WHERE member = 'myctx_mcp'::regrole)),
+               ('timeouts', (SELECT count(*) = 1 FROM pg_db_role_setting
+                             WHERE setrole = 'myctx_mcp'::regrole
+                               AND 'statement_timeout=10s' = ANY(setconfig)))
+             ) checks(what, ok) WHERE ok IS NOT TRUE",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        assert!(wrong.is_empty(), "not corrected: {wrong:?}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
+    exclusive(async |db| {
+        let mut conn = db.admin.acquire().await?;
+        conn.execute(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE provider CREATEROLE; ALTER DATABASE {} OWNER TO provider",
+            db.name
+        )))
+        .await?;
+        for (prepare, reason) in [
+            ("SET ROLE provider", "another administrator"),
+            // Without CREATEDB it could create the roles, but not hand over the database.
+            (
+                "RESET ROLE; GRANT context TO provider WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+                 SET ROLE provider",
+                "CREATEROLE and CREATEDB",
+            ),
+            (
+                "RESET ROLE; CREATE TABLE public.recipes ()",
+                "is not for myctx",
+            ),
+        ] {
+            conn.execute(prepare).await?;
+            let error = conn
+                .execute(myctx::SETUP_SQL)
+                .await
+                .err()
+                .context("accepted")?;
+            assert!(error.to_string().contains(reason), "{error}");
+            let started: bool = sqlx::query_scalar("SELECT to_regrole('myctx_mcp') IS NOT NULL")
+                .fetch_one(&mut *conn)
+                .await?;
+            assert!(!started, "changed something before it refused");
+        }
+        conn.execute("DROP TABLE public.recipes; ALTER ROLE provider CREATEDB; SET ROLE provider")
+            .await?;
+        conn.execute(myctx::SETUP_SQL).await?;
+        let connects: bool = sqlx::query_scalar(
+            "SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
+                    AND NOT pg_has_role(current_user, 'context', 'USAGE')
+                    AND NOT pg_has_role(current_user, 'context', 'SET')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert!(
+            connects,
+            "the administrator is locked out or kept the rights of context"
+        );
+        // Again, now that the database belongs to context.
+        conn.execute(myctx::SETUP_SQL).await?;
+        conn.execute("RESET ROLE; DROP OWNED BY provider; DROP ROLE provider")
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
         let ctx_pool = myctx::connect(&db.owner_url).await?;
@@ -16,11 +138,11 @@ async fn migrator_and_revert() -> Result<()> {
             .context("loaded the rules without the roles")?;
         assert!(format!("{error:#}").contains("Create the roles first"));
 
-        db.admin.execute(myctx::ROLES_SQL).await?;
-        // roles.sql revokes this too, but an upgrade through `db bootstrap` does not run it again.
+        db.admin.execute(myctx::SETUP_SQL).await?;
+        // setup.sql revokes these too, but an upgrade through `db bootstrap` does not run it again.
         db.admin
             .execute(sqlx::AssertSqlSafe(format!(
-                "GRANT TEMPORARY ON DATABASE {} TO PUBLIC",
+                "GRANT CONNECT, TEMPORARY ON DATABASE {} TO PUBLIC",
                 db.name
             )))
             .await?;
@@ -30,13 +152,25 @@ async fn migrator_and_revert() -> Result<()> {
                 .fetch_all(&ctx_pool)
                 .await?;
         assert_eq!(languages, ["english"]);
-        let temporary: bool = sqlx::query_scalar(
-            "SELECT has_database_privilege('public', current_database(), 'TEMP')",
+        let open: bool = sqlx::query_scalar(
+            "SELECT has_database_privilege('public', current_database(), 'CONNECT, TEMP')",
         )
         .fetch_one(&db.admin)
         .await?;
-        assert!(!temporary, "the rules left TEMPORARY to PUBLIC");
+        assert!(!open, "the rules left the database open to every login");
+
+        // Versions up to v0.1.10 had a second role. Loading other rules must free it.
+        db.admin
+            .execute(
+                "CREATE ROLE myctx_vault;
+                 GRANT USAGE ON SCHEMA vault TO myctx_vault;
+                 GRANT SELECT, INSERT ON vault.files TO myctx_vault;
+                 GRANT EXECUTE ON FUNCTION vault.forget_agent(text) TO myctx_vault;
+                 COMMENT ON SCHEMA context IS 'other rules'",
+            )
+            .await?;
         cmd_migrate(&ctx_pool).await?;
+        db.admin.execute("DROP ROLE myctx_vault").await?;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
         cmd_search_languages(

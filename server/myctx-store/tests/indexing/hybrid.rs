@@ -304,7 +304,7 @@ async fn check_attachments(
     assert_eq!(pending.len(), 2);
     let mut tx = env.begin_vault_tx().await?;
     tx.execute(
-        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_vault;
+        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user;
          SET LOCAL myctx.keyword_search='off'",
     )
     .await?;

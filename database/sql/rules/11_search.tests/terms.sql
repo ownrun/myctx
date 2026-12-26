@@ -9,7 +9,7 @@ DECLARE
     doc uuid;
     attachment uuid;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.documents(space,title) VALUES ('term_owner','Café notes') RETURNING id INTO doc;
@@ -62,7 +62,7 @@ DECLARE
     kept tid;
     found text;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',context.resolve_user_id('term_owner')::text,true);
     INSERT INTO context.documents(space,title) VALUES ('term_owner','Garage') RETURNING id INTO doc;
@@ -74,14 +74,14 @@ BEGIN
     END;
     RESET ROLE;
     SELECT ctid INTO STRICT kept FROM vault.field_terms WHERE document_id=doc AND name='door_codes';
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     UPDATE vault.secrets SET data='{"door_codes":"v1:0000000000000000:changed","gate_pin":"v1:0000000000000000:4"}' WHERE document_id=doc;
     RESET ROLE;
     IF (SELECT array_agg(name ORDER BY name) FROM vault.field_terms WHERE document_id=doc) IS DISTINCT FROM '{door_codes,gate_pin}'
        OR NOT EXISTS (SELECT FROM vault.field_terms WHERE ctid=kept AND document_id=doc AND name='door_codes') THEN
         RAISE EXCEPTION 'field terms do not match the saved names';
     END IF;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     UPDATE context.documents SET title='Sheds' WHERE id=doc;
     SELECT string_agg(q,', ') INTO found FROM unnest(ARRAY['garage door code','spare shed']) q
         WHERE EXISTS (SELECT FROM pg_temp.search_targets(q,true,1));
@@ -91,7 +91,7 @@ BEGIN
     END IF;
     RESET ROLE;
     PERFORM context.search_set_languages('{}');
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF EXISTS (SELECT FROM pg_temp.search_targets('sheds door code',true,1))
        OR EXISTS (SELECT FROM pg_temp.search_targets('shed door codes',true,1))
        OR NOT EXISTS (SELECT FROM pg_temp.search_targets('sheds codes door',true,1)) THEN

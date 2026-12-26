@@ -4,7 +4,7 @@ DO $$
 BEGIN
   IF NOT has_table_privilege('myctx_mcp','mcp.approval_binding_key','SELECT') OR
      has_table_privilege('myctx_mcp','mcp.approval_binding_key','INSERT,UPDATE,DELETE') OR
-     has_table_privilege('myctx_vault','mcp.approval_binding_key','SELECT') OR
+     has_table_privilege('myctx_user','mcp.approval_binding_key','SELECT') OR
      has_table_privilege('myctx_user','mcp.approval_binding_key','SELECT') THEN
     RAISE EXCEPTION 'unexpected binding key privileges';
   END IF;
@@ -40,7 +40,7 @@ DECLARE
   k integer;
 BEGIN
   client := client || jsonb_build_object('binding','token-c','connection_until',expiry);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title) VALUES ('approval_owner','Document') RETURNING id INTO doc;
@@ -113,7 +113,7 @@ BEGIN
   req := (pending->>'request_id')::uuid;
   RESET ROLE;
   UPDATE vault.secret_approvals SET request_until = now() - interval '1 second' WHERE id = review;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','console:full',true);
   IF vault.decide_secret_request(review,'once') THEN RAISE EXCEPTION 'expired prompt approved'; END IF;
   PERFORM set_config('myctx.scopes','vault:read',true);
@@ -155,7 +155,7 @@ BEGIN
       AND action = 'secret.invalidate' AND actor = 'system') <> 1 THEN
     RAISE EXCEPTION 'unexpected system invalidation count';
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','vault:read',true);
   PERFORM set_config('myctx.secret_client',(client || jsonb_build_object(
     'binding','renewed','connection_until',expiry+60))::text,true);
@@ -194,7 +194,7 @@ BEGIN
         SELECT FROM mcp.auth_audit_log WHERE user_id = owner_id AND action LIKE 'secret.%'
           AND (details ?| ARRAY['subject','binding','value','request_id'] OR NOT details ? 'audit_id')
       ) THEN RAISE EXCEPTION 'missing or unsafe audit identity'; END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF NOT vault.decide_secret_request((pending->>'review_id')::uuid,'revoke') THEN
     RAISE EXCEPTION 'linked account revoke failed';
   END IF;
@@ -203,7 +203,7 @@ BEGIN
   RESET ROLE;
   -- A remembered grant outlives the original retry handle.
   UPDATE vault.secret_approvals SET request_until = now() - interval '1 second' WHERE id = review;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','vault:read',true);
   IF vault.request_secret_key(doc,'pin',req)->>'status' IS DISTINCT FROM 'denied' OR
      vault.request_secret_key(doc,'pin',NULL)->>'status' IS DISTINCT FROM 'approved' THEN
@@ -217,7 +217,7 @@ BEGIN
      OR EXISTS (SELECT FROM mcp.auth_audit_log WHERE user_id = owner_id AND details ?| ARRAY['binding','request_id','value']) THEN
     RAISE EXCEPTION 'bad approval audit';
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','console:full',true);
   IF NOT vault.decide_secret_request(review,'revoke') THEN RAISE EXCEPTION 'revoke refused'; END IF;
   IF EXISTS(SELECT FROM vault.secret_approvals WHERE id=review) THEN
@@ -286,7 +286,7 @@ BEGIN
   IF (SELECT count(*) FROM mcp.auth_audit_log WHERE user_id = reader_id AND action = 'secret.invalidate') <> 2 THEN
     RAISE EXCEPTION 'access loss was not audited';
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   SET LOCAL myctx.scopes = 'console:full';
   UPDATE vault.secrets SET data = '{"pin":"v1:0000000000000000:rotated"}' WHERE document_id = doc;
@@ -319,7 +319,7 @@ DECLARE
   client jsonb := '{"issuer":"https://accounts.example","subject":"reader","client_id":"dyn$one","binding":"first"}';
   review uuid;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   SET LOCAL myctx.scopes = 'console:full';
   INSERT INTO context.documents(space,title) VALUES ('approval_reader','Test names') RETURNING id INTO doc;
@@ -365,7 +365,7 @@ BEGIN
     RAISE EXCEPTION 'forgotten name hint retained';
   END IF;
   -- CIMD URL client IDs resolve to their normalized host and still upgrade on initialize.
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   SET LOCAL myctx.scopes = 'vault:read';
   client := '{"issuer":"https://accounts.example","subject":"reader","client_id":"https://client.example.com/oauth/client-metadata.json","binding":"cimd-1"}';

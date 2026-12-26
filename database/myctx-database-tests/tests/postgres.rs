@@ -87,7 +87,7 @@ async fn runtime_roles_cannot_create_temporary_objects() -> Result<()> {
         // and run its CHECK as the owner.
         let temporary: bool = sqlx::query_scalar(
             "SELECT bool_or(has_database_privilege(r, current_database(), 'TEMP'))
-             FROM unnest(ARRAY['myctx_mcp', 'myctx_user', 'myctx_vault']) r",
+             FROM unnest(ARRAY['myctx_mcp', 'myctx_user']) r",
         )
         .fetch_one(&db.admin)
         .await?;
@@ -170,7 +170,7 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
         let ben = db.create_user("ben").await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
         tx.execute("INSERT INTO context.circles (name) VALUES ('trip'), ('other')")
             .await?;
         tx.commit().await?;
@@ -181,7 +181,7 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
             "INSERT INTO context.document_circles (document_id, circle, access)
              VALUES ($1, 'other', 'read')",
         ] {
-            let mut tx = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
             let doc: Uuid = sqlx::query_scalar(
                 "INSERT INTO context.documents (space, title)
                  VALUES ('trip', 'Planted') RETURNING id",
@@ -198,7 +198,7 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
             .await?;
             tx.commit().await?;
 
-            let mut leave = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+            let mut leave = begin_role_tx(&db.admin, "myctx_user", ben).await?;
             for step in [
                 "DELETE FROM context.document_members
                  WHERE document_id = $1 AND user_id = context.acting_user_id()",
@@ -207,7 +207,7 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
                 sqlx::query(step).bind(doc).execute(&mut *leave).await?;
             }
 
-            let mut back = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+            let mut back = begin_role_tx(&db.admin, "myctx_user", ben).await?;
             let (committed, regained) = tokio::time::timeout(Duration::from_secs(10), async {
                 tokio::join!(
                     commit_once_blocked(&db.admin, leave),
@@ -243,7 +243,7 @@ async fn a_rename_waits_for_an_open_key() -> Result<()> {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
         let ben = db.create_user("ben").await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         let doc: Uuid = sqlx::query_scalar(
             "INSERT INTO context.documents (space, title) VALUES ('ana', 'Plan') RETURNING id",
         )
@@ -259,7 +259,7 @@ async fn a_rename_waits_for_an_open_key() -> Result<()> {
         .await?;
         tx.commit().await?;
 
-        let mut key = begin_role_tx(&db.admin, "myctx_vault", ben).await?;
+        let mut key = begin_role_tx(&db.admin, "myctx_user", ben).await?;
         sqlx::query("SELECT context.set_document_key($1, 'plan')")
             .bind(doc)
             .execute(&mut *key)
@@ -293,7 +293,7 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
             .await?;
         let doc: Uuid = sqlx::query_scalar(
@@ -303,12 +303,12 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
         .await?;
         tx.commit().await?;
 
-        let mut leave = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let mut leave = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         sqlx::query("UPDATE context.documents SET space = 'trip' WHERE id = $1")
             .bind(doc)
             .execute(&mut *leave)
             .await?;
-        let mut key = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let mut key = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         let (moved, set) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(
                 commit_once_blocked(&db.admin, leave),
@@ -348,7 +348,7 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         tx.execute(NOTE_WITH_SECRET_AND_PAGE).await?;
         tx.commit().await?;
         for (save, stemmed) in [
@@ -375,7 +375,7 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
             change
                 .execute("SELECT context.search_set_languages('{english}')")
                 .await?;
-            let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+            let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
             let (changed, saved) = tokio::time::timeout(Duration::from_secs(10), async {
                 tokio::join!(commit_once_blocked(&db.admin, change), tx.execute(save))
             })
@@ -407,7 +407,7 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
             .bind(ana)
             .execute(&db.admin)
             .await?;
-        let mut tx = begin_role_tx(&db.admin, "myctx_vault", ana).await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         tx.execute(NOTE_WITH_SECRET_AND_PAGE).await?;
         tx.commit().await?;
         for first in [
@@ -501,7 +501,7 @@ async fn replay(
 #[tokio::test]
 async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
         let owner = myctx::connect(&db.owner_url).await?;
         myctx::cmd_migrate(&owner).await?;
         owner
@@ -525,7 +525,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
             .execute("SELECT format('%I', current_database())")
             .await;
         anyhow::ensure!(planted.is_err(), "the planted functions are not active");
-        admin.execute(myctx::ROLES_SQL).await?;
+        admin.execute(myctx::SETUP_SQL).await?;
         admin.close().await?;
 
         // `gc-blobs` opens its own connection and relies on this check alone.
@@ -549,7 +549,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
 #[tokio::test]
 async fn migration_reversibility() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
         let mut run = Vec::new();
         for up in myctx::up_migrations() {
@@ -624,7 +624,7 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
 #[tokio::test]
 async fn names_become_the_people_who_had_them() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
+        db.admin.execute(myctx::SETUP_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
         for up in myctx::up_migrations().filter(|m| m.version < 20261228000001) {
             apply(&mut conn, up).await?;

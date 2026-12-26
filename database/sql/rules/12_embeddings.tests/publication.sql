@@ -47,7 +47,7 @@ BEGIN
     INSERT INTO context.embedding_queue_state(profile,model,protected,extractors)
         VALUES ('default','fixture',false,ARRAY[1]);
     UPDATE context.embedding_work SET writer=uid WHERE lease=ticket;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     IF NOT context.lock_embedding_claim(ticket,doc,'fixture') THEN RAISE EXCEPTION 'registered model rejected'; END IF;
     RESET ROLE;

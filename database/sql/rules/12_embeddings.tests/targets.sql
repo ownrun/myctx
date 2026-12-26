@@ -14,7 +14,7 @@ DECLARE
   ident jsonb := jsonb_build_object('issuer','test','subject','user','client_id','app',
     'binding','first','connection_until',extract(epoch FROM now())::bigint+600);
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.reason','test passage visibility',true);
@@ -42,7 +42,7 @@ BEGIN
      EXISTS (SELECT FROM context.target_embeddings WHERE label <> 'pin') THEN
     RAISE EXCEPTION 'context reader saw ordinary files';
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   IF (SELECT count(*) FROM context.target_embeddings) <> 3 THEN
     RAISE EXCEPTION 'ordinary file reader lost results';
@@ -87,7 +87,7 @@ BEGIN
      EXISTS (SELECT FROM pg_temp.search_targets('boarding',true,1)) THEN
     RAISE EXCEPTION 'another agent used the approval';
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
   IF NOT vault.decide_secret_request(review,'revoke') THEN RAISE EXCEPTION 'revoke failed'; END IF;
@@ -114,7 +114,7 @@ BEGIN
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc AND file_id IS NULL) THEN
     RAISE EXCEPTION 'removed key still indexed';
   END IF;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   UPDATE context.documents SET tags=ARRAY['no-embed'] WHERE id=doc;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.target_embeddings WHERE document_id=doc) THEN

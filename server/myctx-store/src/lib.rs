@@ -221,38 +221,22 @@ pub async fn has_scope(tx: &mut Transaction<'_, Postgres>, scope: &str) -> Resul
         .map_err(AppError::from_sqlx)
 }
 
-/// Check schema USAGE on `vault` inside the current RLS transaction before touching any `vault.*` table.
-pub async fn has_vault_usage(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
-    sqlx::query_scalar("SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)
-}
-
-/// Check both schema USAGE on `vault` and `vault:read` scope inside the current RLS transaction.
 pub async fn can_read_vault(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
-    sqlx::query_scalar(
-        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
-                AND context.has_scope('vault:read')",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)
+    has_scope(tx, "vault:read").await
 }
 
-/// Fail closed with `VaultAccessDenied` when caller lacks schema USAGE on `vault`.
-pub async fn require_vault_usage(
+/// Tell a caller without `vault:read` why, instead of finding no file.
+pub async fn require_vault_read(
     tx: &mut Transaction<'_, Postgres>,
     err_msg: &'static str,
 ) -> Result<(), AppError> {
-    if !has_vault_usage(tx).await? {
+    if !can_read_vault(tx).await? {
         return Err(AppError::tool(ErrorCode::VaultAccessDenied, err_msg));
     }
     Ok(())
 }
 
 /// Check `vault.secrets` / `vault.secret_versions` table privileges AND Console access.
-/// Callers MUST confirm `has_vault_usage(tx)` is true first to avoid plan-time 42501 errors.
 pub async fn vault_secret_privileges(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<VaultSecretPrivileges, AppError> {

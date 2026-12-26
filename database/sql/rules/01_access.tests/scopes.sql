@@ -35,7 +35,7 @@ BEGIN
   -- ==========================================================================
   -- 1. Seed Fixtures Under console:full
   -- ==========================================================================
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'suite-08', true);
@@ -147,7 +147,7 @@ BEGIN
   -- ==========================================================================
   -- 3. Complete 10-Table AS RESTRICTIVE Enforcement Matrix
   -- ==========================================================================
-  -- 3a. Empty scopes on myctx_vault -> ZERO rows across ALL 10 RLS tables + user_directory!
+  -- 3a. Empty scopes -> ZERO rows across ALL 10 RLS tables + user_directory!
   PERFORM pg_catalog.set_config('myctx.scopes', '', true);
   SELECT count(*) INTO v_cnt FROM context.documents;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: empty scopes saw % context.documents', v_cnt; END IF;
@@ -321,12 +321,12 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: sharing:write inserted context.documents without context:write'; END IF;
 
-  -- 3e. vault:read ONLY on myctx_vault (NO context:read!) ->
+  -- 3e. vault:read ONLY (NO context:read!) ->
   --     CAN read files and file audit rows. Direct secret reads require Console access.
   --     ZERO visibility on context.documents, context.circles, context.user_directory, document_current_space, whoami.allowed_spaces;
   --     ZERO writes on vault.*!
   RESET ROLE;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 
@@ -382,7 +382,7 @@ BEGIN
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'FAIL: bare vault:write updated vault.secrets without vault:read'; END IF;
 
-  -- 3f. vault:read,vault:write on myctx_vault -> CAN write files only, STILL sees 0 context.documents!
+  -- 3f. vault:read,vault:write -> CAN write files only, STILL sees 0 context.documents!
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read,vault:write', true);
   UPDATE vault.secrets SET data = '{"api_key":"v1:0000000000000000:rotated-v2"}'::jsonb WHERE document_id = v_priv_secret_id;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -410,19 +410,15 @@ BEGIN
     RAISE EXCEPTION 'FAIL: document_has_secret leaked existence of inaccessible Bob secret!';
   END IF;
 
-  -- myctx_user has ZERO EXECUTE on context.vault_parent_document_meta!
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM * FROM context.vault_parent_document_meta(v_priv_secret_id, FALSE);
-  EXCEPTION WHEN insufficient_privilege THEN v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_user executed context.vault_parent_document_meta';
+  -- No vault:read, no parent of a file
+  SELECT count(*) INTO v_cnt FROM context.vault_parent_document_meta(v_priv_secret_id, FALSE);
+  IF v_cnt <> 0 THEN
+    RAISE EXCEPTION 'FAIL: vault_parent_document_meta answered without vault:read';
   END IF;
 
-  -- 4b. context.vault_parent_document_meta under myctx_vault + vault:read (no context:read!)
+  -- 4b. context.vault_parent_document_meta with vault:read (no context:read!)
   RESET ROLE;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'vault:read', true);
 

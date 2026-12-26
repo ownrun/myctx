@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_types::{DisplayName, DocumentUuid, EffectiveScopes, UserId};
 use secrecy::ExposeSecret;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
@@ -136,6 +136,12 @@ impl UploadBudget {
     }
 }
 
+/// Clear the role and all settings before a connection returns to the pool. `RESET ALL` leaves the
+/// role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
+async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    Ok(conn.execute("RESET ROLE; RESET ALL").await.is_ok())
+}
+
 /// Dual PostgreSQL connection pools:
 /// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits (`max_connections = 8`).
 /// - `file`: dedicated legacy `BYTEA` pool (`max_connections = 2`, `idle_timeout = 30s`) so 25 MiB wire
@@ -165,19 +171,7 @@ impl DbPools {
         let main = PgPoolOptions::new()
             .max_connections(config.server.db_max_connections)
             .acquire_timeout(Duration::from_secs(5))
-            .after_release(|conn, _meta| {
-                Box::pin(async move {
-                    // Reset role and session GUCs cleanly without DISCARD ALL (which breaks sqlx statement cache).
-                    // Note: RESET ALL does not reset ROLE in PostgreSQL, so both statements are mandatory.
-                    if conn.execute("RESET ROLE").await.is_err() {
-                        return Ok(false);
-                    }
-                    if conn.execute("RESET ALL").await.is_err() {
-                        return Ok(false);
-                    }
-                    Ok(true)
-                })
-            })
+            .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts.clone())
             .await
             .context("failed to connect main PostgreSQL pool")?;
@@ -186,17 +180,7 @@ impl DbPools {
             .max_connections(config.server.db_file_pool_connections)
             .idle_timeout(Duration::from_secs(30))
             .acquire_timeout(Duration::from_secs(5))
-            .after_release(|conn, _meta| {
-                Box::pin(async move {
-                    if conn.execute("RESET ROLE").await.is_err() {
-                        return Ok(false);
-                    }
-                    if conn.execute("RESET ALL").await.is_err() {
-                        return Ok(false);
-                    }
-                    Ok(true)
-                })
-            })
+            .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts)
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
@@ -529,13 +513,6 @@ async fn begin_user_tx(
         .await
         .map_err(AppError::from_sqlx)?;
     let timeout_str = format!("{}ms", ctx.statement_timeout.as_millis());
-    // Only approval calls and their verified client-name binding use
-    // secret_client. Keep the original scopes so file RLS remains unchanged.
-    let target_role = if ctx.scopes.needs_vault_role() || ctx.secret_client.is_some() {
-        "myctx_vault"
-    } else {
-        "myctx_user"
-    };
     let scopes_guc = ctx.scopes.to_guc_value();
 
     // Atomically verify `mcp.users_ro.enabled = TRUE` and bind the static capability
@@ -543,27 +520,26 @@ async fn begin_user_tx(
     // RLS inflates plan costs enough to trigger JIT, which can take longer to compile than these short queries take to run.
     match sqlx::query(
         "SELECT
-           pg_catalog.set_config('role', $2, true),
+           pg_catalog.set_config('role', 'myctx_user', true),
            pg_catalog.set_config('myctx.user_id', u.user_id::text, true),
-           pg_catalog.set_config('myctx.scopes', $3, true),
-           pg_catalog.set_config('myctx.credential_id', COALESCE($4, ''), true),
+           pg_catalog.set_config('myctx.scopes', $2, true),
+           pg_catalog.set_config('myctx.credential_id', COALESCE($3, ''), true),
            pg_catalog.set_config('search_path', 'pg_catalog, context, public', true),
-           pg_catalog.set_config('statement_timeout', $5, true),
+           pg_catalog.set_config('statement_timeout', $4, true),
            pg_catalog.set_config('lock_timeout', '2s', true),
            pg_catalog.set_config('idle_in_transaction_session_timeout', '30s', true),
            pg_catalog.set_config('jit', 'off', true),
-           pg_catalog.set_config('myctx.actor', $6, true),
-           pg_catalog.set_config('myctx.reason', COALESCE($7, ''), true),
-           pg_catalog.set_config('myctx.quotas', $8, true) IS NOT NULL,
-           pg_catalog.set_config('myctx.secret_client', $9, true),
-           pg_catalog.set_config('myctx.agent_id', COALESCE($10, ''), true),
-           pg_catalog.set_config('myctx.caller', $11, true)
+           pg_catalog.set_config('myctx.actor', $5, true),
+           pg_catalog.set_config('myctx.reason', COALESCE($6, ''), true),
+           pg_catalog.set_config('myctx.quotas', $7, true) IS NOT NULL,
+           pg_catalog.set_config('myctx.secret_client', $8, true),
+           pg_catalog.set_config('myctx.agent_id', COALESCE($9, ''), true),
+           pg_catalog.set_config('myctx.caller', $10, true)
          FROM mcp.users_ro u
          WHERE u.user_id = $1 AND u.enabled = TRUE
          LIMIT 1",
     )
     .bind(ctx.user_id.as_uuid())
-    .bind(target_role)
     .bind(&scopes_guc)
     .bind(ctx.credential_id.as_deref())
     .bind(&timeout_str)
