@@ -718,7 +718,7 @@ fn backup_and_restore(source: &str, target: &str, toml: &str) -> Result<TestTemp
         &[
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../.github/docker/restore_pg.sh"
+                "/../../.github/release/restore_pg.sh"
             ),
             &std::env::var("MYCTX_TEST_POSTGRES_CONTAINER")
                 .context("set MYCTX_TEST_POSTGRES_CONTAINER for encrypted restore")?,

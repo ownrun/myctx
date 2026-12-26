@@ -3,13 +3,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / ".github"))
 import release
 
 MAIN = "refs/heads/main"
@@ -117,7 +114,7 @@ esac
             def promote(tag, digest="first", error="manifest unknown"):
                 env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"],
                            IMAGE="registry.example/myctx", DIGEST=digest, ERROR=error)
-                return subprocess.run(["bash", ROOT / ".github/docker/promote.sh", tag],
+                return subprocess.run(["bash", Path(__file__).with_name("promote.sh").resolve(), tag],
                                       cwd=root, env=env, capture_output=True).returncode
 
             self.assertNotEqual(promote("v1", error="service unavailable"), 0)

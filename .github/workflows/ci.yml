@@ -47,11 +47,10 @@ jobs:
             release_build:
               - .dockerignore
               - server.json
-              - .github/release.py
               - .github/workflows/release-build.yml
               - .github/workflows/release.yml
               - .github/actions/setup-grype/**
-              - .github/docker/**
+              - .github/release/**
               - database/**
               - server/myctx/src/admin_cli/**
               - server/myctx/src/pdf.rs
@@ -66,7 +65,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          candidate=$(python3 -B .github/release.py candidate)
+          candidate=$(python3 -B .github/release/release.py candidate)
           echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
 
       - name: Resolve the PostgreSQL image
