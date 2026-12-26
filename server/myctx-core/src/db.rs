@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use myctx_types::{DisplayName, DocumentUuid, EffectiveScopes, UserId};
 use secrecy::ExposeSecret;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};
 use sqlx::{Executor, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
@@ -136,6 +136,12 @@ impl UploadBudget {
     }
 }
 
+/// Clear the role and all settings before a connection returns to the pool. `RESET ALL` leaves the
+/// role. `DISCARD ALL` would also drop the prepared statements that sqlx remembers.
+async fn reset(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    Ok(conn.execute("RESET ROLE; RESET ALL").await.is_ok())
+}
+
 /// Dual PostgreSQL connection pools:
 /// - `main`: metadata, text queries, `mcp.*` sessions/transactions/audit, and `blob_dir` commits (`max_connections = 8`).
 /// - `file`: dedicated legacy `BYTEA` pool (`max_connections = 2`, `idle_timeout = 30s`) so 25 MiB wire
@@ -165,19 +171,7 @@ impl DbPools {
         let main = PgPoolOptions::new()
             .max_connections(config.server.db_max_connections)
             .acquire_timeout(Duration::from_secs(5))
-            .after_release(|conn, _meta| {
-                Box::pin(async move {
-                    // Reset role and session GUCs cleanly without DISCARD ALL (which breaks sqlx statement cache).
-                    // Note: RESET ALL does not reset ROLE in PostgreSQL, so both statements are mandatory.
-                    if conn.execute("RESET ROLE").await.is_err() {
-                        return Ok(false);
-                    }
-                    if conn.execute("RESET ALL").await.is_err() {
-                        return Ok(false);
-                    }
-                    Ok(true)
-                })
-            })
+            .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts.clone())
             .await
             .context("failed to connect main PostgreSQL pool")?;
@@ -186,17 +180,7 @@ impl DbPools {
             .max_connections(config.server.db_file_pool_connections)
             .idle_timeout(Duration::from_secs(30))
             .acquire_timeout(Duration::from_secs(5))
-            .after_release(|conn, _meta| {
-                Box::pin(async move {
-                    if conn.execute("RESET ROLE").await.is_err() {
-                        return Ok(false);
-                    }
-                    if conn.execute("RESET ALL").await.is_err() {
-                        return Ok(false);
-                    }
-                    Ok(true)
-                })
-            })
+            .after_release(|conn, _meta| Box::pin(reset(conn)))
             .connect_with(connect_opts)
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
