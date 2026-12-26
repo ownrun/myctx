@@ -10,8 +10,9 @@ use myctx_wire::content::{
     ContentDocumentDetailResponse, SecretRevealRequest, SecretRevealResponse,
 };
 
-use super::model::{DocPanel, SECRET_AUTOHIDE, SECRET_VISIBLE_CAP};
+use super::model::{DocPanel, SECRET_VISIBLE_CAP};
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::pages::documents::SECRET_AUTOHIDE;
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::ui::{
     AliveGuard, CopyButton, FlashError, Icon, IconName, IconSize, KeyedCopyFeedback,

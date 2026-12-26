@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, ImapFolder, McpAuditReason, SourceUuid, SpaceName};
+use myctx_types::{
+    AuditReason, DocumentUuid, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, SourceUuid, SpaceName,
+};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
@@ -14,10 +16,10 @@ use myctx_wire::sources::{
 
 use super::model::{
     CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedItemKey, FeedToast, FeedUndoEntry,
-    MAX_THREAD_IMPORT_MESSAGES, apply_thread_import_result, build_custom_import_fields,
-    chain_count, default_attachment_selection, dismiss_hit_on_server, email_preview_key,
-    hit_doc_id, hit_key, is_email_chain, member_preview_key, next_triage_candidate,
-    paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
+    apply_thread_import_result, build_custom_import_fields, chain_count,
+    default_attachment_selection, dismiss_hit_on_server, email_preview_key, hit_doc_id, hit_key,
+    is_email_chain, member_preview_key, next_triage_candidate, paperless_preview_key,
+    recompute_thread_aggregate, resolve_cached_external_key,
 };
 use super::state::FeedState;
 use crate::api::ApiClientError;
@@ -565,7 +567,7 @@ impl FeedState {
                             link_to_id: custom.link_to_id,
                             link_relation: custom.link_relation,
                             link_note: custom.link_note,
-                            reason: McpAuditReason::try_new(
+                            reason: AuditReason::try_new(
                                 "Selective Paperless import via web console",
                             )
                             .ok(),
@@ -596,7 +598,7 @@ impl FeedState {
                     link_to_id: custom.link_to_id,
                     link_relation: custom.link_relation,
                     link_note: custom.link_note,
-                    reason: McpAuditReason::try_new("Email chain import via web console").ok(),
+                    reason: AuditReason::try_new("Email chain import via web console").ok(),
                 };
                 client.import_source_email_thread(hit.source_id, &req).await
             } else {
@@ -618,10 +620,8 @@ impl FeedState {
                             link_to_id: custom.link_to_id,
                             link_relation: custom.link_relation,
                             link_note: custom.link_note,
-                            reason: McpAuditReason::try_new(
-                                "Selective email import via web console",
-                            )
-                            .ok(),
+                            reason: AuditReason::try_new("Selective email import via web console")
+                                .ok(),
                         };
                         client.import_source_email(hit.source_id, &req).await
                     }
@@ -736,10 +736,8 @@ impl FeedState {
             link_relation: active_link
                 .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
             link_note: None,
-            reason: McpAuditReason::try_new(
-                "Single message import from email chain via web console",
-            )
-            .ok(),
+            reason: AuditReason::try_new("Single message import from email chain via web console")
+                .ok(),
         };
         self.set_mutating.set(true);
         self.set_action_error.set(None);
@@ -1260,7 +1258,7 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: McpAuditReason::try_new(
+                                    reason: AuditReason::try_new(
                                         "Batch Paperless import via web console",
                                     )
                                     .ok(),
@@ -1290,7 +1288,7 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: McpAuditReason::try_new(
+                                    reason: AuditReason::try_new(
                                         "Batch email chain import via web console",
                                     )
                                     .ok(),
@@ -1319,7 +1317,7 @@ impl FeedState {
                                     link_to_id: active_link,
                                     link_relation,
                                     link_note: None,
-                                    reason: McpAuditReason::try_new(
+                                    reason: AuditReason::try_new(
                                         "Batch email import via web console",
                                     )
                                     .ok(),

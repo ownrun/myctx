@@ -417,8 +417,6 @@ pub enum ConsoleRoute {
     Settings(SettingsRoute),
 }
 
-const MAX_FILTER_TAGS: usize = 10;
-
 const MAX_HISTORY_VERSION: i32 = 100_000;
 const MAX_QUERY_LEN: usize = 200;
 const MAX_RETURN_TO_LEN: usize = 1024;
@@ -476,7 +474,7 @@ impl ConsoleRoute {
                     .iter()
                     .map(|t| t.trim())
                     .filter(|t| !t.is_empty())
-                    .take(MAX_FILTER_TAGS)
+                    .take(Tag::MAX_PER_DOCUMENT)
                     .collect();
                 if clean_tags.len() == 1 {
                     ser.append_pair("tag", clean_tags[0]);
@@ -889,7 +887,7 @@ impl ConsoleRoute {
                 let mut parsed_tags: Vec<String> = Vec::new();
                 if let Some(csv) = tags_csv {
                     csv.split(',').for_each(|part| {
-                        if parsed_tags.len() < MAX_FILTER_TAGS
+                        if parsed_tags.len() < Tag::MAX_PER_DOCUMENT
                             && let Ok(valid) = Tag::try_new(part)
                         {
                             let inner = valid.into_inner();
@@ -900,7 +898,7 @@ impl ConsoleRoute {
                     });
                 }
                 if let Some(single) = tag
-                    && parsed_tags.len() < MAX_FILTER_TAGS
+                    && parsed_tags.len() < Tag::MAX_PER_DOCUMENT
                     && let Ok(valid) = Tag::try_new(single)
                 {
                     let inner = valid.into_inner();

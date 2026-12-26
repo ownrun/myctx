@@ -6,7 +6,7 @@ use myctx_store::circles::{
     InviteCircleMemberParams, LinkDocumentCircleParams,
 };
 use myctx_store::documents as documents_domain;
-use myctx_types::{AuthScope, CircleName, LinkRelation, McpAuditReason, ShortDescription};
+use myctx_types::{AuditReason, AuthScope, CircleName, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 
 use super::{
@@ -88,7 +88,7 @@ pub async fn manage_circle(
                 || input.role.is_some(),
             "Only `include_archived` (optional) is valid for `action: \"list\"`.",
         )?;
-        McpAuditReason::try_optional(input.reason.as_deref())?;
+        AuditReason::try_optional(input.reason.as_deref())?;
         let include_archived = input.include_archived.unwrap_or(true);
         let known_users: Vec<String> = circles_domain::list_known_users(&deps.pools)
             .await?
@@ -141,7 +141,7 @@ pub async fn manage_circle(
         input.circle.as_deref(),
         format!("`circle` is required for `action: \"{act}\"`."),
     )?)?;
-    let reason = McpAuditReason::try_new(require_field(
+    let reason = AuditReason::try_new(require_field(
         input.reason.as_deref(),
         format!("`reason` is required for `action: \"{act}\"`."),
     )?)?
@@ -318,7 +318,7 @@ pub async fn manage_document_access(
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let document_id = parse_uuid(&input.id, "id")?;
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
     let act = action.as_str();
     let caller_role = &auth.db_role;
@@ -513,7 +513,7 @@ pub async fn manage_document_links(
         ));
     }
     let relation = LinkRelation::try_new(&input.relation)?.into_inner();
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
     let action = input.action;
 
     let note = match action {

@@ -12,7 +12,7 @@ use myctx_sources::sync::{
     ImportPaperlessRequest, ThreadMessages,
 };
 use myctx_types::{
-    DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, PaperlessDocId, ShortDescription,
+    AuditReason, DocumentTitle, DocumentUuid, LinkRelation, PaperlessDocId, ShortDescription,
     SourceUuid, SpaceName, Tag,
 };
 #[cfg(test)]
@@ -130,12 +130,12 @@ pub fn parse_email_preview_payload(
 }
 
 fn resolve_import_reason(
-    reason: Option<&McpAuditReason>,
+    reason: Option<&AuditReason>,
     default_reason: &'static str,
-) -> Result<McpAuditReason, AppError> {
+) -> Result<AuditReason, AppError> {
     match reason {
         Some(r) => Ok(r.clone()),
-        None => Ok(McpAuditReason::try_new(default_reason)?),
+        None => Ok(AuditReason::try_new(default_reason)?),
     }
 }
 
@@ -146,7 +146,7 @@ fn parse_import_options(
     link_to_id: Option<DocumentUuid>,
     link_relation: Option<&LinkRelation>,
     link_note: Option<&ShortDescription>,
-    reason: McpAuditReason,
+    reason: AuditReason,
 ) -> Result<ImportOptions, AppError> {
     Ok(ImportOptions {
         space,

@@ -1,15 +1,14 @@
 use myctx_store::secrets::SecretTarget;
 use myctx_types::{
-    DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation, McpAuditReason, SourceUuid,
-    SpaceName, Tag, UploadFilename,
+    AuditReason, DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation,
+    MAX_DOCUMENT_BODY_CHARS, SourceUuid, SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
 use uuid::Uuid;
 
 use super::documents::{
-    MAX_BODY_CHARS, ManageDocumentAction, ManageDocumentInput, normalize_search_aliases,
-    validate_body_offset,
+    ManageDocumentAction, ManageDocumentInput, normalize_search_aliases, validate_body_offset,
 };
 use super::files::{SearchFilesInput, UploadFileInput, decode_upload_content};
 use super::secrets::GetSecretInput;
@@ -92,11 +91,11 @@ fn normalize_tags_deduplicates_lowercases_and_sorts() -> anyhow::Result<()> {
 #[test]
 fn reason_and_external_key_validation() -> anyhow::Result<()> {
     assert_eq!(
-        McpAuditReason::try_new("  updated hotel  ")?.as_str(),
+        AuditReason::try_new("  updated hotel  ")?.as_str(),
         "updated hotel"
     );
-    assert!(McpAuditReason::try_new("   ").is_err());
-    assert!(McpAuditReason::try_new("x".repeat(201)).is_err());
+    assert!(AuditReason::try_new("   ").is_err());
+    assert!(AuditReason::try_new("x".repeat(AuditReason::MAX_CHARS + 1)).is_err());
 
     assert_eq!(
         ExternalKey::try_new(" google_doc:123 ")?.as_str(),
@@ -108,8 +107,8 @@ fn reason_and_external_key_validation() -> anyhow::Result<()> {
 
 #[rstest]
 #[case::zero(0, Ok(0))]
-#[case::max_allowed(MAX_BODY_CHARS as u32, Ok(MAX_BODY_CHARS as i32))]
-#[case::one_past_max(MAX_BODY_CHARS as u32 + 1, Err(ErrorCode::InvalidInput))]
+#[case::max_allowed(MAX_DOCUMENT_BODY_CHARS as u32, Ok(MAX_DOCUMENT_BODY_CHARS as i32))]
+#[case::one_past_max(MAX_DOCUMENT_BODY_CHARS as u32 + 1, Err(ErrorCode::InvalidInput))]
 #[case::i32_overflow(i32::MAX as u32 + 1, Err(ErrorCode::InvalidInput))]
 #[case::u32_max(u32::MAX, Err(ErrorCode::InvalidInput))]
 fn validate_body_offset_cases(
@@ -695,9 +694,9 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_types::{
         ApprovalUuid, AuditReason, AuthTxUuid, CircleName, DisplayName, DocumentUuid, ExternalKey,
-        FileUuid, ImapFolder, InviteTtlHours, LinkRelation, McpAuditReason, OidcIssuer,
-        OidcSubject, SecretRequestUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName,
-        SourceUuid, SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username,
+        FileUuid, ImapFolder, InviteTtlHours, LinkRelation, OidcIssuer, OidcSubject,
+        SecretRequestUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName, SourceUuid,
+        SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username,
     };
 
     let string_schemas = [
@@ -711,7 +710,6 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(Tag))?,
         serde_json::to_value(schema_for!(ExternalKey))?,
         serde_json::to_value(schema_for!(AuditReason))?,
-        serde_json::to_value(schema_for!(McpAuditReason))?,
         serde_json::to_value(schema_for!(LinkRelation))?,
         serde_json::to_value(schema_for!(ImapFolder))?,
         serde_json::to_value(schema_for!(SourceName))?,

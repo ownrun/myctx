@@ -13,12 +13,12 @@ use myctx_oauth::WebSessionUser;
 use myctx_store::agents::{self, AgentDocumentsFilter, AgentLimits};
 use myctx_store::documents as documents_domain;
 use myctx_store::secrets::{
-    self as secrets_domain, MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS, RevokeScope, SecretRead,
-    SingleApprovalAction, UpsertSecretParams,
+    self as secrets_domain, MAX_SECRET_DATA_BYTES, RevokeScope, SecretRead, SingleApprovalAction,
+    UpsertSecretParams,
 };
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, SecretFieldKey,
-    UploadFilename,
+    AgentId, AgentName, ApprovalUuid, AuditReason, DocumentUuid, FileUuid, MAX_BULK_ARCHIVE_IDS,
+    SecretFieldKey, UploadFilename,
 };
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{AgentDocumentsQuery, AgentLimitsRequest, NewAgentDefaults};
@@ -102,7 +102,6 @@ pub fn router() -> ConsoleRouter {
         )
 }
 
-const MAX_BULK_ARCHIVE_IDS: usize = 100;
 const MAX_SECRET_VERSIONS_LIST_LIMIT: i64 = 50;
 
 // ============================================================================
@@ -133,8 +132,6 @@ enum MutationError {
     NotObject,
     #[error("`data` must contain at least one field.")]
     EmptyObject,
-    #[error("`data` cannot contain more than {MAX_SECRET_KEYS} fields.")]
-    TooManyKeys,
     #[error("Duplicate secret field key after trimming.")]
     DuplicateKey,
     #[error("Secret values must not contain NUL bytes.")]
@@ -324,9 +321,6 @@ fn validate_put_secret_payload(
     };
     if map.is_empty() {
         return Err(MutationError::EmptyObject);
-    }
-    if map.len() > MAX_SECRET_KEYS {
-        return Err(MutationError::TooManyKeys);
     }
 
     let normalized = map.iter().try_fold(

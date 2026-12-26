@@ -74,7 +74,6 @@ fn multibyte_utf8_ascii_slug_inputs_report_char_errors_not_byte_length() {
 #[case::secret_field_key(ValidationError::from(SecretFieldKeyError::Empty))]
 #[case::external_key(ValidationError::from(ExternalKeyError::Empty))]
 #[case::audit_reason(ValidationError::from(AuditReasonError::Empty))]
-#[case::mcp_audit_reason(ValidationError::from(McpAuditReasonError::Empty))]
 #[case::link_relation(ValidationError::from(LinkRelationError::Empty))]
 #[case::imap_folder(ValidationError::from(ImapFolderError::Empty))]
 #[case::imap_uid(ValidationError::from(ImapUidError::Zero))]
@@ -190,7 +189,6 @@ fn validated_string_newtypes_support_direct_str_partial_eq_and_uniform_traits() 
     assert_string_newtype_ergonomics(tag, "travel");
     assert_string_newtype_ergonomics(ExternalKey::try_new("note:1")?, "note:1");
     assert_string_newtype_ergonomics(AuditReason::try_new("cleanup")?, "cleanup");
-    assert_string_newtype_ergonomics(McpAuditReason::try_new("update")?, "update");
     assert_string_newtype_ergonomics(LinkRelation::try_new("related_to")?, "related_to");
     assert_string_newtype_ergonomics(ImapFolder::try_new("INBOX")?, "INBOX");
     assert_string_newtype_ergonomics(SourceName::try_new("Main Mail")?, "Main Mail");

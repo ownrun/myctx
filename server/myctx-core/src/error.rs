@@ -4,12 +4,12 @@ use myctx_types::{
     AuthScope, AuthTxUuidError, BlobIdError, CircleNameError, DisplayNameError, DocumentTitleError,
     DocumentUuidError, EmailDomainError, ExternalKeyError, FileUuidError,
     GenerationCommitmentError, ImapFolderError, ImapUidError, ImapUidValidityError,
-    InvalidScopeCombination, InviteTtlHoursError, LinkRelationError, McpAuditReasonError,
-    OidcIssuerError, OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, S3BucketError,
-    S3PrefixError, S3RegionError, SecretFieldKeyError, SecretRequestUuidError, SessionUuidError,
-    Sha256HexError, ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError,
-    SpaceNameError, StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError,
-    TagError, UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
+    InvalidScopeCombination, InviteTtlHoursError, LinkRelationError, OidcIssuerError,
+    OidcProviderIdError, OidcSubjectError, PaperlessDocIdError, S3BucketError, S3PrefixError,
+    S3RegionError, SecretFieldKeyError, SecretRequestUuidError, SessionUuidError, Sha256HexError,
+    ShortDescriptionError, SourceNameError, SourcePrefixError, SourceUuidError, SpaceNameError,
+    StoreBlobUriError, StoreIdError, StoreNameError, StoredOidcIssuerError, TagError,
+    UploadFilenameError, UploadUuidError, UserIdError, UsernameError, ValidationError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -431,6 +431,10 @@ impl AppError {
                         "member_not_found" => {
                             Self::tool(ErrorCode::InvalidInput, "Target member does not exist.")
                         }
+                        _ if constraint == "secrets_data_max_bytes" => Self::tool(
+                            ErrorCode::InvalidInput,
+                            "The secret is too large to store. Use fewer fields or shorter values.",
+                        ),
                         _ => Self::tool(
                             ErrorCode::InvalidInput,
                             "Input violated a database validation constraint (check space, circle, title, mime_type, or file size).",
@@ -604,7 +608,6 @@ impl_from_validation_error!(
     SecretFieldKeyError,
     ExternalKeyError,
     AuditReasonError,
-    McpAuditReasonError,
     LinkRelationError,
     ImapFolderError,
     ImapUidError,

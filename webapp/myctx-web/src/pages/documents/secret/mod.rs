@@ -19,11 +19,12 @@ use myctx_wire::content::{
 
 pub(in crate::pages::documents) use self::model::extract_secret_entries;
 use self::model::{
-    MAX_KEY_CHARS, MAX_SECRET_FIELDS, SECRET_AUTOHIDE, SecretFieldRow, granted_agents_by_field,
-    restored_message, saved_message, secret_data_to_rows, validate_secret_rows,
+    MAX_KEY_CHARS, SecretFieldRow, granted_agents_by_field, restored_message, saved_message,
+    secret_data_to_rows, validate_secret_rows,
 };
 use self::reads::SecretReads;
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::pages::documents::SECRET_AUTOHIDE;
 use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, FlashError, GenCounter, Icon,
@@ -642,9 +643,7 @@ pub fn SecretPanel(
                                 <button
                                     type="button"
                                     class="btn btn-sm"
-                                    disabled=move || {
-                                        busy.get() || edit_rows.get().len() >= MAX_SECRET_FIELDS
-                                    }
+                                    disabled=move || busy.get()
                                     on:click=move |_| {
                                         let id = next_row_id.get_value() + 1;
                                         next_row_id.set_value(id);

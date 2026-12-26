@@ -6,9 +6,9 @@ use jiff::civil::Date;
 use myctx_core::error::AppError;
 pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_types::{
-    DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    McpAuditReason, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, UserId,
-    Username,
+    AuditReason, DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
+    LinkRelation, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, ShortDescription, SourceName,
+    SourceUuid, SpaceName, UserId, Username,
 };
 use serde::{Serialize, Serializer};
 
@@ -16,8 +16,6 @@ use super::SourceSyncEngine;
 use crate::email::EmailAttachmentMeta;
 use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
-
-pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 
 #[expect(
     clippy::ref_option,
@@ -387,7 +385,7 @@ pub struct ImportOptions {
     pub title: Option<DocumentTitle>,
     pub tags: Vec<String>,
     pub link: Option<ImportLink>,
-    pub reason: McpAuditReason,
+    pub reason: AuditReason,
 }
 
 /// Input parameters for an individual email import.

@@ -11,9 +11,7 @@ use myctx_sources::{
     ImapSearchRequest, ImportEmailRequest, ImportEmailThreadRequest, ImportPaperlessRequest,
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
-use myctx_types::{
-    AuthScope, DocumentTitle, ImapFolder, McpAuditReason, SourceName, SpaceName, Tag,
-};
+use myctx_types::{AuditReason, AuthScope, DocumentTitle, ImapFolder, SourceName, SpaceName, Tag};
 use rmcp::model::CallToolResult;
 use serde_json::json;
 
@@ -514,7 +512,7 @@ pub async fn import_source_document(
         input.link_relation.as_deref(),
         input.link_note.as_deref(),
     )?;
-    let reason = McpAuditReason::try_new(input.reason)?;
+    let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
         title,
@@ -548,10 +546,10 @@ pub async fn import_source_document(
                         "`thread_messages` is mutually exclusive with `folder`, `uid`, and `uidvalidity`.",
                     ));
                 }
-                if !(1..=myctx_sources::MAX_THREAD_IMPORT_MESSAGES).contains(&raw_messages.len()) {
+                if !(1..=myctx_types::MAX_THREAD_IMPORT_MESSAGES).contains(&raw_messages.len()) {
                     return Err(AppError::BadRequest(format!(
                         "Provide between 1 and {} email references.",
-                        myctx_sources::MAX_THREAD_IMPORT_MESSAGES
+                        myctx_types::MAX_THREAD_IMPORT_MESSAGES
                     )));
                 }
                 let refs: Vec<ImapMessageFetchRef> = raw_messages

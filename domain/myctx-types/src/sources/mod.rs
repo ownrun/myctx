@@ -9,6 +9,9 @@ use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::macros::to_ascii_lowercase_string;
 
+/// Most messages that one thread import takes.
+pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
+
 // ============================================================================
 // Source & Sync Enums
 // ============================================================================

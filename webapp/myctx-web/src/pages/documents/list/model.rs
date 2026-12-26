@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use myctx_types::{DocumentSortOrder, DocumentUuid};
+use myctx_types::{DocumentSortOrder, DocumentUuid, Tag};
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
 
 pub(super) const INLINE_DEBOUNCE: Duration = Duration::from_millis(180);
-pub(super) const MAX_FILTER_TAGS: usize = 10;
-pub(super) const MAX_BULK_SELECT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum DocTableKey {
@@ -189,12 +187,12 @@ pub(super) fn resolve_effective_sort(
     default_sort_for_view(searching, expiring)
 }
 
-/// Toggle `tag_val` in `current`. Returns `None` when adding would exceed `MAX_FILTER_TAGS`.
+/// Toggle `tag_val` in `current`. Returns `None` when adding would exceed `Tag::MAX_PER_DOCUMENT`.
 pub(super) fn toggle_tag_list(mut current: Vec<String>, tag_val: String) -> Option<Vec<String>> {
     if let Some(pos) = current.iter().position(|t| t == &tag_val) {
         current.remove(pos);
         Some(current)
-    } else if current.len() < MAX_FILTER_TAGS {
+    } else if current.len() < Tag::MAX_PER_DOCUMENT {
         current.push(tag_val);
         Some(current)
     } else {

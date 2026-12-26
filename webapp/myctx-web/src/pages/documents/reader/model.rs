@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use myctx_text::markdown::HeadingEntry;
 use myctx_types::{DocumentUuid, SourcePrefix, UserId};
@@ -9,7 +8,6 @@ use crate::editor::LocalDraftBackup;
 pub use crate::routes::{DocPanel, HistoryMode};
 use crate::ui::format_relative_past;
 
-pub(super) const SECRET_AUTOHIDE: Duration = Duration::from_secs(60);
 pub(super) const INSPECTOR_OPEN_STORAGE_KEY: &str = "lc_reader_inspector_open";
 
 pub(super) const LOCAL_DRAFT_PREFIX: &str = "lc_doc_draft:";

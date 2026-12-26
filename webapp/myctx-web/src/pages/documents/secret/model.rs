@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use myctx_wire::agents::{ApprovalDecision, SecretApprovalView};
 use myctx_wire::content::SecretUpsertOutcome;
 
-pub(super) const MAX_SECRET_FIELDS: usize = 64;
 pub(super) const MAX_KEY_CHARS: usize = 128;
-pub(super) const SECRET_AUTOHIDE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct OriginalSecretValue {
@@ -108,8 +105,6 @@ pub(super) enum SecretFieldsError {
     DuplicateKey(String),
     #[error("Add at least one named field before saving.")]
     Empty,
-    #[error("A vault secret can contain at most {MAX_SECRET_FIELDS} fields.")]
-    TooManyFields,
 }
 
 pub(super) fn validate_secret_rows(
@@ -132,9 +127,6 @@ pub(super) fn validate_secret_rows(
     })?;
     if map.is_empty() {
         return Err(SecretFieldsError::Empty);
-    }
-    if map.len() > MAX_SECRET_FIELDS {
-        return Err(SecretFieldsError::TooManyFields);
     }
     Ok(serde_json::Value::Object(map))
 }

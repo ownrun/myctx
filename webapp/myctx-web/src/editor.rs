@@ -491,7 +491,6 @@ fn build_auto_edit_reason(
     old_tags: &[String],
     tags_change: Option<&[String]>,
 ) -> String {
-    const MAX_REASON_CHARS: usize = 500;
     let mut parts: Vec<&'static str> = Vec::with_capacity(3);
     if title_change.is_some() {
         parts.push("title");
@@ -542,7 +541,7 @@ fn build_auto_edit_reason(
         });
         if !changes.is_empty() && changes.len() <= 4 {
             let detail = format!("Updated tags ({})", changes.join(", "));
-            if detail.chars().count() <= MAX_REASON_CHARS {
+            if detail.chars().count() <= AuditReason::MAX_CHARS {
                 return detail;
             }
         }
@@ -552,14 +551,14 @@ fn build_auto_edit_reason(
         && let Some(new_body) = body_change
     {
         let summary = summarize_body_change(old_body, new_body);
-        return summary.chars().take(MAX_REASON_CHARS).collect();
+        return summary.chars().take(AuditReason::MAX_CHARS).collect();
     }
     let label = match parts.as_slice() {
         [a, b] => format!("Updated {a} and {b}"),
         [a, b, c] => format!("Updated {a}, {b}, and {c}"),
         _ => "Updated document".to_string(),
     };
-    label.chars().take(MAX_REASON_CHARS).collect()
+    label.chars().take(AuditReason::MAX_CHARS).collect()
 }
 
 fn same_tag_set(a: &[String], b: &[String]) -> bool {

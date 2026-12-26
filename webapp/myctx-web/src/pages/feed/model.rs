@@ -18,7 +18,6 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::sources::parse_csv_list;
 use crate::routes::{FeedStatusFilter, LinkRelationPreset};
 
-pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 pub const MAX_BATCH_SELECT: usize = 50;
 pub(super) const DEFAULT_PREVIEW_BODY_CHARS: usize = 20_000;
 

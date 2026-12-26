@@ -10,8 +10,7 @@ use myctx_files::{
 use myctx_store::files::{UploadDocument, check_upload_document};
 use myctx_store::{FileSearch, browse_files, load_active_file_meta};
 use myctx_types::{
-    AuditReason, AuthScope, DocumentUuid, FileUuid, McpAuditReason, ShortDescription,
-    UploadFilename,
+    AuditReason, AuthScope, DocumentUuid, FileUuid, ShortDescription, UploadFilename,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 
@@ -180,7 +179,7 @@ pub async fn create_upload_link(
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
     let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
-    let reason = match McpAuditReason::try_optional(input.reason.as_deref())? {
+    let reason = match AuditReason::try_optional(input.reason.as_deref())? {
         Some(reason) => AuditReason::try_new(reason.as_str())?,
         None => AuditReason::try_new("mobile file upload")?,
     };
@@ -248,7 +247,7 @@ pub async fn upload_file(
     let replace_file_id: Option<FileUuid> =
         parse_opt_uuid(input.replace_file_id.as_deref(), "replace_file_id")?;
     let filename = UploadFilename::try_new(&input.filename)?.into_inner();
-    let reason = McpAuditReason::try_new(&input.reason)?.into_inner();
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
 
     let description =
         ShortDescription::try_new(input.description.unwrap_or_default())?.into_inner();

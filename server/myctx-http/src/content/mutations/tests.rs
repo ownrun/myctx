@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use myctx_core::types::AclRole;
 use myctx_store::access_role;
-use myctx_store::secrets::{MAX_SECRET_DATA_BYTES, MAX_SECRET_KEYS};
+use myctx_store::secrets::MAX_SECRET_DATA_BYTES;
 use rstest::rstest;
 
 use super::*;
@@ -155,29 +155,6 @@ fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
         };
         assert!(validate_put_secret_payload(&bad).is_err());
     });
-
-    // Key count boundary: 64 accepted, 65 rejected.
-    let mut map_64 = serde_json::Map::new();
-    (0..MAX_SECRET_KEYS).for_each(|i| {
-        map_64.insert(format!("k{i}"), serde_json::json!("v"));
-    });
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::Value::Object(map_64.clone()),
-            expected_version: None,
-            reason: None,
-        })
-        .is_ok()
-    );
-    map_64.insert("k_extra".to_string(), serde_json::json!("v"));
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::Value::Object(map_64),
-            expected_version: None,
-            reason: None,
-        })
-        .is_err()
-    );
 
     // Key length & char checks: 128 accepted, 129 rejected, blank/control/duplicate rejected.
     let ok_key = "a".repeat(128);

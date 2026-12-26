@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use jiff::civil::date;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
 use myctx_types::{
-    DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation, McpAuditReason,
+    AuditReason, DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
     ShortDescription, SourceName, SpaceName, Tag,
 };
 
@@ -458,7 +458,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
         link_to_id: Some(target_id),
         link_relation: Some(LinkRelation::try_new("Evidence_For")?),
         link_note: Some(ShortDescription::try_new("  Ticket PDF ")?),
-        reason: Some(McpAuditReason::try_new("  Import flight ticket ")?),
+        reason: Some(AuditReason::try_new("  Import flight ticket ")?),
     };
     let req_full = parse_email_import_payload(source_id, &full)?;
     assert_eq!(
@@ -528,7 +528,7 @@ fn parse_email_import_payload_validates_defaults_tags_and_links() -> anyhow::Res
             "folder": "INBOX",
             "uid": 1,
             "uidvalidity": 1,
-            "reason": "r".repeat(201)
+            "reason": "r".repeat(AuditReason::MAX_CHARS + 1)
         }))
         .is_err()
     );

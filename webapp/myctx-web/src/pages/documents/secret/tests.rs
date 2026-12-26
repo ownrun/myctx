@@ -5,9 +5,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::model::{
-    MAX_KEY_CHARS, MAX_SECRET_FIELDS, SecretFieldRow, SecretFieldsError, extract_secret_entries,
-    format_secret_val, granted_agents_by_field, restored_message, saved_message,
-    secret_data_to_rows, validate_secret_rows,
+    MAX_KEY_CHARS, SecretFieldRow, SecretFieldsError, extract_secret_entries, format_secret_val,
+    granted_agents_by_field, restored_message, saved_message, secret_data_to_rows,
+    validate_secret_rows,
 };
 
 const AGENT_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -274,19 +274,6 @@ fn validate_secret_rows_enforces_empty_key_length_and_field_count_limits() {
     assert!(matches!(
         validate_secret_rows(&too_long_key),
         Err(SecretFieldsError::KeyTooLong)
-    ));
-
-    let exact_max_fields: Vec<SecretFieldRow> = (0..MAX_SECRET_FIELDS)
-        .map(|i| text_row(i as u64, format!("field_{i}"), "v"))
-        .collect();
-    assert!(validate_secret_rows(&exact_max_fields).is_ok());
-
-    let too_many_fields: Vec<SecretFieldRow> = (0..=MAX_SECRET_FIELDS)
-        .map(|i| text_row(i as u64, format!("field_{i}"), "v"))
-        .collect();
-    assert!(matches!(
-        validate_secret_rows(&too_many_fields),
-        Err(SecretFieldsError::TooManyFields)
     ));
 }
 

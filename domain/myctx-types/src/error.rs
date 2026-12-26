@@ -5,7 +5,7 @@ use crate::auth::{
     StoredOidcIssuerError, UsernameError,
 };
 use crate::content::{
-    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError, McpAuditReasonError,
+    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError,
     ShortDescriptionError, TagError,
 };
 use crate::ids::{
@@ -73,8 +73,6 @@ pub enum ValidationError {
     ExternalKey(#[from] ExternalKeyError),
     #[error(transparent)]
     AuditReason(#[from] AuditReasonError),
-    #[error(transparent)]
-    McpAuditReason(#[from] McpAuditReasonError),
     #[error(transparent)]
     LinkRelation(#[from] LinkRelationError),
     #[error(transparent)]

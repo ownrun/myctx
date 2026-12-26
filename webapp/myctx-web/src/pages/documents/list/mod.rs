@@ -11,15 +11,15 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SpaceName};
+use myctx_types::{DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SpaceName, Tag};
 use myctx_wire::content::{
     ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
 };
 
 use self::bulk::{BulkActionBar, BulkSelectState};
 use self::model::{
-    INLINE_DEBOUNCE, MAX_FILTER_TAGS, append_unique_documents, default_sort_for_view,
-    resolve_effective_sort, toggle_tag_list,
+    INLINE_DEBOUNCE, append_unique_documents, default_sort_for_view, resolve_effective_sort,
+    toggle_tag_list,
 };
 use self::table::DocumentTable;
 use self::toolbar::{
@@ -368,7 +368,8 @@ pub fn DocumentsView(
     let toggle_tag = move |tag_val: String| {
         let Some(next) = toggle_tag_list(tags.get_untracked(), tag_val) else {
             let _ = on_flash.try_run(FlashMessage::err(format!(
-                "You can filter by at most {MAX_FILTER_TAGS} tags."
+                "You can filter by at most {} tags.",
+                Tag::MAX_PER_DOCUMENT
             )));
             return;
         };
