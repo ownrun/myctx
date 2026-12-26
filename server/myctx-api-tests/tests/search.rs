@@ -1041,12 +1041,17 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
          ), stored AS (
            INSERT INTO vault.blobs(sha256,size_bytes,uri) VALUES
              ($2,13,$3), (repeat('e',64),9,'store:main/v1/'||gen_random_uuid())
+         ), file AS MATERIALIZED (
+           SELECT uuidv7() AS entry, * FROM (VALUES
+             ('database.txt',$1,false), ('folder.txt',$2,false),
+             ('secret.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
+           ) file(name,sha256,secret)
+         ), entry AS (
+           INSERT INTO vault.entries(id,document_id,kind,is_secret)
+           SELECT entry, id, 'file', secret FROM document, file
          )
-         INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
-         SELECT id, name, 'text/plain', sha256, secret FROM document, (VALUES
-           ('database.txt',$1,false), ('folder.txt',$2,false),
-           ('secret.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
-         ) file(name,sha256,secret)",
+         INSERT INTO vault.file_versions(entry_id,revision,filename,mime_type,checksum)
+         SELECT entry, 1, name, 'text/plain', sha256 FROM file",
     )
     .bind(database)
     .bind(folder.sha256_hex.as_str())
@@ -1074,7 +1079,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
             }
         }
         let read = sqlx::query_scalar(
-            "SELECT f.filename FROM vault.file_pages p JOIN vault.files f ON f.id = p.file_id
+            "SELECT f.filename FROM vault.file_pages p JOIN vault.file_versions f ON f.id = p.file_id
              ORDER BY f.filename",
         )
         .fetch_all(admin)
