@@ -35,7 +35,7 @@ async fn prepared_database_tracks_migrations_and_releases_roles() -> Result<()> 
 async fn server_requires_its_exact_schema() -> Result<()> {
     isolated(async |db| {
         let proxy = PgPool::connect(&db.prepare().await?).await?;
-        myctx::check_schema_version(&proxy).await?;
+        myctx_database::check_version(&proxy).await?;
         let newest = "(SELECT max(version) FROM public._sqlx_migrations)";
         for change in [
             "UPDATE public._sqlx_migrations SET success = false WHERE version =",
@@ -45,7 +45,7 @@ async fn server_requires_its_exact_schema() -> Result<()> {
             db.admin
                 .execute(sqlx::AssertSqlSafe(format!("{change} {newest}")))
                 .await?;
-            let error = myctx::check_schema_version(&proxy)
+            let error = myctx_database::check_version(&proxy)
                 .await
                 .err()
                 .context("accepted another schema")?;
@@ -62,7 +62,7 @@ async fn server_requires_its_exact_schema() -> Result<()> {
         db.admin
             .execute("COMMENT ON SCHEMA context IS 'access rules of another version'")
             .await?;
-        let error = myctx::check_schema_version(&proxy)
+        let error = myctx_database::check_version(&proxy)
             .await
             .err()
             .context("accepted other rules")?;
@@ -79,7 +79,7 @@ async fn server_requires_its_exact_schema() -> Result<()> {
                  FROM public._sqlx_migrations ORDER BY version DESC LIMIT 1",
             )
             .await?;
-        let error = myctx::check_schema_version(&proxy)
+        let error = myctx_database::check_version(&proxy)
             .await
             .err()
             .context("accepted another schema")?;

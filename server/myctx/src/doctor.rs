@@ -261,8 +261,8 @@ async fn check_postgres_and_rls(config: &Config) -> DoctorCheck {
     let result = async {
         let pools = DbPools::connect(config).await?;
         let check_res = async {
-            crate::check_schema_version(pools.main_pool()).await?;
-            crate::check_secret_key(config, pools.main_pool()).await?;
+            myctx_database::check_version(pools.main_pool()).await?;
+            crate::admin_cli::database::check_secret_key(config, pools.main_pool()).await?;
             let users = boot_self_check(&pools).await?;
             if config.sources.enabled {
                 verify_ingest_schema(&pools).await?;

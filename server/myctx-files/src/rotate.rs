@@ -2,12 +2,11 @@ use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::{BlobStore as _, EncryptedStore, StoreLockGuard};
 use myctx_core::config::RecipientPolicy;
+use myctx_core::owner::assert_owner;
 use myctx_core::types::BlobRef;
 use myctx_types::{StoreId, StoreName};
 use serde::Serialize;
 use sqlx::PgPool;
-
-use crate::gc::assert_db_owner_context;
 
 /// Default bounded concurrent row workers for `keys rotate-gen --from <X> --to <Y>`.
 pub const DEFAULT_ROTATE_GEN_CONCURRENCY: usize = 4;
@@ -130,7 +129,7 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
         );
     }
 
-    assert_db_owner_context(pool)
+    assert_owner(pool)
         .await
         .context("keys rotate-gen MUST connect as PostgreSQL owner role `context`")?;
 

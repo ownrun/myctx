@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
-use myctx::{
-    RevertArgs, SearchLanguagesArgs, check_schema_version, cmd_migrate, cmd_revert,
-    cmd_search_languages,
+use myctx::admin_cli::database::{
+    RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
+use myctx_database::check_version;
 use myctx_database_tests::{describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
@@ -131,7 +131,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
 #[tokio::test]
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
-        let ctx_pool = myctx::connect(&db.owner_url).await?;
+        let ctx_pool = connect(&db.owner_url).await?;
         let error = cmd_migrate(&ctx_pool)
             .await
             .err()
@@ -234,7 +234,7 @@ async fn migrator_and_revert() -> Result<()> {
             "unexpected revert error: {msg}"
         );
         // A refused revert keeps the rules.
-        check_schema_version(&ctx_pool).await?;
+        check_version(&ctx_pool).await?;
         ctx_pool.close().await;
         Ok(())
     })
@@ -254,7 +254,7 @@ const OTHER_RULES: &str = "COMMENT ON SCHEMA context IS 'access rules of another
 async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = myctx::connect(&db.owner_url).await?;
+        let owner = connect(&db.owner_url).await?;
         let expected = policies(&owner).await?;
         owner
             .execute(
@@ -282,7 +282,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         owner.execute("DROP VIEW public.report").await?;
 
         cmd_migrate(&owner).await?;
-        check_schema_version(&owner).await?;
+        check_version(&owner).await?;
         assert_eq!(policies(&owner).await?, expected);
         let left: bool = sqlx::query_scalar(
             "SELECT to_regproc('context.obsolete') IS NOT NULL
@@ -314,7 +314,7 @@ const EMBEDDINGS: &str = "
 async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = myctx::connect(&db.owner_url).await?;
+        let owner = connect(&db.owner_url).await?;
         let to_separate_copies = RevertArgs {
             database_url: None,
             steps: None,
@@ -400,7 +400,7 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
 async fn embeddings_move_to_pgvector() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = myctx::connect(&db.owner_url).await?;
+        let owner = connect(&db.owner_url).await?;
         owner.execute(EMBEDDINGS).await?;
         let check = async |storage: &str| -> Result<()> {
             let preserved: bool = sqlx::query_scalar(
@@ -435,7 +435,7 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
 async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()> {
     isolated(async |db| {
         db.prepare().await?;
-        let owner = myctx::connect(&db.owner_url).await?;
+        let owner = connect(&db.owner_url).await?;
         db.create_user("ana").await?;
         let key = "SELECT encode(key_bytes, 'hex') FROM mcp.approval_binding_key";
         let before: String = sqlx::query_scalar(key).fetch_one(&owner).await?;
@@ -462,7 +462,7 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
             let upgraded = cmd_migrate(&owner).await;
             if supported {
                 upgraded?;
-                check_schema_version(&owner).await?;
+                check_version(&owner).await?;
                 cmd_revert(&owner, &to_baseline).await?;
             } else {
                 let error = upgraded.err().context("upgraded tables it does not know")?;

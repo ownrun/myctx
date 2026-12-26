@@ -7,6 +7,7 @@ use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
+use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_types::{CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId};
 use rand::Rng as _;
 use serde::Serialize;
@@ -14,7 +15,6 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::bootstrap::assert_owner_role;
 use super::users::{USERS_LOCK_KEY, resolve_user};
 
 const INVITE_LOCK_KEY: i64 = 7103;
@@ -147,15 +147,9 @@ pub async fn revoke_user_sessions(
     pool: &PgPool,
     target_user: Option<&str>,
 ) -> Result<RevokeSessionsOutcome> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI revoke sessions', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI revoke sessions").await?;
 
     let outcome = if let Some(raw) = target_user {
         let user = resolve_user(&mut *tx, raw, true).await?;
@@ -199,7 +193,7 @@ pub async fn revoke_user_sessions(
 }
 
 pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result<CreatedInvite> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let ttl_hours = InviteTtlHours::try_new(args.ttl_hours)?;
 
     let allowed_issuer = match args.provider.as_deref().map(str::trim) {
@@ -227,13 +221,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     let (token, token_hash) = generate_invite_token();
     let invite_url = format_invite_url(args.public_base_url.as_deref(), &token)?;
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users invite', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users invite").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(INVITE_LOCK_KEY)
         .execute(&mut *tx)
@@ -355,7 +343,7 @@ pub async fn list_user_identities(
     pool: &PgPool,
     raw_user: &str,
 ) -> Result<(UserId, String, Vec<UserIdentityListItem>)> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let target = resolve_user(pool, raw_user, false).await?;
     let rows = sqlx::query(
         "SELECT issuer, subject, email, email_verified, tokens_valid_after, created_at, last_login_at
@@ -383,7 +371,7 @@ pub async fn list_user_identities(
 }
 
 pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<()> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let issuer = OidcIssuer::try_new(&args.issuer)?.into_inner();
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
     let email = args.email.trim().to_string();
@@ -391,13 +379,7 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
         anyhow::bail!("--email-verified requires a non-empty --email");
     }
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users link', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users link").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)
@@ -479,17 +461,11 @@ pub async fn link_user_identity(pool: &PgPool, args: &UsersLinkArgs) -> Result<(
 }
 
 pub async fn unlink_user_identity(pool: &PgPool, args: &UsersUnlinkArgs) -> Result<u64> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let issuer = OidcIssuer::try_new(&args.issuer)?.into_inner();
     let subject = OidcSubject::try_new(&args.sub)?.into_inner();
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users unlink', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users unlink").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)

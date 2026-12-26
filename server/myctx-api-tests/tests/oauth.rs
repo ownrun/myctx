@@ -9,10 +9,11 @@ use http::{StatusCode, header};
 use jiff::Timestamp;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use myctx::admin_cli::auth::revoke_user_sessions;
+use myctx::admin_cli::database::connect;
 use myctx::config::Config;
 use myctx::files::{FilesState, run_gc_blobs};
 use myctx::oauth::{OAuthState, encode_identity_id, hash_token};
-use myctx::revoke_user_sessions;
 use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
@@ -607,7 +608,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert!(raw_bytes.starts_with(b"%PDF-1.7"));
 
     // 7. Revoking user sessions advances `tokens_valid_after` and invalidates both prior JWTs and capability links.
-    let owner = myctx::connect(&env.context_url).await?;
+    let owner = connect(&env.context_url).await?;
     let revoked = revoke_user_sessions(&owner, Some(&jit_username)).await?;
     owner.close().await;
     assert_eq!(revoked.users_updated, 1);

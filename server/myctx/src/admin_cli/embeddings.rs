@@ -1,10 +1,12 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use myctx_core::config::EmbeddingBackend;
+use myctx_core::owner::assert_owner;
 use myctx_store::embeddings::check_provider;
 use sqlx::PgPool;
 
-use super::{DatabaseUrlArg, assert_owner_role};
+use super::database::DatabaseUrlArg;
+use super::embedding_models::{self, ModelAction};
 
 #[derive(Debug, Clone, Args)]
 pub struct EmbeddingsArgs {
@@ -18,7 +20,7 @@ pub struct EmbeddingsArgs {
 enum Action {
     /// Manage embedding models and monitor background indexing.
     #[command(subcommand)]
-    Models(super::ModelAction),
+    Models(ModelAction),
     /// Send fixed test sentences to each configured provider. Changes nothing.
     Check,
     /// Enroll new targets for notes, ordinary files and eligible queries.
@@ -78,10 +80,10 @@ async fn check() -> Result<()> {
 }
 
 pub async fn cmd_embeddings(pool: &PgPool, args: &EmbeddingsArgs) -> Result<()> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let enrollment = match &args.action {
         Some(Action::Models(action)) => {
-            return super::embedding_models::command(pool, action).await;
+            return embedding_models::command(pool, action).await;
         }
         Some(Action::Check) => return check().await,
         Some(Action::Enable(t) | Action::Upgrade(t)) => Some((true, t)),

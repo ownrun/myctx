@@ -1,12 +1,11 @@
 use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
 use myctx_core::config::S3StoreCliConfig;
+use myctx_core::owner::assert_owner;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{FileUuid, MultipartUploadStatus, StoreId, StoreName, UploadUuid};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
-
-use crate::gc::assert_db_owner_context;
 
 /// Summary report returned by `myctx keys --store <name> drain-uploads`.
 #[derive(Debug, Clone, Serialize)]
@@ -38,7 +37,7 @@ pub async fn run_keys_drain_uploads(
         anyhow::bail!("--gen must be >= 1");
     }
 
-    assert_db_owner_context(pool)
+    assert_owner(pool)
         .await
         .context("keys drain-uploads MUST connect as PostgreSQL owner role `context`")?;
 

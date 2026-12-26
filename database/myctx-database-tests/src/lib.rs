@@ -294,9 +294,7 @@ impl TestDatabase {
         // setup.sql grants access in each database but also updates cluster-wide settings.
         let mut roles = ROLES.lock().await;
         self.admin.execute(myctx_database::SETUP_SQL).await?;
-        let mut owner = PgConnection::connect(&self.owner_url).await?;
-        myctx_database::migrate(&mut owner).await?;
-        owner.close().await?;
+        myctx_database::migrate(PgConnection::connect(&self.owner_url).await?).await?;
         if roles.proxy.is_none() {
             let password = Uuid::now_v7().simple().to_string();
             self.admin

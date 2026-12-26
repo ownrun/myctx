@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, Connection, PgConnection};
 
-use super::bootstrap::{cmd_check, cmd_migrate, owner_pool_options};
+use super::database::{cmd_check, cmd_migrate, owner_pool_options};
 
 #[derive(Debug, Clone, Args)]
 pub struct BootstrapArgs {

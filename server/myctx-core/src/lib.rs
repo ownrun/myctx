@@ -2,6 +2,7 @@ pub mod audit;
 pub mod db;
 pub mod error;
 pub mod net;
+pub mod owner;
 pub mod row;
 pub mod time;
 pub mod types;

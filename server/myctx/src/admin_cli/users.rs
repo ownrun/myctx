@@ -8,6 +8,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::config::parse_32_byte_key;
 use myctx_core::format_ts;
+use myctx_core::owner::{assert_owner, begin_owner_tx};
 use myctx_sources::{CredentialKeyVersion, SourceCipher, SourceConfig, SourceKind, SourceRecord};
 use myctx_types::{CircleName, DisplayName, OidcIssuer, OidcSubject, UserId, Username};
 use serde::Serialize;
@@ -19,7 +20,7 @@ use super::auth::{
     UsersRevokeSessionsArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
     list_user_identities, revoke_user_sessions, unlink_user_identity,
 };
-use super::bootstrap::{assert_owner_role, connect, resolve_owner_database_url};
+use super::database::{connect, resolve_owner_database_url};
 
 pub const USERS_LOCK_KEY: i64 = 7104;
 
@@ -382,7 +383,7 @@ pub async fn resolve_user<'e>(
 }
 
 pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let rows = sqlx::query(
         "SELECT
            u.id,
@@ -442,7 +443,7 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserListItem>> {
 }
 
 pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let username = Username::try_new(&args.username)?.into_inner();
     let display_name = DisplayName::try_new(&args.display_name)?.into_inner();
 
@@ -456,13 +457,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
         _ => anyhow::bail!("--oidc-issuer and --oidc-sub must be provided together"),
     };
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users add', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users add").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)
@@ -517,7 +512,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
 }
 
 pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let new_username = args.rename.as_deref().map(validate_username).transpose()?;
     let display_name = args
         .display_name
@@ -529,13 +524,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
         anyhow::bail!("specify at least one of --rename or --display-name");
     }
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users update', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users update").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)
@@ -569,15 +558,9 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
 }
 
 pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users disable', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users disable").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)
@@ -648,15 +631,9 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
 }
 
 pub async fn enable_user(pool: &PgPool, raw_user: &str) -> Result<()> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users enable', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users enable").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)
@@ -1436,7 +1413,7 @@ pub async fn merge_users(
     args: &UsersMergeArgs,
     sources_cipher_override: Option<&SourceCipher>,
 ) -> Result<MergeReport> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
     let env_cipher = if sources_cipher_override.is_none() {
         load_optional_sources_cipher_from_env()?
@@ -1445,13 +1422,7 @@ pub async fn merge_users(
     };
     let cipher = sources_cipher_override.or(env_cipher.as_ref());
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'CLI users merge', true)")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = begin_owner_tx(pool, "CLI users merge").await?;
     sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1)")
         .bind(USERS_LOCK_KEY)
         .execute(&mut *tx)
@@ -1527,7 +1498,7 @@ pub async fn merge_users(
 }
 
 pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
     let circle_rows = sqlx::query(
         "SELECT
@@ -1623,7 +1594,7 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
 }
 
 pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<OwnershipInspectReport> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let user = resolve_user(pool, raw_user, false).await?;
     let (_, _, identities) = list_user_identities(pool, &user.id.to_string()).await?;
 
@@ -1692,18 +1663,10 @@ pub async fn ownership_transfer_circle(
     pool: &PgPool,
     args: &OwnershipTransferCircleArgs,
 ) -> Result<TransferOutcome> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let circle = CircleName::try_new(&args.circle)?.into_inner();
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "SELECT pg_catalog.set_config('myctx.reason', 'CLI ownership transfer-circle', true)",
-    )
-    .execute(&mut *tx)
-    .await?;
+    let mut tx = begin_owner_tx(pool, "CLI ownership transfer-circle").await?;
 
     let active: Option<bool> = sqlx::query_scalar(
         "SELECT archived_at IS NULL FROM context.circles WHERE name = $1 FOR UPDATE",
@@ -1781,17 +1744,9 @@ pub async fn ownership_transfer_document(
     pool: &PgPool,
     args: &OwnershipTransferDocumentArgs,
 ) -> Result<TransferOutcome> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
 
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'myctx-cli', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "SELECT pg_catalog.set_config('myctx.reason', 'CLI ownership transfer-document', true)",
-    )
-    .execute(&mut *tx)
-    .await?;
+    let mut tx = begin_owner_tx(pool, "CLI ownership transfer-document").await?;
 
     let document_row = sqlx::query(
         "SELECT archived_at IS NULL AS active
@@ -1873,8 +1828,8 @@ pub async fn ownership_transfer_document(
     })
 }
 
-pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_deref().or(fallback_url))?;
+pub async fn run_users_cmd(args: UsersArgs) -> Result<()> {
+    let url = resolve_owner_database_url(args.database_url.as_deref())?;
     let pool = connect(&url).await?;
     let res = match args.command {
         UsersCommand::List(list_args) => {
@@ -2029,8 +1984,8 @@ pub async fn run_users_cmd(args: UsersArgs, fallback_url: Option<&str>) -> Resul
     res
 }
 
-pub async fn run_ownership_cmd(args: OwnershipArgs, fallback_url: Option<&str>) -> Result<()> {
-    let url = resolve_owner_database_url(args.database_url.as_deref().or(fallback_url))?;
+pub async fn run_ownership_cmd(args: OwnershipArgs) -> Result<()> {
+    let url = resolve_owner_database_url(args.database_url.as_deref())?;
     let pool = connect(&url).await?;
     let res = match args.command {
         OwnershipCommand::Orphans(o_args) => {

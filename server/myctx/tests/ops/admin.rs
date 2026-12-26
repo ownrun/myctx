@@ -1,18 +1,21 @@
 use anyhow::Result;
+use myctx::admin_cli::auth::{
+    UsersInviteArgs, UsersLinkArgs, UsersUnlinkArgs, create_user_invite, link_user_identity,
+    list_user_identities, revoke_user_sessions, unlink_user_identity,
+};
+use myctx::admin_cli::database::connect;
+use myctx::admin_cli::users::{
+    MergePersonalDocumentsPolicy, OwnershipTransferCircleArgs, OwnershipTransferDocumentArgs,
+    UsersAddArgs, UsersMergeArgs, UsersUpdateArgs, add_user, disable_user, enable_user, list_users,
+    merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
+    ownership_transfer_document, update_user,
+};
 use myctx::db::TxContext;
 use myctx::oauth::hash_token;
 use myctx::sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx::sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
     SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
-};
-use myctx::{
-    MergePersonalDocumentsPolicy, OwnershipTransferCircleArgs, OwnershipTransferDocumentArgs,
-    UsersAddArgs, UsersInviteArgs, UsersLinkArgs, UsersMergeArgs, UsersUnlinkArgs, UsersUpdateArgs,
-    add_user, create_user_invite, disable_user, enable_user, link_user_identity,
-    list_user_identities, list_users, merge_users, ownership_inspect, ownership_orphans,
-    ownership_transfer_circle, ownership_transfer_document, revoke_user_sessions,
-    unlink_user_identity, update_user,
 };
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{EffectiveScopes, UserId};
@@ -29,7 +32,7 @@ fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
 }
 
 pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
-    let ctx_pool = myctx::connect(&env.context_url).await?;
+    let ctx_pool = connect(&env.context_url).await?;
     let iss1 = env.rauthy.issuer_url();
     let iss2 = "https://second-idp.example.test";
 

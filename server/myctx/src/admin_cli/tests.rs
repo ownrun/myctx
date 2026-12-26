@@ -1,53 +1,8 @@
 use anyhow::Result;
 use rstest::rstest;
 
-use super::users::validate_display_name;
-use super::*;
-
-#[rstest]
-#[case::no_query(
-    "postgresql://user:pass@db.example:5432/context",
-    "postgresql://user:pass@db.example:5432/context"
-)]
-#[case::only_sslrootcert_system(
-    "postgresql://user:pass@db.example:5432/context?sslrootcert=system",
-    "postgresql://user:pass@db.example:5432/context"
-)]
-#[case::strips_trailing_sslrootcert_system(
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=system",
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full"
-)]
-#[case::strips_leading_sslrootcert_system(
-    "postgresql://user:pass@db.example:5432/context?sslrootcert=system&connect_timeout=10",
-    "postgresql://user:pass@db.example:5432/context?connect_timeout=10"
-)]
-#[case::preserves_custom_sslrootcert_path(
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem",
-    "postgresql://user:pass@db.example:5432/context?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem"
-)]
-#[case::drops_empty_query_segments(
-    "postgresql://user:pass@db.example:5432/context?&&sslrootcert=system&&sslmode=require&",
-    "postgresql://user:pass@db.example:5432/context?sslmode=require"
-)]
-#[case::unix_socket_peer_dsn(
-    "postgresql://context@/context?host=/run/postgresql",
-    "postgresql:///context?user=context&host=/run/postgresql"
-)]
-#[case::unix_socket_peer_dsn_strips_sslrootcert(
-    "postgres://myctx_mcp@/context?host=/run/postgresql&sslrootcert=system",
-    "postgres:///context?user=myctx_mcp&host=/run/postgresql"
-)]
-#[case::unix_socket_peer_dsn_encoded_host(
-    "postgresql://alice@/context?host=%2Frun%2Fpostgresql",
-    "postgresql:///context?user=alice&host=%2Frun%2Fpostgresql"
-)]
-#[case::non_socket_empty_host_untouched(
-    "postgresql://context@/context",
-    "postgresql://context@/context"
-)]
-fn normalize_database_url_cases(#[case] raw: &str, #[case] expected: &str) {
-    assert_eq!(normalize_database_url(raw), expected);
-}
+use super::database::plan_revert;
+use super::users::{validate_display_name, validate_username};
 
 #[test]
 fn validate_display_name_rejects_control_chars() -> Result<()> {

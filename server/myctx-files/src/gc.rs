@@ -9,11 +9,12 @@ use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
 use myctx_core::RowEntityUuid;
 use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
+use myctx_core::owner::assert_owner;
 use myctx_core::types::BlobRef;
 use myctx_types::{BlobId, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{PgPool, Postgres, Row as _, Transaction};
+use sqlx::{Postgres, Row as _, Transaction};
 
 /// Minimum age before an unreferenced orphan blob is eligible for deletion (RFC 0001 Sec 3.2, RFC 0006 Sec 7.4).
 pub const GC_GRACE_PERIOD: Duration = Duration::from_secs(24 * 3600);
@@ -61,22 +62,6 @@ fn accumulate_store_gc_totals(
     if let Some(tmp) = tmp_orphans {
         totals.failed = totals.failed.saturating_add(tmp.failed);
     }
-}
-
-/// Require a login as the table owner `context`. Row rules would hide files from another role,
-/// and an administrator would run code that `context` can replace.
-pub async fn assert_db_owner_context(pool: &PgPool) -> Result<()> {
-    // No functions, casts or operators: `context` could shadow them.
-    let (session, current): (String, String) = sqlx::query_as("SELECT session_user, current_user")
-        .fetch_one(pool)
-        .await
-        .context("failed querying the database login")?;
-    if session != "context" || current != "context" {
-        anyhow::bail!(
-            "this command must log in as the database owner `context`, got login {session:?} with role {current:?}"
-        );
-    }
-    Ok(())
 }
 
 /// Compute the minimum safe orphan GC grace period (`max(24h, files.multipart_session_ttl)`).
@@ -355,7 +340,7 @@ pub async fn run_gc_blobs_with_options(
         .context("gc-blobs failed to connect to PostgreSQL")?;
 
     let snapshot_res: Result<HashMap<StoreName, HashSet<BlobRef>>> = async {
-        assert_db_owner_context(&pool).await?;
+        assert_owner(&pool).await?;
 
         if !opts.dry_run {
             sqlx::query(

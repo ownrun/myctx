@@ -2,16 +2,17 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use http::{StatusCode, header};
+use myctx::admin_cli::database::connect;
+use myctx::admin_cli::users::{UsersUpdateArgs, update_user};
 use myctx::sources::{
     EndpointBinding, ImapCredentials, ImapTlsMode, PaperlessCredentials, PaperlessEndpointBinding,
     SourceCipher,
 };
-use myctx::{UsersUpdateArgs, update_user};
 use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
 use serde_json::json;
 
 pub async fn user_rename(env: &TestServer) -> Result<()> {
-    let ctx_pool = myctx::connect(&env.context_url).await?;
+    let ctx_pool = connect(&env.context_url).await?;
     let alice = env.alice_web().await?;
     let alice_jwt = env.alice_jwt()?;
 

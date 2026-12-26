@@ -5,6 +5,7 @@ use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
 use myctx_core::config::{Config, StoreConfig};
+use myctx_core::owner::assert_owner;
 use myctx_core::types::{BlobPutResult, BlobRef};
 use myctx_types::StoreName;
 use serde::Serialize;
@@ -12,8 +13,6 @@ use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use subtle::ConstantTimeEq as _;
 use tokio::io::AsyncReadExt as _;
-
-use crate::gc::assert_db_owner_context;
 
 /// Default bounded row concurrency for `migrate-blobs`.
 pub const DEFAULT_MIGRATE_CONCURRENCY: usize = 4;
@@ -369,7 +368,7 @@ pub async fn run_migrate_blobs(
     }
 
     // Strict RLS data-loss guard: must run as table owner `context`.
-    assert_db_owner_context(pool).await?;
+    assert_owner(pool).await?;
 
     let uri_prefix = from_cfg.map(|cfg| {
         if cfg.uses_legacy_cas() {

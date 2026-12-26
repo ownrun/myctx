@@ -3,11 +3,10 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use myctx_core::config::{Config, EmbeddingBackend};
+use myctx_core::owner::assert_owner;
 use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_store::embeddings::model_identity;
 use sqlx::{PgConnection, PgPool, Row};
-
-use super::assert_owner_role;
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ModelAction {
@@ -119,7 +118,7 @@ pub async fn run_models(
     profiles: &Profiles,
     allow_secrets: bool,
 ) -> Result<()> {
-    assert_owner_role(pool).await?;
+    assert_owner(pool).await?;
     let mut tx = pool.begin().await?;
     if !matches!(action, ModelAction::List | ModelAction::Status) {
         // Serialize owner transitions independently of ordinary search and publication.
