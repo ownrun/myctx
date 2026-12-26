@@ -23,6 +23,7 @@ frontend:
   - Cargo.lock
   - clippy.toml
   - domain/**
+  - database/dbtype/**
   - webapp/**
   - .github/actions/build-web/**
   # The end-to-end test runs the whole server with PostgreSQL.

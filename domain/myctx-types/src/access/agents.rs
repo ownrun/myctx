@@ -7,6 +7,7 @@ use crate::storage::{Sha256Hex, Sha256HexError};
 single_line_validator!(AgentName, AgentNameError, "agent name");
 
 /// User-visible MCP agent display name (`1..=80` single-line Unicode chars, trimmed, no control chars).
+#[dbtype::dbtype("vault.agents.custom_name")]
 #[nutype(
     sanitize(trim),
     validate(with = AgentName::validate, error = AgentNameError),
@@ -38,6 +39,11 @@ impl AgentName {
 }
 
 /// Strictly validated 64-character lowercase SHA-256 hex digest identifying an MCP agent.
+#[dbtype::dbtype(
+    "vault.agents.agent_id",
+    "vault.agent_hints.agent_id",
+    "mcp.blob_uploads.agent_id"
+)]
 #[nutype(
     validate(with = Sha256Hex::validate, error = Sha256HexError),
     derive(
@@ -135,6 +141,7 @@ pub enum SecretFieldKeyError {
 }
 
 /// Exact JSON key. Trimming here could redirect a read or approval to another field.
+#[dbtype::dbtype("vault.field_terms.name", "vault.secret_approvals.key_name")]
 #[nutype(
     validate(with = SecretFieldKey::validate, error = SecretFieldKeyError),
     derive(

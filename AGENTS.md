@@ -23,6 +23,8 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `database/sql/{rules,tables}/<topic>.tests/` - the SQL tests of the file with the same name, found at runtime. Every rules file needs tests. Keep manual benchmarks in `database/sql/benchmarks/`.
 - `database/myctx-database/` - embeds these files in the server, loads the rules and runs the migrations.
 - `database/myctx-database-tests/` - disposable databases, the runner of the SQL tests, and tests of migrations and upgrades.
+- `database/dbtype/` - the mark `#[dbtype("schema.table.column")]`, which names the SQL types and columns that hold the values of a Rust type.
+- `database/dbtype-lint/` - a standalone program that compares the rules of marked Rust types with the SQL files, without a database: `cargo run -p dbtype-lint -- --sql database/sql/tables --rust domain/myctx-types`.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
 - `.github/ci/` - CI path lists, dependency checks, and tests for the release scripts.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.

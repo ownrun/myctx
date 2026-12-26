@@ -97,6 +97,7 @@ pub enum AllowedEmailError {
 }
 
 /// A complete OIDC address. Preserve the provider's spelling and support local providers.
+#[dbtype::dbtype("mcp.user_identities.email", "mcp.user_invites.expected_email")]
 #[nutype(
     sanitize(trim),
     validate(with = OidcEmail::validate, error = AllowedEmailError),

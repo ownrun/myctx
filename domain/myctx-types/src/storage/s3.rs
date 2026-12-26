@@ -245,6 +245,7 @@ pub enum GenerationCommitmentError {
 }
 
 /// Trusted 64-character lowercase hex SHA-256 KEK commitment pinned in `mcp.toml` (`[0-9a-f]{64}`).
+#[dbtype::dbtype("mcp.blob_uploads.gen_commitment")]
 #[nutype(
     validate(with = GenerationCommitment::validate, error = GenerationCommitmentError),
     derive(

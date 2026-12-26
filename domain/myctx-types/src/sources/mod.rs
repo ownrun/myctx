@@ -15,6 +15,7 @@ use crate::macros::to_ascii_lowercase_string;
 
 // External source connector kind (`imap` or `paperless`).
 // Kept as a non-doc comment so `schemars` does not repeat descriptions in MCP tool schemas.
+#[dbtype::dbtype("ingest.sources.kind")]
 #[derive(
     Debug,
     Clone,
@@ -237,6 +238,7 @@ impl ImportEmailStatus {
 single_line_validator!(ImapFolder, ImapFolderError, "IMAP folder name");
 
 /// Validated IMAP folder name (`1..=200` printable chars, trimmed, RFC 3501 `INBOX` canonicalized).
+#[dbtype::dbtype("ingest.imap_cursors.folder")]
 #[nutype(
     sanitize(with = ImapFolder::sanitize),
     validate(with = ImapFolder::validate, error = ImapFolderError),
@@ -295,6 +297,7 @@ impl ImapFolder {
 single_line_validator!(SourceName, SourceNameError, "source name");
 
 /// Validated ingestion source display name (`1..=120` chars, trimmed, no control chars).
+#[dbtype::dbtype("ingest.sources.name")]
 #[nutype(
     sanitize(trim),
     validate(with = SourceName::validate, error = SourceNameError),

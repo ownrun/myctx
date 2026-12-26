@@ -1,0 +1,13 @@
+[package]
+name = "dbtype"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Marks a Rust type with the SQL types and columns that hold the same values"
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

@@ -23,6 +23,7 @@ pub enum StoreNameError {
 
 /// Validated named blob store identifier (`^[a-z][a-z0-9_]{0,31}$`, trimmed and ASCII-lowercased,
 /// hyphens banned to keep `MYCTX_STORE_<UPPER_NAME>_*` injective).
+#[dbtype::dbtype("mcp.blob_uploads.store_name")]
 #[nutype(
     sanitize(trim, with = to_ascii_lowercase_string),
     validate(with = StoreName::validate, error = StoreNameError),

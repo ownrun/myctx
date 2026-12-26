@@ -1,5 +1,7 @@
 [workspace]
 members = [
+  "database/dbtype",
+  "database/dbtype-lint",
   "domain/myctx-types",
   "domain/myctx-wire",
   "database/myctx-database",
@@ -49,6 +51,7 @@ chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 clap = { version = "4", features = ["derive", "env"] }
 console_error_panic_hook = "0.1"
 cookie = { version = "0.18", default-features = false }
+dbtype = { path = "database/dbtype" }
 dotenvy = "0.15"
 futures-util = "0.3"
 gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }

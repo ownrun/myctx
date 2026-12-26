@@ -12,6 +12,7 @@ test-util = []
 [dependencies]
 anyhow = { workspace = true }
 bech32 = { workspace = true }
+dbtype = { workspace = true }
 hex = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true, optional = true }

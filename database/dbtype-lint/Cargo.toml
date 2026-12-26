@@ -1,0 +1,20 @@
+[package]
+name = "dbtype-lint"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+description = "Checks that Rust types and SQL types or columns accept the same values"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+regex-syntax = "0.8"
+sqlparser = { version = "0.64", default-features = false, features = ["std"] }
+syn = { version = "2", features = ["extra-traits", "full"] }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
