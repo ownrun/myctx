@@ -257,10 +257,7 @@ impl AppError {
                 let code = db_err.code().unwrap_or_default();
                 let constraint = db_err.constraint().unwrap_or_default();
                 let pg_err = db_err.try_downcast_ref::<PgDatabaseError>();
-                let schema = pg_err.and_then(|e| e.schema()).unwrap_or_default();
                 let detail = pg_err.and_then(|e| e.detail()).unwrap_or_default();
-                let table = db_err.table().unwrap_or_default();
-                let msg_lower = db_err.message().to_ascii_lowercase();
 
                 match code.as_ref() {
                     "57P01" | "57P02" | "57P03" | "53300" | "08006" | "08001" => {
@@ -306,26 +303,15 @@ impl AppError {
                                 "`external_key` values in the `email:`, `thread:` and `paperless:` source formats are reserved for records imported by the owner of that source. Use a different key, or update the record by `id` without changing `external_key`.",
                             )
                         } else if detail == "vault_access_denied"
-                            || schema == "vault"
-                            || table == "files"
-                            || table == "secrets"
-                            || msg_lower.contains("schema vault")
-                            || msg_lower.contains("table \"files\"")
-                            || msg_lower.contains("table \"secrets\"")
-                            || msg_lower.contains("vault secret read audit")
-                            || msg_lower.contains("without vault access")
+                            // shortcut: PostgreSQL names the table of a row rule only in the
+                            // message. Another server language gives the general error below.
+                            || ["table \"files\"", "table \"secrets\""]
+                                .iter()
+                                .any(|table| db_err.message().contains(table))
                         {
                             Self::tool(
                                 ErrorCode::VaultAccessDenied,
                                 "Token lacks required vault scope or write permission on this document.",
-                            )
-                        } else if matches!(
-                            table,
-                            "circles" | "circle_members" | "document_members" | "document_circles"
-                        ) {
-                            Self::tool(
-                                ErrorCode::OwnerAccessRequired,
-                                "Insufficient permission or scope for this circle or document ACL operation.",
                             )
                         } else {
                             Self::tool(

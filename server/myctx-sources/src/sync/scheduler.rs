@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the sync lock is a session lock and reads no tables"
-)]
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -294,9 +289,7 @@ impl SourceSyncEngine {
                 source.name
             ));
         };
-        let Some(pg_lock) =
-            PgAdvisoryLockGuard::try_acquire(self.pools.main_pool(), source.id).await?
-        else {
+        let Some(pg_lock) = PgAdvisoryLockGuard::try_acquire(&self.pools, source.id).await? else {
             if scheduled {
                 return Ok(None);
             }

@@ -1,5 +1,3 @@
-#![expect(clippy::disallowed_methods, reason = "setup drafts live in mcp.*")]
-
 mod input;
 
 use std::sync::Arc;
@@ -280,9 +278,7 @@ async fn get_api_draft(
         .sources
         .as_ref()
         .ok_or_else(sources_disabled_response)?;
-    match myctx_sources::SourceDraft::consume(state.pools.main_pool(), session.user_id, &tok)
-        .await?
-    {
+    match myctx_sources::SourceDraft::consume(&state.pools, session.user_id, &tok).await? {
         Some(draft) => Ok(api_json(
             StatusCode::OK,
             &DraftEnvelope {

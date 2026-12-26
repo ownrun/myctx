@@ -21,7 +21,8 @@ pub const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(21_600);
 /// Advisory xact lock namespace salt for per-user source quota serialization (`"lcsq"`).
 const SOURCE_QUOTA_LOCK_SALT: i64 = 0x6c63_7371;
 
-fn parse_source_row(row: sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
+/// Parse a row with every column of `ingest.sources`.
+pub fn parse_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord, AppError> {
     let owner_user_id: UserId = row.entity_uuid("owner_user_id")?;
     let aad_owner: String = row.get("aad_owner");
     let kind: SourceKind = row.validated("kind")?;
@@ -78,7 +79,7 @@ pub async fn list_user_sources(
     .await
     .map_err(AppError::from_sqlx)?;
     tx.commit().await.map_err(AppError::from_sqlx)?;
-    rows.into_iter().map(parse_source_row).collect()
+    rows.iter().map(parse_source_row).collect()
 }
 
 pub async fn get_user_source(
@@ -93,7 +94,7 @@ pub async fn get_user_source(
         .await
         .map_err(AppError::from_sqlx)?;
     tx.commit().await.map_err(AppError::from_sqlx)?;
-    row.map(parse_source_row).transpose()
+    row.as_ref().map(parse_source_row).transpose()
 }
 
 /// An enabled source of an enabled person. `due` is false for sources that only sync on request.
@@ -290,7 +291,7 @@ pub async fn create_source_with_limit(
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| map_source_name_conflict(&name, e))?;
-    let created = parse_source_row(row)?;
+    let created = parse_source_row(&row)?;
 
     insert_source_audit_in_tx(
         &mut tx,
@@ -545,7 +546,7 @@ pub async fn update_source_tx(
     let Some(updated_row) = row else {
         return Ok(None);
     };
-    let updated = parse_source_row(updated_row)?;
+    let updated = parse_source_row(&updated_row)?;
 
     if reset_cursors {
         sqlx::query("DELETE FROM ingest.imap_cursors WHERE source_id = $1")

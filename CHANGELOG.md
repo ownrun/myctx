@@ -31,6 +31,8 @@ Files with the same contents now share one stored copy. Each file keeps its own 
 
 `myctx serve` no longer runs background jobs. The new command `myctx worker` indexes files and documents, syncs sources and deletes expired data. To run everything in one process as before, use `myctx serve --with-worker`. The image does this unless you give it another command. See [background jobs](docs/operations.md#background-jobs).
 
+A source no longer reports "already in progress in another process" for a while after its sync was cancelled at the wrong moment.
+
 ### Upgrade from v0.1.10
 
 Back up the database and the file stores first. `myctx db migrate` moves the contents out of the file records. Follow the [upgrade guide](docs/operations.md#upgrade). If the migration stops because a file has no valid checksum, it has changed nothing. Correct that file and run it again.
