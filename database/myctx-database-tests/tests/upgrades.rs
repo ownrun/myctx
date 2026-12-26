@@ -74,6 +74,63 @@ async fn roles_sql_sets_up_and_corrects() -> Result<()> {
 }
 
 #[tokio::test]
+async fn roles_sql_checks_before_it_changes_anything() -> Result<()> {
+    exclusive(async |db| {
+        let mut conn = db.admin.acquire().await?;
+        conn.execute(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE provider CREATEROLE; ALTER DATABASE {} OWNER TO provider",
+            db.name
+        )))
+        .await?;
+        for (prepare, reason) in [
+            ("SET ROLE provider", "another administrator"),
+            // Without CREATEDB it could create the roles, but not hand over the database.
+            (
+                "RESET ROLE; GRANT context TO provider WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+                 SET ROLE provider",
+                "CREATEROLE and CREATEDB",
+            ),
+            (
+                "RESET ROLE; CREATE TABLE public.recipes ()",
+                "is not for myctx",
+            ),
+        ] {
+            conn.execute(prepare).await?;
+            let error = conn
+                .execute(myctx::ROLES_SQL)
+                .await
+                .err()
+                .context("accepted")?;
+            assert!(error.to_string().contains(reason), "{error}");
+            let started: bool = sqlx::query_scalar("SELECT to_regrole('myctx_mcp') IS NOT NULL")
+                .fetch_one(&mut *conn)
+                .await?;
+            assert!(!started, "changed something before it refused");
+        }
+        conn.execute("DROP TABLE public.recipes; ALTER ROLE provider CREATEDB; SET ROLE provider")
+            .await?;
+        conn.execute(myctx::ROLES_SQL).await?;
+        let connects: bool = sqlx::query_scalar(
+            "SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
+                    AND NOT pg_has_role(current_user, 'context', 'USAGE')
+                    AND NOT pg_has_role(current_user, 'context', 'SET')",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        assert!(
+            connects,
+            "the administrator is locked out or kept the rights of context"
+        );
+        // Again, now that the database belongs to context.
+        conn.execute(myctx::ROLES_SQL).await?;
+        conn.execute("RESET ROLE; DROP OWNED BY provider; DROP ROLE provider")
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
         let ctx_pool = myctx::connect(&db.owner_url).await?;
