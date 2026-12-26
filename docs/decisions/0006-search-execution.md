@@ -430,7 +430,7 @@ compares an owner with an agent restricted to selected shared documents.
 
 The database checks whether the agent has approval to search each
 protected file's text.
-Ordinary file matches require the vault role and file read scope.
+Ordinary file matches require the file read scope.
 After ranking, row-level security (RLS) checks the selected document
 rows and ordinary files before returning metadata and excerpts.
 Protected file hits never include excerpts.

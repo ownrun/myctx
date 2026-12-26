@@ -143,7 +143,7 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.spend_file_link(uuid, uuid, bytea) TO myctx_user, myctx_vault;
+GRANT EXECUTE ON FUNCTION context.spend_file_link(uuid, uuid, bytea) TO myctx_user;
 
 CREATE FUNCTION mcp.spend_multipart_link(token_hash bytea, ticket uuid, session_id uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

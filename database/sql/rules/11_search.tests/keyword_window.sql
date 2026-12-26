@@ -21,7 +21,7 @@ DECLARE
     hint jsonb;
     hit record;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF has_function_privilege('context._search_access()','EXECUTE')
        OR has_function_privilege('context._protected_in_scope(text,tsquery,integer,uuid[])','EXECUTE')
        OR has_function_privilege('context._keyword_targets(text,boolean,integer,uuid[],boolean)','EXECUTE')
@@ -90,13 +90,8 @@ BEGIN
        OR NOT EXISTS (SELECT FROM pg_temp.keyword('protected.pdf'))
        OR NOT EXISTS (SELECT FROM pg_temp.keyword('receipt') WHERE matched->0->>'filename'='Report.pdf')
        THEN RAISE EXCEPTION 'selection, labels or protected match changed'; END IF;
-    SET LOCAL ROLE myctx_user;
-    IF EXISTS (SELECT FROM pg_temp.keyword('receipt')) OR EXISTS (SELECT FROM pg_temp.keyword('needle'))
-       OR EXISTS (SELECT FROM context.search_ordinary_files(ARRAY[attachment]))
-        THEN RAISE EXCEPTION 'ordinary match without vault role'; END IF;
-    SET LOCAL ROLE myctx_vault;
     SET LOCAL myctx.scopes='context:read';
-    IF EXISTS (SELECT FROM pg_temp.keyword('needle')) OR context.keyword_evidence(selected,hint,'needle',1) IS NOT NULL
+    IF EXISTS (SELECT FROM pg_temp.keyword('receipt')) OR EXISTS (SELECT FROM pg_temp.keyword('needle')) OR context.keyword_evidence(selected,hint,'needle',1) IS NOT NULL
        OR EXISTS (SELECT FROM context.search_ordinary_files(ARRAY[attachment]))
         THEN RAISE EXCEPTION 'ordinary match without vault scope'; END IF;
     SET LOCAL myctx.agent_id='';
@@ -108,12 +103,12 @@ BEGIN
         THEN RAISE EXCEPTION 'combined access level mismatch'; END IF;
     RESET ROLE;
     DELETE FROM context.circle_members WHERE circle='window_circle' AND user_id=reader;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SELECT * INTO STRICT hit FROM pg_temp.keyword('repo review');
     IF hit.level<>1 THEN RAISE EXCEPTION 'stale write access'; END IF;
     RESET ROLE;
     DELETE FROM context.document_members WHERE document_id=selected AND user_id=reader;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF EXISTS (SELECT FROM pg_temp.keyword('repo review'))
        OR EXISTS (SELECT FROM pg_temp.keyword('needle'))
        OR context.keyword_evidence(selected,hint,'needle',1) IS NOT NULL
@@ -135,7 +130,7 @@ DECLARE
     active_id uuid;
     archived_id uuid;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',context.resolve_user_id('window_owner')::text,true);
     INSERT INTO context.circles(name) VALUES ('filter_circle');

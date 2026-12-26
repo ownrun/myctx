@@ -6,7 +6,7 @@ VALUES ('postgres'), ('context'), ('public'), ('myctx_mcp'), ('pgadmin'), ('spac
 
 -- Made by the administrator, who is logged in as a role with such a name.
 INSERT INTO context.circles (name) VALUES ('pg_circle');
-INSERT INTO context.circles (name, created_by) VALUES ('myctx_vault', context.resolve_user_id('n_alice'));
+INSERT INTO context.circles (name, created_by) VALUES ('myctx_user', context.resolve_user_id('n_alice'));
 INSERT INTO context.documents (space, title) VALUES ('pg_circle', 'Plan');
 INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
 VALUES (sha256('n'), context.resolve_user_id('n_alice'), now() + interval '1 hour');
@@ -22,7 +22,7 @@ BEGIN
     OR EXISTS (SELECT FROM context.audit_log WHERE changed_by IS NOT NULL) THEN
     RAISE EXCEPTION 'the administrator was recorded as a person';
   END IF;
-  IF (SELECT array_agg(circle) FROM context.circle_members) IS DISTINCT FROM ARRAY['myctx_vault'] THEN
+  IF (SELECT array_agg(circle) FROM context.circle_members) IS DISTINCT FROM ARRAY['myctx_user'] THEN
     RAISE EXCEPTION 'a name made someone a member of a circle';
   END IF;
   IF EXISTS (SELECT FROM context.document_members) THEN
@@ -32,7 +32,7 @@ BEGIN
   FOR person IN SELECT id, username FROM context.users LOOP
     PERFORM set_config('myctx.user_id', person.id::text, true);
     PERFORM set_config('myctx.scopes', 'console:full', true);
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     IF EXISTS (SELECT FROM context.documents WHERE title = 'Plan') THEN
       RAISE EXCEPTION '% reads a document of the administrator', person.username;
     END IF;

@@ -30,10 +30,18 @@ BEGIN
     AND NOT EXISTS (SELECT FROM pg_depend WHERE refclassid = 'pg_proc'::regclass AND refobjid = p.oid
       AND classid IN ('pg_constraint'::regclass, 'pg_attrdef'::regclass));
   IF statement IS NOT NULL THEN EXECUTE statement; END IF;
+
+  -- Versions up to v0.1.10 used a second role for files and secrets.
+  IF to_regrole('myctx_vault') IS NOT NULL THEN
+    REVOKE ALL ON SCHEMA context, vault, mcp, ingest FROM myctx_vault;
+    REVOKE ALL ON ALL TABLES IN SCHEMA context, vault, mcp, ingest FROM myctx_vault;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA context, vault, mcp, ingest FROM myctx_vault;
+    REVOKE ALL ON ALL FUNCTIONS IN SCHEMA context, vault, mcp, ingest FROM myctx_vault;
+  END IF;
 END;
 $$;
 
-REVOKE ALL ON SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
-REVOKE ALL ON ALL TABLES IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
+REVOKE ALL ON SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_mcp;
+REVOKE ALL ON ALL TABLES IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_mcp;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_mcp;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_mcp;

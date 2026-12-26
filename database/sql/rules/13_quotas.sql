@@ -113,7 +113,7 @@ BEGIN
   END LOOP;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.upload_budget(boolean, uuid) TO myctx_user;
 
 -- context.quota_objects has row security and no policy, so only its owner can use it.
 -- context.quota_usage has row security and no policy, so only its owner can use it.

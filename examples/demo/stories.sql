@@ -49,7 +49,7 @@ BEGIN
   VALUES ('demo_home', 'Home insurance', 'Example Mutual. Renewal is October 1.')
   RETURNING id INTO policy;
 
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO vault.files (document_id, filename, mime_type, data)
   VALUES (policy, 'home-policy.pdf', 'application/pdf', decode(current_setting('demo.policy_pdf'), 'base64'))
   RETURNING id INTO policy_file;

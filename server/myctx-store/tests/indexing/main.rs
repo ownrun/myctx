@@ -20,7 +20,7 @@ struct StoreFixture {
 
 impl StoreFixture {
     async fn begin_vault_tx(&self) -> Result<Transaction<'_, Postgres>> {
-        begin_role_tx(&self.ephemeral_admin_pool, "myctx_vault", self.alice_id).await
+        begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", self.alice_id).await
     }
 }
 

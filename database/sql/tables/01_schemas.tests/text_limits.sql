@@ -21,15 +21,15 @@ DECLARE
   v_hash       text := repeat('a', 64);
   v_dek        bytea := decode(repeat('00', 72), 'hex');
 BEGIN
-  -- 1. Helper privileges: granted to myctx_user (and inherited by myctx_vault), denied to PUBLIC & myctx_mcp.
+  -- 1. Helper privileges: granted to myctx_user (and inherited by myctx_user), denied to PUBLIC & myctx_mcp.
   ASSERT NOT pg_catalog.has_function_privilege('public', 'context.valid_tags(text[])', 'EXECUTE'),
     'PUBLIC must not execute context.valid_tags';
   ASSERT NOT pg_catalog.has_function_privilege('myctx_mcp', 'context.valid_tags(text[])', 'EXECUTE'),
     'myctx_mcp must not execute context.valid_tags';
   ASSERT pg_catalog.has_function_privilege('myctx_user', 'context.valid_tags(text[])', 'EXECUTE'),
     'myctx_user must execute context.valid_tags';
-  ASSERT pg_catalog.has_function_privilege('myctx_vault', 'context.valid_tags(text[])', 'EXECUTE'),
-    'myctx_vault must execute context.valid_tags';
+  ASSERT pg_catalog.has_function_privilege('myctx_user', 'context.valid_tags(text[])', 'EXECUTE'),
+    'myctx_user must execute context.valid_tags';
 
   SELECT array_agg('tag-' || lpad(g::text, 2, '0') ORDER BY g) INTO v_50_tags FROM generate_series(1, 50) g;
   SELECT array_agg('tag-' || lpad(g::text, 2, '0') ORDER BY g) INTO v_51_tags FROM generate_series(1, 51) g;
@@ -60,8 +60,8 @@ BEGIN
   ASSERT NOT context.valid_tags(ARRAY['ok', NULL]), 'NULL tag element must fail';
   ASSERT NOT context.valid_tags(ARRAY[['a'], ['b']]), '2-D tags array must fail';
 
-  -- 3. Valid boundary writes under runtime capability role myctx_vault.
-  SET LOCAL ROLE myctx_vault;
+  -- 3. Valid boundary writes under runtime capability role myctx_user.
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.user_id', v_max_uid::text, true);
 

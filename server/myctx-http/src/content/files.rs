@@ -283,7 +283,7 @@ async fn get_api_content_file(
 
     let file_meta = match meta_res {
         Ok(Some(m)) => m,
-        // Uniform 404 across nonexistent files, non-vault roles, and other users' spaces.
+        // Uniform 404 across nonexistent files, tokens without file access, and other users' spaces.
         Ok(None) | Err(AppError::Tool { .. }) => {
             return Err(ApiErr::from(api_error(
                 StatusCode::NOT_FOUND,

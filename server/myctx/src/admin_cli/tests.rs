@@ -72,7 +72,6 @@ fn setup_sql_is_embedded_and_non_empty() {
     assert!(!SETUP_SQL.trim().is_empty());
     assert!(SETUP_SQL.contains("myctx_mcp"));
     assert!(SETUP_SQL.contains("myctx_user"));
-    assert!(SETUP_SQL.contains("myctx_vault"));
 }
 
 #[test]

@@ -54,7 +54,7 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.decide_secret_request(uuid, text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.decide_secret_request(uuid, text) TO myctx_user;
 
 -- The request history also supplies the prompt budget after live rows are deleted.
 -- Only allowlisted metadata is recorded. Never copy client JSON or either nonce.
@@ -119,7 +119,7 @@ BEGIN
     FROM vault.files f WHERE f.id=p_file;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.redeem_secret_file(uuid, uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.redeem_secret_file(uuid, uuid) TO myctx_user;
 
 CREATE FUNCTION context.document_has_secret(p_document_id uuid) RETURNS boolean
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
@@ -149,7 +149,6 @@ CREATE FUNCTION vault.log_approved_field(
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
 DECLARE
-  v_pg_role   TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_caller_id UUID := context._acting_enabled_user_id();
   v_app       TEXT := NULLIF(COALESCE(NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''), NULLIF(btrim(COALESCE(pg_catalog.current_setting('application_name', true), '')), '')), '');
   v_reason    TEXT := NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.reason', true), '')), '');
@@ -160,7 +159,6 @@ BEGIN
      OR p_space IS NULL
      OR p_version IS NULL
      OR v_caller_id IS NULL
-     OR NOT pg_catalog.has_schema_privilege(v_pg_role, 'vault', 'USAGE')
      OR NOT context.my_is_enabled()
      OR NOT (context.has_scope('context:read') OR context.has_scope('vault:read'))
      OR context._document_access_for_user(p_document_id, v_caller_id) < 1 THEN
@@ -234,7 +232,7 @@ BEGIN
   PERFORM vault.log_approved_field(p_document_id,p_version,p_space,p_keys);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid, integer, text, text[]) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid, integer, text, text[]) TO myctx_user;
 
 -- A retry can never create a request or pick up a different grant. Untrusted
 -- clients include a token MAC in the identity. No secret data is stored here.
@@ -242,7 +240,7 @@ CREATE FUNCTION vault.request_secret_key(p_document uuid, p_key text, p_request 
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   SELECT vault.request_secret_target(p_document,p_key,p_request,NULL)
 $$;
-GRANT EXECUTE ON FUNCTION vault.request_secret_key(uuid, text, uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.request_secret_key(uuid, text, uuid) TO myctx_user;
 
 CREATE FUNCTION vault.request_secret_target(
   p_document uuid, p_key text, p_request uuid, p_file uuid
@@ -344,7 +342,7 @@ BEGIN
   RETURN jsonb_build_object('status','approved','key',p_key,'value',result);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.request_secret_target(uuid, text, uuid, uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.request_secret_target(uuid, text, uuid, uuid) TO myctx_user;
 
 CREATE FUNCTION vault.secret_reads(
   p_document uuid, p_console text
@@ -381,7 +379,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      ORDER BY e.occurred_at DESC LIMIT 50)
   ) reads(read_at,person,keys,filename,in_console,agent_id,agent_name) ORDER BY read_at DESC LIMIT 50
 $$;
-GRANT EXECUTE ON FUNCTION vault.secret_reads(uuid, text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.secret_reads(uuid, text) TO myctx_user;
 
 -- The server checks its key before it knows any person. NULL stands for a value that is not encrypted.
 CREATE FUNCTION mcp.secret_key_ids() RETURNS SETOF text
@@ -404,11 +402,10 @@ $$;
 GRANT EXECUTE ON FUNCTION context.secret_field_names(uuid) TO myctx_user;
 
 -- vault.secrets
-GRANT SELECT, INSERT, UPDATE ON vault.secrets TO myctx_vault;
+GRANT SELECT, INSERT, UPDATE ON vault.secrets TO myctx_user;
 CREATE POLICY rls_vault_secrets_insert ON vault.secrets FOR INSERT
 WITH CHECK (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 2
 );
 CREATE POLICY rls_vault_secrets_scope_insert ON vault.secrets AS RESTRICTIVE FOR INSERT
@@ -421,18 +418,15 @@ WITH CHECK (context.has_scope('vault:write'));
 CREATE POLICY rls_vault_secrets_select ON vault.secrets FOR SELECT
 USING (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 1
 );
 CREATE POLICY rls_vault_secrets_update ON vault.secrets FOR UPDATE
 USING (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 2
 )
 WITH CHECK (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 2
 );
 -- Keep file permissions intact. Direct secret access belongs to the Console.
@@ -441,13 +435,12 @@ USING (context.has_scope('console:full'))
 WITH CHECK (context.has_scope('console:full'));
 
 -- vault.secret_versions
-GRANT SELECT ON vault.secret_versions TO myctx_vault;
+GRANT SELECT ON vault.secret_versions TO myctx_user;
 CREATE POLICY rls_vault_secret_versions_scope_select ON vault.secret_versions AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('vault:read'));
 CREATE POLICY rls_vault_secret_versions_select ON vault.secret_versions FOR SELECT
 USING (
   context.my_is_enabled()
-  AND has_schema_privilege(current_user, 'vault', 'USAGE')
   AND context.my_document_access(document_id) >= 1
   AND version >= context.my_secret_from_version(document_id)
 );
@@ -459,7 +452,7 @@ CREATE POLICY history_start ON vault.secret_versions AS RESTRICTIVE FOR SELECT
 USING (changed_at >= context.my_document_added_at(document_id));
 
 -- vault.secret_approvals
-GRANT SELECT ON vault.secret_approvals TO myctx_vault;
+GRANT SELECT ON vault.secret_approvals TO myctx_user;
 CREATE POLICY review_own ON vault.secret_approvals FOR SELECT
 USING (context.has_scope('console:full') AND context.my_is_enabled() AND user_id = context.acting_user_id());
 

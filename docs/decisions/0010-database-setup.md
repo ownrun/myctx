@@ -4,7 +4,7 @@
 
 ## 1. Context
 
-myctx needs four PostgreSQL roles, two extensions and a database owned by
+myctx needs its own PostgreSQL roles, two extensions and a database owned by
 `context`. The steps are written down several times: in `db bootstrap`, in
 the Compose and demo scripts and in the setup guide.
 
@@ -40,7 +40,7 @@ nothing.
 - **Bootstrap logs in as the owner first.** If that works, it migrates and
   checks, and the administrator never connects. If the login is refused and an
   administrator password is set, it sets up the database in one transaction,
-  but only if the database is empty and none of the four roles exist.
+  but only if the database is empty and none of its roles exist.
   Otherwise it reports the wrong password. It never resets a password or
   enables a login that someone disabled.
 - **No marker.** The owner of the database is the state.

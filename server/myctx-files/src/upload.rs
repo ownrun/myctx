@@ -89,16 +89,10 @@ pub async fn verify_upload_preflight(
     replace_file_id: Option<FileUuid>,
     replace_missing: ReplaceMissingBehavior,
 ) -> Result<(), AppError> {
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
-            AND pg_catalog.has_table_privilege(current_user, 'vault.files', 'INSERT')
-            AND (NOT $1 OR pg_catalog.has_table_privilege(current_user, 'vault.files', 'UPDATE'))
-            AND context.has_scope('vault:write')",
-    )
-    .bind(replace_file_id.is_some())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    let allowed: bool = sqlx::query_scalar("SELECT context.has_scope('vault:write')")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
     if !allowed {
         return Err(AppError::tool(
             ErrorCode::VaultAccessDenied,

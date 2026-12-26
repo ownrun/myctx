@@ -15,7 +15,7 @@ DECLARE
   wrong text;
   splits bigint;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','search-test',true);
   PERFORM set_config('myctx.reason','check search visibility',true);

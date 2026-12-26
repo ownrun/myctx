@@ -18,8 +18,7 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
                  GRANT CREATE ON SCHEMA public TO PUBLIC;
                  ALTER ROLE context SUPERUSER;
                  ALTER ROLE myctx_mcp INHERIT CREATEROLE CREATEDB NOLOGIN CONNECTION LIMIT 7;
-                 ALTER ROLE myctx_user LOGIN INHERIT BYPASSRLS;
-                 ALTER ROLE myctx_vault LOGIN REPLICATION;
+                 ALTER ROLE myctx_user LOGIN INHERIT BYPASSRLS REPLICATION;
                  GRANT myctx_user TO myctx_mcp WITH INHERIT TRUE, ADMIN TRUE;
                  ALTER ROLE myctx_mcp RESET ALL",
                 name = db.name
@@ -44,8 +43,7 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
             [
                 "context login inherit -1",
                 "myctx_mcp 7",
-                "myctx_user -1",
-                "myctx_vault inherit -1"
+                "myctx_user -1"
             ]
         );
         let wrong: Vec<String> = sqlx::query_scalar(
@@ -160,7 +158,19 @@ async fn migrator_and_revert() -> Result<()> {
         .fetch_one(&db.admin)
         .await?;
         assert!(!open, "the rules left the database open to every login");
+
+        // Versions up to v0.1.10 had a second role. Loading other rules must free it.
+        db.admin
+            .execute(
+                "CREATE ROLE myctx_vault;
+                 GRANT USAGE ON SCHEMA vault TO myctx_vault;
+                 GRANT SELECT, INSERT ON vault.files TO myctx_vault;
+                 GRANT EXECUTE ON FUNCTION vault.forget_agent(text) TO myctx_vault;
+                 COMMENT ON SCHEMA context IS 'other rules'",
+            )
+            .await?;
         cmd_migrate(&ctx_pool).await?;
+        db.admin.execute("DROP ROLE myctx_vault").await?;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
         cmd_search_languages(

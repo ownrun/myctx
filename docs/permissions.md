@@ -159,31 +159,29 @@ Limits and approvals for assistants do not move. Assistant tokens issued before 
 
 People are not database roles. Each person is a row in `context.users`, and the server passes that person's ID to PostgreSQL with every request. Adding a person never creates a role.
 
-There are four roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../database/sql/setup.sql). None of them can create another role.
+There are three roles. The PostgreSQL administrator creates them once, with [`setup.sql`](../database/sql/setup.sql). None of them can create another role.
 
 ```mermaid
 flowchart TD
     accTitle: How the database is set up
-    accDescr: The administrator postgres creates the four roles and hands the database to context. The role context then creates the tables, row rules and grants. The running server uses myctx_mcp.
-    A["postgres<br/>administrator"] -->|"1. creates four roles once,<br/>hands over the database"| O["context<br/>database owner"]
+    accDescr: The administrator postgres creates the three roles and hands the database to context. The role context then creates the tables, row rules and grants. The running server uses myctx_mcp.
+    A["postgres<br/>administrator"] -->|"1. creates three roles once,<br/>hands over the database"| O["context<br/>database owner"]
     O -->|"2. migrations"| T["Tables, functions<br/>and row rules"]
-    O -->|"3. grants"| R["myctx_mcp, myctx_user, myctx_vault<br/>may use only what they need"]
+    O -->|"3. grants"| R["myctx_mcp, myctx_user<br/>may use only what they need"]
     R -->|"4. every request"| P["Row rules compare the person's ID<br/>with owners, shares and circles"]
 ```
 
 ### 3.1 Which role a request uses
 
-The server logs in to PostgreSQL as one role. For documents, files and secrets it switches to another role in each transaction. When the connection returns to the pool, the role and all settings are reset.
+The server logs in to PostgreSQL as one role. For documents, files, secrets and sources it switches to `myctx_user` in each transaction. When the connection returns to the pool, the role and all settings are reset.
 
 ```mermaid
 flowchart LR
     accTitle: Database roles
-    accDescr: The server logs in as myctx_mcp, which cannot reach notes or files. For each transaction it switches to myctx_user for notes, or to myctx_vault for notes, files and secrets. The owner role context is used only for maintenance.
-    M["myctx_mcp<br/>server login"] -->|"notes only"| U["myctx_user"]
-    M -->|"files, secrets or console"| V["myctx_vault"]
-    V -.->|"includes the rights of"| U
+    accDescr: The server logs in as myctx_mcp, which cannot reach notes or files. For each transaction it switches to myctx_user, whose rows depend on the person and the scopes. The owner role context is used only for maintenance.
+    M["myctx_mcp<br/>server login"] -->|"every request"| U["myctx_user"]
     U --> N["Schema context:<br/>documents, circles, sharing"]
-    V --> F["Schema vault:<br/>files, secrets, approvals"]
+    U --> F["Schema vault:<br/>files, secrets, approvals"]
     U --> I["Schema ingest:<br/>mail and Paperless sources"]
     M --> S["Schema mcp:<br/>sign-ins, sessions"]
     O["context<br/>owner login"] -->|"migrations and operator commands"| D["Everything, without row rules"]
@@ -193,11 +191,10 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | `context` | Yes, for operators | All rows | All rows | All rows | All rows |
 | `myctx_mcp` | Yes, the server | No | No | Only which sources to sync, whose they are, when they last changed and whether they are due | Yes, all people's rows |
-| `myctx_user` | No | Rows the row rules allow | No | Rows the row rules allow | No |
-| `myctx_vault` | No | Rows the row rules allow | Rows the row rules allow | Rows the row rules allow | No |
+| `myctx_user` | No | Rows the row rules allow | Rows the row rules allow | Rows the row rules allow | No |
 
 - `context` owns the tables, so the row rules do not apply to it. The same is true inside the functions it owns. Those functions must check access themselves.
-- `myctx_vault` is chosen for scopes that cover files, for the console and for secret requests.
+- Files and secrets need their own scopes. Without them `myctx_user` finds none. [A test](../database/sql/rules/01_access.tests/notes_only.sql) checks every table and function of the `vault` schema.
 - No server role can delete documents, circles, files or a document's set of secret fields. Documents, circles and files can be archived. A writer can remove single secret fields in the console, but not the last one. Earlier values stay in the history.
 - A transaction without a person or without scopes finds no documents, circles, files, secrets or sources and cannot write. A few helper functions still answer, for example whether a username exists.
 - A transaction with scopes must also have an assistant ID, the console scope or the label for [background work](#73-work-without-a-request). Otherwise PostgreSQL stops it with an error when it reads or changes a record or source. Registering an assistant at sign-in is the exception, because that creates its ID.

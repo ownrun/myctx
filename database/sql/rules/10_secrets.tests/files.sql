@@ -15,7 +15,7 @@ DECLARE
   grant_id uuid;
   payload bytea;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','file-test',true);
   PERFORM set_config('myctx.reason','exercise protected files',true);

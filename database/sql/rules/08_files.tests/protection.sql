@@ -11,7 +11,7 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
   PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_owner')::text, true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.documents (space, title) VALUES ('fp_owner', 'Files') RETURNING id INTO doc;
   INSERT INTO context.document_members (document_id, user_id, role) VALUES
     (doc, context.resolve_user_id('fp_writer'), 'write'), (doc, context.resolve_user_id('fp_reader'), 'read');

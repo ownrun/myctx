@@ -128,7 +128,6 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_caller_id    UUID := context.acting_user_id();
   v_actor        UUID := context.acting_person(true);
-  v_pg_role      TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_other_owners INTEGER;
   v_archived     TIMESTAMPTZ;
 BEGIN
@@ -234,8 +233,7 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_circles_after_insert_owner();
 CREATE FUNCTION context.trg_circles_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_actor   UUID := context.acting_person();
-  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor UUID := context.acting_person();
 BEGIN
   NEW.name        := lower(btrim(NEW.name));
   NEW.description := btrim(COALESCE(NEW.description, ''));

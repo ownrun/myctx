@@ -34,7 +34,6 @@ DECLARE
   v_cnt         INTEGER;
   v_priv        TEXT;
   v_tbl         TEXT;
-  v_role        TEXT;
 BEGIN
   -- 1. Verify static role privilege boundaries via catalog checks
   FOREACH v_tbl IN ARRAY ARRAY['mcp.blob_uploads', 'mcp.blob_upload_parts'] LOOP
@@ -42,12 +41,10 @@ BEGIN
             FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p) THEN
       RAISE EXCEPTION 'FAIL: myctx_mcp lacks SELECT/INSERT/UPDATE/DELETE on %', v_tbl;
     END IF;
-    FOREACH v_role IN ARRAY ARRAY['myctx_user', 'myctx_vault'] LOOP
-      FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
-        IF pg_catalog.has_table_privilege(v_role, v_tbl, v_priv) THEN
-          RAISE EXCEPTION 'FAIL: % must NOT have % privilege on %', v_role, v_priv, v_tbl;
-        END IF;
-      END LOOP;
+    FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+      IF pg_catalog.has_table_privilege('myctx_user', v_tbl, v_priv) THEN
+        RAISE EXCEPTION 'FAIL: myctx_user must NOT have % privilege on %', v_priv, v_tbl;
+      END IF;
     END LOOP;
   END LOOP;
 
@@ -57,17 +54,15 @@ BEGIN
   IF pg_catalog.has_function_privilege('myctx_mcp', 'context.assert_upload_publishable(uuid, text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL: myctx_mcp must NOT have EXECUTE on context.assert_upload_publishable';
   END IF;
-  FOREACH v_role IN ARRAY ARRAY['myctx_user', 'myctx_vault'] LOOP
-    IF pg_catalog.has_function_privilege(v_role, 'mcp.check_file_published(uuid, text)', 'EXECUTE') THEN
-      RAISE EXCEPTION 'FAIL: % must NOT have EXECUTE on mcp.check_file_published', v_role;
-    END IF;
-    IF NOT pg_catalog.has_function_privilege(v_role, 'context.assert_upload_publishable(uuid, text)', 'EXECUTE') THEN
-      RAISE EXCEPTION 'FAIL: % lacks EXECUTE on context.assert_upload_publishable', v_role;
-    END IF;
-  END LOOP;
+  IF pg_catalog.has_function_privilege('myctx_user', 'mcp.check_file_published(uuid, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL: myctx_user must NOT have EXECUTE on mcp.check_file_published';
+  END IF;
+  IF NOT pg_catalog.has_function_privilege('myctx_user', 'context.assert_upload_publishable(uuid, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL: myctx_user lacks EXECUTE on context.assert_upload_publishable';
+  END IF;
 
-  -- 2. Create a real document for u_alice as myctx_vault so we can publish a vault.files row later
-  SET LOCAL ROLE myctx_vault;
+  -- 2. Create a real document for u_alice as myctx_user so we can publish a vault.files row later
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
   PERFORM pg_catalog.set_config('myctx.actor', 'p2-sql-test', true);
@@ -77,7 +72,7 @@ BEGIN
   VALUES ('u_alice', 'Multipart Test Document', 'Phase 2 upload lifecycle test.', ARRAY['test'])
   RETURNING id INTO v_document_id;
 
-  -- Verify myctx_vault gets 42501 calling mcp.check_file_published and touching mcp.blob_uploads
+  -- Verify myctx_user gets 42501 calling mcp.check_file_published and touching mcp.blob_uploads
   v_blocked := FALSE;
   BEGIN
     PERFORM mcp.check_file_published(uuidv7(), v_ext_uri);
@@ -85,7 +80,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault was allowed to call mcp.check_file_published';
+    RAISE EXCEPTION 'FAIL: myctx_user was allowed to call mcp.check_file_published';
   END IF;
 
   v_blocked := FALSE;
@@ -95,7 +90,7 @@ BEGIN
     v_blocked := TRUE;
   END;
   IF NOT v_blocked THEN
-    RAISE EXCEPTION 'FAIL: myctx_vault was allowed to SELECT mcp.blob_uploads';
+    RAISE EXCEPTION 'FAIL: myctx_user was allowed to SELECT mcp.blob_uploads';
   END IF;
 
   -- Verify myctx_user also gets 42501 calling mcp.check_file_published and touching mcp.blob_upload_parts
@@ -199,7 +194,7 @@ BEGIN
   WHERE id = v_upload_id;
 
   -- Verify context.assert_upload_publishable returns FALSE while status = 'open'
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
@@ -337,8 +332,8 @@ BEGIN
   WHERE id = v_upload_id;
 
   -- 5. Verify context.assert_upload_publishable at status = 'object_committed'
-  -- 5a. Owner as myctx_vault -> TRUE (exact match), FALSE (mismatched URI or file_id)
-  SET LOCAL ROLE myctx_vault;
+  -- 5a. Owner as myctx_user -> TRUE (exact match), FALSE (mismatched URI or file_id)
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
@@ -383,7 +378,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % before vault.files INSERT', v_res;
   END IF;
 
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.actor', 'claude-mcp', true);
   PERFORM pg_catalog.set_config('myctx.reason', 'publish multipart upload', true);
@@ -406,7 +401,7 @@ BEGIN
   END IF;
 
   -- Soft-archive vault.files row and verify mcp.check_file_published STILL returns TRUE
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   UPDATE vault.files SET archived_at = now() WHERE id = v_file_id;
 
@@ -435,7 +430,7 @@ BEGIN
   WHERE id = v_upload_id;
 
   -- Verify assert_upload_publishable returns FALSE after transition to published
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_file_id, v_ext_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
@@ -519,7 +514,7 @@ BEGIN
   WHERE id = v_abort_id;
 
   -- Verify assert_upload_publishable returns FALSE on abort_requested
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_abort_fid, v_abort_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
@@ -546,7 +541,7 @@ BEGIN
   WHERE id = v_abort_id;
 
   -- Verify assert_upload_publishable returns FALSE on aborted
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   SELECT context.assert_upload_publishable(v_abort_fid, v_abort_uri) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN

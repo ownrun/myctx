@@ -5,7 +5,7 @@ SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'all';
 INSERT INTO context.users (username) VALUES ('rank_owner');
 SELECT set_config('myctx.user_id', context.resolve_user_id('rank_owner')::text, true);
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 SELECT set_config('myctx.scopes', 'console:full', true);
 INSERT INTO context.documents (space, title, body, tags)
 SELECT
@@ -100,11 +100,11 @@ $$;
 RESET ROLE;
 SELECT set_config('myctx.agent_id', '', true);
 SELECT set_config('myctx.scopes', 'console:full', true);
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 INSERT INTO context.documents (space, title, body) VALUES ('rank_owner', 'Index fixture', 'zx');
 RESET ROLE;
 ANALYZE context.documents;
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE myctx_user;
 SET LOCAL plan_cache_mode = force_custom_plan;
 SET LOCAL enable_seqscan = off;
 SET LOCAL jit = off;
@@ -128,7 +128,7 @@ DECLARE
     hints jsonb;
     evidence jsonb;
 BEGIN
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     INSERT INTO context.documents(space,title) VALUES ('rank_owner','Attachment') RETURNING id INTO parent;
     INSERT INTO vault.files(document_id,filename,mime_type,data)
@@ -140,7 +140,7 @@ BEGIN
     IF hints->0->>'page' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Missing initial page'; END IF;
     RESET ROLE;
     UPDATE vault.file_pages SET body='different text' WHERE file_id=fid;
-    SET LOCAL ROLE myctx_vault;
+    SET LOCAL ROLE myctx_user;
     evidence := context.keyword_evidence(parent,hints,'"resume"',1);
     IF evidence->0->>'filename' IS DISTINCT FROM 'Résumé.pdf' OR evidence->0 ?| ARRAY['page','excerpt']
         THEN RAISE EXCEPTION 'Stale passage obscured the filename match'; END IF;

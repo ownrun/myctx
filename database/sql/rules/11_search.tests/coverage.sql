@@ -11,7 +11,7 @@ DECLARE
   file uuid;
   digest text;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',uid::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.reason','test search coverage',true);
@@ -37,7 +37,7 @@ BEGIN
   END;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=true WHERE user_id=uid;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
@@ -75,7 +75,7 @@ DECLARE
   doc uuid;
   file uuid;
 BEGIN
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.actor','embedding-worker',true);
   PERFORM set_config('myctx.scopes','console:full',true);
@@ -86,13 +86,13 @@ BEGIN
     VALUES(doc,'receipts.txt','text/plain','sample') RETURNING id INTO file;
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle) VALUES('coverage_group');
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF context.file_embedding_access('coverage_group')<>0 THEN
     RAISE EXCEPTION 'user enrollment upgraded a notes-only circle';
   END IF;
   RESET ROLE;
   UPDATE context.embedding_circles SET include_files=true WHERE circle='coverage_group';
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',file,'receipts.txt',0,0,0,0,0,ARRAY[1,0,0]::real[]);
@@ -103,13 +103,13 @@ BEGIN
   END IF;
   RESET ROLE;
   UPDATE context.embedding_users SET include_files=true WHERE user_id=reader_id;
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   IF NOT EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file) THEN
     RAISE EXCEPTION 'enrolled reader lost shared file matches';
   END IF;
   RESET ROLE;
   DELETE FROM context.embedding_circles WHERE circle='coverage_group';
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   -- Use the same keyword policies before and after membership revocation.
   SET LOCAL myctx.keyword_search = 'on';
   IF EXISTS (SELECT FROM context.target_embeddings WHERE file_id=file)
@@ -118,7 +118,7 @@ BEGIN
   END IF;
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle,include_files) VALUES('coverage_group',true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
   DELETE FROM context.circle_members WHERE circle='coverage_group' AND user_id=reader_id;

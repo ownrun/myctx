@@ -8,6 +8,8 @@ SELECT set_config('fixture.blob', :'blob', true);
 INSERT INTO context.users (username, display_name, enabled)
 VALUES ('ci_alice', 'Alice', true), ('ci_bob', 'Bob', true);
 \endif
+-- Up to v0.1.10 files needed their own role.
+SELECT CASE WHEN has_schema_privilege('myctx_user', 'vault', 'USAGE') THEN 'myctx_user' ELSE 'myctx_vault' END AS files_role \gset
 SELECT context.resolve_user_id('ci_alice') AS alice, context.resolve_user_id('ci_bob') AS bob \gset
 SET LOCAL ROLE myctx_user;
 SELECT set_config('myctx.user_id', :'alice', true),
@@ -16,7 +18,7 @@ SELECT set_config('myctx.user_id', :'alice', true),
 \if :seed
 INSERT INTO context.documents (space, title, body)
 VALUES ('ci_alice', 'Packing list', 'Pack the tent') RETURNING id AS doc \gset
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE :files_role;
 INSERT INTO vault.files (document_id, filename, mime_type, data)
 VALUES (:'doc', 'items.txt', 'text/plain', convert_to('Tent and poles', 'UTF8'));
 \if :{?blob}
@@ -24,7 +26,7 @@ INSERT INTO vault.files (document_id, filename, mime_type, external_uri, checksu
 VALUES (:'doc', 'poles.txt', 'text/plain', 'blob:sha256/' || :'blob', :'blob', octet_length('Spare poles'));
 \endif
 \endif
-SET LOCAL ROLE myctx_vault;
+SET LOCAL ROLE :files_role;
 DO $$
 DECLARE
     blob_hash text := current_setting('fixture.blob', true);

@@ -16,7 +16,7 @@ DECLARE
   aid text;
 BEGIN
   PERFORM set_config('myctx.scopes', 'console:full', true);
-  SET LOCAL ROLE myctx_vault;
+  SET LOCAL ROLE myctx_user;
   FOREACH person IN ARRAY people LOOP
     PERFORM set_config('myctx.user_id', ids->>person, true);
     INSERT INTO context.documents (space, title) VALUES (person, 'Own');
