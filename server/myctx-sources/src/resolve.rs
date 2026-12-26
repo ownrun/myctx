@@ -2,7 +2,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use myctx_core::net::is_non_public_ip;
+use myctx_config::is_non_public_ip;
 use tokio::time::timeout;
 
 /// Messages reach the user, so they never contain the resolved address.

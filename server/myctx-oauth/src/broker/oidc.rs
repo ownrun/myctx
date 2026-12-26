@@ -13,10 +13,9 @@ use jsonwebtoken::jwk::{
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use myctx_config::{
     ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
-    sanitize_actor,
+    is_non_public_ip, sanitize_actor,
 };
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::net::is_non_public_ip;
 use myctx_core::types::AuthUser;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,

@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use jiff::Timestamp;
-use myctx_config::{Config, DbRole};
+use myctx_config::Config;
 use myctx_types::{
-    BlobPutResult, BoxFuture, DisplayName, DocumentUuid, EffectiveScopes, QuotaResource, UserId,
+    BlobPutResult, BoxFuture, DbRole, DisplayName, DocumentUuid, EffectiveScopes, QuotaResource,
+    UserId,
 };
 use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgRow};

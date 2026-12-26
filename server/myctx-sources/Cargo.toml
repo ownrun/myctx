@@ -9,6 +9,7 @@ description = "Per-user encrypted IMAP and Paperless-ngx ingestion sources, pars
 aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 async-imap = { workspace = true }
+base64 = { workspace = true }
 futures-util = { workspace = true }
 hex = { workspace = true }
 html-escape = { workspace = true }

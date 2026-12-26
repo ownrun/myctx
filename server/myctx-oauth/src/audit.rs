@@ -1,5 +1,4 @@
 use jiff::Timestamp;
-use myctx_core::audit::normalized_audit_details;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
@@ -67,7 +66,12 @@ pub struct NewAuthAuditEvent<'a> {
 /// Never fails an auth flow on DB write error (logs a warning instead).
 #[expect(clippy::disallowed_methods, reason = "the sign-in log lives in mcp.*")]
 pub async fn insert_auth_audit_event(pools: &DbPools, event: &NewAuthAuditEvent<'_>) {
-    let details = normalized_audit_details(&event.details);
+    // The table only takes a JSON object.
+    let details = if event.details.is_object() {
+        event.details.clone()
+    } else {
+        serde_json::json!({})
+    };
     tracing::info!(
         audit = true,
         action = event.action.as_str(),

@@ -6,7 +6,6 @@ use jiff::Timestamp;
 use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-pub use myctx_core::types::generate_random_token as generate_token_256;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{
     AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileLinkKind,
@@ -17,6 +16,12 @@ use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
 use uuid::Uuid;
+
+fn generate_token_256() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
 
 pub fn generate_nonce_128() -> String {
     let mut bytes = [0u8; 16];

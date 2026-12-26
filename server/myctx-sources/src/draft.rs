@@ -2,15 +2,23 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
-use myctx_core::types::generate_random_token;
 use myctx_types::{SourceUuid, TokenHash, UserId};
+use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 
 use crate::store::{ImapTlsMode, SourceKind, SyncMode, serde_opt_duration_secs};
+
+fn generate_token_256() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
 
 /// Non-secret pre-filled source configuration created by an AI agent via `create_source_setup_link`.
 /// Passwords and API tokens are NEVER accepted or stored here - the user enters secrets in `/sources`.
@@ -67,7 +75,7 @@ impl SourceDraft {
         pools: &DbPools,
         owner: UserId,
     ) -> Result<(String, Timestamp), AppError> {
-        let token = generate_random_token();
+        let token = generate_token_256();
         let expiry = sqlx::query_scalar::<_, Option<jiff_sqlx::Timestamp>>(
             "SELECT mcp.issue_setup_draft($1,$2,$3)",
         )

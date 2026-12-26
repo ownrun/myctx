@@ -101,7 +101,10 @@ impl AuthPruneCounts {
     }
 }
 
-pub use myctx_core::types::generate_random_token;
+/// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.
+pub fn generate_random_token() -> String {
+    URL_SAFE_NO_PAD.encode(generate_random_bytes_32())
+}
 
 /// Generate 32 random bytes from OS CSPRNG.
 pub fn generate_random_bytes_32() -> [u8; 32] {

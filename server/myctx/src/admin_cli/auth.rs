@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::owner::{assert_owner, begin_owner_tx};
-use myctx_core::types::generate_random_token;
+use myctx_oauth::generate_random_token;
 use myctx_types::{
     CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, TokenHash, UserId,
 };

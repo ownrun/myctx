@@ -1,8 +1,4 @@
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use myctx_config::DbRole;
-use myctx_types::{EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId, Username};
-use rand::Rng as _;
+use myctx_types::{DbRole, EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId, Username};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
@@ -29,11 +25,4 @@ impl AuthUser {
     pub fn username(&self) -> &Username {
         &self.db_role
     }
-}
-
-/// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.
-pub fn generate_random_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
 }
