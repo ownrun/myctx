@@ -6,8 +6,22 @@ DO $$ BEGIN PERFORM public.similarity('', ''); END $$;
 -- Direct SQL callers still receive fully rendered snippets in rank order.
 CREATE FUNCTION context.search(
   p_query text DEFAULT NULL::text, p_space text DEFAULT NULL::text, p_tags text[] DEFAULT NULL::text[],
-  p_include_archived boolean DEFAULT false, p_limit integer DEFAULT 10
-) RETURNS TABLE(id uuid, space text, title text, snippet text, tags text[], external_key text, starts_on timestamp with time zone, ends_on timestamp with time zone, version integer, updated_at timestamp with time zone, updated_by text, score double precision, match_type text)
+  p_include_archived boolean DEFAULT FALSE, p_limit integer DEFAULT 10
+) RETURNS TABLE (
+  id uuid,
+  space text,
+  title text,
+  snippet text,
+  tags text[],
+  external_key text,
+  starts_on timestamp with time zone,
+  ends_on timestamp with time zone,
+  version integer,
+  updated_at timestamp with time zone,
+  updated_by text,
+  score double precision,
+  match_type text
+)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT i.id,i.space,i.title,
            CASE WHEN w.query_terms IS NULL THEN left(regexp_replace(i.body,'\s+',' ','g'),240)
@@ -26,7 +40,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     ) b ON true
     ORDER BY w.ordinality
 $$;
-GRANT EXECUTE ON FUNCTION context.search(text,text,text[],boolean,integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search(text, text, text[], boolean, integer) TO myctx_user;
 
 CREATE FUNCTION context.search_norm(p_text text) RETURNS text
 LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp AS $$
@@ -34,7 +48,7 @@ LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp 
 $$;
 GRANT EXECUTE ON FUNCTION context.search_norm(text) TO myctx_user;
 COMMENT ON FUNCTION context.search_norm(text) IS
-  'Changing normalization requires rebuilding context.documents.search_tsv, context.title_terms and vault.file_terms.';
+'Changing normalization requires rebuilding context.documents.search_tsv, context.title_terms and vault.file_terms.';
 
 CREATE FUNCTION context.search_set_languages(p_languages regconfig[]) RETURNS bigint
 LANGUAGE plpgsql SET search_path = pg_catalog, context, pg_temp AS $$
@@ -99,7 +113,7 @@ BEGIN
   RETURN v_tsv;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.search_vector(text,text[],text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search_vector(text, text[], text) TO myctx_user;
 
 -- A document body is supplied by the caller under document RLS. Stop at
 -- the first language with a highlight and evaluate ts_headline only once
@@ -121,7 +135,7 @@ BEGIN
   RETURN regexp_replace(left(body, 240), '\s+', ' ', 'g');
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.search_headline(text,tsquery,regconfig[]) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.search_headline(text, tsquery, regconfig[]) TO myctx_user;
 
 -- Use the raw text and configurations consumed by search_headline. Positions
 -- in the normalized, concatenated document vector are not character offsets.
@@ -213,8 +227,8 @@ BEGIN
     RETURN substr(body, lo, hi - lo);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.preview_window(text,tsquery,regconfig[],context.preview_passages)
-  TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.preview_window(text, tsquery, regconfig[], context.preview_passages)
+TO myctx_user;
 
 CREATE FUNCTION context.document_headline(
   body text, terms tsquery, configs regconfig[], m context.preview_passages
@@ -234,14 +248,14 @@ BEGIN
     RETURN context.search_headline(body, terms, configs);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.document_headline(text,tsquery,regconfig[],context.preview_passages)
-  TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.document_headline(text, tsquery, regconfig[], context.preview_passages)
+TO myctx_user;
 
 -- Resolve the caller's live read grants inside one statement. Only the
 -- owner can pass a prefiltered set into the internal target probes.
 CREATE FUNCTION context._keyword_targets(
   q text, include_secrets boolean, ver integer, docs uuid[], ordinary boolean
-) RETURNS TABLE(doc uuid, kind text, file_id uuid, label text, page integer, extractor integer)
+) RETURNS TABLE (doc uuid, kind text, file_id uuid, label text, page integer, extractor integer)
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     needle text := context.search_norm(q);
@@ -282,7 +296,16 @@ CREATE FUNCTION context.keyword_window(
   q text, space_filter text, required_tags text[], archived boolean, requested integer, days integer, overdue
   boolean, console_window boolean, origin text, source_prefix text, include_secrets boolean, ver integer,
   plain boolean, sort_order text
-) RETURNS TABLE(doc_id uuid, query_terms text, relevance double precision, match_kind text, evidence jsonb, exact boolean, my_level smallint, access_us bigint)
+) RETURNS TABLE (
+  doc_id uuid,
+  query_terms text,
+  relevance double precision,
+  match_kind text,
+  evidence jsonb,
+  exact boolean,
+  my_level smallint,
+  access_us bigint
+)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     started timestamptz := clock_timestamp();
@@ -385,8 +408,10 @@ BEGIN
     ORDER BY w.pos;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.keyword_window(text,text,text[],boolean,integer,integer,boolean,boolean,text,text,boolean,integer,boolean,text)
-  TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.keyword_window(
+  text, text, text[], boolean, integer, integer, boolean, boolean, text, text, boolean, integer, boolean, text
+)
+TO myctx_user;
 
 -- Fetch ordinary names and excerpts for the result window only. The
 -- caller's role, document access, current file and page policies still
@@ -439,12 +464,12 @@ BEGIN
     RETURN matches;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.keyword_evidence(uuid,jsonb,text,integer) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.keyword_evidence(uuid, jsonb, text, integer) TO myctx_user;
 
 -- Only the owner can supply the live readable set. A word outside the
 -- requested filters still counts as correctly spelled if it is readable.
-CREATE FUNCTION context._expand_readable(p_word text, readable uuid[]) RETURNS TABLE(word text, weight real)
-LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp SET pg_trgm.similarity_threshold = '0.4' AS $$
+CREATE FUNCTION context._expand_readable(p_word text, readable uuid[]) RETURNS TABLE (word text, weight real)
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp SET "pg_trgm.similarity_threshold" = '0.4' AS $$
 DECLARE
   v_word  TEXT := left(COALESCE(p_word, ''), 40);
   v_forms TEXT;
@@ -500,7 +525,7 @@ $$;
 -- The keyword window has already resolved live grants and filters. Keep these inputs private.
 CREATE FUNCTION context._rank_keywords(
   p_query text, p_limit integer, p_eligible uuid[], p_readable uuid[]
-) RETURNS TABLE(id uuid, terms tsquery, score double precision, match_type text)
+) RETURNS TABLE (id uuid, terms tsquery, score double precision, match_type text)
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_query TEXT := NULLIF(btrim(COALESCE(p_query, '')), '');
@@ -690,7 +715,7 @@ $$;
 -- function. The IDs are lookup keys, never evidence of authorization.
 CREATE FUNCTION context.search_ordinary_files(
   ids uuid[]
-) RETURNS TABLE(id uuid, document_id uuid, filename text)
+) RETURNS TABLE (id uuid, document_id uuid, filename text)
 LANGUAGE plpgsql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
 DECLARE previous text := current_setting('myctx.keyword_search',true);
 BEGIN
@@ -768,11 +793,11 @@ CREATE FUNCTION context.page_excerpt(body text, q text) RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT context.page_excerpt(body,q,NULL)
 $$;
-GRANT EXECUTE ON FUNCTION context.page_excerpt(text,text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text) TO myctx_vault;
 
 CREATE FUNCTION context._protected_in_scope(
   needle text, query tsquery, ver integer, docs uuid[]
-) RETURNS TABLE(doc uuid, kind text, file_id uuid, label text, page integer, excerpt text)
+) RETURNS TABLE (doc uuid, kind text, file_id uuid, label text, page integer, excerpt text)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
   WITH visible AS MATERIALIZED (
     SELECT i.id FROM context.documents i WHERE i.archived_at IS NULL
@@ -850,33 +875,39 @@ BEGIN
     RETURN btrim(regexp_replace(substr(part,greatest(1,pos-60),200),'\s+',' ','g'));
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.page_excerpt(text,text,tsvector[]) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION context.page_excerpt(text, text, tsvector[]) TO myctx_vault;
 
 -- context.search_settings
 GRANT SELECT ON context.search_settings TO myctx_user;
 CREATE POLICY rls_search_settings_select ON context.search_settings FOR SELECT
-  USING (true);
+USING (TRUE);
 
 -- context.search_vocab has row security and no policy, so only its owner can use it.
 
 -- context.title_terms
 GRANT SELECT ON context.title_terms TO myctx_user;
 CREATE POLICY read_titles ON context.title_terms FOR SELECT
-  USING (document_id IN (SELECT context.search_readable_documents()));
+USING (document_id IN (SELECT context.search_readable_documents()));
 
 -- vault.file_terms
 GRANT SELECT ON vault.file_terms TO myctx_vault;
 CREATE POLICY read_file_terms ON vault.file_terms FOR SELECT
-  USING (file_id IN (SELECT id FROM vault.files WHERE NOT is_secret));
+USING (file_id IN (
+  SELECT id FROM vault.files
+  WHERE NOT is_secret
+));
 
 -- vault.field_terms has row security and no policy, so only its owner can use it.
 
 -- context.preview_passages
 GRANT SELECT ON context.preview_passages TO myctx_user;
 CREATE POLICY maintain_passages ON context.preview_passages TO context
-  USING (true);
+USING (TRUE);
 CREATE POLICY read_passages ON context.preview_passages FOR SELECT
-  USING (EXISTS (SELECT FROM context.documents d WHERE d.id = preview_passages.document_id));
+USING (EXISTS (
+  SELECT FROM context.documents d
+  WHERE d.id = preview_passages.document_id
+));
 
 CREATE FUNCTION context.trg_documents_search_vocab() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
@@ -893,11 +924,11 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_documents_search_vocab_insert AFTER INSERT ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.trg_documents_search_vocab();
+FOR EACH ROW EXECUTE FUNCTION context.trg_documents_search_vocab();
 CREATE TRIGGER trg_documents_search_vocab_update AFTER UPDATE ON context.documents
-  FOR EACH ROW
-  WHEN (new.search_tsv IS DISTINCT FROM old.search_tsv)
-  EXECUTE FUNCTION context.trg_documents_search_vocab();
+FOR EACH ROW
+WHEN (new.search_tsv IS DISTINCT FROM old.search_tsv)
+EXECUTE FUNCTION context.trg_documents_search_vocab();
 
 -- Body changes and the explicit SET search_tsv in search_set_languages
 -- maintain the same derived data. PostgreSQL UPDATE OF ignores assignments
@@ -920,14 +951,16 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER index_preview_passages AFTER INSERT OR UPDATE OF search_tsv ON context.documents
-  FOR EACH ROW
-  WHEN (octet_length(new.body) > 6400)
-  EXECUTE FUNCTION context.refresh_preview_passages();
+FOR EACH ROW
+WHEN (octet_length(new.body) > 6400)
+EXECUTE FUNCTION context.refresh_preview_passages();
 CREATE TRIGGER update_preview_passages AFTER UPDATE OF body ON context.documents
-  FOR EACH ROW
-  WHEN (greatest(octet_length(OLD.body), octet_length(NEW.body)) > 6400
-        AND left(OLD.body, 25000) IS DISTINCT FROM left(NEW.body, 25000))
-  EXECUTE FUNCTION context.refresh_preview_passages();
+FOR EACH ROW
+WHEN (
+  greatest(octet_length(old.body), octet_length(new.body)) > 6400
+  AND left(old.body, 25000) IS DISTINCT FROM left(new.body, 25000)
+)
+EXECUTE FUNCTION context.refresh_preview_passages();
 
 CREATE FUNCTION context.update_title_terms() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -939,11 +972,11 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER insert_title_terms AFTER INSERT ON context.documents
-  FOR EACH ROW EXECUTE FUNCTION context.update_title_terms();
+FOR EACH ROW EXECUTE FUNCTION context.update_title_terms();
 CREATE TRIGGER change_title_terms AFTER UPDATE ON context.documents
-  FOR EACH ROW
-  WHEN (new.title IS DISTINCT FROM old.title)
-  EXECUTE FUNCTION context.update_title_terms();
+FOR EACH ROW
+WHEN (new.title IS DISTINCT FROM old.title)
+EXECUTE FUNCTION context.update_title_terms();
 
 CREATE FUNCTION vault.update_file_terms() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -955,11 +988,11 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER insert_file_terms AFTER INSERT ON vault.files
-  FOR EACH ROW EXECUTE FUNCTION vault.update_file_terms();
+FOR EACH ROW EXECUTE FUNCTION vault.update_file_terms();
 CREATE TRIGGER change_file_terms AFTER UPDATE ON vault.files
-  FOR EACH ROW
-  WHEN (new.filename IS DISTINCT FROM old.filename OR new.description IS DISTINCT FROM old.description)
-  EXECUTE FUNCTION vault.update_file_terms();
+FOR EACH ROW
+WHEN (new.filename IS DISTINCT FROM old.filename OR new.description IS DISTINCT FROM old.description)
+EXECUTE FUNCTION vault.update_file_terms();
 
 CREATE FUNCTION vault.update_field_terms() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -973,4 +1006,4 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER update_field_terms AFTER INSERT OR UPDATE OF data ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION vault.update_field_terms();
+FOR EACH ROW EXECUTE FUNCTION vault.update_field_terms();

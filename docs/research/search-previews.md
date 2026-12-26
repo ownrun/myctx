@@ -11,16 +11,16 @@ the earlier experiments. Section 5 measures the implemented map.
 
 ## 2. Experiment
 
-The [PostgreSQL benchmark](../../database/sql/benchmarks/search_previews.sql)
-creates 80 synthetic engineering notes with the phrase `repo review` near
-the beginning of half and near the end of the rest. Every run ranks the
-same documents. The benchmark checks how many snippets contain a highlight
-and how many opening prefixes contain the phrase.
+The [PostgreSQL benchmark](https://github.com/ownrun/myctx/blob/7ee2529d61399fd9d8463b369ec0640b461fa8ec/postgres/benchmarks/search_previews.sql)
+created 80 synthetic engineering notes with the phrase `repo review` near
+the beginning of half and near the end of the rest. Every run ranked the
+same documents. The benchmark checked how many snippets contained a highlight
+and how many opening prefixes contained the phrase.
 
-For the passage experiment, a temporary table stores a start offset and
+For the passage experiment, a temporary table stored a start offset and
 an English full-text vector for each non-overlapping 1,600-character
-passage. For each selected document the query finds the earliest matching
-passage and highlights that part of the original body. This uses no
+passage. For each selected document the query found the earliest matching
+passage and highlighted that part of the original body. This used no
 embedding model.
 
 ## 3. Results
@@ -106,18 +106,17 @@ vocabularies. More distinct words and more languages can increase storage
 and write cost. The transactional migration builds existing maps before
 releasing its lock on document writes. Allow for that work during upgrades.
 
-The [regression suite](../../database/sql/tests/25_preview_passages.sql) also checks
+The [regression suite](../../database/sql/rules/11_search.tests/previews.sql) also checks
 phrases across boundaries, distant matches, typo expansion, accents,
 language changes and revocation. Real documents can have different
 surrounding words in a shortened excerpt.
 
-## 6. Reproduce the SQL experiments
+## 6. Reproduce the comparison
 
 Run the following from the repository root with `psql` connected to a
-disposable, migrated test database as the test administrator. Both
-scripts roll back their data and settings.
+disposable, migrated test database as the test administrator. The
+script rolls back its data and settings.
 
 ```sh
-psql -X -f database/sql/benchmarks/search_previews.sql
 psql -X -f database/sql/benchmarks/preview_passages.sql
 ```

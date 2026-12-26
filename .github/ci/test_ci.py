@@ -1,4 +1,4 @@
-"""Tests for the migration and release scripts."""
+"""Tests for the release scripts."""
 import os
 from pathlib import Path
 import subprocess
@@ -6,8 +6,6 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-
-import history
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github"))
@@ -39,50 +37,6 @@ class RepositoryChecks(unittest.TestCase):
             with self.subTest(assets=assets), self.assertRaises(SystemExit):
                 releases.return_value = [latest, dict(latest, tag_name="v1.9.0", assets=assets)]
                 release.upgrade_assets(binary)
-
-    def test_applied_migrations_are_append_only(self):
-        old = {"database/sql/migrations/2_original.up.sql": "first"}
-        history.check_history(old, {**old, "database/sql/migrations/3_new.up.sql": "next"})
-        for tree in [{}, {"database/sql/migrations/2_original.up.sql": "edited"},
-                     {"database/sql/migrations/2_renamed.up.sql": "first"},
-                     {**old, "database/sql/migrations/1_backdated.up.sql": "older"}]:
-            with self.subTest(tree=tree), self.assertRaises(SystemExit):
-                history.check_history(old, tree)
-
-    def test_baseline_replaces_only_older_migrations(self):
-        baseline = f"database/sql/migrations/{history.BASELINE}_baseline.up.sql"
-        old = {"database/sql/migrations/2_original.up.sql": "first"}
-        history.check_history(old, {baseline: "tables"})
-        released = {**old, baseline: "tables"}
-        history.check_history(released, {baseline: "tables"})
-        for tree in [{baseline: "edited"}, {**old, "database/sql/migrations/3_new.up.sql": "next"}]:
-            with self.subTest(tree=tree), self.assertRaises(SystemExit):
-                history.check_history(released, tree)
-
-    def test_migration_directory_move(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-
-            def snapshot():
-                subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-                return subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
-
-            (root / "migrations").mkdir()
-            (root / "migrations/1_example.up.sql").write_text("SELECT 1;")
-            base = snapshot()
-            old = history.migrations(base, allow_legacy=True, cwd=root)
-            with self.assertRaisesRegex(SystemExit, "database/sql/migrations"):
-                history.migrations(base, cwd=root)
-            (root / "database/sql").mkdir(parents=True)
-            (root / "migrations").rename(root / "database/sql/migrations")
-            self.assertEqual(history.migrations(snapshot(), cwd=root), old)
-            (root / "database/sql/migrations/1_example.up.sql").write_text("SELECT 2;")
-            with self.assertRaisesRegex(SystemExit, "migration history"):
-                history.check_history(old, history.migrations(snapshot(), cwd=root))
-            (root / "database/sql/migrations/invalid.sql").touch()
-            with self.assertRaisesRegex(SystemExit, "Invalid migration path"):
-                history.migrations(snapshot(), cwd=root)
 
 
 class Release(unittest.TestCase):

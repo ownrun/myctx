@@ -223,6 +223,18 @@ async fn create_owner(pool: &PgPool) -> Result<String> {
     Ok(password)
 }
 
+/// List everything in the database, to compare it with another one.
+pub async fn describe(admin: &PgPool) -> Result<Vec<(String, String)>> {
+    let mut conn = admin.acquire().await?.detach();
+    // Print every name with its schema.
+    conn.execute("SET search_path = pg_catalog").await?;
+    Ok(
+        sqlx::query_as(include_str!("../../sql/helpers/list_objects.sql"))
+            .fetch_all(&mut conn)
+            .await?,
+    )
+}
+
 pub fn irreversible(m: &sqlx::migrate::Migration) -> bool {
     m.migration_type.is_down_migration()
         && m.sql

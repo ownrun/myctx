@@ -11,7 +11,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
       AND status = 'object_committed'
   );
 $$;
-GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid,text) TO myctx_user, myctx_vault;
+GRANT EXECUTE ON FUNCTION context.assert_upload_publishable(uuid, text) TO myctx_user, myctx_vault;
 
 CREATE FUNCTION mcp.check_file_published(p_file_id uuid, p_external_uri text) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -22,95 +22,112 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
       AND external_uri = p_external_uri
   );
 $$;
-GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid,text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.check_file_published(uuid, text) TO myctx_mcp;
 
-CREATE VIEW vault.active_files WITH (security_invoker=true) AS
-SELECT id,
-   document_id,
-   filename,
-   description,
-   mime_type,
-   external_uri,
-   data IS NOT NULL AS has_data,
-   size_bytes,
-   checksum,
-   created_by,
-   created_at,
-   external_size_bytes
-  FROM vault.files
- WHERE archived_at IS NULL;
+CREATE VIEW vault.active_files WITH (security_invoker = true) AS
+SELECT
+  id,
+  document_id,
+  filename,
+  description,
+  mime_type,
+  external_uri,
+  data IS NOT null AS has_data,
+  size_bytes,
+  checksum,
+  created_by,
+  created_at,
+  external_size_bytes
+FROM vault.files
+WHERE archived_at IS null;
 GRANT SELECT ON vault.active_files TO myctx_vault;
 
 -- vault.files
 GRANT SELECT, INSERT, UPDATE ON vault.files TO myctx_vault;
 CREATE POLICY rls_vault_files_insert ON vault.files FOR INSERT
-  WITH CHECK (context.my_is_enabled()
-              AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-              AND context.my_document_access(document_id) >= 2);
+WITH CHECK (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 2
+);
 CREATE POLICY rls_vault_files_scope_insert ON vault.files AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('vault:write'));
+WITH CHECK (context.has_scope('vault:write'));
 CREATE POLICY rls_vault_files_scope_select ON vault.files AS RESTRICTIVE FOR SELECT
-  USING ((SELECT context.has_scope('vault:read')));
+USING ((SELECT context.has_scope('vault:read')));
 CREATE POLICY rls_vault_files_scope_update ON vault.files AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('vault:write'))
-  WITH CHECK (context.has_scope('vault:write'));
+USING (context.has_scope('vault:write'))
+WITH CHECK (context.has_scope('vault:write'));
 CREATE POLICY rls_vault_files_select ON vault.files FOR SELECT
-  USING ((SELECT context.my_is_enabled() AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE'))
-         AND CASE
-           WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on' AND context.has_scope('context:read'))
-             THEN document_id IN (SELECT context.search_readable_documents())
-           ELSE context.my_document_access(document_id) >= 1
-         END);
+USING (
+  (SELECT context.my_is_enabled() AND has_schema_privilege(current_user, 'vault', 'USAGE'))
+  AND CASE
+    WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on' AND context.has_scope('context:read'))
+      THEN document_id IN (SELECT context.search_readable_documents())
+    ELSE context.my_document_access(document_id) >= 1
+  END
+);
 CREATE POLICY rls_vault_files_update ON vault.files FOR UPDATE
-  USING (context.my_is_enabled()
-         AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-         AND context.my_document_access(document_id) >= 2)
-  WITH CHECK (context.my_is_enabled()
-              AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-              AND context.my_document_access(document_id) >= 2);
+USING (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 2
+)
+WITH CHECK (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 2
+);
 CREATE POLICY secret_files_select ON vault.files AS RESTRICTIVE FOR SELECT
-  USING (NOT is_secret OR (SELECT context.has_scope('console:full')));
+USING (NOT is_secret OR (SELECT context.has_scope('console:full')));
 CREATE POLICY secret_files_insert ON vault.files AS RESTRICTIVE FOR INSERT
-  WITH CHECK (NOT is_secret OR context.has_scope('console:full'));
+WITH CHECK (NOT is_secret OR context.has_scope('console:full'));
 CREATE POLICY secret_files_update ON vault.files AS RESTRICTIVE FOR UPDATE
-  USING (NOT is_secret OR context.has_scope('console:full'))
-  WITH CHECK (NOT is_secret OR context.has_scope('console:full'));
+USING (NOT is_secret OR context.has_scope('console:full'))
+WITH CHECK (NOT is_secret OR context.has_scope('console:full'));
 -- Includes ordinary archived attachments so restore cannot expose a pre-share file.
 CREATE POLICY attachment_history_read ON vault.files AS RESTRICTIVE FOR SELECT
-  USING (archived_at IS NULL OR archived_at >= context.my_document_added_at(document_id));
+USING (archived_at IS null OR archived_at >= context.my_document_added_at(document_id));
 CREATE POLICY attachment_history_write ON vault.files AS RESTRICTIVE FOR UPDATE
-  USING (archived_at IS NULL OR archived_at >= context.my_document_added_at(document_id))
-  WITH CHECK (true);
+USING (archived_at IS null OR archived_at >= context.my_document_added_at(document_id))
+WITH CHECK (true);
 
 -- vault.file_pages
 GRANT SELECT, INSERT ON vault.file_pages TO myctx_vault;
 CREATE POLICY file_pages_insert ON vault.file_pages FOR INSERT
-  WITH CHECK (EXISTS (
-    SELECT FROM vault.active_files f
-    CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
-    WHERE f.id = file_pages.file_id AND f.checksum = file_pages.checksum AND m.archived_at IS NULL
-      AND f.mime_type = 'application/pdf'));
+WITH CHECK (EXISTS (
+  SELECT FROM vault.active_files f
+  CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
+  WHERE
+    f.id = file_pages.file_id AND f.checksum = file_pages.checksum AND m.archived_at IS null
+    AND f.mime_type = 'application/pdf'
+));
 -- active_files is a security-invoker view. Check the current checksum,
 -- live file and unarchived parent as sets under the caller's RLS.
 CREATE POLICY file_pages_read ON vault.file_pages FOR SELECT
-  USING (CASE
-           WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on' AND context.has_scope('context:read'))
-             THEN (file_id, checksum) IN (
-               SELECT f.id, f.checksum
-               FROM vault.active_files f JOIN context.documents d ON d.id = f.document_id
-               WHERE d.archived_at IS NULL)
-           ELSE EXISTS (
-             SELECT FROM vault.active_files f
-             CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
-             WHERE f.id = file_pages.file_id AND f.checksum = file_pages.checksum AND m.archived_at IS NULL)
-         END);
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on' AND context.has_scope('context:read'))
+    THEN (file_id, checksum) IN (
+      SELECT
+        f.id,
+        f.checksum
+      FROM vault.active_files f JOIN context.documents d ON d.id = f.document_id
+      WHERE d.archived_at IS null
+    )
+  ELSE EXISTS (
+    SELECT FROM vault.active_files f
+    CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
+    WHERE f.id = file_pages.file_id AND f.checksum = file_pages.checksum AND m.archived_at IS null
+  )
+END);
 -- Local text extraction uses the same checksum-bound page store as PDF OCR.
 CREATE POLICY text_pages_insert ON vault.file_pages FOR INSERT
-  WITH CHECK (EXISTS (
-    SELECT FROM vault.active_files f
-    CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
-    WHERE f.id = file_pages.file_id AND f.checksum = file_pages.checksum AND m.archived_at IS NULL
-      AND (f.mime_type LIKE 'text/%' OR f.mime_type = 'application/json')));
+WITH CHECK (EXISTS (
+  SELECT FROM vault.active_files f
+  CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
+  WHERE
+    f.id = file_pages.file_id AND f.checksum = file_pages.checksum AND m.archived_at IS null
+    AND (f.mime_type LIKE 'text/%' OR f.mime_type = 'application/json')
+));
 
 CREATE FUNCTION context.trg_vault_files_before_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, context AS $$
@@ -178,7 +195,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_vault_files_before_write BEFORE INSERT OR UPDATE ON vault.files
-  FOR EACH ROW EXECUTE FUNCTION context.trg_vault_files_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_vault_files_before_write();
 
 CREATE FUNCTION vault.clear_file_pages() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
@@ -188,9 +205,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER clear_file_pages AFTER UPDATE OF checksum, archived_at ON vault.files
-  FOR EACH ROW
-  WHEN (old.checksum IS DISTINCT FROM new.checksum OR new.archived_at IS NOT NULL)
-  EXECUTE FUNCTION vault.clear_file_pages();
+FOR EACH ROW
+WHEN (old.checksum IS DISTINCT FROM new.checksum OR new.archived_at IS NOT null)
+EXECUTE FUNCTION vault.clear_file_pages();
 
 -- Writers can attach a new file as secret, but only a document owner can
 -- reclassify an existing attachment. Keep the check in PostgreSQL as well.
@@ -205,9 +222,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER guard_file_protection BEFORE UPDATE OF is_secret ON vault.files
-  FOR EACH ROW
-  WHEN (old.is_secret IS DISTINCT FROM new.is_secret)
-  EXECUTE FUNCTION vault.guard_file_protection();
+FOR EACH ROW
+WHEN (old.is_secret IS DISTINCT FROM new.is_secret)
+EXECUTE FUNCTION vault.guard_file_protection();
 
 -- The previous head is retired in the same transaction as publication.
 -- Use the caller's RLS visibility and row lock to inherit classification.
@@ -249,7 +266,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER validate_attachment_revision BEFORE INSERT OR UPDATE ON vault.files
-  FOR EACH ROW EXECUTE FUNCTION vault.check_attachment_revision();
+FOR EACH ROW EXECUTE FUNCTION vault.check_attachment_revision();
 
 -- The owner check on the head runs first. Synchronize even older versions
 -- hidden from that owner by a later share, without returning their data.
@@ -263,9 +280,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER sync_attachment_protection AFTER UPDATE OF is_secret ON vault.files
-  FOR EACH ROW
-  WHEN (NOT new.superseded AND new.is_secret IS DISTINCT FROM old.is_secret)
-  EXECUTE FUNCTION vault.sync_attachment_protection();
+FOR EACH ROW
+WHEN (NOT new.superseded AND new.is_secret IS DISTINCT FROM old.is_secret)
+EXECUTE FUNCTION vault.sync_attachment_protection();
 
 -- Extractor 2 stores unpaginated Paperless OCR. Actual PDF extraction
 -- replaces the fallback atomically, including any cached OCR vectors.
@@ -277,9 +294,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER retire_imported_ocr AFTER INSERT ON vault.file_pages
-  FOR EACH ROW
-  WHEN (new.extractor = 1 AND new.page_no = 1)
-  EXECUTE FUNCTION vault.retire_imported_ocr();
+FOR EACH ROW
+WHEN (new.extractor = 1 AND new.page_no = 1)
+EXECUTE FUNCTION vault.retire_imported_ocr();
 
 CREATE FUNCTION vault.set_page_terms() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -289,7 +306,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER set_page_terms BEFORE INSERT OR UPDATE OF body ON vault.file_pages
-  FOR EACH ROW EXECUTE FUNCTION vault.set_page_terms();
+FOR EACH ROW EXECUTE FUNCTION vault.set_page_terms();
 
 -- Sections start every 8,000 characters and overlap by 200, so words on a
 -- border stay together in one of them. page_excerpt relies on both numbers.
@@ -304,4 +321,4 @@ END;
 $$;
 -- A language change rewrites terms, and the sections hold the same stems.
 CREATE TRIGGER set_page_sections BEFORE INSERT OR UPDATE OF body, terms ON vault.file_pages
-  FOR EACH ROW EXECUTE FUNCTION vault.set_page_sections();
+FOR EACH ROW EXECUTE FUNCTION vault.set_page_sections();

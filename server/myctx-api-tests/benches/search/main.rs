@@ -1,4 +1,4 @@
-//! Time authenticated searches over loopback HTTP. fixture.sql owns the data.
+//! Time authenticated searches, lists and a save over loopback HTTP. fixture.sql owns the data.
 //! This file only lists requests and the hits that prove each took its path.
 use std::collections::BTreeMap;
 use std::fs;
@@ -26,12 +26,15 @@ const SCOPES: &str = "context:read vault:read";
 
 #[derive(Clone, Copy, Debug)]
 enum Client {
+    /// A Console page. The query is the end of its URL.
     Console,
     Mcp,
     /// The owner's MCP client, limited to 16 documents.
     Selected,
     /// Another user with circle and direct grants.
     Shared,
+    /// Save a long note, which also updates the search indexes.
+    Save,
 }
 
 /// Client, query, hits on the first page and the best hit's match type.
@@ -41,12 +44,23 @@ const MODES: &[(&str, &[Case])] = &[
     (
         "off",
         &[
-            (Console, "repo review", 30, "fts"),
+            (Console, "documents?q=repo+review", 30, "fts"),
             (Mcp, "repo review", 10, "fts"),
             (Selected, "repo review", 6, "fts"),
-            (Console, "log", 5, "file"),
+            (Console, "documents?q=log", 5, "file"),
+            (Console, "documents?q=boarding", 30, "secret_file"),
+            (Console, "documents", 30, ""),
+            (
+                Console,
+                "documents/00000000-0000-0000-0000-000000000001/relations",
+                12,
+                "",
+            ),
+            (Console, "files?q=moonquartz", 1, ""),
+            (Console, "overview", 7, ""),
             (Shared, "moonquartz", 1, "file"),
             (Mcp, "xylophonicvoid", 0, ""),
+            (Save, "Long note", 0, ""),
         ],
     ),
     (
@@ -59,7 +73,7 @@ const MODES: &[(&str, &[Case])] = &[
     (
         "hybrid",
         &[
-            (Console, "repo review", 30, "fts"),
+            (Console, "documents?q=repo+review", 30, "fts"),
             (Mcp, "repo review", 10, "fts"),
         ],
     ),
@@ -86,11 +100,17 @@ struct Args {
 /// Median milliseconds, then mean shared blocks and temporary blocks per request.
 type Results = BTreeMap<String, [f64; 3]>;
 
-// Separate runs of the same code on one CI machine have differed by 18%.
-const fn slower(old: f64, new: f64) -> bool {
-    new - old > 5.0 && new > old * 1.25
+// Separate runs of the same code on one CI machine have differed by 18% in
+// time and 4% in blocks.
+const fn slower(old: [f64; 3], new: [f64; 3]) -> bool {
+    new[0] - old[0] > 5.0 && new[0] > old[0] * 1.25 || new[1] > old[1] * 1.1
 }
-const _: () = assert!(slower(100.0, 126.0) && !slower(100.0, 124.0) && !slower(10.0, 15.0));
+const _: () = assert!(
+    slower([100.0, 100.0, 0.0], [126.0, 100.0, 0.0])
+        && slower([100.0, 100.0, 0.0], [100.0, 111.0, 0.0])
+        && !slower([100.0, 100.0, 0.0], [124.0, 109.0, 0.0])
+        && !slower([10.0, 100.0, 0.0], [15.0, 100.0, 0.0])
+);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -163,11 +183,13 @@ fn report(baseline: &Results, results: &Results, args: &Args) {
             old[2],
             new[2]
         );
-        if slower(old[0], new[0]) {
+        if slower(*old, *new) {
             tracing::warn!(
-                "::warning::Search {name} went from {:.1} to {:.1} ms",
+                "::warning::Search {name} went from {:.1} to {:.1} ms and from {:.0} to {:.0} blocks",
                 old[0],
-                new[0]
+                new[0],
+                old[1],
+                new[1]
             );
         }
     });
@@ -205,21 +227,36 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
         Mcp => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", SCOPES)?),
         Selected => Some(selected_client(env, &web).await?),
         Shared => Some(env.mint_jwt_with_scopes("rauthy-sub-bob", SCOPES)?),
+        Save => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write")?),
     };
-    let search = async || match &token {
+    // Every save needs a new body, or there is nothing to index.
+    let mut edition = 0;
+    let mut request = async || match &token {
+        Some(jwt) if matches!(client, Save) => {
+            edition += 1;
+            let body = format!(
+                "Edition {edition}. {}",
+                "The team tested a change. ".repeat(700)
+            );
+            env.tool_ok(
+                jwt,
+                "save_document",
+                json!({"title":query,"external_key":"bench","body":body,"reason":"benchmark"}),
+            )
+            .await
+        }
         Some(jwt) => {
             env.tool_ok(jwt, "search_documents", json!({"query":query}))
                 .await
         }
-        None => {
-            let query = query.replace(' ', "+");
-            web.get_json(&format!("/api/content/documents?q={query}"))
-                .await
-        }
+        None => web.get_json(&format!("/api/content/{query}")).await,
     };
     for _ in 0..3 {
-        let page = search().await?;
-        let docs = page["documents"].as_array().context("documents")?;
+        let page = request().await?;
+        let docs = ["documents", "files", "related", "tags"]
+            .iter()
+            .find_map(|list| page[list].as_array())
+            .map_or(&[][..], Vec::as_slice);
         let best = docs
             .first()
             .map_or("", |d| d["match_type"].as_str().unwrap_or_default());
@@ -239,7 +276,7 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
     let mut times = Vec::new();
     for _ in 0..samples {
         let start = Instant::now();
-        search().await?;
+        request().await?;
         times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     let after = blocks(&env.ephemeral_admin_pool).await?;

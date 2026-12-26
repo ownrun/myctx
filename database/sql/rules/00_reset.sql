@@ -2,7 +2,7 @@
 -- Functions can name others that come later.
 SET LOCAL check_function_bodies = off;
 -- Nobody can call a function without a grant.
-ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM public;
 
 DO $$
 DECLARE
@@ -33,7 +33,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON SCHEMA context, vault, mcp, ingest FROM PUBLIC, myctx_user, myctx_vault, myctx_mcp;
-REVOKE ALL ON ALL TABLES IN SCHEMA context, vault, mcp, ingest FROM PUBLIC, myctx_user, myctx_vault, myctx_mcp;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA context, vault, mcp, ingest FROM PUBLIC, myctx_user, myctx_vault, myctx_mcp;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA context, vault, mcp, ingest FROM PUBLIC, myctx_user, myctx_vault, myctx_mcp;
+REVOKE ALL ON SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
+REVOKE ALL ON ALL TABLES IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA context, vault, mcp, ingest FROM public, myctx_user, myctx_vault, myctx_mcp;

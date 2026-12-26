@@ -54,7 +54,7 @@ BEGIN
   RETURN true;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.decide_secret_request(uuid,text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.decide_secret_request(uuid, text) TO myctx_vault;
 
 -- The request history also supplies the prompt budget after live rows are deleted.
 -- Only allowlisted metadata is recorded. Never copy client JSON or either nonce.
@@ -87,7 +87,9 @@ GRANT EXECUTE ON FUNCTION context.secret_file_names(uuid) TO myctx_user;
 -- Locking and consuming here makes concurrent links compete for the same read.
 CREATE FUNCTION vault.redeem_secret_file(
   p_file uuid, p_grant uuid
-) RETURNS TABLE(filename text, mime_type text, external_uri text, external_size_bytes bigint, checksum text, data bytea)
+) RETURNS TABLE (
+  filename text, mime_type text, external_uri text, external_size_bytes bigint, checksum text, data bytea
+)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   uid uuid := context._acting_enabled_user_id();
@@ -117,7 +119,7 @@ BEGIN
     FROM vault.files f WHERE f.id=p_file;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.redeem_secret_file(uuid,uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.redeem_secret_file(uuid, uuid) TO myctx_vault;
 
 CREATE FUNCTION context.document_has_secret(p_document_id uuid) RETURNS boolean
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
@@ -234,7 +236,7 @@ BEGIN
   PERFORM vault.log_approved_field(p_document_id,p_version,p_space,p_keys);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid,integer,text,text[]) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.log_secret_read(uuid, integer, text, text[]) TO myctx_vault;
 
 -- A retry can never create a request or pick up a different grant. Untrusted
 -- clients include a token MAC in the identity. No secret data is stored here.
@@ -242,7 +244,7 @@ CREATE FUNCTION vault.request_secret_key(p_document uuid, p_key text, p_request 
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   SELECT vault.request_secret_target(p_document,p_key,p_request,NULL)
 $$;
-GRANT EXECUTE ON FUNCTION vault.request_secret_key(uuid,text,uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.request_secret_key(uuid, text, uuid) TO myctx_vault;
 
 CREATE FUNCTION vault.request_secret_target(
   p_document uuid, p_key text, p_request uuid, p_file uuid
@@ -344,11 +346,19 @@ BEGIN
   RETURN jsonb_build_object('status','approved','key',p_key,'value',result);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION vault.request_secret_target(uuid,text,uuid,uuid) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.request_secret_target(uuid, text, uuid, uuid) TO myctx_vault;
 
 CREATE FUNCTION vault.secret_reads(
   p_document uuid, p_console text
-) RETURNS TABLE(read_at timestamp with time zone, person text, keys text[], filename text, in_console boolean, agent_id text, agent_name text)
+) RETURNS TABLE (
+  read_at timestamp with time zone,
+  person text,
+  keys text[],
+  filename text,
+  in_console boolean,
+  agent_id text,
+  agent_name text
+)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH me AS (
     SELECT context._document_added_at_for_user(p_document,uid) AS since
@@ -377,7 +387,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      ORDER BY e.occurred_at DESC LIMIT 50)
   ) reads(read_at,person,keys,filename,in_console,agent_id,agent_name) ORDER BY read_at DESC LIMIT 50
 $$;
-GRANT EXECUTE ON FUNCTION vault.secret_reads(uuid,text) TO myctx_vault;
+GRANT EXECUTE ON FUNCTION vault.secret_reads(uuid, text) TO myctx_vault;
 
 -- The server checks its key before it knows any person. NULL stands for a value that is not encrypted.
 CREATE FUNCTION mcp.secret_key_ids() RETURNS SETOF text
@@ -402,52 +412,62 @@ GRANT EXECUTE ON FUNCTION context.secret_field_names(uuid) TO myctx_user;
 -- vault.secrets
 GRANT SELECT, INSERT, UPDATE ON vault.secrets TO myctx_vault;
 CREATE POLICY rls_vault_secrets_insert ON vault.secrets FOR INSERT
-  WITH CHECK (context.my_is_enabled()
-              AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-              AND context.my_document_access(document_id) >= 2);
+WITH CHECK (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 2
+);
 CREATE POLICY rls_vault_secrets_scope_insert ON vault.secrets AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('vault:write'));
+WITH CHECK (context.has_scope('vault:write'));
 CREATE POLICY rls_vault_secrets_scope_select ON vault.secrets AS RESTRICTIVE FOR SELECT
-  USING (context.has_scope('vault:read'));
+USING (context.has_scope('vault:read'));
 CREATE POLICY rls_vault_secrets_scope_update ON vault.secrets AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('vault:write'))
-  WITH CHECK (context.has_scope('vault:write'));
+USING (context.has_scope('vault:write'))
+WITH CHECK (context.has_scope('vault:write'));
 CREATE POLICY rls_vault_secrets_select ON vault.secrets FOR SELECT
-  USING (context.my_is_enabled()
-         AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-         AND context.my_document_access(document_id) >= 1);
+USING (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 1
+);
 CREATE POLICY rls_vault_secrets_update ON vault.secrets FOR UPDATE
-  USING (context.my_is_enabled()
-         AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-         AND context.my_document_access(document_id) >= 2)
-  WITH CHECK (context.my_is_enabled()
-              AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-              AND context.my_document_access(document_id) >= 2);
+USING (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 2
+)
+WITH CHECK (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 2
+);
 -- Keep file permissions intact. Direct secret access belongs to the Console.
 CREATE POLICY secrets_console ON vault.secrets AS RESTRICTIVE
-  USING (context.has_scope('console:full'))
-  WITH CHECK (context.has_scope('console:full'));
+USING (context.has_scope('console:full'))
+WITH CHECK (context.has_scope('console:full'));
 
 -- vault.secret_versions
 GRANT SELECT ON vault.secret_versions TO myctx_vault;
 CREATE POLICY rls_vault_secret_versions_scope_select ON vault.secret_versions AS RESTRICTIVE FOR SELECT
-  USING (context.has_scope('vault:read'));
+USING (context.has_scope('vault:read'));
 CREATE POLICY rls_vault_secret_versions_select ON vault.secret_versions FOR SELECT
-  USING (context.my_is_enabled()
-         AND has_schema_privilege(CURRENT_USER, 'vault', 'USAGE')
-         AND context.my_document_access(document_id) >= 1
-         AND version >= context.my_secret_from_version(document_id));
+USING (
+  context.my_is_enabled()
+  AND has_schema_privilege(current_user, 'vault', 'USAGE')
+  AND context.my_document_access(document_id) >= 1
+  AND version >= context.my_secret_from_version(document_id)
+);
 CREATE POLICY history_console ON vault.secret_versions AS RESTRICTIVE
-  USING (context.has_scope('console:full'));
+USING (context.has_scope('console:full'));
 -- my_document_added_at takes the earliest surviving grant, using the later
 -- of membership and link time for each circle. Keep the version floors too.
 CREATE POLICY history_start ON vault.secret_versions AS RESTRICTIVE FOR SELECT
-  USING (changed_at >= context.my_document_added_at(document_id));
+USING (changed_at >= context.my_document_added_at(document_id));
 
 -- vault.secret_approvals
 GRANT SELECT ON vault.secret_approvals TO myctx_vault;
 CREATE POLICY review_own ON vault.secret_approvals FOR SELECT
-  USING (context.has_scope('console:full') AND context.my_is_enabled() AND user_id = context.acting_user_id());
+USING (context.has_scope('console:full') AND context.my_is_enabled() AND user_id = context.acting_user_id());
 
 -- mcp.approval_binding_key
 GRANT SELECT ON mcp.approval_binding_key TO myctx_mcp;
@@ -494,7 +514,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_vault_secrets_before_write BEFORE INSERT OR UPDATE ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION context.trg_vault_secrets_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_vault_secrets_before_write();
 
 -- Lock the document before evaluating access, in the same order as reads.
 -- Losing one of several direct or circle paths must preserve the decision.
@@ -532,17 +552,17 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER retire_secret_access AFTER DELETE OR UPDATE OF document_id, user_id ON context.document_members
-  FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
+FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
 CREATE TRIGGER retire_secret_access AFTER DELETE OR UPDATE OF document_id, circle ON context.document_circles
-  FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
+FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
 CREATE TRIGGER retire_secret_access AFTER DELETE OR UPDATE OF circle, user_id ON context.circle_members
-  FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
+FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
 CREATE TRIGGER retire_secret_access AFTER UPDATE OF archived_at ON context.circles
-  FOR EACH ROW
-  WHEN (old.archived_at IS NULL AND new.archived_at IS NOT NULL)
-  EXECUTE FUNCTION vault.retire_secret_access();
+FOR EACH ROW
+WHEN (old.archived_at IS NULL AND new.archived_at IS NOT NULL)
+EXECUTE FUNCTION vault.retire_secret_access();
 CREATE TRIGGER retire_deleted_secret_access AFTER DELETE ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
+FOR EACH ROW EXECUTE FUNCTION vault.retire_secret_access();
 
 -- A persistent decision resolves pending requests from other tokens of
 -- this exact account and client. Their nonces must fail, never redeem it.
@@ -563,9 +583,9 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER close_pending_siblings AFTER UPDATE OF decision ON vault.secret_approvals
-  FOR EACH ROW
-  WHEN (new.decision = 'always')
-  EXECUTE FUNCTION vault.close_pending_siblings();
+FOR EACH ROW
+WHEN (new.decision = 'always')
+EXECUTE FUNCTION vault.close_pending_siblings();
 
 CREATE FUNCTION vault.retire_file_access() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -579,13 +599,13 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER retire_file_access BEFORE DELETE ON vault.files
-  FOR EACH ROW
-  WHEN (old.is_secret)
-  EXECUTE FUNCTION vault.retire_file_access();
+FOR EACH ROW
+WHEN (old.is_secret)
+EXECUTE FUNCTION vault.retire_file_access();
 CREATE TRIGGER retire_updated_file_access AFTER UPDATE ON vault.files
-  FOR EACH ROW
-  WHEN (old.is_secret)
-  EXECUTE FUNCTION vault.retire_file_access();
+FOR EACH ROW
+WHEN (old.is_secret)
+EXECUTE FUNCTION vault.retire_file_access();
 
 CREATE FUNCTION vault.track_key_versions() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -607,7 +627,7 @@ END;
 $$;
 -- Runs after trg_vault_secrets_before_write assigns the snapshot version.
 CREATE TRIGGER version_secret_keys BEFORE INSERT OR UPDATE ON vault.secrets
-  FOR EACH ROW EXECUTE FUNCTION vault.track_key_versions();
+FOR EACH ROW EXECUTE FUNCTION vault.track_key_versions();
 
 -- Whole-object deletion and ACL changes still retire access as before.
 -- An edit only retires the keys that changed, including pending requests.
@@ -626,6 +646,6 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER retire_secret_access AFTER UPDATE ON vault.secrets
-  FOR EACH ROW
-  WHEN (old.version IS DISTINCT FROM new.version)
-  EXECUTE FUNCTION vault.retire_changed_keys();
+FOR EACH ROW
+WHEN (old.version IS DISTINCT FROM new.version)
+EXECUTE FUNCTION vault.retire_changed_keys();

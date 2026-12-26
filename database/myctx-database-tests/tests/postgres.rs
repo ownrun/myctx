@@ -2,15 +2,17 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use myctx_database_tests::{
-    allow_temporary_objects, begin_role_tx, exclusive, irreversible, isolated, replace_db_and_creds,
+    TestDatabase, allow_temporary_objects, begin_role_tx, describe, exclusive, irreversible,
+    isolated, replace_db_and_creds,
 };
 use percent_encoding::percent_decode_str;
+use rstest::rstest;
 use sqlx::migrate::Migration;
 use sqlx::{Connection, Executor, PgConnection};
 use url::Url;
@@ -65,21 +67,22 @@ async fn cleanup_failure_preserves_test_error() -> Result<()> {
     Ok(())
 }
 
+/// `rules/05_sharing.sql` has its tests in `rules/05_sharing.tests/`.
+#[rstest]
+fn rules_have_tests(#[files("../sql/rules/*.sql")] rules: PathBuf) -> Result<()> {
+    if rules.ends_with("00_reset.sql") {
+        return Ok(());
+    }
+    let folder = rules.with_extension("tests");
+    let tests = fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?;
+    anyhow::ensure!(tests.count() > 0, "{} is empty", folder.display());
+    Ok(())
+}
+
 #[tokio::test]
-async fn transactional_sql() -> Result<()> {
-    let mut suites = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql/tests"))?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    suites.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
-    suites.sort();
-    anyhow::ensure!(!suites.is_empty(), "No transactional SQL suites found");
-
-    exclusive(async |db| {
-        db.admin.execute(myctx::ROLES_SQL).await?;
-        let owner = myctx::connect(&db.owner_url).await?;
-        myctx::cmd_migrate(&owner).await?;
-        owner.close().await;
-
+async fn runtime_roles_cannot_create_temporary_objects() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
         // A temporary type can shadow a built-in one inside a SECURITY DEFINER function
         // and run its CHECK as the owner.
         let temporary: bool = sqlx::query_scalar(
@@ -89,40 +92,52 @@ async fn transactional_sql() -> Result<()> {
         .fetch_one(&db.admin)
         .await?;
         anyhow::ensure!(!temporary, "a runtime role can create temporary objects");
+        Ok(())
+    })
+    .await
+}
+
+#[rstest]
+#[tokio::test]
+async fn sql(#[files("../sql/*/*.tests/*.sql")] file: PathBuf) -> Result<()> {
+    let tested = file
+        .parent()
+        .context("tests are in a folder")?
+        .with_extension("sql");
+    anyhow::ensure!(tested.is_file(), "{} does not exist", tested.display());
+
+    isolated(async |db| {
+        db.prepare().await?;
         allow_temporary_objects(&db.admin).await?;
 
         let url = Url::parse(&env::var("MYCTX_TEST_ADMIN_URL")?)?;
-        suites.into_iter().try_for_each(|suite| {
-            let output = Command::new("psql")
-                .env_clear()
-                .env("PATH", env::var_os("PATH").context("PATH")?)
-                .env("PGHOST", url.host_str().context("expected a TCP host")?)
-                .env("PGPORT", url.port().unwrap_or(5432).to_string())
-                .env(
-                    "PGUSER",
-                    percent_decode_str(url.username()).decode_utf8()?.as_ref(),
-                )
-                .env(
-                    "PGPASSWORD",
-                    percent_decode_str(url.password().unwrap_or_default())
-                        .decode_utf8()?
-                        .as_ref(),
-                )
-                .env("PGDATABASE", &db.name)
-                // Most suites use ordinary scopes without an assistant.
-                .env("PGOPTIONS", "-c myctx.caller=background")
-                .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
-                .arg(&suite)
-                .output()
-                .with_context(|| format!("running psql on {}", suite.display()))?;
-            anyhow::ensure!(
-                output.status.success(),
-                "{}: {}",
-                suite.display(),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            anyhow::Ok(())
-        })?;
+        let output = Command::new("psql")
+            .env_clear()
+            .env("PATH", env::var_os("PATH").context("PATH")?)
+            .env("PGHOST", url.host_str().context("expected a TCP host")?)
+            .env("PGPORT", url.port().unwrap_or(5432).to_string())
+            .env(
+                "PGUSER",
+                percent_decode_str(url.username()).decode_utf8()?.as_ref(),
+            )
+            .env(
+                "PGPASSWORD",
+                percent_decode_str(url.password().unwrap_or_default())
+                    .decode_utf8()?
+                    .as_ref(),
+            )
+            .env("PGDATABASE", &db.name)
+            // Most suites use ordinary scopes without an assistant.
+            .env("PGOPTIONS", "-c myctx.caller=background")
+            .args(["-X", "-v", "ON_ERROR_STOP=1", "-f"])
+            .arg(&file)
+            .output()
+            .context("running psql")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         Ok(())
     })
     .await
@@ -449,13 +464,32 @@ async fn apply(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-async fn replay(conn: &mut PgConnection, run: &[(&Migration, &Migration)]) -> Result<()> {
-    for (_, down) in run.iter().rev() {
+type State = Vec<(String, String)>;
+
+/// Undo each migration, compare with the state before it, then apply all again.
+async fn replay(
+    db: &TestDatabase,
+    conn: &mut PgConnection,
+    run: &[(&Migration, &Migration, State)],
+) -> Result<()> {
+    for (_, down, before) in run.iter().rev() {
         apply(conn, down)
             .await
             .with_context(|| format!("revert {}", down.version))?;
+        let after = describe(&db.admin).await?;
+        let changed: Vec<_> = after
+            .iter()
+            .filter(|row| !before.contains(row))
+            .chain(before.iter().filter(|row| !after.contains(row)))
+            .map(|(item, _)| item)
+            .collect();
+        anyhow::ensure!(
+            changed.is_empty(),
+            "{} does not undo its migration: {changed:?}",
+            down.version
+        );
     }
-    for (up, _) in run {
+    for (up, _, _) in run {
         apply(conn, up)
             .await
             .with_context(|| format!("reapply {}", up.version))?;
@@ -525,9 +559,10 @@ async fn migration_reversibility() -> Result<()> {
                 .with_context(|| format!("missing down migration {}", up.version))?;
             let barrier = irreversible(down);
             if barrier {
-                replay(&mut conn, &run).await?;
+                replay(db, &mut conn, &run).await?;
                 run.clear();
             }
+            let before = describe(&db.admin).await?;
             apply(&mut conn, up)
                 .await
                 .with_context(|| format!("apply {}", up.version))?;
@@ -542,10 +577,10 @@ async fn migration_reversibility() -> Result<()> {
                     down.version
                 );
             } else {
-                run.push((up, down));
+                run.push((up, down, before));
             }
         }
-        replay(&mut conn, &run).await
+        replay(db, &mut conn, &run).await
     })
     .await
 }

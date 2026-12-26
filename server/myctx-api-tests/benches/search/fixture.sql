@@ -63,3 +63,13 @@ SELECT id,current_setting('bench.model'),file_id,filename,1,current_setting('ben
        pg_temp.embedding(CASE WHEN k=0 THEN 0.61 ELSE 0.1 END,CASE WHEN n=1 THEN 0.74 ELSE 0 END)
 FROM pages CROSS JOIN LATERAL generate_series(0,chunks-1) k;
 INSERT INTO context.embedding_circles(circle,include_files) VALUES ('expedition',true);
+
+-- One document in five has a secret and one in ten a protected file. No agent may match its text.
+INSERT INTO vault.secrets(document_id,data)
+SELECT id,jsonb_build_object(CASE WHEN n%2=0 THEN 'door_code' ELSE 'pin' END,'v1:0123456789abcdef:c2FtcGxl')
+FROM docs WHERE NOT theirs AND n%5=0;
+INSERT INTO vault.files(id,document_id,filename,mime_type,data,is_secret)
+SELECT md5('safe'||n)::uuid,id,'safe-'||n||'.txt','text/plain','sample',true FROM docs WHERE NOT theirs AND n%10=2;
+INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
+SELECT f.id,f.checksum,current_setting('bench.extractor')::int,1,'Boarding pass. '||repeat('Travel notes. ',100)
+FROM docs d JOIN vault.files f ON f.id=md5('safe'||n)::uuid;

@@ -32,7 +32,7 @@ BEGIN
     RETURN until_at;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.issue_file_link(bytea,uuid,text,uuid,jsonb,bigint,bigint) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.issue_file_link(bytea, uuid, text, uuid, jsonb, bigint, bigint) TO myctx_mcp;
 
 CREATE FUNCTION mcp.issue_setup_draft(
   token_hash bytea, uid uuid, details jsonb
@@ -57,18 +57,28 @@ BEGIN
     RETURN until_at;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION mcp.issue_setup_draft(bytea,uuid,jsonb) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.issue_setup_draft(bytea, uuid, jsonb) TO myctx_mcp;
 
 CREATE FUNCTION mcp.take_setup_draft(token_hash bytea, uid uuid) RETURNS jsonb
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     DELETE FROM mcp.setup_drafts WHERE digest=token_hash AND owner_id=uid
         AND expires_at>clock_timestamp() RETURNING payload
 $$;
-GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea,uuid) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.take_setup_draft(bytea, uuid) TO myctx_mcp;
 
 CREATE FUNCTION mcp.file_link(
   token_hash bytea, purpose text
-) RETURNS TABLE(owner_id uuid, target_id uuid, payload jsonb, issued_at timestamp with time zone, expires_at timestamp with time zone, activation bytea, failures smallint, busy boolean, outcome text)
+) RETURNS TABLE (
+  owner_id uuid,
+  target_id uuid,
+  payload jsonb,
+  issued_at timestamp with time zone,
+  expires_at timestamp with time zone,
+  activation bytea,
+  failures smallint,
+  busy boolean,
+  outcome text
+)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT l.owner_id,l.target_id,l.payload,l.issued_at,l.expires_at,l.activation,l.failures,
         coalesce(l.lease_until>clock_timestamp(),false),l.outcome
@@ -76,14 +86,14 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WHERE l.digest=token_hash AND l.kind=purpose AND l.expires_at>clock_timestamp()
         AND u.enabled AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after)
 $$;
-GRANT EXECUTE ON FUNCTION mcp.file_link(bytea,text) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.file_link(bytea, text) TO myctx_mcp;
 
 CREATE FUNCTION mcp.activate_download(token_hash bytea, cookie_hash bytea) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     UPDATE mcp.file_links SET activation=cookie_hash
     WHERE digest=token_hash AND kind='download' AND expires_at>clock_timestamp() RETURNING true
 $$;
-GRANT EXECUTE ON FUNCTION mcp.activate_download(bytea,bytea) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.activate_download(bytea, bytea) TO myctx_mcp;
 
 -- Expiry limits admission. An accepted upload has its own progress lease.
 CREATE FUNCTION mcp.claim_upload(token_hash bytea) RETURNS uuid
@@ -108,7 +118,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         outcome=CASE WHEN charge AND failures>=4 THEN 'exhausted' END
     WHERE attempt=ticket AND lease_until>clock_timestamp()
 $$;
-GRANT EXECUTE ON FUNCTION mcp.release_upload(uuid,boolean) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.release_upload(uuid, boolean) TO myctx_mcp;
 
 -- Called inside the same RLS transaction as file publication or secret redemption.
 CREATE FUNCTION context.spend_file_link(target uuid, ticket uuid, secret_hash bytea) RETURNS boolean
@@ -133,7 +143,7 @@ BEGIN
     RETURN FOUND;
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.spend_file_link(uuid,uuid,bytea) TO myctx_user, myctx_vault;
+GRANT EXECUTE ON FUNCTION context.spend_file_link(uuid, uuid, bytea) TO myctx_user, myctx_vault;
 
 CREATE FUNCTION mcp.spend_multipart_link(token_hash bytea, ticket uuid, session_id uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -145,7 +155,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         AND b.document_id=l.target_id AND b.user_id=l.owner_id AND u.id=l.owner_id AND u.enabled
         AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after) RETURNING true
 $$;
-GRANT EXECUTE ON FUNCTION mcp.spend_multipart_link(bytea,uuid,uuid) TO myctx_mcp;
+GRANT EXECUTE ON FUNCTION mcp.spend_multipart_link(bytea, uuid, uuid) TO myctx_mcp;
 
 CREATE FUNCTION mcp.prune_links() RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

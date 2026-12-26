@@ -19,11 +19,11 @@ CREATE TABLE context.circles (
 ALTER TABLE context.circles ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE context.circle_members (
-  circle text NOT NULL REFERENCES context.circles(name),
+  circle text NOT NULL REFERENCES context.circles (name),
   role text NOT NULL CHECK (role IN ('owner', 'write', 'read')),
   invited_by text DEFAULT context.acting_user() NOT NULL,
   joined_at timestamptz DEFAULT now() NOT NULL,
-  user_id uuid NOT NULL REFERENCES context.users(id) ON DELETE RESTRICT,
+  user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   PRIMARY KEY (circle, user_id)
 );
 CREATE INDEX idx_circle_members_user_id ON context.circle_members (user_id, circle);

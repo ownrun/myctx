@@ -38,6 +38,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # Migrations are compared with the base commit and the last release.
           persist-credentials: false
 
       - name: Setup Rust toolchain
@@ -53,4 +54,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test access rules, migrations and upgrades
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: cargo test --locked -p myctx-database-tests -- --include-ignored --nocapture

@@ -1,6 +1,6 @@
 # Keep the current SQL in files, migrate only tables and data
 
-**Accepted.** Built, except that the tests are not yet grouped like the rules
+**Accepted.** Built
 
 ## 1. Context
 
@@ -23,13 +23,17 @@ it. The files in `tables/` and `rules/` have the same names, one for each topic.
   baseline replaces the migrations before it.
 - **[`tables/`](../../database/sql/tables/) shows the tables as they are now.** It is
   for reading and never runs on an installation.
+- **Tests are next to what they test.** `rules/05_sharing.sql` has its tests in
+  `rules/05_sharing.tests/`. They need their own folder, because the server
+  embeds every SQL file that is directly in `rules/`.
 
 A [test](../../database/myctx-database-tests/tests/upgrades.rs) builds one database from the
 migrations and one from `tables/`, loads the rules into both and compares them
-with a [query](../../database/sql/tests/helpers/list_objects.sql) that lists all
-objects. It names each table, column, check or rule that differs. So a migration
-cannot forget to update `tables/`, and `tables/` cannot show something that no
-migration creates.
+with a [query](../../database/sql/helpers/list_objects.sql) that lists all
+objects and stored rows. It names each table, column, check or rule that differs.
+So a migration cannot forget to update `tables/`, and `tables/` cannot show
+something that no migration creates. New files need no registration. Another test
+reverts each migration and expects the state from before it.
 
 `myctx db migrate` removes the old rules, runs new migrations and loads the rules
 of its version, all in one transaction. If anything fails, the database stays as
@@ -58,6 +62,8 @@ own.
   its rules with `myctx db migrate`.
 - The comparison does not show how a migration treats existing data. A migration
   that rewrites data needs its own test.
+- PostgreSQL does not look up the tables that a PL/pgSQL function uses until it
+  runs. Only a test that calls the function finds a wrong name.
 - The roles must exist before the first migration.
 - Databases from before the baseline have to reach its last migration first.
   [`schema.rs`](../../server/myctx-core/src/schema.rs) then switches them over.

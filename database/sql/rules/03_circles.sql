@@ -1,6 +1,8 @@
 -- Who can see, change and join a circle.
 
-CREATE FUNCTION context.my_circles() RETURNS TABLE(circle text, role text, auto_co_own boolean, description text, member_count bigint, document_count bigint)
+CREATE FUNCTION context.my_circles() RETURNS TABLE (
+  circle text, role text, auto_co_own boolean, description text, member_count bigint, document_count bigint
+)
 LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
   SELECT
     c.name AS circle,
@@ -37,51 +39,55 @@ GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
 -- context.circles
 GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
 CREATE POLICY rls_circles_insert ON context.circles FOR INSERT
-  WITH CHECK (created_by = context.acting_user());
+WITH CHECK (created_by = context.acting_user());
 CREATE POLICY rls_circles_scope_insert ON context.circles AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('context:write'));
+WITH CHECK (context.has_scope('context:write'));
 CREATE POLICY rls_circles_scope_select ON context.circles AS RESTRICTIVE FOR SELECT
-  USING (context.has_scope('context:read'));
+USING (context.has_scope('context:read'));
 -- Archiving, restoring and auto_co_own change who can open the linked documents,
 -- so updating a circle needs sharing:write. A limited agent never has that scope.
 CREATE POLICY rls_circles_scope_update ON context.circles AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('sharing:write'))
-  WITH CHECK (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'))
+WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_circles_select ON context.circles FOR SELECT
-  USING (context.my_circle_member_exists(name) OR NOT acl_ready AND created_by = context.acting_user());
+USING (context.my_circle_member_exists(name) OR NOT acl_ready AND created_by = context.acting_user());
 CREATE POLICY rls_circles_update ON context.circles FOR UPDATE
-  USING (context.my_circle_access_any(name) = 3)
-  WITH CHECK (context.my_circle_access_any(name) = 3);
+USING (context.my_circle_access_any(name) = 3)
+WITH CHECK (context.my_circle_access_any(name) = 3);
 CREATE POLICY agent_circles ON context.circles AS RESTRICTIVE
-  USING (context.agent_allows_circle(name));
+USING (context.agent_allows_circle(name));
 
 -- context.circle_members
 GRANT SELECT, INSERT, UPDATE, DELETE ON context.circle_members TO myctx_user;
 CREATE POLICY rls_circle_members_delete ON context.circle_members FOR DELETE
-  USING (context.my_circle_access(circle) = 3 AND role <> 'owner'
-         OR user_id = context.acting_user_id() AND context.my_is_enabled());
+USING (
+  context.my_circle_access(circle) = 3 AND role <> 'owner'
+  OR user_id = context.acting_user_id() AND context.my_is_enabled()
+);
 CREATE POLICY rls_circle_members_insert ON context.circle_members FOR INSERT
-  WITH CHECK (context.my_circle_access(circle) = 3);
+WITH CHECK (context.my_circle_access(circle) = 3);
 CREATE POLICY rls_circle_members_scope_delete ON context.circle_members AS RESTRICTIVE FOR DELETE
-  USING (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'));
 CREATE POLICY rls_circle_members_scope_insert ON context.circle_members AS RESTRICTIVE FOR INSERT
-  WITH CHECK (context.has_scope('sharing:write'));
+WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_circle_members_scope_select ON context.circle_members AS RESTRICTIVE FOR SELECT
-  USING (context.has_scope('context:read'));
+USING (context.has_scope('context:read'));
 CREATE POLICY rls_circle_members_scope_update ON context.circle_members AS RESTRICTIVE FOR UPDATE
-  USING (context.has_scope('sharing:write'))
-  WITH CHECK (context.has_scope('sharing:write'));
+USING (context.has_scope('sharing:write'))
+WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_circle_members_select ON context.circle_members FOR SELECT
-  USING (context.my_circle_member_exists(circle));
+USING (context.my_circle_member_exists(circle));
 CREATE POLICY rls_circle_members_update ON context.circle_members FOR UPDATE
-  USING (context.my_circle_access(circle) = 3 AND role <> 'owner'
-         OR user_id = context.acting_user_id()
-             AND context.my_is_enabled()
-             AND role = 'owner'
-             AND context.my_circle_access(circle) = 3)
-  WITH CHECK (role IN ('owner', 'write', 'read'));
+USING (
+  context.my_circle_access(circle) = 3 AND role <> 'owner'
+  OR user_id = context.acting_user_id()
+  AND context.my_is_enabled()
+  AND role = 'owner'
+  AND context.my_circle_access(circle) = 3
+)
+WITH CHECK (role IN ('owner', 'write', 'read'));
 CREATE POLICY agent_members ON context.circle_members AS RESTRICTIVE
-  USING (context.agent_allows_circle(circle));
+USING (context.agent_allows_circle(circle));
 
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -115,7 +121,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_circle_members_after_delete_detach AFTER DELETE ON context.circle_members
-  FOR EACH ROW EXECUTE FUNCTION context.trg_circle_members_after_delete_detach();
+FOR EACH ROW EXECUTE FUNCTION context.trg_circle_members_after_delete_detach();
 
 CREATE FUNCTION context.trg_circle_members_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -227,7 +233,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_circle_members_before_write BEFORE INSERT OR DELETE OR UPDATE ON context.circle_members
-  FOR EACH ROW EXECUTE FUNCTION context.trg_circle_members_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_circle_members_before_write();
 
 CREATE FUNCTION context.trg_circles_after_insert_owner() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -253,7 +259,7 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_circles_after_insert_owner AFTER INSERT ON context.circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_circles_after_insert_owner();
+FOR EACH ROW EXECUTE FUNCTION context.trg_circles_after_insert_owner();
 
 CREATE FUNCTION context.trg_circles_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
@@ -306,4 +312,4 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_circles_before_write BEFORE INSERT OR UPDATE ON context.circles
-  FOR EACH ROW EXECUTE FUNCTION context.trg_circles_before_write();
+FOR EACH ROW EXECUTE FUNCTION context.trg_circles_before_write();

@@ -1,0 +1,12 @@
+[sqlfluff]
+dialect = postgres
+large_file_skip_byte_limit = 0
+max_line_length = 120
+# ST06 and ST09 reorder columns and conditions. The others only prefer another spelling.
+exclude_rules = AL01, AL03, AM03, AM05, RF02, RF04, ST06, ST07, ST09
+
+[sqlfluff:indentation]
+tab_space_size = 2
+
+[sqlfluff:rules:layout.long_lines]
+ignore_comment_clauses = true

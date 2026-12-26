@@ -3,7 +3,7 @@ use myctx::{
     RevertArgs, SearchLanguagesArgs, check_schema_version, cmd_migrate, cmd_revert,
     cmd_search_languages,
 };
-use myctx_database_tests::{exclusive, isolated};
+use myctx_database_tests::{describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -260,6 +260,7 @@ async fn load(conn: &mut PgConnection, folder: &str) -> Result<()> {
         std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))?
             .map(|entry| entry.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
     files.sort();
     let mut tx = conn.begin().await?;
     for file in files {
@@ -272,16 +273,6 @@ async fn load(conn: &mut PgConnection, folder: &str) -> Result<()> {
     Ok(())
 }
 
-async fn describe(conn: &mut PgConnection) -> Result<Vec<(String, String)>> {
-    // Print every name with its schema.
-    conn.execute("SET search_path = pg_catalog").await?;
-    Ok(
-        sqlx::query_as(include_str!("../../sql/tests/helpers/list_objects.sql"))
-            .fetch_all(conn)
-            .await?,
-    )
-}
-
 // database/sql/tables/ is what people read. The migrations are what an installation runs.
 #[tokio::test]
 async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
@@ -291,7 +282,7 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                 migrated.admin.execute("CREATE EXTENSION vector").await?;
             }
             migrated.prepare().await?;
-            let actual = describe(&mut PgConnection::connect(&migrated.owner_url).await?).await?;
+            let actual = describe(&migrated.admin).await?;
             migrated
                 .with_sibling(async |declared| {
                     if pgvector {
@@ -302,10 +293,11 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                     load(&mut conn, "../sql/rules").await?;
                     conn.execute("SELECT context.enable_native_embeddings()")
                         .await?;
-                    let expected = describe(&mut conn).await?;
+                    let expected = describe(&declared.admin).await?;
                     // `off` while loading, because functions name others that come later.
                     conn.execute(
-                        "DO $$ DECLARE f regprocedure; BEGIN
+                        "SET search_path = pg_catalog;
+                         DO $$ DECLARE f regprocedure; BEGIN
                            FOR f IN SELECT oid FROM pg_proc WHERE pronamespace::regnamespace::text
                              IN ('context', 'vault', 'mcp', 'ingest') LOOP
                              EXECUTE pg_get_functiondef(f);

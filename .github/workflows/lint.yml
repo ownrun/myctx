@@ -9,21 +9,15 @@ permissions:
 
 jobs:
   files:
-    name: Docs, workflows and scripts
+    name: Docs, SQL, workflows and scripts
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Protect applied migrations
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 -B .github/ci/history.py
-
-      - name: Test migration, packaging and release scripts
+      - name: Test packaging and release scripts
         run: python3 -B -m unittest discover -s .github/ci
 
       - name: Check workflows and packaging scripts
@@ -51,6 +45,9 @@ jobs:
 
       - name: Reject AI punctuation and invisible characters
         uses: ownrun/charlint@956b1bd5d80d2ae6e6d23d651644e1cd00a66f72 # v0.2.0
+
+      - name: Check SQL format and style
+        run: pipx run sqlfluff==4.6.1 lint --processes 0 database/sql
 
       - name: Check documentation links and headings
         run: |
