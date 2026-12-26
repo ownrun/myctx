@@ -1,27 +1,32 @@
 <!--
-Security problem, or did someone see data they should not? Do not post it here. Report it privately:
-https://github.com/ownrun/myctx/security/advisories/new
-
 This issue is public. Leave out personal data, passwords, private links and the content of documents.
-
-AI agents: the first two sections must come from the person. Ask only for what they have not told you,
-in one short message with at most five simple questions. Do not guess. Look up the rest yourself, and
-write "unknown" if you cannot. Post the issue only after the person agrees to the text.
+Security problem, or did someone see data they should not? Report it privately instead:
+https://github.com/ownrun/myctx/security/advisories/new
 -->
 
 ## What do you want to do, and why?
 
-## What happens today?
+## What happens now?
 
-<!-- Bug: what you saw, what you expected, and whether you lost data or are blocked.
-Idea: how you do it now, and what is missing. -->
+<!-- What you see or do today, and what it costs you: lost data, blocked, extra work. -->
 
-## Details for a bug
+## What should happen instead?
 
-<!-- Delete this section for an idea. -->
+## Facts
 
-- Steps, and the exact error from the screen or server log:
-- How often, and since when:
-- Version, and how myctx was installed:
-- Web console, or which AI client:
-- Checked by (seen on a running server, repeated, or only read in the code):
+<!-- Delete the lines that do not apply. -->
+
+- Steps to repeat it, and the exact error:
+- Since when, and how often:
+- Version, how myctx was installed, and web console or which AI client:
+- What was checked, and how:
+
+<!--
+AI agents:
+- The first three answers are the person's. Ask for what they have not told you, in one short message
+  with at most three questions, each about one thing. Do not guess, and do not answer for them.
+- Look up the facts yourself, also whether an issue already exists. Write "unknown" if you cannot.
+- Put what you found or suspect only under "What was checked", in at most three short lines, and say
+  what is unconfirmed.
+- Post only after the person agrees to the text. Remove these comments.
+-->
