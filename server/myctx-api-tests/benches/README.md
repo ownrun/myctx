@@ -17,6 +17,7 @@ Add `--docs 400 --samples 2` for a smoke test. To compare two checkouts, pass
 second. The [workflow](../../../.github/workflows/search-benchmarks.yml) does
 this for pull requests that change search code or migrations, copying the
 benchmark into the base revision so both revisions answer the same requests.
+If it does not compile there, the base revision runs its own benchmark.
 Start it manually after other changes or to try another size.
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few

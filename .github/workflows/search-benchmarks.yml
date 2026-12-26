@@ -75,7 +75,9 @@ jobs:
           rm -rf "$package/benches"
           git checkout "$new" -- "$package/benches" "$package/Cargo.toml"
           args=()
-          if bench --save "$RUNNER_TEMP/base.json"; then
+          # The new benchmark may use code that the base does not have. Then the base runs its own.
+          if bench --save "$RUNNER_TEMP/base.json" ||
+            { git reset --hard && bench --save "$RUNNER_TEMP/base.json"; }; then
             args=(--baseline "$RUNNER_TEMP/base.json")
           else
             echo "::warning::The base revision failed. Results cover this revision only."
