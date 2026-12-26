@@ -18,6 +18,20 @@ fn pkce_s256_and_identity_id_roundtrip() {
     );
     assert!(decode_identity_id("not-valid-base64!!!").is_none());
     assert!(decode_identity_id("").is_none());
+    assert!(
+        decode_identity_id(&encode_identity_id(
+            "https://auth.example.com/auth/v1",
+            "user-sub-123 "
+        ))
+        .is_none()
+    );
+    assert!(
+        decode_identity_id(&encode_identity_id(
+            "https://auth.example.com/auth/v1",
+            " user-sub-123"
+        ))
+        .is_none()
+    );
 }
 
 #[test]

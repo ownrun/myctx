@@ -79,11 +79,7 @@ impl Backchannel<'_> {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
-            subject: claims
-                .sub
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
+            subject: claims.sub.as_deref(),
         };
         let outcome = match state.repo.apply_logout(&request).await {
             Ok(Some(outcome)) => outcome,
