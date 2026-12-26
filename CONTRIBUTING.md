@@ -28,14 +28,16 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
-| Any Rust code | Format and project rules | rustup, which installs the nightly toolchains these checks use |
-| `server/` or `postgres/` | Backend | `rustup target add wasm32-unknown-unknown` |
-| | Backend (database) | [PostgreSQL](#postgresql) |
-| `webapp/` | Frontend (lint-and-test) | The same target |
-| | Frontend (browser) | [Trunk](#web-console), Google Chrome and Docker |
-| `domain/` | Backend and Frontend | The server and the console share this code |
-| `Cargo.toml` or `Cargo.lock` | Dependencies | `cargo-machete` and `cargo-deny` |
-| Docs or workflows | Repository | `rumdl`, Python 3.11+ and `uv` |
+| Docs or workflows | Repository checks | `rumdl`, Python 3.11+ and `uv` |
+| Any Rust code | Rust: format and project rules | rustup, which installs the nightly toolchains these checks use |
+| `server/`, `postgres/` or `domain/` | Backend: lint and unit tests | `rustup target add wasm32-unknown-unknown` |
+| | Backend: database and API tests | [PostgreSQL](#postgresql) |
+| `webapp/` or `domain/` | Frontend: lint and unit tests | The same target |
+| `webapp/`, `server/` or `domain/` | Frontend: browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
+| `Cargo.toml` or `Cargo.lock` | Dependencies and licenses | `cargo-machete` and `cargo-deny` |
+| `examples/integrations/pdf/` | PDF service | Docker |
+| `server.json`, Docker or release files | MCP registry metadata and Release packages | Nothing. CI runs these for you |
+| A demo in `examples/` | Browser demo, Agent demo and Offline page in [Demo checks](.github/workflows/demo-checks.yml) | [Trunk](#web-console) and Docker |
 
 Four checks run differently on your machine:
 
@@ -56,6 +58,7 @@ cargo test --locked -p myctx-postgres-tests -p myctx-api-tests -p myctx-files -p
 ```
 
 - The upgrade and vector tests need pgvector. Without it, run `cargo test --locked -p myctx-postgres-tests --test postgres`.
+- The browser test with a real server also needs Google Chrome and [the console built first](#web-console). Run `cargo test --locked -p myctx-browser-tests --test e2e`.
 - For backup and restore, set `MYCTX_TEST_POSTGRES_CONTAINER` to the cluster's container ID and run `cargo test --locked -p myctx --test operations -- --ignored`.
 - To compare search speed, see the [benchmark guide](server/myctx-api-tests/benches/README.md).
 
@@ -85,7 +88,7 @@ Release builds and browser tests need the console built first.
 
 ## 3. Send the change
 
-Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge after CI passes.
+Open a focused pull request against `main`. Include regression tests and updated guides for behavior changes. Maintainers squash-merge once the job "All checks passed" succeeds.
 
 This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules), including commit messages and PR descriptions.
 

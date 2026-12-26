@@ -2927,6 +2927,8 @@ dependencies = [
  "futures-util",
  "hex",
  "jiff",
+ "myctx-api-tests",
+ "myctx-test-support",
  "myctx-types",
  "myctx-wire",
  "serde",

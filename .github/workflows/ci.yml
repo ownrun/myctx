@@ -26,8 +26,8 @@ env:
 # Job names say which part of the project they cover. Each step is one check.
 # CONTRIBUTING.md says which jobs match your change and what they need.
 jobs:
-  checks:
-    name: Repository
+  repository:
+    name: Repository checks
     runs-on: ubuntu-26.04
     outputs:
       # The filter runs only on pull requests. Without its answer, every job runs.
@@ -36,7 +36,6 @@ jobs:
       mcp: ${{ steps.changes.outputs.mcp || 'true' }}
       backend: ${{ steps.changes.outputs.backend || 'true' }}
       frontend: ${{ steps.changes.outputs.frontend || 'true' }}
-      demo: ${{ steps.changes.outputs.demo || 'true' }}
       packages: ${{ steps.changes.outputs.packages || 'true' }}
       pdf: ${{ steps.changes.outputs.pdf || 'true' }}
       candidate: ${{ steps.release.outputs.candidate }}
@@ -104,9 +103,9 @@ jobs:
           "$RUNNER_TEMP/rumdl" check .
 
   dependencies:
-    name: Dependencies
-    needs: checks
-    if: needs.checks.outputs.dependencies == 'true'
+    name: Dependencies and licenses
+    needs: repository
+    if: needs.repository.outputs.dependencies == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -133,10 +132,10 @@ jobs:
       - name: Check licenses, sources and security advisories
         run: cargo deny check bans licenses sources advisories
 
-  lint:
-    name: Format and project rules
-    needs: checks
-    if: needs.checks.outputs.rust == 'true'
+  rust:
+    name: "Rust: format and project rules"
+    needs: repository
+    if: needs.repository.outputs.rust == 'true'
     runs-on: ubuntu-26.04
     env:
       # Make explicit loops an error that code cannot allow. Dylint only warns about them by default.
@@ -170,10 +169,10 @@ jobs:
       - name: Check project rules in the console, for the browser
         run: cargo dylint --all -p myctx-wire -p myctx-text -p myctx-web -- --target wasm32-unknown-unknown --locked
 
-  rust:
-    name: Backend
-    needs: checks
-    if: needs.checks.outputs.backend == 'true'
+  backend:
+    name: "Backend: lint and unit tests"
+    needs: repository
+    if: needs.repository.outputs.backend == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -211,14 +210,10 @@ jobs:
       - name: Test the database test helpers
         run: cargo test --locked -p myctx-postgres-tests --lib
 
-  webapp:
-    name: Frontend
-    needs: checks
-    if: needs.checks.outputs.frontend == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [lint-and-test, browser]
+  frontend:
+    name: "Frontend: lint and unit tests"
+    needs: repository
+    if: needs.repository.outputs.frontend == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -236,65 +231,85 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-debug-${{ github.job }}-${{ matrix.suite }}
+          shared-key: ci-debug-${{ github.job }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint the console for the browser
-        if: matrix.suite == 'lint-and-test'
         run: cargo clippy --target wasm32-unknown-unknown -p myctx-text -p myctx-web --locked -- -D warnings
 
       - name: Lint the console's tests
-        if: matrix.suite == 'lint-and-test'
         # Tests only: outside the browser, some console code looks unused.
         run: cargo clippy -p myctx-text -p myctx-web --tests --locked -- -D warnings
 
       - name: Lint the browser tests
-        if: matrix.suite == 'lint-and-test'
         run: cargo clippy -p myctx-browser-tests --all-targets --locked -- -D warnings
 
       - name: Test the console without a browser
-        if: matrix.suite == 'lint-and-test'
         run: cargo test -p myctx-text -p myctx-web --locked
 
-      - name: Test the browser test helpers
-        if: matrix.suite == 'lint-and-test'
-        run: cargo test -p myctx-browser-tests --lib --locked
-
-      - name: Build the console with Trunk
-        if: matrix.suite == 'browser'
-        uses: ./.github/actions/build-web
-
-      - name: Test the console in Chrome without a server
-        if: matrix.suite == 'browser'
-        run: cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: matrix.suite == 'browser'
-
-      - name: Test the console with a real server, PostgreSQL and sign-in
-        if: matrix.suite == 'browser'
-        working-directory: examples/demo
-        run: |
-          DOCKER_DEFAULT_PLATFORM=linux/arm64 ./compose.sh config -q
-          trap './compose.sh down -v' EXIT
-          ./compose.sh up -d --build --wait --wait-timeout 120 || {
-            ./compose.sh logs --tail 60 encoder
-            exit 1
-          }
-          curl -fsS http://127.0.0.1:8091/healthz
-          cargo test --locked -p myctx-browser-tests --test demo -- --ignored
-
-  postgres:
-    name: Backend (database)
-    needs: checks
-    if: needs.checks.outputs.backend == 'true'
+  frontend-browser:
+    name: "Frontend: browser tests"
+    needs: repository
+    if: needs.repository.outputs.frontend == 'true'
     runs-on: ubuntu-26.04
     env:
       MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
     services:
       postgres:
-        image: ${{ needs.checks.outputs.postgres_image }}
+        image: ${{ needs.repository.outputs.postgres_image }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-debug-${{ github.job }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The server embeds the console, so build the console first.
+      - name: Build the console with Trunk
+        uses: ./.github/actions/build-web
+
+      - name: Test the browser test helpers
+        run: cargo test --locked -p myctx-browser-tests --lib
+
+      - name: Test the console in Chrome without a server
+        run: cargo test --locked -p myctx-browser-tests --test wasm -- --test-threads=4
+
+      - name: Test the console in Chrome with a real server and PostgreSQL
+        run: cargo test --locked -p myctx-browser-tests --test e2e
+
+  backend-database:
+    name: "Backend: database and API tests"
+    needs: repository
+    if: needs.repository.outputs.backend == 'true'
+    runs-on: ubuntu-26.04
+    env:
+      MYCTX_TEST_ADMIN_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+    services:
+      postgres:
+        image: ${{ needs.repository.outputs.postgres_image }}
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -330,9 +345,9 @@ jobs:
         run: cargo test --locked -p myctx -p myctx-postgres-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored --nocapture
 
   mcp:
-    name: MCP registry
-    needs: checks
-    if: needs.checks.outputs.mcp == 'true'
+    name: MCP registry metadata
+    needs: repository
+    if: needs.repository.outputs.mcp == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -345,53 +360,18 @@ jobs:
       - uses: ./.github/actions/validate-mcp
         if: ${{ !github.event.repository.private }}
 
-  package:
-    name: Packages
-    needs: checks
-    if: needs.checks.outputs.packages == 'true'
+  packages:
+    name: Release packages
+    needs: repository
+    if: needs.repository.outputs.packages == 'true'
     uses: ./.github/workflows/package.yml
     with:
-      candidate: ${{ needs.checks.outputs.candidate == 'true' }}
-
-  demo:
-    name: Agent demo
-    needs: checks
-    if: needs.checks.outputs.demo == 'true'
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Start the agent demo
-        working-directory: examples/integrations/rauthy-external-as
-        run: |
-          docker compose config -q
-          trap 'docker compose down -v' EXIT
-          docker compose up -d --build --wait --wait-timeout 120 || {
-            docker compose logs --tail 60 bootstrap
-            exit 1
-          }
-          docker compose run --rm --no-deps admin users list
-          docker compose down
-          docker compose up -d --no-build --wait --wait-timeout 120
-          curl -fsS http://127.0.0.1:8090/healthz
-      - name: Render the offline demo
-        run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'pull_request'
-        with:
-          name: myctx-demo
-          path: ${{ runner.temp }}/myctx-demo.html
-          if-no-files-found: error
-          retention-days: 3
+      candidate: ${{ needs.repository.outputs.candidate == 'true' }}
 
   pdf:
     name: PDF service
-    needs: checks
-    if: needs.checks.outputs.pdf == 'true'
+    needs: repository
+    if: needs.repository.outputs.pdf == 'true'
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
@@ -411,7 +391,8 @@ jobs:
           jq -e 'type == "array" and any(.[]; contains("Home insurance renewal"))' "$RUNNER_TEMP/pages.json"
 
   ci:
-    needs: [checks, dependencies, lint, rust, webapp, postgres, mcp, package, demo, pdf]
+    name: All checks passed
+    needs: [repository, dependencies, rust, backend, backend-database, frontend, frontend-browser, mcp, packages, pdf]
     # A skipped job was not needed. Without always(), this check would be skipped after a failure and count as passed.
     if: always()
     runs-on: ubuntu-26.04
@@ -420,5 +401,5 @@ jobs:
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
       - name: Announce the release bundle
-        if: needs.checks.outputs.candidate == 'true'
+        if: needs.repository.outputs.candidate == 'true'
         run: echo "Release bundle verified. Dispatch Release while this commit is current on main." >> "$GITHUB_STEP_SUMMARY"
