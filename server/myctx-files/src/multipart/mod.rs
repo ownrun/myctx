@@ -69,7 +69,6 @@ pub use self::drain::{DrainUploadsReport, run_keys_drain_uploads};
 pub use self::types::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
     MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,
-    hash_capability_token,
 };
 use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
 use crate::FileTransfers;

@@ -5,7 +5,7 @@ use myctx_blobs::{BlobStore, StoreRegistry};
 use myctx_core::config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::BlobPutResult;
+use myctx_core::types::{BlobPutResult, TokenHash};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     CommitUploadParams, FileLinks, FileTransfers, MultipartCaller, MultipartInitInput,
     MultipartInitResponse, ReplaceMissingBehavior, UploadCap, UploadDestination, UploadState,
-    UploadedFileResult, hash_capability_token,
+    UploadedFileResult,
 };
 
 /// File services shared by link redemption and uploads.
@@ -135,7 +135,7 @@ impl FilesState {
             UploadState::Idle { .. } | UploadState::InFlight { .. } => {}
         }
         let attempt: Option<Uuid> = sqlx::query_scalar("SELECT mcp.claim_upload($1)")
-            .bind(hash_capability_token(token).as_slice())
+            .bind(TokenHash::of(token))
             .fetch_one(self.pools.main_pool())
             .await?;
         Ok(ReservedUpload {
@@ -171,7 +171,7 @@ impl FilesState {
             username: cap.db_role.clone(),
             actor: cap.actor.clone(),
             scopes: cap.scopes.clone(),
-            capability_token_hash: Some(hash_capability_token(token)),
+            capability_token_hash: Some(TokenHash::of(token)),
         };
         let reason = cap.reason_or("Multipart capability upload");
         let description = req

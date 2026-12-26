@@ -34,7 +34,7 @@ COMMENT ON TABLE mcp.user_identities IS
 'External OIDC (issuer, subject) -> context.users(id) bindings. myctx_mcp holds SELECT ONLY; mutations pass through SECURITY DEFINER RPCs.';
 
 CREATE TABLE mcp.user_invites (
-  token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
+  token_hash context.token_hash PRIMARY KEY,
   id uuid DEFAULT uuidv7() NOT NULL UNIQUE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
   created_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
@@ -56,7 +56,7 @@ COMMENT ON TABLE mcp.user_invites IS
 
 CREATE TABLE mcp.web_sessions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
-  token_hash bytea NOT NULL CHECK (octet_length(token_hash) = 32) UNIQUE,
+  token_hash context.token_hash NOT NULL UNIQUE,
   user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   identity_issuer context.stored_oidc_issuer NOT NULL,
   identity_subject context.oidc_subject NOT NULL,
@@ -84,14 +84,14 @@ COMMENT ON TABLE mcp.web_sessions IS
 
 CREATE TABLE mcp.auth_transactions (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
-  tx_hash bytea NOT NULL CHECK (octet_length(tx_hash) = 32) UNIQUE,
+  tx_hash context.token_hash NOT NULL UNIQUE,
   purpose context.auth_transaction_purpose NOT NULL,
   provider_id context.oidc_provider_id NOT NULL,
-  state_hash bytea NOT NULL CHECK (octet_length(state_hash) = 32) UNIQUE,
+  state_hash context.token_hash NOT NULL UNIQUE,
   nonce text NOT NULL CHECK (btrim(nonce) <> ''),
   pkce_verifier text NOT NULL CHECK (btrim(pkce_verifier) <> ''),
   return_to text DEFAULT '/' NOT NULL,
-  invite_token_hash bytea CHECK (invite_token_hash IS null OR octet_length(invite_token_hash) = 32),
+  invite_token_hash context.token_hash,
   link_user_id uuid REFERENCES context.users (id) ON DELETE CASCADE,
   require_fresh_auth boolean DEFAULT false NOT NULL,
   created_at timestamptz DEFAULT now() NOT NULL,

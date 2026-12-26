@@ -15,11 +15,11 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use myctx_core::config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthAuditAction, AuthUser};
+use myctx_core::types::{AuthAuditAction, AuthUser, TokenHash};
 use myctx_oauth::ConsoleSessionError;
 use myctx_oauth::broker::{self, TestInvite};
 use myctx_oauth::db::UserIdentity;
-use myctx_oauth::{encode_identity_id, hash_token, probe_oidc_discovery_and_jwks};
+use myctx_oauth::{encode_identity_id, probe_oidc_discovery_and_jwks};
 use myctx_types::{AuthScope, UserId};
 use secrecy::SecretString;
 use sqlx::postgres::PgPoolOptions;
@@ -1975,7 +1975,7 @@ fresh_auth_ttl = "5m"
     let inv_tok = "invite-secret-token-123";
     state
         .set_test_invites(vec![TestInvite {
-            token_hash: hash_token(inv_tok),
+            token_hash: TokenHash::of(inv_tok),
             user_id: test_alice_id()?,
             username: DbRole::parse("alice")?,
             display_name: "Alice".to_string(),

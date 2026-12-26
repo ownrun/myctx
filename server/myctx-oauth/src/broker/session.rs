@@ -9,7 +9,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_core::config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditAction;
+use myctx_core::types::{AuthAuditAction, TokenHash};
 use myctx_types::{
     AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
 };
@@ -109,14 +109,6 @@ pub fn generate_random_bytes_32() -> [u8; 32] {
     bytes
 }
 
-/// SHA-256 digest of a raw opaque token/cookie for database storage (`BYTEA` 32 bytes).
-pub fn hash_token(raw: &str) -> [u8; 32] {
-    let digest = Sha256::digest(raw.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
-}
-
 /// Compute RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(verifier))`).
 pub fn compute_pkce_s256(verifier: &str) -> String {
     let digest = Sha256::digest(verifier.as_bytes());
@@ -199,7 +191,7 @@ pub async fn begin_oidc_browser_tx(
     provider: &OidcProviderRuntime,
     purpose: AuthTransactionPurpose,
     return_to: &str,
-    invite_token_hash: Option<[u8; 32]>,
+    invite_token_hash: Option<TokenHash>,
     link_user_id: Option<UserId>,
     require_fresh_auth: bool,
 ) -> Result<(String, String)> {
@@ -207,9 +199,9 @@ pub async fn begin_oidc_browser_tx(
     let doc = discover_oidc_provider(state, provider).await?;
 
     let raw_tx = format!("{AUTH_TX_TOKEN_PREFIX}{}", generate_random_token());
-    let tx_hash = hash_token(&raw_tx);
+    let tx_hash = TokenHash::of(&raw_tx);
     let upstream_state = generate_random_token();
-    let state_hash = hash_token(&upstream_state);
+    let state_hash = TokenHash::of(&upstream_state);
     let upstream_nonce = generate_random_token();
     let upstream_code_verifier = generate_random_token();
     let upstream_code_challenge = compute_pkce_s256(&upstream_code_verifier);
@@ -340,7 +332,7 @@ impl OAuthState {
         if !trimmed.starts_with(WEB_SESSION_TOKEN_PREFIX) {
             return Err(ConsoleSessionError::Unauthorized);
         }
-        let token_hash = hash_token(trimmed);
+        let token_hash = TokenHash::of(trimmed);
         let lookup_failed = |err: anyhow::Error| {
             tracing::error!(error = %format!("{err:#}"), "web session lookup failed");
             ConsoleSessionError::Unauthorized
@@ -441,7 +433,7 @@ impl OAuthState {
         if !trimmed.starts_with(WEB_SESSION_TOKEN_PREFIX) {
             return Ok(None);
         }
-        let token_hash = hash_token(trimmed);
+        let token_hash = TokenHash::of(trimmed);
         let Some(session) = self.repo.lookup_web_session(&token_hash).await? else {
             return Ok(None);
         };

@@ -9,7 +9,7 @@ use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::types::{
     BlobPutResult, BlobRef, FileStorageKind, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES,
-    MultipartUploadStatus, lcb2_ciphertext_len,
+    MultipartUploadStatus, TokenHash, lcb2_ciphertext_len,
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
@@ -28,8 +28,8 @@ use super::types::{
     CompletePhaseAction, FooterReconcileOutcome, MultipartCaller, MultipartInitInput,
     MultipartInitResponse, MultipartStatusResponse, SessionAccessRow, UploadSessionRow,
     VerifiedSessionStore, acquire_upload_advisory_lock, compute_multipart_framing,
-    hash_capability_token, is_definite_business_rejection, is_definite_complete_rejection,
-    load_completed_parts, parse_session_row,
+    is_definite_business_rejection, is_definite_complete_rejection, load_completed_parts,
+    parse_session_row,
 };
 use crate::security::{extract_and_validate_filename, normalize_and_validate_mime_type};
 use crate::upload::{
@@ -46,7 +46,7 @@ impl FileTransfers {
         tok: &str,
         upload_id: UploadUuid,
     ) -> Result<MultipartCaller, AppError> {
-        let provided_hash = hash_capability_token(tok);
+        let provided_hash = TokenHash::of(tok);
         let row = sqlx::query(
             "SELECT
                user_id,
@@ -65,11 +65,8 @@ impl FileTransfers {
         let Some(row) = row else {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         };
-        let stored_hash: Option<Vec<u8>> = row.get("capability_token_hash");
-        let Some(stored_hash) = stored_hash else {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
-        };
-        if stored_hash.len() != 32 || !bool::from(stored_hash.as_slice().ct_eq(&provided_hash)) {
+        let stored_hash: Option<TokenHash> = row.try_get("capability_token_hash")?;
+        if stored_hash != Some(provided_hash) {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
         let is_expired: bool = row.get("is_expired");
@@ -153,7 +150,7 @@ impl FileTransfers {
         let access = SessionAccessRow {
             user_id: row.entity_uuid("user_id")?,
             document_id: row.entity_uuid("document_id")?,
-            capability_token_hash: row.get("capability_token_hash"),
+            capability_token_hash: row.try_get("capability_token_hash")?,
             status: row.validated("status")?,
             is_expired: row.get("is_expired"),
         };
@@ -161,12 +158,8 @@ impl FileTransfers {
         if access.user_id != caller.user_id {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
-        if let Some(ref caller_hash) = caller.capability_token_hash {
-            let matches_cap = access
-                .capability_token_hash
-                .as_deref()
-                .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
-            if !matches_cap {
+        if let Some(caller_hash) = caller.capability_token_hash {
+            if access.capability_token_hash != Some(caller_hash) {
                 return Err(AppError::NotFound("Upload session not found.".to_string()));
             }
             if access.is_expired {
@@ -239,7 +232,7 @@ impl FileTransfers {
            WHERE capability_token_hash=$1 AND status<>'aborted'
              ORDER BY created_at DESC LIMIT 1",
         )
-        .bind(hash_capability_token(token).as_slice())
+        .bind(TokenHash::of(token))
         .fetch_optional(self.pools.main_pool())
         .await?;
         let row =
@@ -395,8 +388,7 @@ impl FileTransfers {
 
         // Reclaim any stale `initializing` row (> 60s) holding this capability token hash so a
         // dropped/crashed `init` never deadlocks `/u/{tok}` with 23505 until the hourly sweeper.
-        let cap_hash_slice = caller.capability_token_hash.as_ref().map(|h| h.as_slice());
-        if let Some(cap_hash) = cap_hash_slice {
+        if let Some(cap_hash) = caller.capability_token_hash {
             sqlx::query(
                 "UPDATE mcp.blob_uploads
                  SET status = 'aborted',
@@ -458,7 +450,7 @@ impl FileTransfers {
         .bind(&actor)
         .bind(input.document_id.as_uuid())
         .bind(input.replace_file_id.map(FileUuid::into_uuid))
-        .bind(cap_hash_slice)
+        .bind(caller.capability_token_hash)
         .bind(s3_store.store_name().as_str())
         .bind(store_id.as_uuid())
         .bind(blob_id.as_uuid())
@@ -528,7 +520,7 @@ impl FileTransfers {
             let mut tx = self.pools.main_pool().begin().await?;
             let owned = if let Some((ticket, _)) = claim {
                 sqlx::query_scalar::<_, Option<bool>>("SELECT mcp.spend_multipart_link($1,$2,$3)")
-                    .bind(cap_hash_slice)
+                    .bind(caller.capability_token_hash)
                     .bind(ticket)
                     .bind(upload_id.as_uuid())
                     .fetch_one(&mut *tx)
@@ -769,12 +761,8 @@ impl FileTransfers {
             if session.user_id != caller.user_id {
                 return Err(AppError::NotFound("Upload session not found.".to_string()));
             }
-            if let Some(ref caller_hash) = caller.capability_token_hash {
-                let ok = session
-                    .capability_token_hash
-                    .as_deref()
-                    .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
-                if !ok {
+            if let Some(caller_hash) = caller.capability_token_hash {
+                if session.capability_token_hash != Some(caller_hash) {
                     return Err(AppError::NotFound("Upload session not found.".to_string()));
                 }
                 if session.is_expired {
@@ -1559,12 +1547,9 @@ impl FileTransfers {
             if row_user_id != caller.user_id {
                 return Err(AppError::NotFound("Upload session not found.".to_string()));
             }
-            if let Some(ref caller_hash) = caller.capability_token_hash {
-                let stored: Option<Vec<u8>> = row.get("capability_token_hash");
-                let ok = stored
-                    .as_deref()
-                    .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
-                if !ok {
+            if let Some(caller_hash) = caller.capability_token_hash {
+                let stored: Option<TokenHash> = row.try_get("capability_token_hash")?;
+                if stored != Some(caller_hash) {
                     return Err(AppError::NotFound("Upload session not found.".to_string()));
                 }
                 let is_expired: bool = row.get("is_expired");

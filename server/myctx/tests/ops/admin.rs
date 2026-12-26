@@ -11,7 +11,7 @@ use myctx::admin_cli::users::{
     ownership_transfer_document, update_user,
 };
 use myctx_core::db::TxContext;
-use myctx_oauth::hash_token;
+use myctx_core::types::TokenHash;
 use myctx_sources::store::{SourceChange, SourceOwner, create_source_with_limit};
 use myctx_sources::{
     EndpointBinding, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
@@ -300,18 +300,18 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // 3. [M-5] Active-only session count on `disable_user`: seed 1 active + 1 already-expired unrevoked session!
-    let dummy_csrf = hash_token("e2e-dummy-csrf");
+    let dummy_csrf = [7_u8; 32];
     sqlx::query(
         "INSERT INTO mcp.web_sessions (id, token_hash, user_id, identity_issuer, identity_subject, csrf_secret, user_agent, authenticated_at, last_seen_at, idle_expires_at, absolute_expires_at, eligibility_checked_at)
          VALUES ($1, $2, $3, $4, 'sub-dave-old', $7, 'e2e', now(), now(), now() + interval '1 hour', now() + interval '1 day', now()),
                 ($5, $6, $3, $4, 'sub-dave-old', $7, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 hour', now() - interval '1 hour', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(hash_token("dave-old-active-disable").as_slice())
+    .bind(TokenHash::of("dave-old-active-disable"))
     .bind(src_uid.as_uuid())
     .bind(&iss1)
     .bind(Uuid::now_v7())
-    .bind(hash_token("dave-old-expired-disable").as_slice())
+    .bind(TokenHash::of("dave-old-expired-disable"))
     .bind(dummy_csrf.as_slice())
     .execute(&ctx_pool)
     .await?;
@@ -462,11 +462,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
                 ($5, $6, $3, $4, 'sub-dave-old', $7, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 hour', now() - interval '1 hour', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(hash_token("dave-old-active-revoke").as_slice())
+    .bind(TokenHash::of("dave-old-active-revoke"))
     .bind(src_uid.as_uuid())
     .bind(&iss1)
     .bind(Uuid::now_v7())
-    .bind(hash_token("dave-old-expired-revoke").as_slice())
+    .bind(TokenHash::of("dave-old-expired-revoke"))
     .bind(dummy_csrf.as_slice())
     .execute(&ctx_pool)
     .await?;
@@ -504,11 +504,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
                 ($5, $6, $3, $4, 'sub-dave-old', $7, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 hour', now() - interval '1 hour', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(hash_token("dave-old-merge-active-sess").as_slice())
+    .bind(TokenHash::of("dave-old-merge-active-sess"))
     .bind(src_uid.as_uuid())
     .bind(&iss1)
     .bind(Uuid::now_v7())
-    .bind(hash_token("dave-old-merge-expired-sess").as_slice())
+    .bind(TokenHash::of("dave-old-merge-expired-sess"))
     .bind(dummy_csrf.as_slice())
     .execute(&ctx_pool)
     .await?;
@@ -517,9 +517,9 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
          VALUES ($1, $2, now() + interval '1 hour'),
                 ($3, $2, now() - interval '1 hour')",
     )
-    .bind(hash_token("dave-old-merge-pending-inv").as_slice())
+    .bind(TokenHash::of("dave-old-merge-pending-inv"))
     .bind(src_uid.as_uuid())
-    .bind(hash_token("dave-old-merge-expired-inv").as_slice())
+    .bind(TokenHash::of("dave-old-merge-expired-inv"))
     .execute(&ctx_pool)
     .await?;
 

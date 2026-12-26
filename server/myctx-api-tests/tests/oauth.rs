@@ -15,8 +15,9 @@ use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_core::RowTimestamp;
 use myctx_core::config::Config;
+use myctx_core::types::TokenHash;
 use myctx_files::{FilesState, run_gc_blobs};
-use myctx_oauth::{OAuthState, encode_identity_id, hash_token};
+use myctx_oauth::{OAuthState, encode_identity_id};
 use myctx_test_support::fixtures::{
     TestServer, default_test_runtime_secrets, extract_html_input_value, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str,
@@ -996,7 +997,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
     // 8. Single-use invite flow with CSRF check + invite_only `second` provider + starter_circles
     let guest_username = format!("e2e_guest_{}", &Uuid::now_v7().simple().to_string()[22..]);
     let raw_invite_token = format!("inv_{}", Uuid::now_v7().simple());
-    let token_hash = hash_token(&raw_invite_token);
+    let token_hash = TokenHash::of(&raw_invite_token);
     let guest_user_id = UserId::from_non_nil(Uuid::now_v7())?;
     {
         let mut conn = env.ephemeral_admin_pool.acquire().await?;
@@ -1013,7 +1014,7 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
             "INSERT INTO mcp.user_invites (token_hash, user_id, starter_circles, expires_at)
              VALUES ($1, $2, ARRAY['family'], now() + interval '1 hour')",
         )
-        .bind(token_hash.as_slice())
+        .bind(token_hash)
         .bind(guest_user_id.as_uuid())
         .execute(&mut *conn)
         .await?;
@@ -1102,8 +1103,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         "INSERT INTO mcp.auth_transactions (tx_hash, purpose, provider_id, state_hash, nonce, pkce_verifier, expires_at)
          VALUES ($1, 'login', 'rauthy', $2, 'n', 'v', now() - interval '1 hour')",
     )
-    .bind(hash_token("expired-tx-cookie").as_slice())
-    .bind(hash_token("expired-tx-state").as_slice())
+    .bind(TokenHash::of("expired-tx-cookie"))
+    .bind(TokenHash::of("expired-tx-state"))
     .execute(&env.ephemeral_admin_pool)
     .await?;
     sqlx::query(
@@ -1118,10 +1119,10 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
          VALUES ($1, $2, $3, $4, 'sub-guest-p2', $5, 'e2e', now() - interval '2 days', now() - interval '2 days', now() - interval '1 day', now() - interval '1 day', now() - interval '2 days')",
     )
     .bind(Uuid::now_v7())
-    .bind(hash_token("expired-web-sess").as_slice())
+    .bind(TokenHash::of("expired-web-sess"))
     .bind(guest_user_id.as_uuid())
     .bind(&srv.idp.issuer2)
-    .bind(hash_token("expired-web-csrf").as_slice())
+    .bind([7_u8; 32])
     .execute(&env.ephemeral_admin_pool)
     .await?;
 

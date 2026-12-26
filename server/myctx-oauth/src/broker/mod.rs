@@ -37,7 +37,7 @@ pub use self::session::sanitize_web_return_to;
 pub use self::session::{
     AUTH_TX_COOKIE_NAME, AuthCookie, AuthPruneCounts, ConsoleSessionError, WEB_SESSION_COOKIE_NAME,
     WebSessionUser, compute_pkce_s256, decode_identity_id, encode_identity_id,
-    generate_random_token, hash_token,
+    generate_random_token,
 };
 use self::session::{AUTH_TX_TTL, INVITE_CSRF_TTL};
 #[cfg(any(test, feature = "test-util"))]

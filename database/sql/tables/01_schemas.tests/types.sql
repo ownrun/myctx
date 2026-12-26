@@ -65,6 +65,10 @@ BEGIN
   ('quota_resource', ARRAY['documents', 'content_bytes', 'file_bytes', 'embedding_bytes'], ARRAY['', 'Documents', 'bytes']),
   ('file_link_kind', ARRAY['download', 'secret', 'upload'], ARRAY['', 'Upload', 'draft']),
   ('upload_outcome', ARRAY['published', 'multipart', 'exhausted'], ARRAY['', 'Published', 'open']),
+  (
+    'token_hash', ARRAY['\x' || repeat('00', 32)],
+    ARRAY['', '\x' || repeat('00', 31), '\x' || repeat('00', 33)]
+  ),
   ('imap_uid', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']),
   ('imap_uid_validity', ARRAY['1', '4294967295'], ARRAY['0', '-1', '4294967296']);
 

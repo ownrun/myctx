@@ -68,6 +68,9 @@ CREATE DOMAIN context.quota_resource AS text CHECK (
 CREATE DOMAIN context.file_link_kind AS text CHECK (value IN ('download', 'secret', 'upload'));
 CREATE DOMAIN context.upload_outcome AS text CHECK (value IN ('published', 'multipart', 'exhausted'));
 
+-- SHA-256 of a random token. The database never holds the token.
+CREATE DOMAIN context.token_hash AS bytea CHECK (octet_length(value) = 32);
+
 -- Numbers.
 CREATE DOMAIN context.imap_uid AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 CREATE DOMAIN context.imap_uid_validity AS bigint CHECK (value BETWEEN 1 AND 4294967295);

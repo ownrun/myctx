@@ -2,7 +2,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_core::config::ProviderRegistrationMode;
 use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditAction;
+use myctx_core::types::{AuthAuditAction, TokenHash};
 use myctx_types::{OidcEmail, SessionUuid, UserId};
 use reqwest::header;
 use serde::Deserialize;
@@ -16,8 +16,7 @@ use super::oidc::{
     verify_oidc_id_token,
 };
 use super::session::{
-    AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32,
-    generate_random_token, hash_token,
+    AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32, generate_random_token,
 };
 use crate::db::{
     AuthTransactionPurpose, AuthTransactionRecord, IdentityLookupStatus, NewWebSession,
@@ -152,8 +151,8 @@ async fn consume_and_validate_callback_tx<'a>(
         ));
     };
 
-    let tx_hash = hash_token(raw_tx_cookie);
-    let state_hash = hash_token(upstream_state);
+    let tx_hash = TokenHash::of(raw_tx_cookie);
+    let state_hash = TokenHash::of(upstream_state);
     let tx = match state.repo.consume_auth_tx(&tx_hash, &state_hash).await {
         Ok(Some(tx)) => tx,
         Ok(None) => {
@@ -629,7 +628,7 @@ async fn mint_callback_web_session(
 
     let new_session = NewWebSession {
         id: session_id,
-        token_hash: hash_token(&raw_session_token),
+        token_hash: TokenHash::of(&raw_session_token),
         user_id,
         identity_issuer,
         identity_subject,

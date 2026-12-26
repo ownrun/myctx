@@ -15,11 +15,11 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore, StoreRegistry, encode_hex_
 use myctx_core::config::{Config, EmbeddingBackend, RuntimeSecrets, StoreSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::owner::begin_owner_tx;
-use myctx_core::types::BlobPutResult;
+use myctx_core::types::{BlobPutResult, TokenHash};
 use myctx_database_tests::{TestDatabase, begin_role_tx, isolated};
 use myctx_files::FilesState;
 use myctx_oauth::db::{NewWebSession, create_web_session};
-use myctx_oauth::{OAuthState, generate_random_token, hash_token};
+use myctx_oauth::{OAuthState, generate_random_token};
 use myctx_sources::{SourceCipher, SourceSyncEngine};
 use myctx_types::{EmbeddingProfile, StoreId, StoreName, UserId};
 use reqwest::redirect::Policy;
@@ -196,7 +196,7 @@ pub async fn mint_web_cookie(
     sub: &str,
 ) -> Result<String> {
     let raw_tok = format!("lc_ws_{}", generate_random_token());
-    let token_hash = hash_token(&raw_tok);
+    let token_hash = TokenHash::of(&raw_tok);
     let now = jiff::Timestamp::now();
     create_web_session(
         pools,
@@ -207,7 +207,7 @@ pub async fn mint_web_cookie(
             identity_issuer: myctx_types::StoredOidcIssuer::try_new(issuer)?,
             identity_subject: myctx_types::OidcSubject::try_new(sub)?,
             upstream_sid: None,
-            csrf_secret: hash_token(&generate_random_token()),
+            csrf_secret: [7; 32],
             authenticated_at: now,
             eligibility_checked_at: now,
             last_seen_at: now,
