@@ -1,12 +1,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use jiff::Timestamp;
 use myctx_config::DbRole;
-use myctx_types::{
-    AuditAction, EffectiveScopes, OidcSubject, SessionUuid, StoredOidcIssuer, UserId, Username,
-};
+use myctx_types::{EffectiveScopes, OidcSubject, StoredOidcIssuer, UserId, Username};
 use rand::Rng as _;
-use serde::{Deserialize, Serialize};
 
 /// Authenticated caller extracted from a verified external-AS Bearer JWT on `/mcp`.
 #[derive(Debug, Clone)]
@@ -33,50 +29,6 @@ impl AuthUser {
     pub fn username(&self) -> &Username {
         &self.db_role
     }
-}
-
-/// Always-on authentication & account lifecycle audit actions (`mcp.auth_audit_log`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AuthAuditAction {
-    SessionLogin,
-    SessionLogout,
-    SessionRevoked,
-    SessionRevokedAll,
-    BackchannelLogout,
-    IdentityLinked,
-    IdentityUnlinked,
-    InviteRedeemed,
-    UserProvisioned,
-}
-
-impl AuthAuditAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SessionLogin => "session.login",
-            Self::SessionLogout => "session.logout",
-            Self::SessionRevoked => "session.revoked",
-            Self::SessionRevokedAll => "session.revoked_all",
-            Self::BackchannelLogout => "session.backchannel_logout",
-            Self::IdentityLinked => "identity.linked",
-            Self::IdentityUnlinked => "identity.unlinked",
-            Self::InviteRedeemed => "invite.redeemed",
-            Self::UserProvisioned => "user.provisioned",
-        }
-    }
-}
-
-/// Persisted row from always-on `mcp.auth_audit_log`.
-#[derive(Debug, Clone)]
-pub struct AuthAuditRow {
-    pub id: i64,
-    pub occurred_at: Timestamp,
-    pub user_id: Option<UserId>,
-    pub action: AuditAction,
-    pub actor: String,
-    pub provider_id: Option<String>,
-    pub session_id: Option<SessionUuid>,
-    pub details: serde_json::Value,
 }
 
 /// Generate a 256-bit OS CSPRNG opaque token encoded as 43-char URL-safe unpadded base64.

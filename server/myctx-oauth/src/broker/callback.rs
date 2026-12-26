@@ -2,7 +2,6 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_config::ProviderRegistrationMode;
 use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditAction;
 use myctx_types::{AuthTransactionPurpose, OidcEmail, SessionUuid, TokenHash, UserId};
 use reqwest::header;
 use serde::Deserialize;
@@ -18,6 +17,7 @@ use super::oidc::{
 use super::session::{
     AUTH_TX_TOKEN_PREFIX, WEB_SESSION_TOKEN_PREFIX, generate_random_bytes_32, generate_random_token,
 };
+use crate::audit::AuthAuditAction;
 use crate::db::{
     AuthTransactionRecord, IdentityLookupStatus, NewWebSession, ProvisionOidcUserParams,
 };

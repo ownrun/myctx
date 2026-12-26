@@ -1,12 +1,12 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_core::types::AuthAuditAction;
 
 use super::OAuthState;
 use super::oidc::{
     JWT_CLOCK_SKEW, OidcProviderRuntime, discover_oidc_provider, verify_backchannel_logout_token,
 };
 use super::repo::LogoutRequest;
+use crate::audit::AuthAuditAction;
 
 const BCL_JTI_RETENTION: SignedDuration = SignedDuration::from_hours(24);
 

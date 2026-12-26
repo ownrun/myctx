@@ -4,12 +4,10 @@ use jiff_sqlx::ToSqlx;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_config::DbRole;
 use myctx_core::RowTimestamp;
-use myctx_core::audit::{NewAuthAuditEvent, insert_auth_audit_event};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::error::ErrorCode;
-use myctx_core::types::AuthAuditAction;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_types::{EffectiveScopes, SessionUuid, TokenHash, UserId};
@@ -19,6 +17,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use super::session::{AuthPruneCounts, WebSessionUser};
+use crate::audit::{AuthAuditAction, NewAuthAuditEvent, insert_auth_audit_event};
 use crate::db::{
     self, AuthTransactionRecord, IdentityLookupStatus, NewAuthTransaction, NewWebSession,
     ProvisionOidcUserParams, ProvisionedUser, RedeemedInvite, UserIdentity, WebSessionRecord,

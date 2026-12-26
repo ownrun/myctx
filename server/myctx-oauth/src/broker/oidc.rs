@@ -17,7 +17,7 @@ use myctx_config::{
 };
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::net::is_non_public_ip;
-use myctx_core::types::{AuthAuditAction, AuthUser};
+use myctx_core::types::AuthUser;
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
     InvalidScopeCombination, OidcEmail, OidcSubject, Username, is_loopback_url,
@@ -32,6 +32,7 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use super::OAuthState;
+use crate::audit::AuthAuditAction;
 use crate::db::{IdentityLookupStatus, ProvisionOidcUserParams};
 
 pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-logout";

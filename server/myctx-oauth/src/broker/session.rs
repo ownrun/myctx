@@ -9,7 +9,6 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use myctx_config::{DbRole, OidcProviderConfig, ProviderRegistrationMode};
 use myctx_core::error::AppError;
-use myctx_core::types::AuthAuditAction;
 use myctx_types::{
     AuthTransactionPurpose, AuthTxUuid, OidcProviderId, OidcSubject, SessionUuid, StoredOidcIssuer,
     TokenHash, UserId, Username,
@@ -21,6 +20,7 @@ use url::Url;
 
 use super::OAuthState;
 use super::oidc::{OidcProviderRuntime, discover_oidc_provider};
+use crate::audit::AuthAuditAction;
 use crate::db::NewAuthTransaction;
 
 const MAX_WEB_RETURN_TO_LEN: usize = 1024;
