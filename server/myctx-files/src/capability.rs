@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
+use myctx_core::types::TokenHash;
 pub use myctx_core::types::generate_random_token as generate_token_256;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{
@@ -18,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
 use strum::{EnumString, IntoStaticStr};
 use uuid::Uuid;
-
-use crate::hash_capability_token;
 
 pub fn generate_nonce_128() -> String {
     let mut bytes = [0u8; 16];
@@ -214,7 +213,7 @@ impl<'a> FileLinks<'a> {
         let lifetime_secs = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
         let expiry: Option<jiff_sqlx::Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
-                .bind(hash_capability_token(&token).as_slice())
+                .bind(TokenHash::of(&token))
                 .bind(uid.as_uuid())
                 .bind(<&str>::from(kind))
                 .bind(target)
@@ -302,7 +301,7 @@ impl<'a> FileLinks<'a> {
             return Ok(None);
         }
         Ok(sqlx::query("SELECT * FROM mcp.file_link($1,$2)")
-            .bind(hash_capability_token(token).as_slice())
+            .bind(TokenHash::of(token))
             .bind(<&str>::from(kind))
             .fetch_optional(self.pool)
             .await?)
@@ -385,12 +384,12 @@ pub(crate) async fn spend(
     tx: &mut Transaction<'_, Postgres>,
     target: Uuid,
     attempt: Option<Uuid>,
-    secret: Option<[u8; 32]>,
+    secret: Option<TokenHash>,
 ) -> Result<(), AppError> {
     let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1,$2,$3)")
         .bind(target)
         .bind(attempt)
-        .bind(secret.as_ref().map(|h| h.as_slice()))
+        .bind(secret)
         .fetch_one(&mut **tx)
         .await?;
     if spent != Some(true) {

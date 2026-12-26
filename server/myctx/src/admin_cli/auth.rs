@@ -1,17 +1,14 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Args;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::RowTimestamp;
 use myctx_core::owner::{assert_owner, begin_owner_tx};
+use myctx_core::types::{TokenHash, generate_random_token};
 use myctx_types::{CircleName, InviteTtlHours, OidcEmail, OidcIssuer, OidcSubject, UserId};
-use rand::Rng as _;
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -131,16 +128,6 @@ fn format_invite_url(public_base_url: Option<&str>, token: &str) -> Result<Strin
     }
 }
 
-fn generate_invite_token() -> (String, [u8; 32]) {
-    let mut raw = [0u8; 32];
-    rand::rng().fill_bytes(&mut raw);
-    let token = URL_SAFE_NO_PAD.encode(raw);
-    let digest = Sha256::digest(token.as_bytes());
-    let mut hash = [0u8; 32];
-    hash.copy_from_slice(&digest);
-    (token, hash)
-}
-
 /// Advance `tokens_valid_after` (whole-second precision) and revoke active `mcp.web_sessions`
 /// for either one user or all users (requires a login as `context`).
 pub async fn revoke_user_sessions(
@@ -218,7 +205,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
     })?;
     let circles: Vec<String> = circle_set.into_iter().collect();
 
-    let (token, token_hash) = generate_invite_token();
+    let token = generate_random_token();
     let invite_url = format_invite_url(args.public_base_url.as_deref(), &token)?;
 
     let mut tx = begin_owner_tx(pool, "CLI users invite").await?;
@@ -280,7 +267,7 @@ pub async fn create_user_invite(pool: &PgPool, args: &UsersInviteArgs) -> Result
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
          RETURNING id, expires_at",
     )
-    .bind(token_hash.as_slice())
+    .bind(TokenHash::of(&token))
     .bind(target.id.as_uuid())
     .bind(&circles)
     .bind(allowed_issuer.as_deref())

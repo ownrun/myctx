@@ -7,7 +7,7 @@ use myctx_core::config::{FilesConfig, S3StoreConfig};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::{
     LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_MAX_PLAINTEXT_BYTES,
-    LCB2_RECORD_OVERHEAD_BYTES, lcb2_ciphertext_len,
+    LCB2_RECORD_OVERHEAD_BYTES, TokenHash, lcb2_ciphertext_len,
 };
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
@@ -15,7 +15,6 @@ use myctx_types::{
     StoreName, UploadUuid, UserId, Username,
 };
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -161,7 +160,7 @@ pub struct MultipartCaller {
     pub username: Username,
     pub actor: String,
     pub scopes: EffectiveScopes,
-    pub capability_token_hash: Option<[u8; 32]>,
+    pub capability_token_hash: Option<TokenHash>,
 }
 
 impl MultipartCaller {
@@ -298,11 +297,6 @@ pub struct MultipartSweepStats {
     pub terminal_pruned: u64,
 }
 
-/// Compute exact SHA-256 digest of a `/u/{tok}` capability token for `mcp.blob_uploads.capability_token_hash`.
-pub fn hash_capability_token(tok: &str) -> [u8; 32] {
-    Sha256::digest(tok.as_bytes()).into()
-}
-
 /// Compute and validate the R2-compliant `LCB2` multipart framing plan (RFC 0006 Section 4.1).
 ///
 /// Guarantees every non-final S3 part carries identical `K * 1_048_616` ciphertext bytes,
@@ -389,7 +383,7 @@ pub fn compute_multipart_framing(
 pub struct SessionAccessRow {
     pub user_id: UserId,
     pub document_id: DocumentUuid,
-    pub capability_token_hash: Option<Vec<u8>>,
+    pub capability_token_hash: Option<TokenHash>,
     pub status: MultipartUploadStatus,
     pub is_expired: bool,
 }
@@ -411,7 +405,7 @@ pub struct UploadSessionRow {
     pub document_id: DocumentUuid,
     pub is_secret: bool,
     pub replace_file_id: Option<FileUuid>,
-    pub capability_token_hash: Option<Vec<u8>>,
+    pub capability_token_hash: Option<TokenHash>,
     pub store_name: StoreName,
     pub store_id: StoreId,
     pub blob_id: BlobId,
@@ -534,7 +528,7 @@ pub fn parse_session_row(row: &sqlx::postgres::PgRow) -> Result<UploadSessionRow
         document_id: row.entity_uuid("document_id")?,
         is_secret: row.get("is_secret"),
         replace_file_id: row.opt_entity_uuid("replace_file_id")?,
-        capability_token_hash: row.get("capability_token_hash"),
+        capability_token_hash: row.try_get("capability_token_hash")?,
         store_name: row.validated("store_name")?,
         store_id: row.entity_uuid("store_id")?,
         blob_id: row.entity_uuid("blob_id")?,

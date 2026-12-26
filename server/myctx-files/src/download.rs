@@ -241,7 +241,7 @@ impl FilesState {
             .await?
             .ok_or_else(unavailable)?;
         let approval = cap.approval.ok_or_else(unavailable)?;
-        let digest = crate::hash_capability_token(tok);
+        let digest = myctx_core::types::TokenHash::of(tok);
         let slot = self.transfers.acquire().await?;
         let mut ctx = TxContext::read_write(
             cap.user_id,

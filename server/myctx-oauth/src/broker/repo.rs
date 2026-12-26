@@ -9,7 +9,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 #[cfg(any(test, feature = "test-util"))]
 use myctx_core::error::ErrorCode;
-use myctx_core::types::AuthAuditAction;
+use myctx_core::types::{AuthAuditAction, TokenHash};
 #[cfg(any(test, feature = "test-util"))]
 use myctx_types::{DisplayName, OidcSubject, StoredOidcIssuer};
 use myctx_types::{EffectiveScopes, SessionUuid, UserId};
@@ -79,13 +79,13 @@ trait AuthRepoBackend {
 
     async fn consume_auth_tx(
         &self,
-        tx_hash: &[u8; 32],
-        state_hash: &[u8; 32],
+        tx_hash: &TokenHash,
+        state_hash: &TokenHash,
     ) -> Result<Option<AuthTransactionRecord>>;
 
     async fn insert_web_session(&self, session: &NewWebSession) -> Result<WebSessionRecord>;
 
-    async fn lookup_web_session(&self, token_hash: &[u8; 32]) -> Result<Option<WebSessionRecord>>;
+    async fn lookup_web_session(&self, token_hash: &TokenHash) -> Result<Option<WebSessionRecord>>;
 
     async fn touch_web_session_row(
         &self,
@@ -107,7 +107,7 @@ trait AuthRepoBackend {
 
     async fn redeem_invite_row(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
         issuer: &str,
         subject: &str,
         email: &str,
@@ -134,7 +134,7 @@ trait AuthRepoBackend {
 
     async fn lookup_pending_invite_summary(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
     ) -> Result<Option<InviteSummary>>;
 
     async fn prune_expired_auth_rows(&self) -> Result<AuthPruneCounts>;
@@ -207,8 +207,8 @@ impl AuthRepoBackend for PgAuthRepo {
 
     async fn consume_auth_tx(
         &self,
-        tx_hash: &[u8; 32],
-        state_hash: &[u8; 32],
+        tx_hash: &TokenHash,
+        state_hash: &TokenHash,
     ) -> Result<Option<AuthTransactionRecord>> {
         db::consume_auth_transaction(&self.pools, tx_hash, state_hash)
             .await
@@ -221,7 +221,7 @@ impl AuthRepoBackend for PgAuthRepo {
             .context("failed creating mcp.web_sessions row")
     }
 
-    async fn lookup_web_session(&self, token_hash: &[u8; 32]) -> Result<Option<WebSessionRecord>> {
+    async fn lookup_web_session(&self, token_hash: &TokenHash) -> Result<Option<WebSessionRecord>> {
         db::lookup_web_session_by_hash(&self.pools, token_hash)
             .await
             .context("failed looking up mcp.web_sessions row")
@@ -318,7 +318,7 @@ impl AuthRepoBackend for PgAuthRepo {
 
     async fn redeem_invite_row(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
         issuer: &str,
         subject: &str,
         email: &str,
@@ -391,7 +391,7 @@ impl AuthRepoBackend for PgAuthRepo {
     #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     async fn lookup_pending_invite_summary(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
     ) -> Result<Option<InviteSummary>> {
         let row = sqlx::query(
             "SELECT u.username, u.display_name, i.allowed_issuer, i.expires_at
@@ -403,7 +403,7 @@ impl AuthRepoBackend for PgAuthRepo {
                AND i.expires_at > now()
                AND u.enabled = TRUE",
         )
-        .bind(token_hash.as_slice())
+        .bind(token_hash)
         .fetch_optional(self.pools.main_pool())
         .await
         .context("failed querying mcp.user_invites")?;
@@ -620,8 +620,8 @@ impl AuthRepo {
 
     pub async fn consume_auth_tx(
         &self,
-        tx_hash: &[u8; 32],
-        state_hash: &[u8; 32],
+        tx_hash: &TokenHash,
+        state_hash: &TokenHash,
     ) -> Result<Option<AuthTransactionRecord>> {
         dispatch_repo!(self, consume_auth_tx(tx_hash, state_hash))
     }
@@ -632,7 +632,7 @@ impl AuthRepo {
 
     pub async fn lookup_web_session(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
     ) -> Result<Option<WebSessionRecord>> {
         dispatch_repo!(self, lookup_web_session(token_hash))
     }
@@ -667,7 +667,7 @@ impl AuthRepo {
 
     pub async fn redeem_invite_row(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
         issuer: &str,
         subject: &str,
         email: &str,
@@ -711,7 +711,7 @@ impl AuthRepo {
 
     pub async fn lookup_pending_invite_summary(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
     ) -> Result<Option<InviteSummary>> {
         dispatch_repo!(self, lookup_pending_invite_summary(token_hash))
     }
@@ -724,7 +724,7 @@ impl AuthRepo {
 #[cfg(any(test, feature = "test-util"))]
 #[derive(Debug, Clone)]
 pub struct TestInvite {
-    pub token_hash: [u8; 32],
+    pub token_hash: TokenHash,
     pub user_id: UserId,
     pub username: DbRole,
     pub display_name: String,
@@ -740,8 +740,8 @@ pub struct TestInvite {
 #[derive(Debug, Default)]
 pub struct TestAuthStore {
     pub users: Vec<UserIdentity>,
-    pub sessions: Vec<([u8; 32], WebSessionRecord)>,
-    pub auth_txs: Vec<([u8; 32], [u8; 32], AuthTransactionRecord)>,
+    pub sessions: Vec<(TokenHash, WebSessionRecord)>,
+    pub auth_txs: Vec<(TokenHash, TokenHash, AuthTransactionRecord)>,
     pub logout_jtis: Vec<(String, String, Timestamp)>,
     pub invites: Vec<TestInvite>,
     pub audit_actions: Vec<AuthAuditAction>,
@@ -919,8 +919,8 @@ impl AuthRepoBackend for InMemoryAuthRepo {
 
     async fn consume_auth_tx(
         &self,
-        tx_hash: &[u8; 32],
-        state_hash: &[u8; 32],
+        tx_hash: &TokenHash,
+        state_hash: &TokenHash,
     ) -> Result<Option<AuthTransactionRecord>> {
         let mut store = self.store.write().await;
         let now = Timestamp::now();
@@ -958,7 +958,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
         Ok(rec)
     }
 
-    async fn lookup_web_session(&self, token_hash: &[u8; 32]) -> Result<Option<WebSessionRecord>> {
+    async fn lookup_web_session(&self, token_hash: &TokenHash) -> Result<Option<WebSessionRecord>> {
         let store = self.store.read().await;
         Ok(store
             .sessions
@@ -1063,7 +1063,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
 
     async fn redeem_invite_row(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
         issuer: &str,
         subject: &str,
         email: &str,
@@ -1287,7 +1287,7 @@ impl AuthRepoBackend for InMemoryAuthRepo {
 
     async fn lookup_pending_invite_summary(
         &self,
-        token_hash: &[u8; 32],
+        token_hash: &TokenHash,
     ) -> Result<Option<InviteSummary>> {
         let store = self.store.read().await;
         let now = Timestamp::now();

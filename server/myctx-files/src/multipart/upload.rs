@@ -19,7 +19,6 @@ use myctx_core::types::{
 use myctx_types::{BlobId, StoreId, UploadFilename, UploadUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
-use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -169,14 +168,10 @@ impl FileTransfers {
         if session.user_id != caller.user_id {
             return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
-        if let Some(ref caller_hash) = caller.capability_token_hash {
-            let ok = session
-                .capability_token_hash
-                .as_deref()
-                .is_some_and(|h| h.len() == 32 && bool::from(h.ct_eq(caller_hash)));
-            if !ok {
-                return Err(AppError::NotFound("Upload session not found.".to_string()));
-            }
+        if let Some(caller_hash) = caller.capability_token_hash
+            && session.capability_token_hash != Some(caller_hash)
+        {
+            return Err(AppError::NotFound("Upload session not found.".to_string()));
         }
 
         match session.status {

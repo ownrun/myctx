@@ -7,7 +7,7 @@ CREATE TABLE mcp.blob_uploads (
   actor text NOT NULL CHECK (btrim(actor) <> ''),
   document_id uuid NOT NULL,
   replace_file_id uuid,
-  capability_token_hash bytea CHECK (capability_token_hash IS NULL OR octet_length(capability_token_hash) = 32),
+  capability_token_hash context.token_hash,
   store_name context.store_name NOT NULL,
   store_id uuid NOT NULL,
   blob_id uuid NOT NULL UNIQUE,
@@ -110,7 +110,7 @@ CREATE TABLE mcp.blob_upload_parts (
 -- Anonymous endpoints present high-entropy tokens. Keep only their digests.
 -- Entry points below own the rows. No runtime role can enumerate link data.
 CREATE TABLE mcp.file_links (
-  digest bytea PRIMARY KEY CHECK (octet_length(digest) = 32),
+  digest context.token_hash PRIMARY KEY,
   owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   kind context.file_link_kind NOT NULL,
   target_id uuid NOT NULL,
@@ -143,7 +143,7 @@ CREATE INDEX link_issues_time ON mcp.link_issues (issued_at);
 ALTER TABLE mcp.link_issues ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE mcp.setup_drafts (
-  digest bytea PRIMARY KEY CHECK (octet_length(digest) = 32),
+  digest context.token_hash PRIMARY KEY,
   owner_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
   payload jsonb NOT NULL,
   issued_at timestamptz NOT NULL,

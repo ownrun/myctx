@@ -5,6 +5,7 @@ use jiff_sqlx::ToSqlx;
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::types::TokenHash;
 use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{
     AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject, SessionUuid,
@@ -80,7 +81,7 @@ pub struct RedeemedInvite {
 #[derive(Debug, Clone)]
 pub struct NewWebSession {
     pub id: SessionUuid,
-    pub token_hash: [u8; 32],
+    pub token_hash: TokenHash,
     pub user_id: UserId,
     pub identity_issuer: StoredOidcIssuer,
     pub identity_subject: OidcSubject,
@@ -143,7 +144,7 @@ pub struct AuthTransactionRecord {
     pub nonce: String,
     pub pkce_verifier: String,
     pub return_to: String,
-    pub invite_token_hash: Option<[u8; 32]>,
+    pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub created_at: Timestamp,
@@ -155,14 +156,14 @@ pub struct AuthTransactionRecord {
 #[derive(Debug, Clone)]
 pub struct NewAuthTransaction {
     pub id: AuthTxUuid,
-    pub tx_hash: [u8; 32],
+    pub tx_hash: TokenHash,
     pub purpose: AuthTransactionPurpose,
     pub provider_id: OidcProviderId,
-    pub state_hash: [u8; 32],
+    pub state_hash: TokenHash,
     pub nonce: String,
     pub pkce_verifier: String,
     pub return_to: String,
-    pub invite_token_hash: Option<[u8; 32]>,
+    pub invite_token_hash: Option<TokenHash>,
     pub link_user_id: Option<UserId>,
     pub require_fresh_auth: bool,
     pub expires_at: Timestamp,
@@ -409,7 +410,7 @@ pub(crate) async fn provision_oidc_user(
 /// Atomically redeem an invite token via `mcp.redeem_invite(...)`.
 pub(crate) async fn redeem_invite(
     pools: &DbPools,
-    token_hash: &[u8; 32],
+    token_hash: &TokenHash,
     issuer: &str,
     subject: &str,
     email: &str,
@@ -419,7 +420,7 @@ pub(crate) async fn redeem_invite(
         "SELECT user_id, username, display_name
          FROM mcp.redeem_invite($1, $2, $3, $4, $5)",
     )
-    .bind(token_hash.as_slice())
+    .bind(token_hash)
     .bind(issuer)
     .bind(subject)
     .bind(email)
@@ -521,7 +522,7 @@ pub async fn create_web_session(
            absolute_expires_at, revoked_at, user_agent, created_at",
     )
     .bind(session.id.as_uuid())
-    .bind(session.token_hash.as_slice())
+    .bind(session.token_hash)
     .bind(session.user_id.as_uuid())
     .bind(session.identity_issuer.as_str())
     .bind(session.identity_subject.as_str())
@@ -542,7 +543,7 @@ pub async fn create_web_session(
 
 pub(crate) async fn lookup_web_session_by_hash(
     pools: &DbPools,
-    token_hash: &[u8; 32],
+    token_hash: &TokenHash,
 ) -> Result<Option<WebSessionRecord>, AppError> {
     let row = sqlx::query(
         "SELECT
@@ -552,7 +553,7 @@ pub(crate) async fn lookup_web_session_by_hash(
          FROM mcp.web_sessions
          WHERE token_hash = $1",
     )
-    .bind(token_hash.as_slice())
+    .bind(token_hash)
     .fetch_optional(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -675,14 +676,14 @@ pub(crate) async fn create_auth_transaction(
            expires_at, consumed_at",
     )
     .bind(tx.id.as_uuid())
-    .bind(tx.tx_hash.as_slice())
+    .bind(tx.tx_hash)
     .bind(tx.purpose.as_str())
     .bind(tx.provider_id.as_str())
-    .bind(tx.state_hash.as_slice())
+    .bind(tx.state_hash)
     .bind(&tx.nonce)
     .bind(&tx.pkce_verifier)
     .bind(&tx.return_to)
-    .bind(tx.invite_token_hash.as_ref().map(|h| h.as_slice()))
+    .bind(tx.invite_token_hash)
     .bind(tx.link_user_id.map(UserId::into_uuid))
     .bind(tx.require_fresh_auth)
     .bind(tx.expires_at.to_sqlx())
@@ -697,8 +698,8 @@ pub(crate) async fn create_auth_transaction(
 /// cookie) and `state_hash` (callback query parameter).
 pub(crate) async fn consume_auth_transaction(
     pools: &DbPools,
-    tx_hash: &[u8; 32],
-    state_hash: &[u8; 32],
+    tx_hash: &TokenHash,
+    state_hash: &TokenHash,
 ) -> Result<Option<AuthTransactionRecord>, AppError> {
     let row = sqlx::query(
         "UPDATE mcp.auth_transactions
@@ -712,8 +713,8 @@ pub(crate) async fn consume_auth_transaction(
            invite_token_hash, link_user_id, require_fresh_auth, created_at,
            expires_at, consumed_at",
     )
-    .bind(tx_hash.as_slice())
-    .bind(state_hash.as_slice())
+    .bind(tx_hash)
+    .bind(state_hash)
     .fetch_optional(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -768,17 +769,9 @@ fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
     })
 }
 
-fn parse_bytes_32(raw: Vec<u8>, label: &str) -> Result<[u8; 32], AppError> {
-    raw.try_into().map_err(|_invalid| {
-        AppError::Internal(anyhow::anyhow!("invalid 32-byte column value for {label}"))
-    })
-}
-
 fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
     let raw_uid: Uuid = row.get("user_id");
     let user_id = UserId::from_non_nil(raw_uid).map_err(|err| AppError::Internal(err.into()))?;
-    let csrf_bytes: Vec<u8> = row.get("csrf_secret");
-    let csrf_secret = parse_bytes_32(csrf_bytes, "mcp.web_sessions.csrf_secret")?;
     Ok(WebSessionRecord {
         id: row.entity_uuid("id")?,
         user_id,
@@ -796,7 +789,7 @@ fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
             },
         )?,
         upstream_sid: row.get("upstream_sid"),
-        csrf_secret,
+        csrf_secret: row.try_get("csrf_secret")?,
         authenticated_at: row.timestamp("authenticated_at"),
         eligibility_checked_at: row.timestamp("eligibility_checked_at"),
         last_seen_at: row.timestamp("last_seen_at"),
@@ -815,10 +808,6 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
             "invalid mcp.auth_transactions.purpose: {raw_purpose:?}"
         ))
     })?;
-    let raw_invite: Option<Vec<u8>> = row.get("invite_token_hash");
-    let invite_token_hash = raw_invite
-        .map(|b| parse_bytes_32(b, "mcp.auth_transactions.invite_token_hash"))
-        .transpose()?;
     let raw_link_uid: Option<Uuid> = row.get("link_user_id");
     let link_user_id = raw_link_uid
         .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
@@ -836,7 +825,7 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
         nonce: row.get("nonce"),
         pkce_verifier: row.get("pkce_verifier"),
         return_to: row.get("return_to"),
-        invite_token_hash,
+        invite_token_hash: row.try_get("invite_token_hash")?,
         link_user_id,
         require_fresh_auth: row.get("require_fresh_auth"),
         created_at: row.timestamp("created_at"),

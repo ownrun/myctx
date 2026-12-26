@@ -31,7 +31,7 @@ pub use migrate::{
 pub use multipart::{
     DrainUploadsReport, MultipartCaller, MultipartFraming, MultipartInitInput,
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats,
-    UploadCompletion, compute_multipart_framing, hash_capability_token, run_keys_drain_uploads,
+    UploadCompletion, compute_multipart_framing, run_keys_drain_uploads,
 };
 use myctx_blobs::StoreRegistry;
 use myctx_core::config::Config;

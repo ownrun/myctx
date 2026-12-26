@@ -13,10 +13,12 @@ use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_core::config::{Config, S3Credentials, StoreSecrets};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
-use myctx_core::types::{BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, lcb2_ciphertext_len};
+use myctx_core::types::{
+    BlobPutResult, BlobRef, LCB2_FULL_RECORD_BYTES, TokenHash, lcb2_ciphertext_len,
+};
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller,
-    commit_staged_upload_with_file_id, hash_capability_token,
+    commit_staged_upload_with_file_id,
 };
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
@@ -2226,7 +2228,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
     assert!(!is_err);
     let cap_8_url = cap_8["upload_url"].as_str().context("url")?.to_string();
     let cap_8_tok = cap_8_url.rsplit('/').next().context("cap_8_tok")?;
-    let cap_8_hash = hash_capability_token(cap_8_tok);
+    let cap_8_hash = TokenHash::of(cap_8_tok);
     let payload_8 = make_pdf_payload(5 * MIB, 0xB2);
 
     // 8a. Foreign Origin -> 403 Forbidden (UploadCap remains unconsumed).
@@ -2270,7 +2272,7 @@ async fn capability_expiry(env: &TestServer, fixture: UploadFixture) -> Result<(
          FROM mcp.blob_uploads
          WHERE capability_token_hash = $1",
     )
-    .bind(cap_8_hash.as_slice())
+    .bind(cap_8_hash)
     .fetch_one(&env.ephemeral_admin_pool)
     .await?;
     assert_eq!(failed_row.get::<String, _>("status"), "aborted");
@@ -2563,7 +2565,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     assert!(!is_err);
     let cap_r3_url = cap_r3["upload_url"].as_str().context("url")?.to_string();
     let cap_r3_tok = cap_r3_url.rsplit('/').next().context("cap_r3_tok")?;
-    let cap_r3_hash = hash_capability_token(cap_r3_tok);
+    let cap_r3_hash = TokenHash::of(cap_r3_tok);
     let stale_init_id = Uuid::now_v7();
     let stale_file_id = Uuid::now_v7();
     let stale_blob_id = Uuid::now_v7();
@@ -2590,7 +2592,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     .bind(stale_file_id)
     .bind(env.alice_id.as_uuid())
     .bind(document_a)
-    .bind(cap_r3_hash.as_slice())
+    .bind(cap_r3_hash)
     .bind(server_opts.store_id)
     .bind(stale_blob_id)
     .bind(server_opts.commitment.as_str())
