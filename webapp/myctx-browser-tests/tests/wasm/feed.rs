@@ -8,7 +8,8 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid, SpaceName,
+    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid,
+    SpaceName,
 };
 use myctx_wire::sources::{
     EmailAttachmentMetaView, EmailFeedCountsView, EmailFeedHitView, EmailFeedResponse,
@@ -38,7 +39,7 @@ fn imap_source_status(
         source_id,
         source_name: source_name.to_string(),
         kind: SourceKindWire::Imap,
-        folder: folder.to_string(),
+        folder: ImapFolder::try_optional(Some(folder)).ok().flatten(),
         uidvalidity: ImapUidValidity::new(7),
         ok: true,
         error: None,
@@ -58,7 +59,7 @@ fn paperless_source_status(
         source_id,
         source_name: source_name.to_string(),
         kind: SourceKindWire::Paperless,
-        folder: folder.to_string(),
+        folder: ImapFolder::try_optional(Some(folder)).ok().flatten(),
         uidvalidity: None,
         ok: true,
         error: None,
@@ -80,7 +81,7 @@ fn imap_feed_hit(
         source_id,
         source_name: source_name.to_string(),
         kind: SourceKindWire::Imap,
-        folder: folder.to_string(),
+        folder: ImapFolder::try_optional(Some(folder))?,
         uidvalidity: Some(ImapUidValidity::try_new(7)?),
         uid: Some(ImapUid::try_new(uid)?),
         from: from.to_string(),
@@ -122,7 +123,7 @@ fn paperless_feed_hit(
         source_id,
         source_name: source_name.to_string(),
         kind: SourceKindWire::Paperless,
-        folder: String::new(),
+        folder: None,
         uidvalidity: None,
         uid: u32::try_from(doc_id)
             .ok()
@@ -238,7 +239,7 @@ async fn setup_paperless_clinic_routes(
         "paperless:doc/99",
         vec!["health", "insurance"],
     )?;
-    pl_hit.folder = "paperless".to_string();
+    pl_hit.folder = Some(ImapFolder::try_new("paperless")?);
     pl_hit.uid = None;
     pl_hit.date = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 21, 0, 0, 0));
     pl_hit.original_file_name = Some("clinic-lab-summary.pdf".to_string());
@@ -403,7 +404,7 @@ async fn setup_imap_and_paperless_feed_routes(
         GetEmailOutcomeView {
             source_id: imap_id,
             source_name: "Personal Mail".to_string(),
-            folder: "INBOX".to_string(),
+            folder: ImapFolder::try_new("INBOX")?,
             uid: ImapUid::try_new(42)?,
             uidvalidity: ImapUidValidity::try_new(7)?,
             from: "Lee <lee@example.com>".to_string(),
@@ -804,7 +805,7 @@ async fn sources_feed_isolates_identical_imap_uids_across_folders_and_resolves_m
                 RouteAction::json(GetEmailOutcomeView {
                     source_id: imap_id,
                     source_name: "Personal Mail".to_string(),
-                    folder: folder.into_inner(),
+                    folder,
                     uid: body.uid,
                     uidvalidity: body.uidvalidity,
                     from: if is_archive {
@@ -968,7 +969,7 @@ async fn sources_feed_avoids_refetch_when_switching_status_filter() -> Result<()
         GetEmailOutcomeView {
             source_id: imap_id,
             source_name: "Personal Mail".to_string(),
-            folder: "INBOX".to_string(),
+            folder: ImapFolder::try_new("INBOX")?,
             uid: ImapUid::try_new(42)?,
             uidvalidity: ImapUidValidity::try_new(7)?,
             from: "Lee <lee@example.com>".to_string(),
@@ -1198,7 +1199,7 @@ async fn feed_renders_markdown_skips_inline_attachments_by_default_and_advances_
             RouteAction::json(GetEmailOutcomeView {
                 source_id: src_id,
                 source_name: "Personal Mail".to_string(),
-                folder: payload.folder.into_inner(),
+                folder: payload.folder,
                 uid,
                 uidvalidity: payload.uidvalidity,
                 from: "Lee <lee@example.com>".to_string(),

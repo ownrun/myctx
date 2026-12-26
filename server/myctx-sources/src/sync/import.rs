@@ -8,7 +8,10 @@ use myctx_core::db::{DbPools, TxContext, UploadTarget};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{AuthScope, DocumentUuid, McpAuditReason, SourceUuid, SpaceName};
+use myctx_types::{
+    AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUid, McpAuditReason, SourceUuid,
+    SpaceName, Username,
+};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 
@@ -70,7 +73,7 @@ impl SourceSyncEngine {
             link,
             reason,
         } = req.options;
-        let common = CommonImportParams::new(auth, space, link, reason);
+        let common = CommonImportParams::new(auth, space, link, reason)?;
         let normalized_attachment_indices = req
             .attachment_indices
             .as_deref()
@@ -143,7 +146,12 @@ impl SourceSyncEngine {
             }),
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = self
-                    .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .upsert_document_link_if_requested(
+                        auth,
+                        id,
+                        common.link_spec,
+                        common.reason.into_inner(),
+                    )
                     .await?;
                 self.clear_dismissed_triage_keys(
                     &self.write_ctx(auth),
@@ -237,7 +245,7 @@ impl SourceSyncEngine {
             link,
             reason,
         } = req.options;
-        let common = CommonImportParams::new(auth, space, link, reason);
+        let common = CommonImportParams::new(auth, space, link, reason)?;
         let effective_save_attachments = req.save_attachments.unwrap_or(true);
 
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
@@ -254,7 +262,7 @@ impl SourceSyncEngine {
 
         let max_attachment_bytes = self.max_attachment_bytes();
         let save_attachments = req.save_attachments;
-        let mut sorted_messages: Vec<(String, u32, ParsedEmail)> =
+        let mut sorted_messages: Vec<(ImapFolder, ImapUid, ParsedEmail)> =
             tokio::task::spawn_blocking(move || {
                 let out = fetched_messages
                     .into_iter()
@@ -316,7 +324,12 @@ impl SourceSyncEngine {
             }),
             ImportPreflight::Existing { id, space, title } => {
                 let link_added = self
-                    .upsert_document_link_if_requested(auth, id, common.link_spec, common.reason)
+                    .upsert_document_link_if_requested(
+                        auth,
+                        id,
+                        common.link_spec,
+                        common.reason.into_inner(),
+                    )
                     .await?;
                 self.clear_dismissed_triage_keys(
                     &self.write_ctx(auth),
@@ -364,7 +377,7 @@ impl SourceSyncEngine {
                 let outcome = self
                     .run_write_tx(
                         SyncActor::User(auth),
-                        common.reason,
+                        common.reason.into_inner(),
                         has_inline_bytea,
                         move |tx| Box::pin(update_existing_thread_in_tx(tx, payload)),
                     )
@@ -449,14 +462,14 @@ impl SourceSyncEngine {
         }
     }
 
-    async fn stage_and_insert_on_demand_email(
+    async fn stage_and_insert_on_demand_email<S: AsRef<str>>(
         &self,
         auth: &AuthUser,
         source_id: SourceUuid,
         common: CommonImportParams,
         mut document: PreparedEmailDocument,
         should_stage: bool,
-        clear_keys: &[String],
+        clear_keys: &[S],
     ) -> Result<ImportEmailOutcome, AppError> {
         let (staged, has_inline_bytea, write_lock) = stage_attachments_for_import(
             self,
@@ -479,7 +492,7 @@ impl SourceSyncEngine {
         let outcome = self
             .run_write_tx(
                 SyncActor::User(auth),
-                common.reason,
+                common.reason.into_inner(),
                 has_inline_bytea,
                 move |tx| Box::pin(insert_on_demand_email_in_tx(tx, payload)),
             )
@@ -508,17 +521,17 @@ impl SourceSyncEngine {
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
-    external_key: &str,
+    external_key: &ExternalKey,
     common: &CommonImportParams,
     check_vault: bool,
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
     let preflight_ctx = engine.read_ctx(auth);
-    let pf_key = external_key.to_string();
+    let pf_key = external_key.clone();
     let pf_space = common.target_space.clone();
     let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
-    let pf_role = auth.db_role.as_str().to_string();
+    let pf_role = auth.db_role.clone();
     engine.pools
         .with_user_tx(&preflight_ctx, move |tx| {
             Box::pin(async move {
@@ -808,9 +821,9 @@ pub async fn query_source_import_stats(
 }
 
 pub struct CommonImportParams {
-    pub target_space: String,
+    pub target_space: SpaceName,
     pub link_spec: Option<ImportLink>,
-    pub reason: String,
+    pub reason: McpAuditReason,
 }
 
 pub enum ImportPreflight {
@@ -845,12 +858,12 @@ struct ExistingDocumentRow {
 }
 
 pub struct OnDemandDocumentMeta<'a> {
-    pub target_space: &'a str,
+    pub target_space: &'a SpaceName,
     pub title: &'a str,
     pub body: &'a str,
     pub tags: &'a [String],
     pub starts_on: Option<Timestamp>,
-    pub external_key: &'a str,
+    pub external_key: &'a ExternalKey,
     pub link: Option<&'a ImportLink>,
     pub existing_document_label: &'static str,
     pub concurrent_conflict_msg: &'static str,
@@ -881,14 +894,17 @@ impl CommonImportParams {
         space: Option<SpaceName>,
         link_spec: Option<ImportLink>,
         reason: McpAuditReason,
-    ) -> Self {
-        Self {
-            target_space: space
-                .map(SpaceName::into_inner)
-                .unwrap_or_else(|| auth.db_role.as_str().to_owned()),
+    ) -> Result<Self, AppError> {
+        let target_space = match space {
+            Some(space) => space,
+            None => SpaceName::try_new(auth.db_role.as_str())
+                .map_err(|err| AppError::Internal(err.into()))?,
+        };
+        Ok(Self {
+            target_space,
             link_spec,
-            reason: reason.into_inner(),
-        }
+            reason,
+        })
     }
 }
 
@@ -896,7 +912,7 @@ impl CommonImportParams {
 // only the source owner can set a source-shaped key (context.trg_documents_source_key_guard).
 async fn query_existing_document_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    external_key: &str,
+    external_key: &ExternalKey,
     include_thread_header: bool,
 ) -> Result<Option<ExistingDocumentRow>, AppError> {
     let row = sqlx::query(
@@ -913,7 +929,7 @@ async fn query_existing_document_in_tx(
          ORDER BY archived_at NULLS FIRST, updated_at DESC
          LIMIT 1",
     )
-    .bind(external_key)
+    .bind(external_key.as_str())
     .bind(include_thread_header)
     .fetch_optional(&mut **tx)
     .await
@@ -939,7 +955,7 @@ async fn query_existing_document_in_tx(
 async fn document_has_readers_outside_space_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     document_id: DocumentUuid,
-    target_space: &str,
+    target_space: &SpaceName,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar(
         "SELECT EXISTS (
@@ -956,7 +972,7 @@ async fn document_has_readers_outside_space_in_tx(
          )",
     )
     .bind(document_id.as_uuid())
-    .bind(target_space)
+    .bind(target_space.as_str())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)
@@ -1006,15 +1022,15 @@ async fn verify_existing_document_link_in_tx(
 
 async fn verify_new_document_preflight_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    target_space: &str,
-    caller_role: &str,
+    target_space: &SpaceName,
+    caller_role: &Username,
     link_to_id: Option<DocumentUuid>,
     check_vault: bool,
 ) -> Result<bool, AppError> {
     // Verify write permission in target space/circle BEFORE touching BlobStore.
-    if target_space != caller_role {
+    if target_space.as_str() != caller_role.as_str() {
         let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
-            .bind(target_space)
+            .bind(target_space.as_str())
             .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -1093,12 +1109,12 @@ pub async fn upsert_on_demand_document_in_tx(
          DO NOTHING
          RETURNING id, space, title",
     )
-    .bind(meta.target_space)
+    .bind(meta.target_space.as_str())
     .bind(meta.title)
     .bind(meta.body)
     .bind(meta.tags)
     .bind(meta.starts_on.map(ToSqlx::to_sqlx))
-    .bind(meta.external_key)
+    .bind(meta.external_key.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -1113,7 +1129,7 @@ pub async fn upsert_on_demand_document_in_tx(
              ORDER BY updated_at DESC
              LIMIT 1",
         )
-        .bind(meta.external_key)
+        .bind(meta.external_key.as_str())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1149,12 +1165,12 @@ pub async fn upsert_on_demand_document_in_tx(
 }
 
 struct OnDemandEmailInsert {
-    pub target_space: String,
+    pub target_space: SpaceName,
     title: String,
     body: String,
     tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
-    external_key: String,
+    external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
     link: Option<ImportLink>,
 }
@@ -1269,7 +1285,7 @@ struct ExistingThreadUpdate {
     body: String,
     tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
-    external_key: String,
+    external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
     link: Option<ImportLink>,
     messages_imported: usize,

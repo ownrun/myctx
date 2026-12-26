@@ -68,9 +68,9 @@ fn map_feed_hit(h: EmailFeedHit) -> SourceSearchHit {
             existing_document_id: h.existing_document_id,
             existing_space: h.existing_space.map(SpaceName::into_inner),
             date,
-            folder: Some(h.folder),
-            uidvalidity: Some(h.uidvalidity),
-            uid: Some(h.uid),
+            folder: h.folder,
+            uidvalidity: h.uidvalidity,
+            uid: h.uid,
             from: Some(h.from),
             subject: Some(h.subject),
             message_id: h.message_id,
@@ -137,9 +137,7 @@ pub async fn search_sources(
     require_scopes(auth, &[AuthScope::SourcesRead])?;
     let source_id = parse_opt_uuid(input.source_id.as_deref(), "source_id")?;
     let kind = input.kind;
-    let folder = ImapFolder::try_optional(input.folder.as_deref())?
-        .map(ImapFolder::into_inner)
-        .unwrap_or_default();
+    let folder = ImapFolder::try_optional(input.folder.as_deref())?;
     let query = validate_imap_search_term(input.query.as_deref(), "query", MAX_QUERY_CHARS)?;
     let from = validate_imap_search_term(input.from.as_deref(), "from", 254)?;
     let since = parse_opt_imap_date_filter(input.since.as_deref(), "since")?;
@@ -164,7 +162,7 @@ pub async fn search_sources(
     }
 
     let has_imap_only_filters =
-        !folder.is_empty() || from.is_some() || since.is_some() || before.is_some();
+        folder.is_some() || from.is_some() || since.is_some() || before.is_some();
     if has_imap_only_filters && kind == Some(SourceKind::Paperless) {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
@@ -232,7 +230,7 @@ pub async fn search_sources(
                     existing_space: h.existing_space.map(SpaceName::into_inner),
                     date: h.date,
                     folder: Some(outcome.folder.clone()),
-                    uidvalidity: Some(outcome.uidvalidity),
+                    uidvalidity: outcome.uidvalidity,
                     uid: Some(h.uid),
                     from: Some(h.from),
                     subject: Some(h.subject),
@@ -263,7 +261,7 @@ pub async fn search_sources(
                 source_id: outcome.source_id,
                 source_name: outcome.source_name.clone(),
                 kind: SourceKind::Imap,
-                folder: outcome.folder.clone(),
+                folder: Some(outcome.folder.clone()),
                 uidvalidity: outcome.uidvalidity,
                 ok: true,
                 error: None,
@@ -275,7 +273,7 @@ pub async fn search_sources(
                 source_id: Some(outcome.source_id),
                 source_name: Some(outcome.source_name),
                 folder: Some(outcome.folder),
-                uidvalidity: Some(outcome.uidvalidity),
+                uidvalidity: outcome.uidvalidity,
                 total_matches: Some(outcome.total_matches),
                 returned,
                 sources,
@@ -292,7 +290,7 @@ pub async fn search_sources(
     let feed_req = EmailFeedRequest {
         source_id,
         kind: effective_kind,
-        folder: (!folder.is_empty()).then_some(folder),
+        folder,
         query,
         from,
         subject: None,
@@ -552,7 +550,17 @@ pub async fn import_source_document(
                         "`thread_messages` is mutually exclusive with `folder`, `uid`, and `uidvalidity`.",
                     ));
                 }
-                let messages = ThreadMessages::parse(&raw_messages)?;
+                if !(1..=myctx_sources::MAX_THREAD_IMPORT_MESSAGES).contains(&raw_messages.len()) {
+                    return Err(AppError::BadRequest(format!(
+                        "Provide between 1 and {} email references.",
+                        myctx_sources::MAX_THREAD_IMPORT_MESSAGES
+                    )));
+                }
+                let refs: Vec<ImapMessageFetchRef> = raw_messages
+                    .iter()
+                    .map(|m| ImapMessageFetchRef::try_new(&m.folder, m.uid, m.uidvalidity))
+                    .collect::<Result<_, _>>()?;
+                let messages = ThreadMessages::from_refs(refs)?;
                 let outcome = enabled
                     .sync
                     .import_source_email_thread_with_audit(
@@ -1008,11 +1016,7 @@ async fn manage_source_update(
     })?;
     let source_id = parse_uuid(raw_id, "source_id")?;
 
-    let parsed_name = input
-        .name
-        .map(SourceName::try_new)
-        .transpose()?
-        .map(SourceName::into_inner);
+    let parsed_name = input.name.map(SourceName::try_new).transpose()?;
     let parsed_sync_mode = input.sync_mode;
     if parsed_name.is_none() && parsed_sync_mode.is_none() && input.enabled.is_none() {
         return Err(AppError::tool(

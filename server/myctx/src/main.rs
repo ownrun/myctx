@@ -1534,7 +1534,7 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     } else {
         None
     };
-    let name = SourceName::try_new(&args.name)?.into_inner();
+    let name = SourceName::try_new(&args.name)?;
     let tls_mode = args
         .tls_mode
         .trim()
@@ -1591,15 +1591,21 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
     let owner_user_id = owner_user.user_id;
     let owner_role = owner_user.username.clone();
 
+    let folders = if args.folders.is_empty() {
+        vec![myctx_types::ImapFolder::try_new("INBOX")?]
+    } else {
+        args.folders
+            .iter()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(myctx_types::ImapFolder::try_new)
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
     let mut imap_cfg = ImapSourceConfig {
         host: args.host,
         port: args.port,
         tls_mode,
-        folders: if args.folders.is_empty() {
-            vec!["INBOX".to_string()]
-        } else {
-            args.folders
-        },
+        folders,
         default_tags: if args.tags.is_empty() {
             vec!["email".to_string()]
         } else {
@@ -1642,11 +1648,11 @@ async fn cmd_upsert_source(args: UpsertSourceArgs) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .into_iter()
-        .find(|s| s.name.eq_ignore_ascii_case(&name));
+        .find(|s| s.name.eq_ignore_ascii_case(name.as_str()));
 
     let owner = SourceOwner {
         id: owner_user_id,
-        username: owner_role.as_str(),
+        username: &owner_role,
     };
     let (record, created) = if let Some(prev) = existing {
         let Some(prev_imap) = prev.imap_config() else {

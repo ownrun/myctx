@@ -4,7 +4,7 @@ use myctx_sources::store::{
     ImapSourceConfig, ImapTlsMode, PaperlessSourceConfig, SourceConfig, SourceKind, SourceRecord,
     SyncMode, parse_sender_rules_lines,
 };
-use myctx_types::{SourceUuid, UserId};
+use myctx_types::{ImapFolder, SourceName, SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::*;
@@ -17,12 +17,12 @@ fn source_view_serializes_expected_fields_without_credentials() -> anyhow::Resul
         owner_user_id,
         aad_owner: owner_user_id.to_string(),
         kind: SourceKind::Imap,
-        name: "Personal Gmail".to_string(),
+        name: SourceName::try_new("Personal Gmail")?,
         config: SourceConfig::Imap(ImapSourceConfig {
             host: "imap.gmail.com".to_string(),
             port: 993,
             tls_mode: ImapTlsMode::Implicit,
-            folders: vec!["INBOX".to_string()],
+            folders: vec![ImapFolder::try_new("INBOX")?],
             default_tags: vec!["email".to_string(), "personal".to_string()],
             sender_rules: parse_sender_rules_lines("school-portal.example=school")?,
             only_matching_rules: false,
@@ -97,7 +97,7 @@ fn paperless_source_view_hides_credentials() -> anyhow::Result<()> {
         owner_user_id,
         aad_owner: owner_user_id.to_string(),
         kind: SourceKind::Paperless,
-        name: "Home Paperless".to_string(),
+        name: SourceName::try_new("Home Paperless")?,
         config: SourceConfig::Paperless(PaperlessSourceConfig {
             base_url: "https://paperless.example.com".to_string(),
             default_tags: vec!["paperless".to_string(), "docs".to_string()],

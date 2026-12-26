@@ -98,6 +98,34 @@ mod serde_opt_zero_as_none {
     }
 }
 
+mod serde_opt_blank_as_none {
+    use std::fmt;
+    use std::str::FromStr;
+
+    use serde::{Deserializer, Serializer};
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde `with` attribute passes &Option<T> to serialize"
+    )]
+    pub fn serialize<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+        T: AsRef<str>,
+    {
+        serializer.serialize_str(value.as_ref().map_or("", AsRef::as_ref))
+    }
+
+    pub fn deserialize<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: FromStr,
+        T::Err: fmt::Display,
+    {
+        crate::deserialize_opt_blank_as_none(deserializer)
+    }
+}
+
 pub fn default_imap_port() -> u16 {
     993
 }
@@ -600,8 +628,8 @@ pub struct EmailFeedSourceStatusView {
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
-    #[serde(default)]
-    pub folder: String,
+    #[serde(default, with = "serde_opt_blank_as_none")]
+    pub folder: Option<ImapFolder>,
     #[serde(default, with = "serde_opt_zero_as_none")]
     pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
@@ -631,7 +659,7 @@ pub struct EmailFeedCountsView {
 pub struct EmailThreadMemberView {
     pub uid: ImapUid,
     pub uidvalidity: ImapUidValidity,
-    pub folder: String,
+    pub folder: ImapFolder,
     pub from: String,
     pub subject: String,
     #[serde(default)]
@@ -655,8 +683,8 @@ pub struct EmailFeedHitView {
     pub source_name: String,
     #[serde(default)]
     pub kind: SourceKindWire,
-    #[serde(default)]
-    pub folder: String,
+    #[serde(default, with = "serde_opt_blank_as_none")]
+    pub folder: Option<ImapFolder>,
     #[serde(default, with = "serde_opt_zero_as_none")]
     pub uidvalidity: Option<ImapUidValidity>,
     #[serde(default, with = "serde_opt_zero_as_none")]
@@ -733,7 +761,7 @@ pub struct EmailAttachmentMetaView {
 pub struct GetEmailOutcomeView {
     pub source_id: SourceUuid,
     pub source_name: String,
-    pub folder: String,
+    pub folder: ImapFolder,
     pub uid: ImapUid,
     pub uidvalidity: ImapUidValidity,
     pub from: String,

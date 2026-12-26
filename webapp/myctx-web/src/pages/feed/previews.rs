@@ -569,8 +569,6 @@ pub(super) fn SingleEmailPreviewBody(
     hit_date_fallback: Option<Timestamp>,
     is_already_saved: bool,
 ) -> impl IntoView {
-    let has_details =
-        !prev.folder.is_empty() || prev.reply_to.is_some() || prev.message_id.is_some();
     let date_display = prev
         .date
         .or(hit_date_fallback)
@@ -602,31 +600,27 @@ pub(super) fn SingleEmailPreviewBody(
                     {format!("{date_display} \u{00B7} {hit_source_name}")}
                 </span>
             </div>
-            {has_details.then(|| view! {
-                <details class="feed-envelope-details">
-                    <summary>"Details"</summary>
-                    <div class="feed-envelope-extra">
-                        {(!prev.folder.is_empty()).then(|| view! {
-                            <div class="feed-kv-row">
-                                <span class="feed-kv-label">"Folder"</span>
-                                <span class="feed-kv-val feed-kv-muted">{prev.folder}</span>
-                            </div>
-                        })}
-                        {prev.reply_to.map(|r| view! {
-                            <div class="feed-kv-row">
-                                <span class="feed-kv-label">"Reply-To"</span>
-                                <span class="feed-kv-val feed-kv-muted">{r}</span>
-                            </div>
-                        })}
-                        {prev.message_id.map(|mid| view! {
-                            <div class="feed-kv-row">
-                                <span class="feed-kv-label">"Message-ID"</span>
-                                <span class="feed-kv-val feed-kv-muted"><code>{mid}</code></span>
-                            </div>
-                        })}
+            <details class="feed-envelope-details">
+                <summary>"Details"</summary>
+                <div class="feed-envelope-extra">
+                    <div class="feed-kv-row">
+                        <span class="feed-kv-label">"Folder"</span>
+                        <span class="feed-kv-val feed-kv-muted">{prev.folder.into_inner()}</span>
                     </div>
-                </details>
-            })}
+                    {prev.reply_to.map(|r| view! {
+                        <div class="feed-kv-row">
+                            <span class="feed-kv-label">"Reply-To"</span>
+                            <span class="feed-kv-val feed-kv-muted">{r}</span>
+                        </div>
+                    })}
+                    {prev.message_id.map(|mid| view! {
+                        <div class="feed-kv-row">
+                            <span class="feed-kv-label">"Message-ID"</span>
+                            <span class="feed-kv-val feed-kv-muted"><code>{mid}</code></span>
+                        </div>
+                    })}
+                </div>
+            </details>
         </div>
 
         <article class="reader-prose feed-reader-prose">

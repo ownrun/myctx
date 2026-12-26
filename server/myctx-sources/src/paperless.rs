@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use myctx_core::error::AppError;
 use myctx_core::types::BoxFuture;
 use myctx_types::mime::enforce_mime_extension;
-use myctx_types::{DocumentTitle, PaperlessDocId, SourceUuid, Tag, UploadFilename};
+use myctx_types::{DocumentTitle, ExternalKey, PaperlessDocId, SourceUuid, Tag, UploadFilename};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_DISPOSITION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -87,7 +87,7 @@ pub struct PreparedPaperlessDocument {
     pub body: String,
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub external_uri: String,
     pub filename: String,
 }
@@ -820,7 +820,8 @@ pub fn prepare_paperless_document_for_import(
     title_override: Option<DocumentTitle>,
     extra_tags: &[String],
 ) -> Result<PreparedPaperlessDocument, AppError> {
-    let external_key = format_paperless_external_key(source_id, doc.doc_id);
+    let external_key = ExternalKey::try_new(format_paperless_external_key(source_id, doc.doc_id))
+        .map_err(|err| AppError::Internal(err.into()))?;
     let external_uri = format_paperless_external_uri(doc.doc_id);
 
     let title = match title_override {

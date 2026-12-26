@@ -1343,6 +1343,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         "import_status": "new",
         "doc_id": 99
     }))?;
+    assert_eq!(paperless_hit.folder, None);
     assert_eq!(paperless_hit.uid, None);
     assert_eq!(paperless_hit.uidvalidity, None);
     assert_eq!(paperless_hit.doc_id, Some(PaperlessDocId::try_new(99)?));
@@ -1351,6 +1352,7 @@ fn typed_handles_connector_ids_and_poll_interval_roundtrip() -> TestResult {
         Some(ExternalKey::try_new("paperless:abc:99")?)
     );
     let serialized_hit = serde_json::to_value(&paperless_hit)?;
+    assert_eq!(serialized_hit["folder"], "");
     assert_eq!(serialized_hit["uid"], 0);
     assert_eq!(serialized_hit["uidvalidity"], 0);
     assert_eq!(serialized_hit["doc_id"], 99);
@@ -1490,7 +1492,9 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         "uidvalidity": 42,
         "ok": true
     }))?;
+    assert_eq!(imap_status.folder, Some(ImapFolder::try_new("INBOX")?));
     assert_eq!(imap_status.uidvalidity, ImapUidValidity::new(42));
+    assert_eq!(serde_json::to_value(&imap_status)?["folder"], "INBOX");
     assert_eq!(serde_json::to_value(&imap_status)?["uidvalidity"], 42);
 
     let zero_status: EmailFeedSourceStatusView = serde_json::from_value(serde_json::json!({
@@ -1501,7 +1505,9 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
         "uidvalidity": 0,
         "ok": true
     }))?;
+    assert_eq!(zero_status.folder, None);
     assert_eq!(zero_status.uidvalidity, None);
+    assert_eq!(serde_json::to_value(&zero_status)?["folder"], "");
     assert_eq!(serde_json::to_value(&zero_status)?["uidvalidity"], 0);
 
     // SourcePayload validates SourceName, skips blanks in folders/tags, and rejects invalid items.

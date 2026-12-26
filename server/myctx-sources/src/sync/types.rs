@@ -6,10 +6,11 @@ use jiff::civil::Date;
 use myctx_core::error::AppError;
 pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_types::{
-    DocumentTitle, DocumentUuid, LinkRelation, McpAuditReason, PaperlessDocId, ShortDescription,
-    SourceUuid, SpaceName, UserId, Username,
+    DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
+    McpAuditReason, PaperlessDocId, ShortDescription, SourceName, SourceUuid, SpaceName, UserId,
+    Username,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Serialize, Serializer};
 
 use super::SourceSyncEngine;
 use crate::email::EmailAttachmentMeta;
@@ -17,6 +18,30 @@ use crate::imap::ImapMessageFetchRef;
 use crate::store::{SourceAuditActor, SourceKind};
 
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde `serialize_with` passes &Option<T>"
+)]
+fn serialize_opt_zero<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+    T: Copy + Into<u32>,
+{
+    serializer.serialize_u32(value.map_or(0, Into::into))
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde `serialize_with` passes &Option<T>"
+)]
+fn serialize_opt_empty_str<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+    T: AsRef<str>,
+{
+    serializer.serialize_str(value.as_ref().map_or("", AsRef::as_ref))
+}
 
 /// Runtime handle to enabled external source services (sync engine).
 #[derive(Clone)]
@@ -36,7 +61,7 @@ pub struct SyncAuditContext<'a> {
 #[derive(Debug, Clone)]
 pub struct SyncOutcome {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub owner_user_id: UserId,
     pub owner_role: Username,
     pub fetched_messages: u32,
@@ -49,14 +74,14 @@ pub struct SyncOutcome {
 /// One chronological member inside a grouped email conversation (`thread_count >= 2`).
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailThreadMember {
-    pub uid: u32,
-    pub uidvalidity: u32,
-    pub folder: String,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
+    pub folder: ImapFolder,
     pub from: String,
     pub subject: String,
     pub date: Option<Timestamp>,
     pub has_attachments: bool,
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<SpaceName>,
@@ -66,7 +91,7 @@ pub struct EmailThreadMember {
 /// Annotated search hit returned by `SourceSyncEngine::search_source_emails`.
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchEmailHit {
-    pub uid: u32,
+    pub uid: ImapUid,
     pub from: String,
     pub to: String,
     pub subject: String,
@@ -75,7 +100,7 @@ pub struct SearchEmailHit {
     pub size_bytes: u32,
     pub unseen: bool,
     pub has_attachments: bool,
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<SpaceName>,
@@ -90,9 +115,10 @@ pub struct SearchEmailHit {
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchEmailsOutcome {
     pub source_id: SourceUuid,
-    pub source_name: String,
-    pub folder: String,
-    pub uidvalidity: u32,
+    pub source_name: SourceName,
+    pub folder: ImapFolder,
+    #[serde(serialize_with = "serialize_opt_zero")]
+    pub uidvalidity: Option<ImapUidValidity>,
     pub total_matches: usize,
     pub messages: Vec<SearchEmailHit>,
 }
@@ -102,7 +128,7 @@ pub struct SearchEmailsOutcome {
 pub struct EmailFeedRequest {
     pub source_id: Option<SourceUuid>,
     pub kind: Option<SourceKind>,
-    pub folder: Option<String>,
+    pub folder: Option<ImapFolder>,
     pub query: Option<String>,
     pub from: Option<String>,
     pub subject: Option<String>,
@@ -135,10 +161,12 @@ impl std::fmt::Debug for EmailFeedRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailFeedSourceStatus {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub kind: SourceKind,
-    pub folder: String,
-    pub uidvalidity: u32,
+    #[serde(serialize_with = "serialize_opt_empty_str")]
+    pub folder: Option<ImapFolder>,
+    #[serde(serialize_with = "serialize_opt_zero")]
+    pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     pub error: Option<String>,
     pub hit_count: usize,
@@ -148,10 +176,10 @@ pub struct EmailFeedSourceStatus {
 impl EmailFeedSourceStatus {
     pub fn ok(
         source_id: SourceUuid,
-        source_name: String,
+        source_name: SourceName,
         kind: SourceKind,
-        folder: String,
-        uidvalidity: u32,
+        folder: Option<ImapFolder>,
+        uidvalidity: Option<ImapUidValidity>,
         hit_count: usize,
     ) -> Self {
         Self {
@@ -169,9 +197,9 @@ impl EmailFeedSourceStatus {
 
     pub fn err(
         source_id: SourceUuid,
-        source_name: String,
+        source_name: SourceName,
         kind: SourceKind,
-        folder: String,
+        folder: Option<ImapFolder>,
         error: impl Into<String>,
     ) -> Self {
         Self {
@@ -179,7 +207,7 @@ impl EmailFeedSourceStatus {
             source_name,
             kind,
             folder,
-            uidvalidity: 0,
+            uidvalidity: None,
             ok: false,
             error: Some(error.into()),
             hit_count: 0,
@@ -202,11 +230,14 @@ pub struct EmailFeedCounts {
 #[derive(Debug, Clone, Serialize)]
 pub struct EmailFeedHit {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub kind: SourceKind,
-    pub folder: String,
-    pub uidvalidity: u32,
-    pub uid: u32,
+    #[serde(serialize_with = "serialize_opt_empty_str")]
+    pub folder: Option<ImapFolder>,
+    #[serde(serialize_with = "serialize_opt_zero")]
+    pub uidvalidity: Option<ImapUidValidity>,
+    #[serde(serialize_with = "serialize_opt_zero")]
+    pub uid: Option<ImapUid>,
     pub from: String,
     pub to: String,
     pub subject: String,
@@ -215,7 +246,7 @@ pub struct EmailFeedHit {
     pub size_bytes: u32,
     pub unseen: bool,
     pub has_attachments: bool,
-    pub external_key: Option<String>,
+    pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<SpaceName>,
@@ -268,10 +299,10 @@ impl EmailFeedOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct GetEmailOutcome {
     pub source_id: SourceUuid,
-    pub source_name: String,
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub source_name: SourceName,
+    pub folder: ImapFolder,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
     pub from: String,
     pub to: Option<String>,
     pub cc: Option<String>,
@@ -279,7 +310,7 @@ pub struct GetEmailOutcome {
     pub subject: String,
     pub date: Option<Timestamp>,
     pub message_id: Option<String>,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<SpaceName>,
@@ -298,11 +329,12 @@ pub struct ImportLink {
 }
 
 impl ImportLink {
-    pub fn parse(
+    pub fn from_parts(
         to_id: Option<DocumentUuid>,
-        relation: Option<&str>,
-        note: Option<&str>,
+        relation: Option<LinkRelation>,
+        note: Option<ShortDescription>,
     ) -> Result<Option<Self>, AppError> {
+        let note = note.filter(|n| !n.as_str().is_empty());
         let Some(to_id) = to_id else {
             if relation.is_some() || note.is_some() {
                 return Err(AppError::BadRequest(
@@ -312,14 +344,37 @@ impl ImportLink {
             }
             return Ok(None);
         };
-        let relation = relation
-            .filter(|r| !r.trim().is_empty())
-            .unwrap_or("related_to");
+        let relation = match relation {
+            Some(relation) => relation,
+            None => LinkRelation::try_new("related_to")?,
+        };
         Ok(Some(Self {
             to_id,
-            relation: LinkRelation::try_new(relation)?,
-            note: ShortDescription::try_new(note.unwrap_or_default())?,
+            relation,
+            note: note.unwrap_or_default(),
         }))
+    }
+
+    pub fn parse(
+        to_id: Option<DocumentUuid>,
+        relation: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<Option<Self>, AppError> {
+        if to_id.is_none() {
+            if relation.is_some() || note.is_some() {
+                return Err(AppError::BadRequest(
+                    "`link_relation` and `link_note` are only valid when `link_to_id` is provided."
+                        .to_string(),
+                ));
+            }
+            return Ok(None);
+        }
+        let relation = relation
+            .filter(|r| !r.trim().is_empty())
+            .map(LinkRelation::try_new)
+            .transpose()?;
+        let note = note.map(ShortDescription::try_new).transpose()?;
+        Self::from_parts(to_id, relation, note)
     }
 }
 
@@ -356,19 +411,27 @@ pub struct ImportEmailOutcome {
     pub document_id: DocumentUuid,
     pub space: SpaceName,
     pub title: String,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub attachments_saved: u32,
     pub link_added: bool,
 }
 
-/// Raw Console and MCP input. Validate after the caller's scope checks.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
+/// Typed thread-message reference for `ThreadMessages::from_refs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportThreadMessageInput {
-    pub folder: String,
-    pub uid: u32,
-    pub uidvalidity: u32,
+    pub folder: ImapFolder,
+    pub uid: ImapUid,
+    pub uidvalidity: ImapUidValidity,
+}
+
+impl From<ImportThreadMessageInput> for ImapMessageFetchRef {
+    fn from(input: ImportThreadMessageInput) -> Self {
+        Self {
+            folder: input.folder,
+            uid: input.uid,
+            uidvalidity: input.uidvalidity,
+        }
+    }
 }
 
 /// A bounded, nonempty thread in first-seen order, with no duplicate messages.
@@ -376,7 +439,10 @@ pub struct ImportThreadMessageInput {
 pub struct ThreadMessages(Vec<ImapMessageFetchRef>);
 
 impl ThreadMessages {
-    pub fn parse(messages: &[ImportThreadMessageInput]) -> Result<Self, AppError> {
+    pub fn from_refs(
+        messages: impl IntoIterator<Item = ImapMessageFetchRef>,
+    ) -> Result<Self, AppError> {
+        let messages: Vec<ImapMessageFetchRef> = messages.into_iter().collect();
         if !(1..=MAX_THREAD_IMPORT_MESSAGES).contains(&messages.len()) {
             return Err(AppError::BadRequest(format!(
                 "Provide between 1 and {MAX_THREAD_IMPORT_MESSAGES} email references."
@@ -384,9 +450,7 @@ impl ThreadMessages {
         }
         let mut seen = HashMap::with_capacity(messages.len());
         let mut refs = Vec::with_capacity(messages.len());
-        messages.iter().try_for_each(|input| {
-            let message =
-                ImapMessageFetchRef::try_new(&input.folder, input.uid, input.uidvalidity)?;
+        messages.into_iter().try_for_each(|message| {
             let key = (message.folder.clone(), message.uid);
             if let Some(previous) = seen.insert(key, message.uidvalidity) {
                 if previous != message.uidvalidity {
@@ -402,6 +466,10 @@ impl ThreadMessages {
             Ok::<_, AppError>(())
         })?;
         Ok(Self(refs))
+    }
+
+    pub fn parse(messages: &[ImportThreadMessageInput]) -> Result<Self, AppError> {
+        Self::from_refs(messages.iter().cloned().map(ImapMessageFetchRef::from))
     }
 
     pub fn as_slice(&self) -> &[ImapMessageFetchRef] {
@@ -426,7 +494,7 @@ pub struct ImportEmailThreadOutcome {
     pub document_id: DocumentUuid,
     pub space: SpaceName,
     pub title: String,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub attachments_saved: u32,
     pub link_added: bool,
     pub messages_imported: usize,
@@ -436,7 +504,7 @@ pub struct ImportEmailThreadOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct PaperlessPreviewOutcome {
     pub source_id: SourceUuid,
-    pub source_name: String,
+    pub source_name: SourceName,
     pub doc_id: PaperlessDocId,
     pub title: String,
     pub correspondent: Option<String>,
@@ -445,7 +513,7 @@ pub struct PaperlessPreviewOutcome {
     pub created: Option<Timestamp>,
     pub archive_serial_number: Option<i64>,
     pub original_file_name: Option<String>,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub external_uri: String,
     pub default_save_pdf: bool,
     pub import_status: EmailImportStatus,
@@ -472,7 +540,7 @@ pub struct ImportPaperlessOutcome {
     pub document_id: DocumentUuid,
     pub space: SpaceName,
     pub title: String,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub external_uri: String,
     pub pdf_saved: bool,
     pub attachments_saved: u32,
@@ -484,7 +552,7 @@ pub struct ImportPaperlessOutcome {
 pub struct PaperlessTriageOutcome {
     pub source_id: SourceUuid,
     pub doc_id: PaperlessDocId,
-    pub external_key: String,
+    pub external_key: ExternalKey,
     pub import_status: EmailImportStatus,
 }
 

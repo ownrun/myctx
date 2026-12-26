@@ -246,7 +246,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         host: "imap.example.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![myctx_types::ImapFolder::try_new("INBOX")?],
         default_tags: vec!["email".to_string()],
         sender_rules: vec![],
         only_matching_rules: false,
@@ -270,17 +270,18 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
         &creds,
     )?;
+    let dave_old = myctx_types::Username::try_new("dave_old")?;
     create_source_with_limit(
         &env.pools,
         &console_ctx(env, src_uid),
         src_id,
         SourceOwner {
             id: src_uid,
-            username: "dave_old",
+            username: &dave_old,
         },
         5,
         SourceChange {
-            name: "Personal IMAP".into(),
+            name: myctx_types::SourceName::try_new("Personal IMAP")?,
             config: SourceConfig::Imap(imap_cfg),
             credentials: enc,
             enabled: true,

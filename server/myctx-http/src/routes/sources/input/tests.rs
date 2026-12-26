@@ -157,12 +157,12 @@ fn connection_endpoint_changed_cases(
     #[case] next_port: u16,
     #[case] next_tls: ImapTlsMode,
     #[case] expected: bool,
-) {
+) -> anyhow::Result<()> {
     let base = ImapSourceConfig {
         host: "imap.gmail.com".to_string(),
         port: 993,
         tls_mode: ImapTlsMode::Implicit,
-        folders: vec!["INBOX".to_string()],
+        folders: vec![ImapFolder::try_new("INBOX")?],
         default_tags: vec!["email".to_string()],
         sender_rules: vec![],
         only_matching_rules: false,
@@ -175,9 +175,10 @@ fn connection_endpoint_changed_cases(
     next.host = next_host.to_string();
     next.port = next_port;
     next.tls_mode = next_tls;
-    next.folders.push("Archive".to_string());
+    next.folders.push(ImapFolder::try_new("Archive")?);
     next.poll_interval = std::time::Duration::from_secs(600);
     assert_eq!(base.endpoint_changed(&next), expected);
+    Ok(())
 }
 
 #[test]
@@ -206,7 +207,7 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
     // Defaults when empty JSON object is sent
     let empty: EmailSearchPayload = serde_json::from_str("{}")?;
     let req = parse_email_search_payload(&empty)?;
-    assert_eq!(req.folder, "");
+    assert_eq!(req.folder, None);
     assert!(req.query.is_none());
     assert!(req.from.is_none());
     assert!(req.subject.is_none());
@@ -220,7 +221,7 @@ fn parse_email_search_payload_validates_clamps_and_rejects_bad_inputs() -> anyho
         r#"{"folder":"  Receipts  ","query":"  airline ","from":"  ita@example.com ","subject":"  Flight ","since":"2026-05-01","before":"2026-06-01","unseen_only":true,"limit":0}"#,
     )?;
     let req_low = parse_email_search_payload(&clamped_low)?;
-    assert_eq!(req_low.folder, "Receipts");
+    assert_eq!(req_low.folder, Some(ImapFolder::try_new("Receipts")?));
     assert_eq!(req_low.query.as_deref(), Some("airline"));
     assert_eq!(req_low.from.as_deref(), Some("ita@example.com"));
     assert_eq!(req_low.subject.as_deref(), Some("Flight"));

@@ -709,7 +709,7 @@ fn decode_source_row(row: &sqlx::postgres::PgRow) -> Result<SourceRecord> {
         id: myctx_types::SourceUuid::from_non_nil(row.get::<Uuid, _>("id"))?,
         owner_user_id,
         aad_owner: row.get("aad_owner"),
-        name: row.get("name"),
+        name: myctx_types::SourceName::try_new(row.get::<String, _>("name"))?,
         kind,
         config,
         credentials_enc: row.get("credentials_enc"),

@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid, SpaceName,
+    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid,
+    SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -26,7 +27,7 @@ fn sample_hit(
         source_id: sample_source_id()?,
         source_name: "Personal Gmail".to_string(),
         kind,
-        folder: folder.to_string(),
+        folder: ImapFolder::try_optional(Some(folder))?,
         uidvalidity: Some(ImapUidValidity::try_new(7)?),
         uid: Some(ImapUid::try_new(uid)?),
         from: "\"Lee\" <lee@example.com>".to_string(),
@@ -81,7 +82,7 @@ fn imap_keys_distinguish_identical_uids_across_folders_and_prevent_wrong_externa
     let inbox_preview = GetEmailOutcomeView {
         source_id: inbox_hit.source_id,
         source_name: "Personal Gmail".to_string(),
-        folder: "INBOX".to_string(),
+        folder: ImapFolder::try_new("INBOX")?,
         uid: ImapUid::try_new(42)?,
         uidvalidity: ImapUidValidity::try_new(7)?,
         from: "Lee <lee@example.com>".to_string(),
@@ -129,7 +130,7 @@ fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_d
             Ok(EmailThreadMemberView {
                 uid: ImapUid::try_new(i)?,
                 uidvalidity: ImapUidValidity::try_new(7)?,
-                folder: "INBOX".to_string(),
+                folder: ImapFolder::try_new("INBOX")?,
                 from: "Lee <lee@example.com>".to_string(),
                 subject: format!("Re: Thread {i}"),
                 date: None,
@@ -379,6 +380,8 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
     });
     let keys: Vec<FeedListKey> = entries.iter().map(FeedListEntry::key).collect();
     let uv7 = Some(ImapUidValidity::try_new(7)?);
+    let inbox = Some(ImapFolder::try_new("INBOX")?);
+    let receipts = Some(ImapFolder::try_new("Receipts")?);
     assert_eq!(
         keys,
         vec![
@@ -386,7 +389,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
             FeedListKey::Hit {
                 key: FeedItemKey::Imap {
                     source_id: src,
-                    folder: "INBOX".to_string(),
+                    folder: inbox.clone(),
                     uidvalidity: uv7,
                     uid: Some(ImapUid::try_new(10)?),
                 },
@@ -397,7 +400,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
             FeedListKey::Hit {
                 key: FeedItemKey::Imap {
                     source_id: src,
-                    folder: "INBOX".to_string(),
+                    folder: inbox,
                     uidvalidity: uv7,
                     uid: Some(ImapUid::try_new(11)?),
                 },
@@ -409,7 +412,7 @@ fn build_feed_list_entries_inserts_group_headers_and_keys_by_item_and_status() -
             FeedListKey::Hit {
                 key: FeedItemKey::Imap {
                     source_id: src,
-                    folder: "Receipts".to_string(),
+                    folder: receipts,
                     uidvalidity: uv7,
                     uid: Some(ImapUid::try_new(10)?),
                 },
@@ -480,7 +483,7 @@ fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Res
             Ok(EmailThreadMemberView {
                 uid: ImapUid::try_new(uid)?,
                 uidvalidity: ImapUidValidity::try_new(7)?,
-                folder: "INBOX".to_string(),
+                folder: ImapFolder::try_new("INBOX")?,
                 from: "Lee <lee@example.com>".to_string(),
                 subject: format!("Re: Thread {uid}"),
                 date: None,
@@ -616,7 +619,7 @@ fn triage_candidate_group_labels_paperless_keys_chains_and_thread_status() -> an
             Ok(EmailThreadMemberView {
                 uid: ImapUid::try_new(uid)?,
                 uidvalidity: ImapUidValidity::try_new(7)?,
-                folder: "INBOX".to_string(),
+                folder: ImapFolder::try_new("INBOX")?,
                 from: "Lee <lee@example.com>".to_string(),
                 subject: format!("Re: {uid}"),
                 date: None,
