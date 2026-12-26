@@ -9,6 +9,8 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
+**Proposed** &nbsp; [Lock in the database, and store files so that they need no lock](0018-locking.md)
+
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
