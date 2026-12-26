@@ -30,6 +30,7 @@ The setting `server.allow_secrets` is gone. **Delete it from your configuration 
 
 ### Database setup
 
+- `myctx db bootstrap` can set up a database with any name, and work with an administrator that is not called `postgres`. Use `--database` or `PGDATABASE`, and `--admin-user` or `POSTGRES_USER`. If your setup job already has one of these variables, check that its value is right. Before, the job ignored them.
 - `myctx db roles-sql` is now `myctx db setup-sql`. The old name still works. It prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
 - Only the database owner, the server, superusers and the administrator that ran the setup can connect to the myctx database.
 - The server uses one database role for requests, `myctx_user`. Files and secrets are protected by the scopes of the token, as before.

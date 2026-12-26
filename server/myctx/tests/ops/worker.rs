@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -7,12 +8,23 @@ use myctx_database_tests::isolated;
 use sqlx::PgPool;
 use tokio::process::Command;
 
+async fn wait_for_log(log: &Path, text: &str) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !fs::read_to_string(log)?.contains(text) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    })
+    .await
+    .with_context(|| format!("no {text:?} in the log"))?
+}
+
 /// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
 async fn while_running(
     database: &str,
     args: &[&str],
     ready: &str,
-    check: impl AsyncFnOnce(String) -> Result<()>,
+    check: impl AsyncFnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let dir = TestTempDir::new("cli-worker")?;
     let log = dir.join("log");
@@ -52,7 +64,7 @@ blob_dir = "{}"
     })
     .await
     .with_context(|| format!("{args:?} did not log {ready:?}"))??;
-    check(fs::read_to_string(&log)?).await?;
+    check(&log).await?;
 
     let pid = process.id().context("already stopped")?.to_string();
     anyhow::ensure!(
@@ -107,6 +119,7 @@ async fn background_jobs_run_only_where_requested() -> Result<()> {
 
         add_expired_row(&db.admin).await?;
         while_running(&url, &["serve"], "myctx listening", async |log| {
+            let log = fs::read_to_string(log)?;
             assert!(log.contains(without_jobs), "{log}");
             // The clean-up starts at once, so it would be done by now.
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -126,8 +139,48 @@ async fn background_jobs_run_only_where_requested() -> Result<()> {
             &["serve", "--with-worker"],
             "myctx listening",
             async |log| {
+                let log = fs::read_to_string(log)?;
                 assert!(!log.contains(without_jobs), "{log}");
                 wait_for_clean_up(&db.admin).await
+            },
+        )
+        .await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()> {
+    isolated(async |db| {
+        let url = db.prepare().await?;
+        let set_migrated = async |done: bool| {
+            sqlx::query(
+                "UPDATE public._sqlx_migrations SET success = $1
+                 WHERE version = (SELECT max(version) FROM public._sqlx_migrations)",
+            )
+            .bind(done)
+            .execute(&db.admin)
+            .await
+        };
+        set_migrated(false).await?;
+
+        let ready = "myctx listening";
+        let refused = while_running(&url, &["serve"], ready, async |_log| Ok(())).await;
+        let error = format!(
+            "{:#}",
+            refused.err().context("served an unfinished database")?
+        );
+        assert!(error.contains("Run `myctx db migrate`"), "{error}");
+
+        while_running(
+            &url,
+            &["serve", "--wait-for-db-secs", "60"],
+            "database not ready; retrying",
+            async |log| {
+                assert!(!fs::read_to_string(log)?.contains(ready));
+                set_migrated(true).await?;
+                wait_for_log(log, ready).await
             },
         )
         .await

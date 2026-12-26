@@ -19,12 +19,7 @@ npm ci --ignore-scripts
 npm test
 ```
 
-For the startup test, run from the repository root with Docker and the local binary. Set `CONTAINER_ENGINE=podman` to use Podman. This test starts disposable PostgreSQL, launches the app before bootstrap and checks readiness after migration.
-
-```sh
-cargo build -p myctx --locked
-bash one-click-deploy/tests/verify_railway.sh target/debug/myctx
-```
+The [server tests](../../../server/myctx/tests/ops/) cover the setup job and an app that starts before the database is ready.
 
 ## 3. Prepare a Railway draft
 
