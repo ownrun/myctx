@@ -86,16 +86,18 @@ SQL
   done
 )
 
-python3 -B .github/release.py upgrade "$binary" > "$scratch/releases"
+# The latest stable release and the one before it.
+gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest \
+  --jq '.[(map(.isLatest) | index(true)):][:2][].tagName' > "$scratch/releases"
 if [[ ! -s "$scratch/releases" ]]; then
   echo "No stable release yet. Testing a fresh installation and same-version restore."
   verify_installation "$PWD/dist/$binary" "$PWD/examples/config/config.toml"
 fi
-while read -r tag digest <&3; do
+while read -r tag <&3; do
   before_baseline=
   echo "Checking $binary with data and configuration from $tag"
-  gh release download "$tag" --pattern "$binary" --dir "$scratch" --clobber
-  echo "${digest#sha256:}  $scratch/$binary" | sha256sum -c -
+  gh release download "$tag" --pattern "$binary" --pattern SHA256SUMS --dir "$scratch" --clobber
+  (cd "$scratch" && sha256sum --ignore-missing -c SHA256SUMS)
   gh api "repos/{owner}/{repo}/contents/examples/config/config.toml?ref=$tag" \
     -H 'Accept: application/vnd.github.raw+json' > "$scratch/config.toml"
   case "$tag" in
