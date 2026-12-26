@@ -9,8 +9,6 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
-**Proposed** &nbsp; [Keep files and secret fields in one table](0016-one-table-for-vault-items.md)
-
 <a name="accepted-decisions"></a>
 
 ## 1. Accepted decisions
@@ -27,6 +25,7 @@ These records explain why we chose a design. For current behavior see
 - [Keep the current SQL in files, migrate only tables and data](0013-sql-layout.md)
 - [Decide by ID, not by a name someone typed](0014-ids-not-names.md)
 - [Store contents once, apart from the files](0015-shared-contents.md)
+- [Keep files and secret fields in one table](0016-one-table-for-vault-items.md)
 
 <a name="earlier-rfcs"></a>
 

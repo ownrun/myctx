@@ -1,6 +1,6 @@
 # Keep files and secret fields in one table
 
-**Proposed**
+**Accepted.** Not built yet.
 
 ## 1. Context
 
@@ -93,9 +93,10 @@ a table that they do not know.
 
 ### 2.4 What changes for people
 
-- A person who gets access to a document can also see the field values that were current
-  at that moment, after they are replaced. They could open them that day. For files it
-  is already so. **This also applies to people who have access already.**
+- A person sees everything from the moment they got access, including the values that were
+  current then and are replaced later. For files it is already so. For fields it is new.
+  They could open those values that day. **This also applies to people who have access
+  already.**
   [The sharing guide](../sharing.md#what-new-members-can-see) promises that old values stay
   hidden, so it and the changelog must say this.
 - The last field of a document can be removed, and a removed field can be restored.
@@ -157,6 +158,10 @@ version number of the whole document disappears from all of them.
   alternative. It needs no view, code for files cannot meet a field, and both tables can call
   the same functions. But approvals need two targets, and policies, triggers, history and
   the audit log need two cases, each with its tests. That is how the two grew apart.
+- **Hide a value from a new reader as soon as it is replaced.** Fields work like this today.
+  Readers would lose file versions they can open now, for little protection: they could
+  already read the value. A password that matters is changed, not hidden.
+- **Show readers only the current version.** Simple, but they would lose the whole history.
 - **One table for the common part and one for each kind.** Every query needs a join, and
   PostgreSQL cannot easily ensure that the matching row exists.
 - **Store a field as a small encrypted file.** One way to store everything, but reading a
@@ -189,10 +194,3 @@ version number of the whole document disappears from all of them.
 - One format and replaceable keys for all encrypted values, including the passwords of
   sources.
 - Removing contents that older versions kept in the database (`vault.blobs.data`).
-
-## 7. Questions
-
-1. Is it right that a new reader sees the field values from the moment they got access?
-   The alternative is to hide a value as soon as it is replaced, for files too.
-2. One table with a view for files, or two tables with the same shape? This record proposes
-   one table.
