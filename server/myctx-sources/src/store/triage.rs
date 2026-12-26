@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use myctx_core::RowValidated as _;
 use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
@@ -156,12 +155,12 @@ pub async fn set_triage_with_audit(
 ) -> Result<ExternalKey, AppError> {
     let mut tx = pools.begin_user_tx(ctx).await?;
     let row = sqlx::query("SELECT kind FROM ingest.sources WHERE id = $1")
-        .bind(source_id.as_uuid())
+        .bind(source_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?
         .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Source not found in your account."))?;
-    let kind: SourceKind = row.validated("kind")?;
+    let kind: SourceKind = row.try_get("kind")?;
     let external_key = target.into_key(source_id, kind)?;
     let (sql, action) = if dismiss {
         (DISMISS_TRIAGE_SQL, SourceAuditAction::EmailDismissed)
@@ -169,8 +168,8 @@ pub async fn set_triage_with_audit(
         (UNDISMISS_TRIAGE_SQL, SourceAuditAction::EmailUndismissed)
     };
     sqlx::query(sql)
-        .bind(source_id.as_uuid())
-        .bind(external_key.as_str())
+        .bind(source_id)
+        .bind(&external_key)
         .execute(&mut *tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -198,7 +197,7 @@ pub async fn undismiss_triage_key(
     validate_triage_external_key(source_id, external_key)?;
     let mut tx = pools.begin_user_tx(ctx).await?;
     let res = sqlx::query(UNDISMISS_TRIAGE_SQL)
-        .bind(source_id.as_uuid())
+        .bind(source_id)
         .bind(external_key)
         .execute(&mut *tx)
         .await

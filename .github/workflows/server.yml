@@ -92,4 +92,4 @@ jobs:
       - name: Test the server with PostgreSQL
         env:
           MYCTX_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: cargo test --locked -p myctx -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored --nocapture
+        run: cargo test --locked -p myctx -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store -p myctx-types --test '*' -- --include-ignored --nocapture

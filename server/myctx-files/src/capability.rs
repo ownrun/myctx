@@ -3,7 +3,6 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jiff::Timestamp;
-use myctx_core::RowEntityUuid;
 use myctx_core::config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
@@ -196,7 +195,7 @@ impl<'a> FileLinks<'a> {
         let expiry: Option<jiff_sqlx::Timestamp> =
             sqlx::query_scalar("SELECT mcp.issue_file_link($1,$2,$3,$4,$5,$6,$7)")
                 .bind(hash_capability_token(&token).as_slice())
-                .bind(uid.as_uuid())
+                .bind(uid)
                 .bind(kind)
                 .bind(target)
                 .bind(Json(payload))
@@ -306,8 +305,8 @@ impl<'a> FileLinks<'a> {
             scopes: identity.scopes()?,
             db_role: identity.role,
             actor: identity.actor,
-            user_id: row.entity_uuid("owner_id")?,
-            file_id: row.entity_uuid("target_id")?,
+            user_id: row.try_get("owner_id")?,
+            file_id: row.try_get("target_id")?,
             issued_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
                 .to_jiff(),
@@ -331,8 +330,8 @@ impl<'a> FileLinks<'a> {
             scopes: payload.identity.scopes()?,
             db_role: payload.identity.role,
             actor: payload.identity.actor,
-            user_id: row.entity_uuid("owner_id")?,
-            document_id: row.entity_uuid("target_id")?,
+            user_id: row.try_get("owner_id")?,
+            document_id: row.try_get("target_id")?,
             document_title: payload.document_title,
             space: payload.space,
             description: payload.description,

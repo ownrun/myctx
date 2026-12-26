@@ -2,10 +2,10 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
+use myctx_core::RowTimestamp;
 use myctx_core::config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp};
 use myctx_types::{
     AuthTxUuid, CircleName, DisplayName, OidcProviderId, OidcSubject, SessionUuid,
     StoredOidcIssuer, UserId,
@@ -249,7 +249,7 @@ pub(crate) async fn lookup_user_identity(
            AND ui.subject = $3
            AND u.enabled = TRUE",
     )
-    .bind(user_id.as_uuid())
+    .bind(user_id)
     .bind(issuer)
     .bind(subject)
     .fetch_optional(pools.main_pool())
@@ -270,7 +270,7 @@ pub async fn list_user_identities(
          WHERE user_id = $1
          ORDER BY created_at ASC, issuer ASC, subject ASC",
     )
-    .bind(user_id.as_uuid())
+    .bind(user_id)
     .fetch_all(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -378,12 +378,7 @@ pub(crate) async fn provision_oidc_user(
         String::new()
     };
     let email_verified = params.email_verified && !stored_email.is_empty();
-    let display_name =
-        DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
-                "invalid display_name returned by mcp.provision_oidc_user: {err}"
-            ))
-        })?;
+    let display_name = row.try_get("display_name")?;
 
     let user = DbUser {
         user_id,
@@ -428,17 +423,10 @@ pub(crate) async fn redeem_invite(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let raw_user_id: Uuid = row.get("user_id");
-    let user_id =
-        UserId::from_non_nil(raw_user_id).map_err(|err| AppError::Internal(err.into()))?;
+    let user_id = row.try_get("user_id")?;
     let raw_username: String = row.get("username");
     let username = DbRole::parse(&raw_username).map_err(|err| AppError::Internal(err.into()))?;
-    let display_name =
-        DisplayName::try_new(row.get::<String, _>("display_name")).map_err(|err| {
-            AppError::Internal(anyhow::anyhow!(
-                "invalid display_name returned by mcp.redeem_invite: {err}"
-            ))
-        })?;
+    let display_name = row.try_get("display_name")?;
     Ok(RedeemedInvite {
         user_id,
         username,
@@ -456,7 +444,7 @@ pub(crate) async fn link_oidc_identity(
     email_verified: bool,
 ) -> Result<(), AppError> {
     sqlx::query("SELECT mcp.link_oidc_identity($1, $2, $3, $4, $5)")
-        .bind(user_id.as_uuid())
+        .bind(user_id)
         .bind(issuer)
         .bind(subject)
         .bind(email)
@@ -476,7 +464,7 @@ pub(crate) async fn unlink_oidc_identity(
     subject: &str,
 ) -> Result<(), AppError> {
     sqlx::query("SELECT mcp.unlink_oidc_identity($1, $2, $3)")
-        .bind(user_id.as_uuid())
+        .bind(user_id)
         .bind(issuer)
         .bind(subject)
         .execute(pools.main_pool())
@@ -520,11 +508,11 @@ pub async fn create_web_session(
            authenticated_at, eligibility_checked_at, last_seen_at, idle_expires_at,
            absolute_expires_at, revoked_at, user_agent, created_at",
     )
-    .bind(session.id.as_uuid())
+    .bind(session.id)
     .bind(session.token_hash.as_slice())
-    .bind(session.user_id.as_uuid())
-    .bind(session.identity_issuer.as_str())
-    .bind(session.identity_subject.as_str())
+    .bind(session.user_id)
+    .bind(&session.identity_issuer)
+    .bind(&session.identity_subject)
     .bind(session.upstream_sid.as_deref())
     .bind(session.csrf_secret.as_slice())
     .bind(session.authenticated_at.to_sqlx())
@@ -573,7 +561,7 @@ pub(crate) async fn touch_web_session(
          WHERE id = $1
            AND revoked_at IS NULL",
     )
-    .bind(session_id.as_uuid())
+    .bind(session_id)
     .bind(last_seen_at.to_sqlx())
     .bind(idle_expires_at.to_sqlx())
     .execute(pools.main_pool())
@@ -598,7 +586,7 @@ pub async fn list_user_web_sessions(
            AND absolute_expires_at > now()
          ORDER BY last_seen_at DESC, created_at DESC",
     )
-    .bind(user_id.as_uuid())
+    .bind(user_id)
     .fetch_all(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -618,8 +606,8 @@ pub(crate) async fn revoke_web_session(
            AND user_id = $2
            AND revoked_at IS NULL",
     )
-    .bind(session_id.as_uuid())
-    .bind(user_id.as_uuid())
+    .bind(session_id)
+    .bind(user_id)
     .execute(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -636,7 +624,7 @@ pub(crate) async fn revoke_web_session_by_id(
          WHERE id = $1
            AND revoked_at IS NULL",
     )
-    .bind(session_id.as_uuid())
+    .bind(session_id)
     .execute(pools.main_pool())
     .await
     .map_err(AppError::from_sqlx)?;
@@ -674,10 +662,10 @@ pub(crate) async fn create_auth_transaction(
            invite_token_hash, link_user_id, require_fresh_auth, created_at,
            expires_at, consumed_at",
     )
-    .bind(tx.id.as_uuid())
+    .bind(tx.id)
     .bind(tx.tx_hash.as_slice())
     .bind(tx.purpose.as_str())
-    .bind(tx.provider_id.as_str())
+    .bind(&tx.provider_id)
     .bind(tx.state_hash.as_slice())
     .bind(&tx.nonce)
     .bind(&tx.pkce_verifier)
@@ -746,14 +734,8 @@ pub(crate) async fn prune_expired_logout_token_jtis(pools: &DbPools) -> Result<u
 }
 
 fn parse_user_identity_row(row: PgRow) -> Result<UserIdentity, AppError> {
-    let issuer = StoredOidcIssuer::try_new(row.get::<String, _>("issuer")).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!("invalid mcp.user_identities.issuer: {err}"))
-    })?;
-    let subject = OidcSubject::try_new(row.get::<String, _>("subject")).map_err(|err| {
-        AppError::Internal(anyhow::anyhow!(
-            "invalid mcp.user_identities.subject: {err}"
-        ))
-    })?;
+    let issuer = row.try_get("issuer")?;
+    let subject = row.try_get("subject")?;
     let email: String = row.get("email");
     let email_verified: bool = row.get("email_verified");
     let tokens_valid_after: Option<Timestamp> = row.opt_timestamp("identity_tokens_valid_after");
@@ -775,26 +757,13 @@ fn parse_bytes_32(raw: Vec<u8>, label: &str) -> Result<[u8; 32], AppError> {
 }
 
 fn parse_web_session_row(row: PgRow) -> Result<WebSessionRecord, AppError> {
-    let raw_uid: Uuid = row.get("user_id");
-    let user_id = UserId::from_non_nil(raw_uid).map_err(|err| AppError::Internal(err.into()))?;
     let csrf_bytes: Vec<u8> = row.get("csrf_secret");
     let csrf_secret = parse_bytes_32(csrf_bytes, "mcp.web_sessions.csrf_secret")?;
     Ok(WebSessionRecord {
-        id: row.entity_uuid("id")?,
-        user_id,
-        identity_issuer: StoredOidcIssuer::try_new(row.get::<String, _>("identity_issuer"))
-            .map_err(|err| {
-                AppError::Internal(anyhow::anyhow!(
-                    "invalid mcp.web_sessions.identity_issuer: {err}"
-                ))
-            })?,
-        identity_subject: OidcSubject::try_new(row.get::<String, _>("identity_subject")).map_err(
-            |err| {
-                AppError::Internal(anyhow::anyhow!(
-                    "invalid mcp.web_sessions.identity_subject: {err}"
-                ))
-            },
-        )?,
+        id: row.try_get("id")?,
+        user_id: row.try_get("user_id")?,
+        identity_issuer: row.try_get("identity_issuer")?,
+        identity_subject: row.try_get("identity_subject")?,
         upstream_sid: row.get("upstream_sid"),
         csrf_secret,
         authenticated_at: row.timestamp("authenticated_at"),
@@ -819,25 +788,15 @@ fn parse_auth_transaction_row(row: PgRow) -> Result<AuthTransactionRecord, AppEr
     let invite_token_hash = raw_invite
         .map(|b| parse_bytes_32(b, "mcp.auth_transactions.invite_token_hash"))
         .transpose()?;
-    let raw_link_uid: Option<Uuid> = row.get("link_user_id");
-    let link_user_id = raw_link_uid
-        .map(|u| UserId::from_non_nil(u).map_err(|err| AppError::Internal(err.into())))
-        .transpose()?;
     Ok(AuthTransactionRecord {
-        id: row.entity_uuid("id")?,
+        id: row.try_get("id")?,
         purpose,
-        provider_id: OidcProviderId::try_new(row.get::<String, _>("provider_id")).map_err(
-            |err| {
-                AppError::Internal(anyhow::anyhow!(
-                    "invalid mcp.auth_transactions.provider_id: {err}"
-                ))
-            },
-        )?,
+        provider_id: row.try_get("provider_id")?,
         nonce: row.get("nonce"),
         pkce_verifier: row.get("pkce_verifier"),
         return_to: row.get("return_to"),
         invite_token_hash,
-        link_user_id,
+        link_user_id: row.try_get("link_user_id")?,
         require_fresh_auth: row.get("require_fresh_auth"),
         created_at: row.timestamp("created_at"),
         expires_at: row.timestamp("expires_at"),

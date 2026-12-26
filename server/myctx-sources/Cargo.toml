@@ -17,7 +17,7 @@ jiff-sqlx = { workspace = true }
 log = { workspace = true }
 myctx-blobs = { workspace = true }
 myctx-core = { workspace = true }
-myctx-types = { workspace = true }
+myctx-types = { workspace = true, features = ["sqlx"] }
 mail-parser = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

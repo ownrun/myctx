@@ -1,7 +1,7 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
-use myctx_core::{RowTimestamp, RowValidated};
 use myctx_types::{DocumentUuid, SpaceName};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -39,7 +39,7 @@ pub async fn list(
 ) -> Result<Option<DocumentHistory>, AppError> {
     let current_version: Option<i32> =
         sqlx::query_scalar("SELECT version FROM context.documents WHERE id = $1::uuid")
-            .bind(document_id.as_uuid())
+            .bind(document_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -70,7 +70,7 @@ pub async fn list(
          ORDER BY version DESC, changed_at DESC
          LIMIT $2",
     )
-    .bind(document_id.as_uuid())
+    .bind(document_id)
     .bind(MAX_VERSIONS_LIST_LIMIT)
     .fetch_all(&mut **tx)
     .await
@@ -86,7 +86,7 @@ pub async fn list(
                 actor_app: r.get("actor_app"),
                 change_reason: r.get("change_reason"),
                 changed_fields: r.get("changed_fields"),
-                space: r.validated("space")?,
+                space: r.try_get("space")?,
                 title: r.get("title"),
                 tags: r.get("tags"),
                 starts_on: r.opt_timestamp("starts_on"),

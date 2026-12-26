@@ -6,7 +6,6 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
-use myctx_core::{RowEntityUuid as _, RowValidated as _};
 use myctx_types::{
     AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUidValidity, SourceName, SourceUuid,
     SpaceName, UserId,
@@ -158,8 +157,8 @@ pub async fn resolve_email_statuses(
                                 .map(parse_thread_message_keys_from_header)
                                 .unwrap_or_default();
                             e.insert(ExistingDocumentInfo {
-                                id: row.entity_uuid("id")?,
-                                space: row.validated("space")?,
+                                id: row.try_get("id")?,
+                                space: row.try_get("space")?,
                                 archived: row.get::<bool, _>("archived"),
                                 covered_keys,
                             });

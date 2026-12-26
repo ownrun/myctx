@@ -1,10 +1,10 @@
 use myctx_types::{SessionUuid, SourceUuid, UserId};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::RowTimestamp;
 use crate::db::{DbPools, TxContext};
 use crate::error::AppError;
 use crate::types::{AuthAuditAction, AuthAuditRow};
-use crate::{RowEntityUuid, RowTimestamp};
 
 pub const AUDIT_ACTOR_UI: &str = "sources-ui";
 pub const AUDIT_ACTOR_SCHEDULER: &str = "sync-scheduler";
@@ -246,7 +246,7 @@ pub async fn list_user_auth_audit_log(
          ORDER BY occurred_at DESC, id DESC
          LIMIT $2",
     )
-    .bind(user_id.as_uuid())
+    .bind(user_id)
     .bind(clamped)
     .fetch_all(pool)
     .await
@@ -257,11 +257,11 @@ pub async fn list_user_auth_audit_log(
             Ok(AuthAuditRow {
                 id: row.get("id"),
                 occurred_at: row.timestamp("occurred_at"),
-                user_id: row.opt_entity_uuid("user_id")?,
+                user_id: row.try_get("user_id")?,
                 action: row.get("action"),
                 actor: row.get("actor"),
                 provider_id: row.get("provider_id"),
-                session_id: row.opt_entity_uuid("session_id")?,
+                session_id: row.try_get("session_id")?,
                 details: row.get("details"),
             })
         })

@@ -15,7 +15,7 @@ ipnet = { workspace = true }
 jiff = { workspace = true }
 jiff-sqlx = { workspace = true }
 myctx-config = { workspace = true }
-myctx-types = { workspace = true }
+myctx-types = { workspace = true, features = ["sqlx"] }
 rand = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }

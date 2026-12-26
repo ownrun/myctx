@@ -55,7 +55,7 @@ The database tests create databases and change cluster roles, so use a [disposab
 
 ```sh
 export MYCTX_TEST_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres
-cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store --test '*' -- --include-ignored
+cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p myctx-sources -p myctx-store -p myctx-types --test '*' -- --include-ignored
 ```
 
 - To run the SQL tests of one topic, add part of its name: `cargo test --locked -p myctx-database-tests --test postgres 05_sharing`.

@@ -5,6 +5,8 @@ pub mod access;
 pub mod auth;
 pub mod blob;
 pub mod content;
+#[cfg(feature = "sqlx")]
+mod database;
 pub mod error;
 pub mod ids;
 pub mod mime;

@@ -2,9 +2,9 @@
 use std::collections::HashSet;
 
 use jiff::Timestamp;
+use myctx_core::RowTimestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::{DocumentLinkDirection, RelatedDocumentKind};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{DocumentUuid, LinkRelation, SpaceName};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -79,7 +79,7 @@ pub async fn load(
          FROM context.documents
          WHERE id = $1::uuid",
     )
-    .bind(document_id.as_uuid())
+    .bind(document_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -138,10 +138,10 @@ pub async fn load(
         let parsed: Vec<RelatedDocument> = rows
             .into_iter()
             .map(|r| {
-                let id: DocumentUuid = r.entity_uuid("id")?;
+                let id: DocumentUuid = r.try_get("id")?;
                 Ok(RelatedDocument {
                     id,
-                    space: r.validated("space")?,
+                    space: r.try_get("space")?,
                     title: r.get("title"),
                     tags: r.get("tags"),
                     external_key: r.get("external_key"),
@@ -179,7 +179,7 @@ pub async fn load(
              ORDER BY archived_at NULLS FIRST, updated_at DESC, id DESC
              LIMIT $3",
         )
-        .bind(document_id.as_uuid())
+        .bind(document_id)
         .bind(ext_key)
         .bind(MAX_PREDECESSOR_LIMIT)
         .fetch_all(&mut **tx)
@@ -209,8 +209,8 @@ pub async fn load(
                  ORDER BY updated_at DESC, id DESC
                  LIMIT $3",
             )
-            .bind(to_raw_uuids(&outgoing_uuids))
-            .bind(document_id.as_uuid())
+            .bind(&outgoing_uuids)
+            .bind(document_id)
             .bind(MAX_REFERENCE_LIMIT)
             .fetch_all(&mut **tx)
             .await
@@ -239,7 +239,7 @@ pub async fn load(
              ORDER BY updated_at DESC, id DESC
              LIMIT $3",
         )
-        .bind(document_id.as_uuid())
+        .bind(document_id)
         .bind(&document_id_str)
         .bind(MAX_REFERENCE_LIMIT)
         .fetch_all(&mut **tx)
@@ -283,7 +283,7 @@ pub async fn load(
                    i.id DESC
                  LIMIT $4",
             )
-            .bind(document_id.as_uuid())
+            .bind(document_id)
             .bind(&meaningful_tags)
             .bind(&target_space)
             .bind(MAX_SHARED_TAGS_CANDIDATES)

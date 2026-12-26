@@ -7,6 +7,7 @@ description = "Leaf domain value types, validated newtypes, blob primitives, and
 
 [features]
 schemars = ["dep:schemars"]
+sqlx = ["dep:sqlx"]
 test-util = []
 
 [dependencies]
@@ -16,6 +17,7 @@ hex = { workspace = true }
 nutype = { workspace = true }
 schemars = { workspace = true, optional = true }
 serde = { workspace = true }
+sqlx = { workspace = true, features = ["postgres", "uuid"], optional = true }
 strum = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
@@ -25,8 +27,14 @@ uuid = { workspace = true }
 uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+myctx-database-tests = { workspace = true }
 rstest = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[[test]]
+name = "database"
+required-features = ["sqlx"]
 
 [lints]
 workspace = true
