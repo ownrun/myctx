@@ -30,11 +30,11 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | --- | --- | --- |
 | Docs or workflows | Repository checks | `rumdl`, Python 3.11+ and `uv` |
 | Any Rust code | Rust: format and project rules | rustup, which installs the nightly toolchains these checks use |
-| `postgres/`, `server/` or `domain/` | Database: access rules and migrations | [PostgreSQL](#postgresql) |
-| | Server: lint and unit tests | `rustup target add wasm32-unknown-unknown` |
-| | Server: API and storage tests | [PostgreSQL](#postgresql) |
-| `webapp/` or `domain/` | Frontend: lint and unit tests | The same target |
-| `webapp/`, `server/` or `domain/` | Frontend: browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
+| `postgres/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
+| | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
+| | Server / API and storage tests | [PostgreSQL](#postgresql) |
+| `webapp/` or `domain/` | [Frontend](.github/workflows/frontend.yml) / Lint and unit tests | The same target |
+| `webapp/`, `server/` or `domain/` | Frontend / Browser tests | [Trunk](#web-console), Google Chrome and [PostgreSQL](#postgresql) |
 | `Cargo.toml` or `Cargo.lock` | Dependencies and licenses | `cargo-machete` and `cargo-deny` |
 | `server.json`, Docker or release files | MCP registry metadata and Release packages | Nothing. CI runs these for you |
 | A demo or the PDF service in `examples/` | Browser demo, Agent demo, Offline page and PDF service in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
