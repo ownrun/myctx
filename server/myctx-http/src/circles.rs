@@ -302,16 +302,12 @@ impl TryFrom<RawMoveDocumentSpaceInput> for MoveDocumentSpaceRequest {
     }
 }
 
-fn normalize_circle_name(raw: &str) -> Result<String, AppError> {
-    CircleName::try_new(raw)
-        .map(CircleName::into_inner)
-        .map_err(AppError::from)
+fn normalize_circle_name(raw: &str) -> Result<CircleName, AppError> {
+    CircleName::try_new(raw).map_err(AppError::from)
 }
 
-fn normalize_member_role(raw: &str) -> Result<String, AppError> {
-    Username::parse_normalized(raw)
-        .map(Username::into_inner)
-        .map_err(AppError::from)
+fn normalize_member_role(raw: &str) -> Result<Username, AppError> {
+    Username::parse_normalized(raw).map_err(AppError::from)
 }
 
 fn parse_acl_role_enum(raw: &str) -> Result<AclRole, AppError> {
@@ -395,7 +391,6 @@ async fn post_api_create_circle(
     payload: Result<Json<RawCreateCircleInput>, JsonRejection>,
 ) -> ApiResult {
     let req = CreateCircleRequest::try_from(parse_json(payload)?)?;
-    let name = req.name.into_inner();
     let description = req
         .description
         .map(ShortDescription::into_inner)
@@ -405,7 +400,7 @@ async fn post_api_create_circle(
     let circle = circles_domain::create_circle(
         &state.pools,
         &tx_ctx,
-        name,
+        req.name,
         description,
         req.auto_co_own.unwrap_or(false),
         CONSOLE_CIRCLE_DETAIL,
@@ -513,7 +508,6 @@ async fn post_api_invite_circle_member(
     let raw = parse_json(payload)?;
     let name = normalize_circle_name(&raw_name)?;
     let req = InviteCircleMemberRequest::try_from(raw)?;
-    let member = req.member.into_inner();
     let role = req.role;
     let reason = reason_or_default(req.reason, "Invited circle member from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
@@ -522,7 +516,7 @@ async fn post_api_invite_circle_member(
         &tx_ctx,
         circles_domain::InviteCircleMemberParams {
             circle: name,
-            member,
+            member: req.member,
             role,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
             archived_circle_code: ErrorCode::DocumentArchived,
@@ -577,7 +571,7 @@ async fn delete_api_remove_circle_member(
 ) -> ApiResult {
     let name = normalize_circle_name(&raw_name)?;
     let member = normalize_member_role(&raw_member)?;
-    let is_self_leave = member == session.db_role.as_str();
+    let is_self_leave = member == session.db_role;
     let default_reason = if is_self_leave {
         "Left circle from web console"
     } else {
@@ -624,7 +618,6 @@ async fn post_api_add_document_member(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = AddDocumentMemberRequest::try_from(parse_json(payload)?)?;
-    let member = req.member.into_inner();
     let role = req.role;
     let reason = reason_or_default(req.reason, "Shared document from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
@@ -633,7 +626,7 @@ async fn post_api_add_document_member(
         &tx_ctx,
         AddDocumentMemberParams {
             document_id,
-            member,
+            member: req.member,
             role,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
             confirm_action: None,
@@ -677,7 +670,7 @@ async fn delete_api_remove_document_member(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let member = normalize_member_role(&raw_member)?;
-    let is_self_leave = member == session.db_role.as_str();
+    let is_self_leave = member == session.db_role;
     let default_reason = if is_self_leave {
         "Left document from web console"
     } else {
@@ -714,7 +707,6 @@ async fn post_api_link_document_circle(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = LinkDocumentCircleRequest::try_from(parse_json(payload)?)?;
-    let circle = req.circle.into_inner();
     let access = req.access.unwrap_or(CircleAccess::Write);
     let reason = reason_or_default(req.reason, "Linked document to circle from web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
@@ -723,7 +715,7 @@ async fn post_api_link_document_circle(
         &tx_ctx,
         LinkDocumentCircleParams {
             document_id,
-            circle,
+            circle: req.circle,
             access,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
             confirm_action: None,
@@ -793,7 +785,8 @@ async fn put_api_move_document_space(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = MoveDocumentSpaceRequest::try_from(parse_json(payload)?)?;
-    let space = req.space.into_inner();
+    let personal_space = SpaceName::try_new(session.db_role.as_str())
+        .map_err(|err| AppError::Internal(err.into()))?;
     let reason = reason_or_default(req.reason, "Moved document space in web console");
     let tx_ctx = state.write_tx(session.user_id, reason);
 
@@ -802,10 +795,10 @@ async fn put_api_move_document_space(
         &tx_ctx,
         MoveDocumentSpaceParams {
             document_id,
-            target_space: space,
+            target_space: req.space,
             expected_version: None,
             confirm_share_secret: req.confirm_share_secret.unwrap_or(false),
-            skip_secret_confirm_space: Some(session.db_role.as_str().to_string()),
+            skip_secret_confirm_space: Some(personal_space),
             include_acl: true,
             include_move_summary: false,
             member_order: MemberOrder::RoleThenUsername,

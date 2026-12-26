@@ -4,16 +4,15 @@ use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, CircleAccess};
-use myctx_core::{RowTimestamp, RowValidated, collect_validated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_validated};
 use myctx_types::{CircleName, DocumentUuid, SpaceName, UserId, Username};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
     VersionedMutationError, check_document_has_secret, check_document_has_secret_strict,
-    load_document_acl_rows, parse_acl_role, resolve_enabled_user_id,
+    load_document_acl_rows, resolve_enabled_user_id,
 };
 
 #[derive(Debug, Clone)]
@@ -61,7 +60,7 @@ pub struct RemoveCircleMemberResult {
 
 #[derive(Debug, Clone)]
 pub struct LeaveCircleResult {
-    pub name: String,
+    pub name: CircleName,
     pub description: String,
     pub auto_co_own: bool,
     pub archived_at: Option<Timestamp>,
@@ -80,8 +79,8 @@ pub struct DocumentAclResult {
 
 #[derive(Debug, Clone)]
 pub struct InviteCircleMemberParams {
-    pub circle: String,
-    pub member: String,
+    pub circle: CircleName,
+    pub member: Username,
     pub role: AclRole,
     pub confirm_share_secret: bool,
     pub archived_circle_code: ErrorCode,
@@ -90,7 +89,7 @@ pub struct InviteCircleMemberParams {
 #[derive(Debug, Clone)]
 pub struct AddDocumentMemberParams {
     pub document_id: DocumentUuid,
-    pub member: String,
+    pub member: Username,
     pub role: AclRole,
     pub confirm_share_secret: bool,
     pub confirm_action: Option<&'static str>,
@@ -100,7 +99,7 @@ pub struct AddDocumentMemberParams {
 #[derive(Debug, Clone)]
 pub struct LinkDocumentCircleParams {
     pub document_id: DocumentUuid,
-    pub circle: String,
+    pub circle: CircleName,
     pub access: CircleAccess,
     pub confirm_share_secret: bool,
     pub confirm_action: Option<&'static str>,
@@ -111,11 +110,11 @@ pub struct LinkDocumentCircleParams {
 #[derive(Debug, Clone)]
 pub struct MoveDocumentSpaceParams {
     pub document_id: DocumentUuid,
-    pub target_space: String,
+    pub target_space: SpaceName,
     pub expected_version: Option<i32>,
     pub confirm_share_secret: bool,
     /// When set (Console), moving to this personal space bypasses secret-share confirmation.
-    pub skip_secret_confirm_space: Option<String>,
+    pub skip_secret_confirm_space: Option<SpaceName>,
     /// When true (Console), reload full document ACL after move.
     pub include_acl: bool,
     /// When true (MCP), compute `attached_file_count` and `audit_redaction` on an actual move.
@@ -142,7 +141,7 @@ pub struct MoveDocumentSpaceResult {
 
 #[derive(Clone, Copy)]
 enum MemberScope<'a> {
-    Circle(&'a str),
+    Circle(&'a CircleName),
     Document(DocumentUuid),
 }
 
@@ -175,16 +174,18 @@ pub async fn list_known_users(pools: &DbPools) -> Result<Vec<Username>, AppError
 /// Load circle members grouped by circle name inside an active RLS transaction.
 pub async fn load_members_by_circle(
     tx: &mut Transaction<'_, Postgres>,
-    circle_names: Option<&[String]>,
+    circle_names: Option<&[CircleName]>,
     caller_user_id: Option<UserId>,
     order: MemberOrder,
 ) -> Result<
     (
-        HashMap<String, Vec<CircleMemberRow>>,
-        HashMap<String, AclRole>,
+        HashMap<CircleName, Vec<CircleMemberRow>>,
+        HashMap<CircleName, AclRole>,
     ),
     AppError,
 > {
+    let raw_names: Option<Vec<&str>> =
+        circle_names.map(|names| names.iter().map(CircleName::as_str).collect());
     let rows = sqlx::query(
         "SELECT cm.circle, cm.user_id, u.username AS member, cm.role, cm.joined_at
          FROM context.circle_members cm
@@ -192,19 +193,19 @@ pub async fn load_members_by_circle(
          WHERE ($1::text[] IS NULL OR cm.circle = ANY($1::text[]))
          ORDER BY cm.circle ASC, u.username ASC",
     )
-    .bind(circle_names)
+    .bind(raw_names.as_deref())
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let mut members_by_circle: HashMap<String, Vec<CircleMemberRow>> = HashMap::new();
-    let mut my_roles: HashMap<String, AclRole> = HashMap::new();
+    let mut members_by_circle: HashMap<CircleName, Vec<CircleMemberRow>> = HashMap::new();
+    let mut my_roles: HashMap<CircleName, AclRole> = HashMap::new();
     rows.into_iter()
         .try_for_each(|mr| -> Result<(), AppError> {
-            let circle_name: String = mr.get("circle");
-            let raw_role: String = mr.get("role");
-            let role = parse_acl_role(&raw_role)?;
-            if caller_user_id.is_some_and(|cid| mr.get::<Uuid, _>("user_id") == cid.as_uuid()) {
+            let circle_name: CircleName = mr.validated("circle")?;
+            let role: AclRole = mr.validated("role")?;
+            let row_user_id: UserId = mr.entity_uuid("user_id")?;
+            if caller_user_id.is_some_and(|cid| row_user_id == cid) {
                 my_roles.insert(circle_name.clone(), role);
             }
             members_by_circle
@@ -243,7 +244,7 @@ pub async fn load_members_by_circle(
 /// Load a single circle's detail inside an active RLS transaction.
 pub async fn load_circle_detail(
     tx: &mut Transaction<'_, Postgres>,
-    circle: &str,
+    circle: &CircleName,
     caller_user_id: UserId,
     options: CircleDetailOptions,
 ) -> Result<CircleDetail, AppError> {
@@ -251,13 +252,13 @@ pub async fn load_circle_detail(
         "SELECT name, description, auto_co_own, created_at, archived_at
          FROM context.circles WHERE name = $1",
     )
-    .bind(circle)
+    .bind(circle.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
-    let names = [circle.to_string()];
+    let names = [circle.clone()];
     let (mut by_circle, mut my_roles) =
         load_members_by_circle(tx, Some(&names), Some(caller_user_id), options.member_order)
             .await?;
@@ -271,7 +272,7 @@ pub async fn load_circle_detail(
                  JOIN context.documents i ON i.id = ic.document_id
                  WHERE ic.circle = $1 AND i.archived_at IS NULL",
             )
-            .bind(circle)
+            .bind(circle.as_str())
             .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?,
@@ -295,8 +296,8 @@ pub async fn load_circle_detail(
 
 async fn count_detached_documents_for_departure(
     tx: &mut Transaction<'_, Postgres>,
-    circle: &str,
-    departing_user_id: Uuid,
+    circle: &CircleName,
+    departing_user_id: UserId,
 ) -> Result<i64, AppError> {
     sqlx::query_scalar(
         "SELECT COUNT(*)::bigint
@@ -308,8 +309,8 @@ async fn count_detached_documents_for_departure(
              WHERE im.document_id = ic.document_id AND im.role = 'owner' AND im.user_id <> $2
            )",
     )
-    .bind(circle)
-    .bind(departing_user_id)
+    .bind(circle.as_str())
+    .bind(departing_user_id.as_uuid())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)
@@ -317,14 +318,14 @@ async fn count_detached_documents_for_departure(
 
 async fn require_circle_owner(
     tx: &mut Transaction<'_, Postgres>,
-    circle: &str,
+    circle: &CircleName,
     owner_err_msg: &'static str,
 ) -> Result<Option<Timestamp>, AppError> {
     let row = sqlx::query(
         "SELECT archived_at, context.my_circle_access_any(name) AS my_access
          FROM context.circles WHERE name = $1",
     )
-    .bind(circle)
+    .bind(circle.as_str())
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
@@ -341,7 +342,7 @@ async fn require_circle_owner(
 /// Plain SELECT owner pre-check + canonical `FOR UPDATE` lock on parent circle.
 async fn lock_active_circle_as_owner(
     tx: &mut Transaction<'_, Postgres>,
-    circle: &str,
+    circle: &CircleName,
     owner_err_msg: &'static str,
     archived_err_code: ErrorCode,
     archived_err_msg: &'static str,
@@ -349,7 +350,7 @@ async fn lock_active_circle_as_owner(
     require_circle_owner(tx, circle, owner_err_msg).await?;
     let archived_at: Option<jiff_sqlx::Timestamp> =
         sqlx::query_scalar("SELECT archived_at FROM context.circles WHERE name = $1 FOR UPDATE")
-            .bind(circle)
+            .bind(circle.as_str())
             .fetch_optional(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?
@@ -363,16 +364,16 @@ async fn lock_active_circle_as_owner(
 async fn load_scoped_member(
     tx: &mut Transaction<'_, Postgres>,
     scope: MemberScope<'_>,
-    member: &str,
-) -> Result<(Uuid, AclRole), AppError> {
+    member: &Username,
+) -> Result<(UserId, AclRole), AppError> {
     let row = match scope {
         MemberScope::Circle(circle) => sqlx::query(
             "SELECT cm.user_id, cm.role FROM context.circle_members cm
              JOIN context.user_directory u ON u.id = cm.user_id
              WHERE cm.circle = $1 AND u.username = $2",
         )
-        .bind(circle)
-        .bind(member)
+        .bind(circle.as_str())
+        .bind(member.as_str())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?,
@@ -382,21 +383,20 @@ async fn load_scoped_member(
              WHERE im.document_id = $1::uuid AND u.username = $2",
         )
         .bind(document_id.as_uuid())
-        .bind(member)
+        .bind(member.as_str())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?,
     }
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, scope.not_found_msg()))?;
-    let raw_role: String = row.get("role");
-    Ok((row.get("user_id"), parse_acl_role(&raw_role)?))
+    Ok((row.entity_uuid("user_id")?, row.validated("role")?))
 }
 
 async fn scoped_member_recheck_err(
     tx: &mut Transaction<'_, Postgres>,
     scope: MemberScope<'_>,
-    target_user_id: Uuid,
-    allow_self_owner: Option<Uuid>,
+    target_user_id: UserId,
+    allow_self_owner: Option<UserId>,
     co_owner_msg: &'static str,
     owner_msg: &'static str,
 ) -> AppError {
@@ -404,8 +404,8 @@ async fn scoped_member_recheck_err(
         MemberScope::Circle(circle) => sqlx::query_scalar(
             "SELECT role FROM context.circle_members WHERE circle = $1 AND user_id = $2",
         )
-        .bind(circle)
-        .bind(target_user_id)
+        .bind(circle.as_str())
+        .bind(target_user_id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx),
@@ -413,7 +413,7 @@ async fn scoped_member_recheck_err(
             "SELECT role FROM context.document_members WHERE document_id = $1::uuid AND user_id = $2",
         )
         .bind(document_id.as_uuid())
-        .bind(target_user_id)
+        .bind(target_user_id.as_uuid())
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx),
@@ -436,14 +436,13 @@ async fn mutate_scoped_member_role(
     tx: &mut Transaction<'_, Postgres>,
     scope: MemberScope<'_>,
     caller_user_id: UserId,
-    member: &str,
+    member: &Username,
     new_role: AclRole,
     co_owner_msg: &'static str,
     owner_msg: &'static str,
 ) -> Result<(), AppError> {
     let (target_user_id, current_role) = load_scoped_member(tx, scope, member).await?;
-    if current_role.is_owner() && target_user_id != caller_user_id.as_uuid() && !new_role.is_owner()
-    {
+    if current_role.is_owner() && target_user_id != caller_user_id && !new_role.is_owner() {
         return Err(AppError::tool(ErrorCode::CannotModifyCoOwner, co_owner_msg));
     }
     if current_role != new_role {
@@ -451,8 +450,8 @@ async fn mutate_scoped_member_role(
             MemberScope::Circle(circle) => sqlx::query(
                 "UPDATE context.circle_members SET role = $3 WHERE circle = $1 AND user_id = $2",
             )
-            .bind(circle)
-            .bind(target_user_id)
+            .bind(circle.as_str())
+            .bind(target_user_id.as_uuid())
             .bind(new_role.as_str())
             .execute(&mut **tx)
             .await
@@ -461,7 +460,7 @@ async fn mutate_scoped_member_role(
                 "UPDATE context.document_members SET role = $3 WHERE document_id = $1::uuid AND user_id = $2",
             )
             .bind(document_id.as_uuid())
-            .bind(target_user_id)
+            .bind(target_user_id.as_uuid())
             .bind(new_role.as_str())
             .execute(&mut **tx)
             .await
@@ -472,7 +471,7 @@ async fn mutate_scoped_member_role(
                 tx,
                 scope,
                 target_user_id,
-                Some(caller_user_id.as_uuid()),
+                Some(caller_user_id),
                 co_owner_msg,
                 owner_msg,
             )
@@ -518,49 +517,50 @@ pub async fn list_circles(
                     return Ok(Vec::new());
                 }
 
-                let names: Vec<String> = circle_rows.iter().map(|r| r.get("name")).collect();
+                let names: Vec<CircleName> = circle_rows
+                    .iter()
+                    .map(|r| r.validated("name"))
+                    .collect::<Result<Vec<_>, AppError>>()?;
                 let (mut members_by_circle, mut my_roles) =
                     load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
-                let counts: HashMap<String, i64> = sqlx::query(
+                let raw_names: Vec<&str> = names.iter().map(CircleName::as_str).collect();
+                let counts: HashMap<CircleName, i64> = sqlx::query(
                     "SELECT ic.circle, COUNT(*)::bigint AS cnt
                      FROM context.document_circles ic
                      JOIN context.documents i ON i.id = ic.document_id
                      WHERE ic.circle = ANY($1::text[]) AND i.archived_at IS NULL
                      GROUP BY ic.circle",
                 )
-                .bind(&names)
+                .bind(&raw_names)
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
                 .into_iter()
-                .map(|cr| (cr.get("circle"), cr.get("cnt")))
-                .collect();
+                .map(|cr| Ok((cr.validated("circle")?, cr.get("cnt"))))
+                .collect::<Result<HashMap<_, _>, AppError>>()?;
 
-                circle_rows
+                Ok(circle_rows
                     .into_iter()
-                    .filter_map(|r| {
-                        let name: String = r.get("name");
+                    .zip(names)
+                    .filter_map(|(r, circle_name)| {
                         // Omit circles whose caller membership vanished under READ COMMITTED
                         // between the circle query and roster query (never emit an empty role).
-                        let my_role = my_roles.remove(&name)?;
-                        let members = members_by_circle.remove(&name).unwrap_or_default();
-                        let document_count = counts.get(&name).copied().unwrap_or(0);
-                        Some(
-                            r.validated::<CircleName>("name")
-                                .map(|circle_name| CircleDetail {
-                                    my_role: Some(my_role),
-                                    member_count: members.len() as i64,
-                                    document_count: Some(document_count),
-                                    name: circle_name,
-                                    description: r.get("description"),
-                                    auto_co_own: r.get("auto_co_own"),
-                                    members,
-                                    created_at: r.timestamp("created_at"),
-                                    archived_at: r.opt_timestamp("archived_at"),
-                                }),
-                        )
+                        let my_role = my_roles.remove(&circle_name)?;
+                        let members = members_by_circle.remove(&circle_name).unwrap_or_default();
+                        let document_count = counts.get(&circle_name).copied().unwrap_or(0);
+                        Some(CircleDetail {
+                            my_role: Some(my_role),
+                            member_count: members.len() as i64,
+                            document_count: Some(document_count),
+                            name: circle_name,
+                            description: r.get("description"),
+                            auto_co_own: r.get("auto_co_own"),
+                            members,
+                            created_at: r.timestamp("created_at"),
+                            archived_at: r.opt_timestamp("archived_at"),
+                        })
                     })
-                    .collect::<Result<Vec<_>, AppError>>()
+                    .collect())
             })
         })
         .await
@@ -569,7 +569,7 @@ pub async fn list_circles(
 pub async fn create_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    name: String,
+    name: CircleName,
     description: String,
     auto_co_own: bool,
     detail_options: CircleDetailOptions,
@@ -581,7 +581,7 @@ pub async fn create_circle(
                 sqlx::query(
                     "INSERT INTO context.circles (name, description, auto_co_own) VALUES ($1, $2, $3)",
                 )
-                .bind(&name)
+                .bind(name.as_str())
                 .bind(&description)
                 .bind(auto_co_own)
                 .execute(&mut **tx)
@@ -596,7 +596,7 @@ pub async fn create_circle(
 pub async fn update_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    name: String,
+    name: CircleName,
     description: Option<String>,
     auto_co_own: Option<bool>,
     archived_err_code: ErrorCode,
@@ -625,7 +625,7 @@ pub async fn update_circle(
                          auto_co_own = COALESCE($3::boolean, auto_co_own)
                      WHERE name = $1 AND archived_at IS NULL",
                 )
-                .bind(&name)
+                .bind(name.as_str())
                 .bind(description.as_deref())
                 .bind(auto_co_own)
                 .execute(&mut **tx)
@@ -654,7 +654,7 @@ pub async fn update_circle(
 pub async fn set_circle_archived(
     pools: &DbPools,
     ctx: &TxContext,
-    name: String,
+    name: CircleName,
     archive: bool,
     confirm_share_secret: bool,
     detail_options: CircleDetailOptions,
@@ -693,7 +693,7 @@ pub async fn set_circle_archived(
                     "UPDATE context.circles SET archived_at = NULL WHERE name = $1"
                 };
                 let upd = sqlx::query(sql)
-                    .bind(&name)
+                    .bind(name.as_str())
                     .execute(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -761,8 +761,8 @@ pub async fn invite_circle_member(
                 sqlx::query(
                     "INSERT INTO context.circle_members (circle, user_id, role) VALUES ($1, $2, $3)",
                 )
-                .bind(&circle)
-                .bind(target_user_id)
+                .bind(circle.as_str())
+                .bind(target_user_id.as_uuid())
                 .bind(role.as_str())
                 .execute(&mut **tx)
                 .await
@@ -777,8 +777,8 @@ pub async fn invite_circle_member(
 pub async fn set_circle_member_role(
     pools: &DbPools,
     ctx: &TxContext,
-    circle: String,
-    member: String,
+    circle: CircleName,
+    member: Username,
     new_role: AclRole,
     archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
@@ -814,8 +814,8 @@ pub async fn set_circle_member_role(
 pub async fn remove_circle_member(
     pools: &DbPools,
     ctx: &TxContext,
-    circle: String,
-    member: String,
+    circle: CircleName,
+    member: Username,
     archived_err_code: ErrorCode,
     detail_options: CircleDetailOptions,
 ) -> Result<RemoveCircleMemberResult, AppError> {
@@ -846,8 +846,8 @@ pub async fn remove_circle_member(
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2",
                 )
-                .bind(&circle)
-                .bind(target_user_id)
+                .bind(circle.as_str())
+                .bind(target_user_id.as_uuid())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -877,7 +877,7 @@ pub async fn remove_circle_member(
 pub async fn leave_circle(
     pools: &DbPools,
     ctx: &TxContext,
-    circle: String,
+    circle: CircleName,
 ) -> Result<LeaveCircleResult, AppError> {
     let caller_user_id = ctx.user_id;
     pools
@@ -888,7 +888,7 @@ pub async fn leave_circle(
                             context.my_circle_access_any(name) AS my_access
                      FROM context.circles WHERE name = $1",
                 )
-                .bind(&circle)
+                .bind(circle.as_str())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
@@ -897,7 +897,7 @@ pub async fn leave_circle(
                 if circle_row.get::<i16, _>("my_access") >= 3 {
                     let _ =
                         sqlx::query("SELECT name FROM context.circles WHERE name = $1 FOR UPDATE")
-                            .bind(&circle)
+                            .bind(circle.as_str())
                             .fetch_optional(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?
@@ -907,13 +907,12 @@ pub async fn leave_circle(
                 }
 
                 let detached_document_count =
-                    count_detached_documents_for_departure(tx, &circle, caller_user_id.as_uuid())
-                        .await?;
+                    count_detached_documents_for_departure(tx, &circle, caller_user_id).await?;
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members
                      WHERE circle = $1 AND user_id = context.acting_user_id()",
                 )
-                .bind(&circle)
+                .bind(circle.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -986,13 +985,12 @@ async fn finish_document_acl(
     order: MemberOrder,
     has_attached_secret: Option<bool>,
 ) -> Result<DocumentAclResult, AppError> {
-    let my_access: Option<String> =
-        sqlx::query_scalar("SELECT context.my_document_access_name($1::uuid)")
-            .bind(document_id.as_uuid())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-    let my_access = my_access.as_deref().map(parse_acl_role).transpose()?;
+    let row = sqlx::query("SELECT context.my_document_access_name($1::uuid) AS my_access")
+        .bind(document_id.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    let my_access: Option<AclRole> = row.opt_validated("my_access")?;
     if my_access.is_none() {
         return Ok(DocumentAclResult {
             document_id,
@@ -1015,13 +1013,13 @@ async fn finish_document_acl(
 async fn document_circle_exists(
     tx: &mut Transaction<'_, Postgres>,
     document_id: DocumentUuid,
-    circle: &str,
+    circle: &CircleName,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM context.document_circles WHERE document_id = $1::uuid AND circle = $2)",
     )
     .bind(document_id.as_uuid())
-    .bind(circle)
+    .bind(circle.as_str())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)
@@ -1029,10 +1027,10 @@ async fn document_circle_exists(
 
 async fn circle_has_secret(
     tx: &mut Transaction<'_, Postgres>,
-    circle: &str,
+    circle: &CircleName,
 ) -> Result<bool, AppError> {
     sqlx::query_scalar("SELECT context.circle_has_secret($1)")
-        .bind(circle)
+        .bind(circle.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
@@ -1091,7 +1089,7 @@ pub async fn add_document_member(
                     "INSERT INTO context.document_members (document_id, user_id, role) VALUES ($1::uuid, $2, $3)",
                 )
                 .bind(params.document_id.as_uuid())
-                .bind(target_user_id)
+                .bind(target_user_id.as_uuid())
                 .bind(params.role.as_str())
                 .execute(&mut **tx)
                 .await
@@ -1107,7 +1105,7 @@ pub async fn set_document_member_role(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: DocumentUuid,
-    member: String,
+    member: Username,
     new_role: AclRole,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
@@ -1143,7 +1141,7 @@ pub async fn remove_document_member(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: DocumentUuid,
-    member: String,
+    member: Username,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
     pools
@@ -1171,7 +1169,7 @@ pub async fn remove_document_member(
                     "DELETE FROM context.document_members WHERE document_id = $1::uuid AND user_id = $2",
                 )
                 .bind(document_id.as_uuid())
-                .bind(target_user_id)
+                .bind(target_user_id.as_uuid())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1246,7 +1244,7 @@ pub async fn link_document_circle(
                     "SELECT archived_at, context.my_circle_access(name) AS circle_access
                      FROM context.circles WHERE name = $1",
                 )
-                .bind(&params.circle)
+                .bind(params.circle.as_str())
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?
@@ -1298,7 +1296,7 @@ pub async fn link_document_circle(
                     "INSERT INTO context.document_circles (document_id, circle, access) VALUES ($1::uuid, $2, $3)",
                 )
                 .bind(params.document_id.as_uuid())
-                .bind(&params.circle)
+                .bind(params.circle.as_str())
                 .bind(params.access.as_str())
                 .execute(&mut **tx)
                 .await
@@ -1314,7 +1312,7 @@ pub async fn set_document_circle_access(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: DocumentUuid,
-    circle: String,
+    circle: CircleName,
     access: CircleAccess,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
@@ -1333,7 +1331,7 @@ pub async fn set_document_circle_access(
                     "UPDATE context.document_circles SET access = $3 WHERE document_id = $1::uuid AND circle = $2",
                 )
                 .bind(document_id.as_uuid())
-                .bind(&circle)
+                .bind(circle.as_str())
                 .bind(access.as_str())
                 .execute(&mut **tx)
                 .await
@@ -1364,7 +1362,7 @@ pub async fn unlink_document_circle(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: DocumentUuid,
-    circle: String,
+    circle: CircleName,
     order: MemberOrder,
 ) -> Result<DocumentAclResult, AppError> {
     pools
@@ -1382,7 +1380,7 @@ pub async fn unlink_document_circle(
 
                 let circle_access: i16 =
                     sqlx::query_scalar("SELECT context.my_circle_access($1)")
-                        .bind(&circle)
+                        .bind(circle.as_str())
                         .fetch_one(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1402,7 +1400,7 @@ pub async fn unlink_document_circle(
                     "DELETE FROM context.document_circles WHERE document_id = $1::uuid AND circle = $2",
                 )
                 .bind(document_id.as_uuid())
-                .bind(&circle)
+                .bind(circle.as_str())
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
@@ -1489,7 +1487,7 @@ pub async fn move_document_space(
                 if is_move {
                     // Canonical lock order: lock target circle FOR SHARE before locking document FOR UPDATE.
                     let _ = sqlx::query("SELECT 1 FROM context.circles WHERE name = $1 FOR SHARE")
-                        .bind(&params.target_space)
+                        .bind(params.target_space.as_str())
                         .fetch_optional(&mut **tx)
                         .await
                         .map_err(AppError::from_sqlx)?;
@@ -1545,15 +1543,15 @@ pub async fn move_document_space(
                     if is_move {
                         let skip_confirm = params
                             .skip_secret_confirm_space
-                            .as_deref()
-                            .is_some_and(|sp| sp == params.target_space);
+                            .as_ref()
+                            .is_some_and(|sp| sp == &params.target_space);
                         if has_secret == Some(true) && !skip_confirm && !params.confirm_share_secret
                         {
                             // Plain SELECT (not FOR SHARE) so write-only circle members still see active circles via rls_circles_select.
                             let target_is_active_circle: bool = sqlx::query_scalar(
                                 "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1 AND archived_at IS NULL)",
                             )
-                            .bind(&params.target_space)
+                            .bind(params.target_space.as_str())
                             .fetch_one(&mut **tx)
                             .await
                             .map_err(AppError::from_sqlx)?;
@@ -1604,7 +1602,7 @@ pub async fn move_document_space(
                              RETURNING space, title, version, updated_at",
                         )
                         .bind(params.document_id.as_uuid())
-                        .bind(&params.target_space)
+                        .bind(params.target_space.as_str())
                         .bind(params.expected_version)
                         .fetch_one(&mut **tx)
                         .await
