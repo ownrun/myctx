@@ -29,29 +29,19 @@ Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-s
 
 <a name="index-pdf-text-and-scans"></a>
 
-## 3. Index PDF text and scans
+## 3. Search inside files
 
-The [worker](../operations.md) always reads text and JSON files that are stored unencrypted and not marked as secret. It reads the text files of encrypted stores and secret files only if you add the PDF service below, or turn on embeddings for the files.
+| File | Found by its contents |
+| --- | --- |
+| Text and JSON, stored unencrypted and not marked as secret | Always |
+| Text and JSON in an encrypted store, or marked as secret | Only with [embeddings](#optional-semantic-search) for files |
+| PDFs and scans | Only if [Paperless-ngx](../using.md#import) supplies their text |
 
-PDFs are off by default. The [PDF worker](../../server/myctx/src/pdf.rs) sends every stored PDF to an isolated local [extractor](../../examples/integrations/pdf/extract.py) (embedded text plus Tesseract OCR; no ports, database credentials, or blob access).
+Every file can be found by its name and description. Embeddings do not read PDFs. They work with the text that is already saved.
 
-Paperless imports can supply unpaginated OCR directly with the file reference. When a stored PDF is extracted, its numbered pages replace that fallback. Other formats remain searchable by filename and description.
+The worker reads files of up to 2 MiB and saves their text in `vault.file_pages`. It is plaintext there, even for encrypted or secret files. Text that was saved before you encrypt a file or mark it as secret stays there ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
 
-Extracted text, including protected file text, is plaintext in `vault.file_pages`, even with encrypted blobs. Text that was saved before you encrypt a file or mark it as secret stays there ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
-
-Add `compose.pdf.yaml` to `COMPOSE_FILE` in `examples/integrations/docker/.env` (`COMPOSE_FILE=docker-compose.yml:compose.pdf.yaml`):
-
-```sh
-cd examples/integrations/docker
-docker compose build pdf
-docker compose up -d pdf worker
-```
-
-OCR languages: rebuild with the `OCR_PACKAGES` build argument (`tesseract-ocr-eng tesseract-ocr-deu`) and `OCR_LANGUAGES` (`eng+deu`). On systemd, bind the extractor to loopback and set `MYCTX_PDF_EXTRACTOR_URL=http://127.0.0.1:8092/extract`.
-
-**Verify.** Upload [`examples/demo/home-policy.pdf`](../../examples/demo/home-policy.pdf) and search **Files** for `DEMO-1042`. Encrypted, damaged, oversized, or slow PDFs may yield no text.
-
-**Purge.** Remove the overlay, disable file indexing and stop the workers. Run `TRUNCATE vault.file_pages;` as the database owner. This also clears page vectors and imported OCR. Paperless references without a local PDF cannot rebuild OCR automatically.
+**Purge.** Stop the workers and run `TRUNCATE vault.file_pages;` as the database owner. This also clears page vectors and imported OCR. The worker saves the text of the files above again when it starts. Paperless references without a stored file cannot rebuild their text automatically.
 
 <a name="optional-semantic-search"></a>
 

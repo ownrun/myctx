@@ -171,7 +171,7 @@ docker build -f Dockerfile -t myctx:local ../../.. &&
 <a name="33-choose-optional-compose-overlays"></a>
 <a name="compose-overlays"></a>
 
-Keyword search and local file storage work without extras. If you want [semantic search](#embeddings-and-semantic-search), [PDF text extraction](operations/search.md#index-pdf-text-and-scans) or [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores), prepare the overlays before starting PostgreSQL.
+Keyword search and local file storage work without extras. If you want [semantic search](#embeddings-and-semantic-search) or [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores), prepare the overlays before starting PostgreSQL.
 
 <details>
 <summary>Combine optional Compose overlays</summary>
@@ -467,7 +467,6 @@ Save a fictional record such as "The bicycle is locked beside the station." Wait
 
 ### 7.5 Storage and other features
 
-- Configure [PDF text and OCR](operations/search.md#index-pdf-text-and-scans).
 - Set [server and per-user quotas](operations/quotas.md) for records, attachments, and embedding requests.
 - Enable [storage encryption](operations/storage.md).
 - Connect [IMAP and Paperless-ngx](operations.md#enable-imap-or-paperless-ngx).

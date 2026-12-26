@@ -21,7 +21,7 @@ if MYCTX_IMAGE="" docker compose config -q 2>"$scratch/unset-image"; then
 fi
 grep -q MYCTX_IMAGE "$scratch/unset-image"
 MYCTX_EMBEDDING_URL=https://encoder.example.com MYCTX_EMBEDDING_MODEL=demo MYCTX_EMBEDDING_DIMENSIONS=384 \
-  docker compose -f docker-compose.yml -f compose.embeddings.yaml -f compose.pdf.yaml -f compose.s3.yaml config -q
+  docker compose -f docker-compose.yml -f compose.embeddings.yaml -f compose.s3.yaml config -q
 
 # Poll more often during startup only, including after the volume restart.
 cat > docker-compose.override.yml <<'YAML'

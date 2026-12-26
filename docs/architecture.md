@@ -4,7 +4,7 @@
 
 ## 1. System topology and components
 
-![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports, PDF text extraction and embeddings are optional.](assets/overview.svg)
+![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports and embeddings are optional.](assets/overview.svg)
 
 One Rust binary serves:
 
@@ -18,7 +18,6 @@ PostgreSQL 18 and blob storage [hold all data](#where-data-lives). Outside the s
 
 - **Identity provider** (required): OIDC login and MCP OAuth 2.1 tokens ([Decision 0002](decisions/0002-external-authorization.md)).
 - **Source connectors** (optional): IMAP and Paperless-ngx.
-- **PDF extractor and OCR** (optional): [isolated local helper](operations/search.md#index-pdf-text-and-scans).
 - **Embedding encoder** (optional): model for [semantic search](operations/search.md#optional-semantic-search).
 
 Any replica can handle the next request. File links, multipart uploads
@@ -167,7 +166,7 @@ and the [search quality research](research/search-quality.md).
 [`database/sql/tables/`](../database/sql/tables/) shows the tables of each schema:
 
 - **`context`**: users, documents, revisions, circles, grants, links, audit events, vectors.
-- **`vault`**: encrypted secret values, file metadata, extracted PDF text.
+- **`vault`**: encrypted secret values, file metadata, text extracted from files.
 - **`mcp`**: identities, invites, sessions, auth audit.
 - **`ingest`**: sources, encrypted connector credentials, feed triage.
 - **Blob stores**: immutable contents, [shared by all files that have them](decisions/0015-shared-contents.md), on local disk (plaintext or [encrypted](operations/storage.md#operate-encrypted-local-blob-stores)) or in [encrypted S3](operations/storage.md#operate-encrypted-s3-blob-stores).
@@ -192,7 +191,7 @@ The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 p
 | AI model providers | Scopes separate notes (`context:*`), ordinary files (`vault:*`) and sources (`sources:*`). No scope opens a secret. Each field or file needs [an approval](permissions.md#files-and-secrets). | An assistant with `context:read` sees the names of secret fields and files and can ask for them. Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext. Small files that older versions kept in PostgreSQL are not encrypted until you [move them](operations/storage.md#migrate-verify-and-collect-blobs). |
 | Secret values | Encrypted before they reach PostgreSQL and bound to their document and field. A database copy does not reveal them if the [key](operations/secrets.md#enable-secrets) is stored separately. | [Who can still read them](operations/secrets.md#what-is-encrypted). Field names stay readable. |
-| PDF text and OCR | Isolated worker without DB credentials; results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
+| Text of files | Results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
 | Semantic search encoder | Enrollment and `no-embed` cover documents and their attachments. [Provider rules](setup.md#embeddings-and-semantic-search) govern file text and secret names. Field values are excluded. | Enrolled titles, passages, and queries go to the encoder. |
 | Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
 
