@@ -2814,6 +2814,7 @@ dependencies = [
  "jsonwebtoken",
  "myctx-blobs",
  "myctx-core",
+ "myctx-database",
  "myctx-database-tests",
  "myctx-files",
  "myctx-http",
@@ -2970,7 +2971,6 @@ version = "0.1.10"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "hex",
  "ipnet",
  "jiff",
  "jiff-sqlx",
@@ -2981,13 +2981,22 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "sqlx",
  "strum",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "myctx-database"
+version = "0.1.10"
+dependencies = [
+ "anyhow",
+ "hex",
+ "sha2 0.11.3",
+ "sqlx",
 ]
 
 [[package]]
@@ -2998,7 +3007,7 @@ dependencies = [
  "futures-util",
  "myctx",
  "myctx-config",
- "myctx-core",
+ "myctx-database",
  "percent-encoding",
  "rstest",
  "sqlx",

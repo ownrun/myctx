@@ -501,7 +501,7 @@ async fn replay(
 #[tokio::test]
 async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::SETUP_SQL).await?;
+        db.admin.execute(myctx_database::SETUP_SQL).await?;
         let owner = myctx::connect(&db.owner_url).await?;
         myctx::cmd_migrate(&owner).await?;
         owner
@@ -525,7 +525,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
             .execute("SELECT format('%I', current_database())")
             .await;
         anyhow::ensure!(planted.is_err(), "the planted functions are not active");
-        admin.execute(myctx::SETUP_SQL).await?;
+        admin.execute(myctx_database::SETUP_SQL).await?;
         admin.close().await?;
 
         // `gc-blobs` opens its own connection and relies on this check alone.
@@ -549,11 +549,11 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
 #[tokio::test]
 async fn migration_reversibility() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::SETUP_SQL).await?;
+        db.admin.execute(myctx_database::SETUP_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
         let mut run = Vec::new();
-        for up in myctx::up_migrations() {
-            let down = myctx::MIGRATOR
+        for up in myctx_database::up_migrations() {
+            let down = myctx_database::MIGRATOR
                 .iter()
                 .find(|m| m.version == up.version && m.migration_type.is_down_migration())
                 .with_context(|| format!("missing down migration {}", up.version))?;
@@ -624,12 +624,12 @@ async fn cancelled_fixture_releases_databases_and_roles() -> Result<()> {
 #[tokio::test]
 async fn names_become_the_people_who_had_them() -> Result<()> {
     exclusive(async |db| {
-        db.admin.execute(myctx::SETUP_SQL).await?;
+        db.admin.execute(myctx_database::SETUP_SQL).await?;
         let mut conn = PgConnection::connect(&db.owner_url).await?;
-        for up in myctx::up_migrations().filter(|m| m.version < 20261228000001) {
+        for up in myctx_database::up_migrations().filter(|m| m.version < 20261228000001) {
             apply(&mut conn, up).await?;
         }
-        let up = myctx::up_migrations()
+        let up = myctx_database::up_migrations()
             .find(|m| m.version == 20261228000001)
             .context("missing migration")?;
         // `lee` became `harvey`, and later someone else took the name `lee`.

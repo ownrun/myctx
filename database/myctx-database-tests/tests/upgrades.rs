@@ -24,7 +24,7 @@ async fn setup_sql_sets_up_and_corrects() -> Result<()> {
                 name = db.name
             )))
             .await?;
-        db.admin.execute(myctx::SETUP_SQL).await?;
+        db.admin.execute(myctx_database::SETUP_SQL).await?;
 
         let roles: Vec<String> = sqlx::query_scalar(
             "SELECT concat_ws(' ', rolname,
@@ -95,7 +95,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
         ] {
             conn.execute(prepare).await?;
             let error = conn
-                .execute(myctx::SETUP_SQL)
+                .execute(myctx_database::SETUP_SQL)
                 .await
                 .err()
                 .context("accepted")?;
@@ -107,7 +107,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
         }
         conn.execute("DROP TABLE public.recipes; ALTER ROLE provider CREATEDB; SET ROLE provider")
             .await?;
-        conn.execute(myctx::SETUP_SQL).await?;
+        conn.execute(myctx_database::SETUP_SQL).await?;
         let connects: bool = sqlx::query_scalar(
             "SELECT has_database_privilege(current_user, current_database(), 'CONNECT')
                     AND NOT pg_has_role(current_user, 'context', 'USAGE')
@@ -120,7 +120,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
             "the administrator is locked out or kept the rights of context"
         );
         // Again, now that the database belongs to context.
-        conn.execute(myctx::SETUP_SQL).await?;
+        conn.execute(myctx_database::SETUP_SQL).await?;
         conn.execute("RESET ROLE; DROP OWNED BY provider; DROP ROLE provider")
             .await?;
         Ok(())
@@ -138,7 +138,7 @@ async fn migrator_and_revert() -> Result<()> {
             .context("loaded the rules without the roles")?;
         assert!(format!("{error:#}").contains("Create the roles first"));
 
-        db.admin.execute(myctx::SETUP_SQL).await?;
+        db.admin.execute(myctx_database::SETUP_SQL).await?;
         // setup.sql revokes these too, but an upgrade through `db bootstrap` does not run it again.
         db.admin
             .execute(sqlx::AssertSqlSafe(format!(

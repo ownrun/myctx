@@ -4,16 +4,12 @@ use std::fs;
 use anyhow::{Context, Result};
 use clap::Args;
 use myctx_core::config::{Config, load_secrets_key_from_env};
-use myctx_core::schema::{self, loaded_rules_version, rules_version};
-pub use myctx_core::schema::{MIGRATOR, up_migrations};
+use myctx_database::{MIGRATOR, loaded_rules_version, rules_version, up_migrations};
 use myctx_files::assert_db_owner_context;
 use myctx_store::secrets::{self, SecretCipher};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection as _, PgPool, Row};
 use uuid::Uuid;
-
-/// Roles, extensions and owner of the database.
-pub const SETUP_SQL: &str = include_str!("../../../../database/sql/setup.sql");
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
@@ -121,7 +117,7 @@ pub async fn assert_owner_role(pool: &PgPool) -> Result<()> {
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
     // Closing the connection releases the locks, also after an error.
     let mut conn = pool.acquire().await?.detach();
-    schema::migrate(&mut conn).await?;
+    myctx_database::migrate(&mut conn).await?;
     conn.close().await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
@@ -389,7 +385,7 @@ pub async fn cmd_revert(pool: &PgPool, args: &RevertArgs) -> Result<()> {
     }
 
     let mut conn = pool.acquire().await?.detach();
-    schema::revert(&mut conn, target).await?;
+    myctx_database::revert(&mut conn, target).await?;
     conn.close().await?;
     println!(
         "Reverted {} migration(s) down to version {target}. Now nobody but the owner has access. Run `myctx db migrate` of the version you go back to.",

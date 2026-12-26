@@ -56,7 +56,7 @@ async fn cli_lifecycle() -> Result<()> {
         assert_eq!(status, run(&["status"])?);
         assert_eq!(
             status.lines().filter(|l| l.starts_with("applied ")).count(),
-            myctx::up_migrations().count()
+            myctx_database::up_migrations().count()
         );
         run(&["db", "check"])?;
         db.admin
@@ -75,13 +75,13 @@ async fn cli_lifecycle() -> Result<()> {
             Some("Refusing to revert without --yes"),
         )?;
         assert_eq!(run(&["db", "status"])?, status);
-        let barrier = myctx::MIGRATOR
+        let barrier = myctx_database::MIGRATOR
             .iter()
             .filter(|m| irreversible(m))
             .map(|m| m.version)
             .max()
             .unwrap_or(0);
-        if myctx::up_migrations().any(|m| m.version > barrier) {
+        if myctx_database::up_migrations().any(|m| m.version > barrier) {
             run(&["db", "revert", "--to", &barrier.to_string(), "--yes"])?;
             assert_ne!(run(&["db", "status"])?, status);
             run(&["db", "migrate"])?;

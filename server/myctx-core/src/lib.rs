@@ -3,7 +3,6 @@ pub mod db;
 pub mod error;
 pub mod net;
 pub mod row;
-pub mod schema;
 pub mod time;
 pub mod types;
 pub mod uuids;

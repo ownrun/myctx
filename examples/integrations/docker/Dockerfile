@@ -50,8 +50,8 @@ RUN set -eu; \
 FROM base AS web
 ARG TARGETARCH
 COPY Cargo.toml Cargo.lock ./
-COPY --parents database/myctx-database-tests/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
-RUN for crate in database/myctx-database-tests server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
+COPY --parents database/*/Cargo.toml server/*/Cargo.toml webapp/myctx-browser-tests/Cargo.toml ./
+RUN for crate in database/* server/* webapp/myctx-browser-tests; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done && \
     mkdir -p server/myctx-api-tests/benches/search && touch server/myctx-api-tests/benches/search/main.rs
 COPY domain ./domain
 COPY webapp/myctx-text ./webapp/myctx-text
@@ -76,6 +76,7 @@ FROM base AS builder
 ARG TARGETARCH
 # Copy workspace manifests and crates required to build the unified myctx binary.
 COPY Cargo.toml Cargo.lock ./
+COPY database/myctx-database ./database/myctx-database
 COPY database/myctx-database-tests/Cargo.toml ./database/myctx-database-tests/
 COPY database/myctx-database-tests/src/lib.rs ./database/myctx-database-tests/src/
 COPY database/sql/setup.sql ./database/sql/
