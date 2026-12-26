@@ -1,0 +1,194 @@
+-- Lists what is wrong with the roles and rights in this database. No rows means all is well.
+-- `myctx db check` runs it as the owner, the server as its own login. That login cannot use the
+-- schemas `context` and `vault`, so this only reads the catalog and never casts names to objects.
+WITH role AS (
+  SELECT * FROM pg_roles
+  WHERE rolname IN ('context', 'myctx_mcp', 'myctx_user')
+),
+
+request_role AS (
+  SELECT * FROM role
+  WHERE rolname <> 'context'
+),
+
+relation AS (
+  SELECT
+    c.oid,
+    c.relkind,
+    c.relrowsecurity,
+    n.nspname AS schema_name,
+    n.nspname || '.' || c.relname AS name
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname IN ('context', 'vault', 'mcp', 'ingest') AND c.relkind IN ('r', 'p', 'v')
+),
+
+expected_table (role_name, name, rights) AS (
+  VALUES
+    ('myctx_mcp', 'mcp.auth_audit_log', 'SELECT, INSERT'),
+    ('myctx_mcp', 'mcp.auth_transactions', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_mcp', 'mcp.blob_upload_parts', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_mcp', 'mcp.blob_uploads', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_mcp', 'mcp.logout_token_jtis', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_mcp', 'mcp.user_identities', 'SELECT'),
+    ('myctx_mcp', 'mcp.user_invites', 'SELECT'),
+    ('myctx_mcp', 'mcp.users_ro', 'SELECT'),
+    ('myctx_mcp', 'mcp.web_sessions', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.audit_log', 'SELECT'),
+    ('myctx_user', 'context.circle_members', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.circles', 'SELECT, INSERT, UPDATE'),
+    ('myctx_user', 'context.document_circles', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.document_links', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.document_members', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'context.documents', 'SELECT, INSERT, UPDATE'),
+    ('myctx_user', 'context.user_directory', 'SELECT'),
+    ('myctx_user', 'ingest.sources', 'SELECT, INSERT, UPDATE, DELETE'),
+    ('myctx_user', 'vault.files', 'SELECT, INSERT, UPDATE'),
+    ('myctx_user', 'vault.secret_versions', 'SELECT'),
+    ('myctx_user', 'vault.secrets', 'SELECT, INSERT, UPDATE')
+),
+
+expected_function (role_name, name, allowed) AS (
+  VALUES
+    ('myctx_mcp', 'context.assert_upload_publishable(uuid, text)', false),
+    ('myctx_mcp', 'ingest.sources_to_sync()', true),
+    ('myctx_mcp', 'mcp.check_file_published(uuid)', true),
+    ('myctx_user', 'context.assert_upload_publishable(uuid, text)', true),
+    ('myctx_user', 'mcp.check_file_published(uuid)', false)
+),
+
+found_function AS (
+  SELECT
+    p.oid,
+    format('%s.%s(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes)) AS name
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname IN ('context', 'mcp', 'ingest')
+),
+
+wrong_role AS (
+  SELECT
+    rolname,
+    concat_ws(
+      ', ',
+      CASE WHEN rolsuper THEN 'SUPERUSER' END,
+      CASE WHEN rolcreatedb THEN 'CREATEDB' END,
+      CASE WHEN rolcreaterole THEN 'CREATEROLE' END,
+      CASE WHEN rolreplication THEN 'REPLICATION' END,
+      CASE WHEN rolbypassrls THEN 'BYPASSRLS' END,
+      CASE WHEN rolcanlogin AND rolname = 'myctx_user' THEN 'LOGIN' END,
+      CASE WHEN rolinherit AND rolname <> 'context' THEN 'INHERIT' END
+    ) AS attributes
+  FROM role
+),
+
+schema_usage AS (
+  SELECT
+    r.rolname,
+    n.nspname,
+    has_schema_privilege(r.oid, n.oid, 'USAGE') AS actual,
+    CASE r.rolname
+      WHEN 'myctx_mcp' THEN n.nspname IN ('mcp', 'ingest')
+      ELSE n.nspname IN ('context', 'vault', 'ingest')
+    END AS expected
+  FROM request_role r CROSS JOIN pg_namespace n
+  WHERE n.nspname IN ('context', 'vault', 'mcp', 'ingest')
+)
+
+SELECT 'the role ' || name || ' is missing' AS problem
+FROM unnest(ARRAY['context', 'myctx_mcp', 'myctx_user']) AS name
+WHERE name NOT IN (SELECT rolname FROM role)
+
+UNION ALL
+SELECT rolname || ' must not have ' || attributes
+FROM wrong_role
+WHERE attributes <> ''
+
+UNION ALL
+SELECT 'myctx_mcp cannot switch to myctx_user'
+FROM request_role login JOIN request_role target ON target.rolname = 'myctx_user'
+WHERE login.rolname = 'myctx_mcp' AND NOT pg_has_role(login.oid, target.oid, 'SET')
+
+-- `myctx_vault` is left over from versions up to v0.1.10. It can do no more than `myctx_user`.
+UNION ALL
+SELECT r.rolname || ' must not be a member of ' || other.rolname
+FROM request_role r JOIN pg_roles other ON pg_has_role(r.oid, other.oid, 'MEMBER')
+WHERE
+  NOT r.rolsuper AND other.oid <> r.oid
+  AND (other.rolname <> 'myctx_vault' OR other.rolsuper OR other.rolbypassrls)
+  AND (r.rolname, other.rolname) <> ('myctx_mcp', 'myctx_user')
+
+UNION ALL
+SELECT 'the database must belong to context, not ' || pg_get_userbyid(datdba)
+FROM pg_database
+WHERE datname = current_database() AND pg_get_userbyid(datdba) <> 'context'
+
+-- Objects of their own could shadow built-in ones inside functions with owner rights.
+UNION ALL
+SELECT r.rolname || ' must not have ' || p || ' on the database'
+FROM request_role r CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
+WHERE has_database_privilege(r.oid, current_database(), p)
+
+UNION ALL
+SELECT r.rolname || ' must not have CREATE on the schema ' || n.nspname
+FROM request_role r CROSS JOIN pg_namespace n
+WHERE n.nspname IN ('public', 'context', 'vault', 'mcp', 'ingest') AND has_schema_privilege(r.oid, n.oid, 'CREATE')
+
+UNION ALL
+SELECT 'PUBLIC must not have USAGE on the schema ' || nspname
+FROM pg_namespace
+WHERE nspname IN ('context', 'vault', 'mcp', 'ingest') AND has_schema_privilege('public', oid, 'USAGE')
+
+UNION ALL
+SELECT rolname || CASE WHEN expected THEN ' lacks' ELSE ' must not have' END || ' USAGE on the schema ' || nspname
+FROM schema_usage
+WHERE actual <> expected
+
+UNION ALL
+SELECT r.rolname || ' must not have direct access to ' || t.name
+FROM request_role r JOIN relation t
+  ON
+    CASE r.rolname
+      WHEN 'myctx_mcp' THEN t.schema_name <> 'mcp'
+      ELSE t.schema_name = 'mcp' OR t.name = 'context.users'
+    END
+WHERE
+  has_any_column_privilege(r.oid, t.oid, 'SELECT, INSERT, UPDATE')
+  OR has_table_privilege(r.oid, t.oid, 'DELETE, TRUNCATE')
+
+UNION ALL
+SELECT
+  CASE
+    WHEN t.oid IS null THEN e.name || ' is missing'
+    ELSE
+      e.role_name || ' has ' || coalesce(actual.rights, 'no rights') || ' on ' || e.name || ' instead of ' || e.rights
+  END
+FROM expected_table e
+LEFT JOIN relation t ON t.name = e.name
+LEFT JOIN request_role r ON r.rolname = e.role_name
+CROSS JOIN
+  LATERAL (
+    SELECT string_agg(p, ', ' ORDER BY position) AS rights
+    FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) WITH ORDINALITY AS privilege (p, position)
+    WHERE
+      CASE
+        WHEN p IN ('DELETE', 'TRUNCATE') THEN has_table_privilege(r.oid, t.oid, p)
+        ELSE has_any_column_privilege(r.oid, t.oid, p)
+      END
+  ) actual
+WHERE actual.rights IS DISTINCT FROM e.rights
+
+UNION ALL
+SELECT
+  CASE
+    WHEN f.oid IS null THEN e.name || ' is missing'
+    ELSE e.role_name || CASE WHEN e.allowed THEN ' cannot' ELSE ' must not' END || ' run ' || e.name
+  END
+FROM expected_function e
+LEFT JOIN request_role r ON r.rolname = e.role_name
+LEFT JOIN found_function f ON f.name = e.name
+WHERE has_function_privilege(r.oid, f.oid, 'EXECUTE') IS DISTINCT FROM e.allowed
+
+-- No request role reads `context.users`, so it has no row rules.
+UNION ALL
+SELECT 'row-level security is off for ' || name
+FROM relation
+WHERE relkind IN ('r', 'p') AND schema_name <> 'mcp' AND name <> 'context.users' AND NOT relrowsecurity

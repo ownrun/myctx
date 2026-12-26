@@ -99,7 +99,26 @@ pub async fn check_version(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Bring the tables and rules to the version of this binary, or change nothing.
+async fn access_problems(db: impl PgExecutor<'_>) -> Result<Vec<String>> {
+    sqlx::query_scalar(include_str!("../../sql/check.sql"))
+        .fetch_all(db)
+        .await
+        .context("failed to check the roles and rights in the database")
+}
+
+/// Refuse a database whose roles or rights were changed. The owner and the server can both ask.
+pub async fn check_access(db: impl PgExecutor<'_>) -> Result<()> {
+    let problems = access_problems(db).await?;
+    anyhow::ensure!(
+        problems.is_empty(),
+        "the roles or rights in the database are wrong: {}. Load the output of `myctx db setup-sql` with psql as the administrator, then run `myctx db migrate`. Undo by hand what is still wrong",
+        problems.join("; ")
+    );
+    Ok(())
+}
+
+/// Bring the tables and rules to the version of this binary, or change nothing. Load the rules
+/// again if someone changed the rights.
 ///
 /// This takes the connection because sqlx may still hold a lock on it after an error.
 pub async fn migrate(mut conn: PgConnection) -> Result<()> {
@@ -116,7 +135,8 @@ pub async fn migrate(mut conn: PgConnection) -> Result<()> {
         None
     };
     let outdated = newest != up_migrations().map(|m| m.version).max()
-        || loaded_rules_version(&mut *tx).await? != Some(rules_version());
+        || loaded_rules_version(&mut *tx).await? != Some(rules_version())
+        || !access_problems(&mut *tx).await?.is_empty();
     // Rules use the tables, so they would block or run during a migration.
     if outdated && newest.is_some() {
         remove_rules(&mut tx).await?;

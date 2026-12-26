@@ -1,6 +1,6 @@
 # Set up the database once, then leave the administrator out
 
-**Accepted.** `setup.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. `setup.sql` is the one definition of the setup. The shared access check and verified remote connections are not built
+**Accepted.** `setup.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. `setup.sql` is the one definition of the setup. `db check` and the server share [one access check](../../database/sql/check.sql). Verified remote connections are not built
 
 ## 1. Context
 
