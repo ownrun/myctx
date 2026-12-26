@@ -31,6 +31,22 @@ pub struct SignIn {
     pub session_cookie: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackRedirectError {
+    SignInCanceled,
+    SignInFailed,
+    MissingAuthCode,
+    ProviderUnreachable,
+    ProviderConfigError,
+    ProviderAuthError,
+    TokenExchangeFailed,
+    MissingIdToken,
+    IdTokenInvalid,
+    SignInInterrupted,
+    UserLookupFailed,
+    SessionCreateFailed,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CallbackError {
     #[error("Invalid sign-in request")]
@@ -44,14 +60,14 @@ pub enum CallbackError {
     #[error("Sign-in requires a redirect")]
     Redirect {
         return_to: String,
-        message: &'static str,
+        error: CallbackRedirectError,
     },
 }
 
-fn retry(return_to: &str, message: &'static str) -> CallbackError {
+fn retry(return_to: &str, error: CallbackRedirectError) -> CallbackError {
     CallbackError::Redirect {
         return_to: return_to.to_owned(),
-        message,
+        error,
     }
 }
 
@@ -177,23 +193,26 @@ async fn consume_and_validate_callback_tx<'a>(
     }
 
     if let Some(err) = q.error.as_deref() {
-        let msg = if err == "access_denied" {
-            "Sign-in was canceled or denied."
+        let code = if err == "access_denied" {
+            CallbackRedirectError::SignInCanceled
         } else {
-            "Upstream sign-in failed."
+            CallbackRedirectError::SignInFailed
         };
-        return Err(retry(&tx.return_to, msg));
+        return Err(retry(&tx.return_to, code));
     }
 
     let Some(upstream_code) = q.code.as_deref().filter(|s| !s.is_empty()) else {
-        return Err(retry(&tx.return_to, "Missing upstream authorization code."));
+        return Err(retry(&tx.return_to, CallbackRedirectError::MissingAuthCode));
     };
 
     let discovery = match discover_oidc_provider(state, provider).await {
         Ok(doc) => doc,
         Err(err) => {
             tracing::error!(provider_id = %provider.config.id, error = %err, "OIDC discovery failed");
-            return Err(retry(&tx.return_to, "Failed to contact identity provider."));
+            return Err(retry(
+                &tx.return_to,
+                CallbackRedirectError::ProviderUnreachable,
+            ));
         }
     };
 
@@ -235,7 +254,7 @@ async fn exchange_callback_code_for_claims(
             tracing::error!(provider_id = %ctx.provider.config.id, error = %err, "token request build failed");
             return Err(retry(
                 &ctx.tx.return_to,
-                "Upstream IdP configuration error.",
+                CallbackRedirectError::ProviderConfigError,
             ));
         }
     };
@@ -258,7 +277,7 @@ async fn exchange_callback_code_for_claims(
                 tracing::error!(provider_id = %ctx.provider.config.id, error = %err, "token client auth failed");
                 return Err(retry(
                     &ctx.tx.return_to,
-                    "Upstream IdP client authentication error.",
+                    CallbackRedirectError::ProviderAuthError,
                 ));
             }
         }
@@ -275,7 +294,7 @@ async fn exchange_callback_code_for_claims(
             tracing::error!(provider_id = %ctx.provider.config.id, error = %err, "token endpoint unreachable");
             return Err(retry(
                 &ctx.tx.return_to,
-                "Failed to contact identity provider.",
+                CallbackRedirectError::ProviderUnreachable,
             ));
         }
     };
@@ -291,7 +310,7 @@ async fn exchange_callback_code_for_claims(
             tracing::warn!(provider_id = %ctx.provider.config.id, error = %err, "OIDC token exchange failed");
             return Err(retry(
                 &ctx.tx.return_to,
-                "Identity provider rejected authorization code.",
+                CallbackRedirectError::TokenExchangeFailed,
             ));
         }
     };
@@ -299,7 +318,7 @@ async fn exchange_callback_code_for_claims(
     let Some(id_token) = token_body.id_token.as_deref() else {
         return Err(retry(
             &ctx.tx.return_to,
-            "Identity provider response missing id_token.",
+            CallbackRedirectError::MissingIdToken,
         ));
     };
 
@@ -317,7 +336,7 @@ async fn exchange_callback_code_for_claims(
             tracing::warn!(provider_id = %ctx.provider.config.id, error = %err, "OIDC id_token verification failed");
             return Err(retry(
                 &ctx.tx.return_to,
-                "Identity token verification failed.",
+                CallbackRedirectError::IdTokenInvalid,
             ));
         }
     };
@@ -498,7 +517,7 @@ async fn resolve_callback_user(
             {
                 return Err(retry(
                     &tx.return_to,
-                    "Sign-in was interrupted by a sign-out. Please sign in again.",
+                    CallbackRedirectError::SignInInterrupted,
                 ));
             }
             state
@@ -558,7 +577,10 @@ async fn resolve_callback_user(
         }
         Err(err) => {
             tracing::error!(error = %err, "failed querying mcp.user_identities");
-            Err(retry(&tx.return_to, "Failed to verify user mapping."))
+            Err(retry(
+                &tx.return_to,
+                CallbackRedirectError::UserLookupFailed,
+            ))
         }
     }
 }
@@ -591,12 +613,18 @@ async fn mint_callback_web_session(
     )
     .map_err(|err| {
         tracing::error!(error = %err, "invalid provider issuer while minting web session");
-        retry(&ctx.tx.return_to, "Failed to create browser session.")
+        retry(
+            &ctx.tx.return_to,
+            CallbackRedirectError::SessionCreateFailed,
+        )
     })?;
     let identity_subject =
         myctx_types::OidcSubject::try_new(&verified.claims.sub).map_err(|err| {
             tracing::error!(error = %err, "invalid OIDC subject while minting web session");
-            retry(&ctx.tx.return_to, "Failed to create browser session.")
+            retry(
+                &ctx.tx.return_to,
+                CallbackRedirectError::SessionCreateFailed,
+            )
         })?;
 
     let new_session = NewWebSession {
@@ -618,7 +646,7 @@ async fn mint_callback_web_session(
         tracing::error!(error = %err, "failed persisting mcp.web_sessions row");
         return Err(retry(
             &ctx.tx.return_to,
-            "Failed to create browser session.",
+            CallbackRedirectError::SessionCreateFailed,
         ));
     }
 

@@ -13,10 +13,11 @@ use axum::{
 use myctx_core::config::Config;
 use myctx_core::format_ts;
 use myctx_oauth::broker::{
-    AccessTokenVerifyError, CallbackError, CallbackQuery, InviteError, LogoutError,
-    complete_callback, sanitize_web_return_to, verify_access_token_detailed,
+    AccessTokenVerifyError, CallbackError, CallbackQuery, CallbackRedirectError, InviteError,
+    LogoutError, complete_callback, sanitize_web_return_to, verify_access_token_detailed,
 };
 use myctx_oauth::{OAuthState, generate_random_token};
+use myctx_wire::auth::ConsoleFlashError;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
@@ -266,8 +267,8 @@ async fn oauth_callback(
             }
             resp
         }
-        Err(CallbackError::Redirect { return_to, message }) => {
-            redirect_with_error(&return_to, message)
+        Err(CallbackError::Redirect { return_to, error }) => {
+            redirect_with_error(&return_to, callback_redirect_flash_code(error))
         }
         Err(CallbackError::Invalid(title, message)) => {
             error_html_response(StatusCode::BAD_REQUEST, title, &message)
@@ -590,7 +591,24 @@ pub fn render_unknown_provider_response() -> Response {
         "The requested identity provider is not configured on this server.",
     )
 }
-fn redirect_with_error(return_to: &str, message: &str) -> Response {
+const fn callback_redirect_flash_code(error: CallbackRedirectError) -> ConsoleFlashError {
+    match error {
+        CallbackRedirectError::SignInCanceled => ConsoleFlashError::SignInCanceled,
+        CallbackRedirectError::SignInFailed => ConsoleFlashError::SignInFailed,
+        CallbackRedirectError::MissingAuthCode => ConsoleFlashError::MissingAuthCode,
+        CallbackRedirectError::ProviderUnreachable => ConsoleFlashError::ProviderUnreachable,
+        CallbackRedirectError::ProviderConfigError => ConsoleFlashError::ProviderConfigError,
+        CallbackRedirectError::ProviderAuthError => ConsoleFlashError::ProviderAuthError,
+        CallbackRedirectError::TokenExchangeFailed => ConsoleFlashError::TokenExchangeFailed,
+        CallbackRedirectError::MissingIdToken => ConsoleFlashError::MissingIdToken,
+        CallbackRedirectError::IdTokenInvalid => ConsoleFlashError::IdTokenInvalid,
+        CallbackRedirectError::SignInInterrupted => ConsoleFlashError::SignInInterrupted,
+        CallbackRedirectError::UserLookupFailed => ConsoleFlashError::UserLookupFailed,
+        CallbackRedirectError::SessionCreateFailed => ConsoleFlashError::SessionCreateFailed,
+    }
+}
+
+fn redirect_with_error(return_to: &str, code: ConsoleFlashError) -> Response {
     let safe = sanitize_web_return_to(return_to);
     let (base, fragment) = match safe.split_once('#') {
         Some((b, f)) => (b, Some(f)),
@@ -598,7 +616,7 @@ fn redirect_with_error(return_to: &str, message: &str) -> Response {
     };
     let sep = if base.contains('?') { '&' } else { '?' };
     let mut ser = url::form_urlencoded::Serializer::new(String::new());
-    ser.append_pair("err", message);
+    ser.append_pair("err", code.as_str());
     let target = match fragment {
         Some(f) if !f.is_empty() => format!("{base}{sep}{}#{f}", ser.finish()),
         _ => format!("{base}{sep}{}", ser.finish()),
@@ -708,7 +726,7 @@ mod return_to_tests {
     fn redirect_with_error_inserts_err_before_hash_fragment() {
         let resp = redirect_with_error(
             "/?tab=secrets#approval-01960000-0000-7000-8000-000000000001",
-            "Sign-in canceled",
+            ConsoleFlashError::SignInCanceled,
         );
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         let loc = resp
@@ -718,19 +736,83 @@ mod return_to_tests {
         assert_eq!(
             loc,
             Some(
-                "/?tab=secrets&err=Sign-in+canceled#approval-01960000-0000-7000-8000-000000000001"
+                "/?tab=secrets&err=sign_in_canceled#approval-01960000-0000-7000-8000-000000000001"
             )
         );
 
-        let resp_no_q =
-            redirect_with_error("/#approval-01960000-0000-7000-8000-000000000001", "Denied");
+        let resp_no_q = redirect_with_error(
+            "/#approval-01960000-0000-7000-8000-000000000001",
+            ConsoleFlashError::SignInFailed,
+        );
         let loc_no_q = resp_no_q
             .headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok());
         assert_eq!(
             loc_no_q,
-            Some("/?err=Denied#approval-01960000-0000-7000-8000-000000000001")
+            Some("/?err=sign_in_failed#approval-01960000-0000-7000-8000-000000000001")
         );
+    }
+
+    #[test]
+    fn callback_redirect_errors_map_to_known_flash_codes() {
+        let pairs = [
+            (
+                CallbackRedirectError::SignInCanceled,
+                ConsoleFlashError::SignInCanceled,
+            ),
+            (
+                CallbackRedirectError::SignInFailed,
+                ConsoleFlashError::SignInFailed,
+            ),
+            (
+                CallbackRedirectError::MissingAuthCode,
+                ConsoleFlashError::MissingAuthCode,
+            ),
+            (
+                CallbackRedirectError::ProviderUnreachable,
+                ConsoleFlashError::ProviderUnreachable,
+            ),
+            (
+                CallbackRedirectError::ProviderConfigError,
+                ConsoleFlashError::ProviderConfigError,
+            ),
+            (
+                CallbackRedirectError::ProviderAuthError,
+                ConsoleFlashError::ProviderAuthError,
+            ),
+            (
+                CallbackRedirectError::TokenExchangeFailed,
+                ConsoleFlashError::TokenExchangeFailed,
+            ),
+            (
+                CallbackRedirectError::MissingIdToken,
+                ConsoleFlashError::MissingIdToken,
+            ),
+            (
+                CallbackRedirectError::IdTokenInvalid,
+                ConsoleFlashError::IdTokenInvalid,
+            ),
+            (
+                CallbackRedirectError::SignInInterrupted,
+                ConsoleFlashError::SignInInterrupted,
+            ),
+            (
+                CallbackRedirectError::UserLookupFailed,
+                ConsoleFlashError::UserLookupFailed,
+            ),
+            (
+                CallbackRedirectError::SessionCreateFailed,
+                ConsoleFlashError::SessionCreateFailed,
+            ),
+        ];
+        pairs.into_iter().for_each(|(err, expected)| {
+            let mapped = callback_redirect_flash_code(err);
+            assert_eq!(mapped, expected);
+            assert_eq!(
+                ConsoleFlashError::from_code(mapped.as_str()),
+                Some(expected)
+            );
+        });
     }
 }

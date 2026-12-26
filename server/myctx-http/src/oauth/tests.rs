@@ -1612,7 +1612,7 @@ fresh_auth_ttl = "5m"
             resp.headers()
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok()),
-            Some("/?err=Identity+token+verification+failed."),
+            Some("/?err=id_token_invalid"),
             "{name}"
         );
         assert!(minted.is_none(), "{name}: must not set lc_session");
@@ -1930,7 +1930,7 @@ fresh_auth_ttl = "5m"
             .headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok()),
-        Some("/?err=Sign-in+was+interrupted+by+a+sign-out.+Please+sign+in+again.")
+        Some("/?err=sign_in_interrupted")
     );
     assert!(lc_session_cookie(late_cb.headers()).is_none());
 

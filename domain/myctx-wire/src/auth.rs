@@ -5,9 +5,58 @@ use myctx_types::{
     UserId, Username,
 };
 use serde::{Deserialize, Serialize};
+use strum::{AsRefStr, Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::deserialize_opt_blank_as_none;
 use crate::sources::{SourceDefaultsView, SourceView};
+
+/// Closed set of URL flash error codes emitted by server redirects (`?err=<code>`)
+/// and mapped to fixed messages in the web console. Unknown query values are ignored
+/// so links cannot inject arbitrary banner text.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    AsRefStr,
+    IntoStaticStr,
+    Display,
+    EnumString,
+    VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum ConsoleFlashError {
+    SignInStartFailed,
+    SignInCanceled,
+    SignInFailed,
+    MissingAuthCode,
+    ProviderUnreachable,
+    ProviderConfigError,
+    ProviderAuthError,
+    TokenExchangeFailed,
+    MissingIdToken,
+    IdTokenInvalid,
+    SignInInterrupted,
+    UserLookupFailed,
+    SessionCreateFailed,
+}
+
+impl ConsoleFlashError {
+    pub const VARIANTS: &'static [Self] = <Self as VariantArray>::VARIANTS;
+
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
+    pub fn from_code(raw: &str) -> Option<Self> {
+        raw.parse().ok()
+    }
+}
 
 /// Query parameters accepted by the browser redirect endpoint `GET /login`.
 ///

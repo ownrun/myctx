@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use myctx_core::error::{AppError, BlobError, ErrorCode};
 use myctx_types::DocumentUuid;
+use myctx_wire::auth::ConsoleFlashError;
 use myctx_wire::{ApiErrorBody, ApiErrorEnvelope};
 use serde::Serialize;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -286,9 +287,9 @@ pub fn redirect_see_other(location: &str) -> Response {
     redirect_with_status(StatusCode::SEE_OTHER, location)
 }
 
-pub fn redirect_with_err(err: &str) -> Response {
+pub fn redirect_with_err(code: ConsoleFlashError) -> Response {
     let encoded = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("err", err)
+        .append_pair("err", code.as_str())
         .finish();
     redirect_see_other(&format!("/?{encoded}"))
 }
@@ -380,6 +381,19 @@ mod tests {
             assert!(!msg.contains("secret internal stack detail"));
         }
         Ok(())
+    }
+
+    #[test]
+    fn redirect_with_err_emits_typed_flash_code() {
+        let resp = redirect_with_err(ConsoleFlashError::SignInStartFailed);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/?err=sign_in_start_failed")
+        );
+        assert_no_store_headers(resp.headers());
     }
 
     #[test]
