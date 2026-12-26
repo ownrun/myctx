@@ -8,6 +8,7 @@ use myctx_sources::sync::ImportThreadMessageInput;
 use myctx_types::{DocumentUuid, SourceUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::IntoStaticStr;
 
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
@@ -268,8 +269,9 @@ pub struct ImportSourceDocumentOutput {
     pub messages_imported: Option<usize>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
 pub enum ManageSourceAction {
     SetupLink,
@@ -281,13 +283,7 @@ pub enum ManageSourceAction {
 
 impl ManageSourceAction {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SetupLink => "setup_link",
-            Self::Sync => "sync",
-            Self::Update => "update",
-            Self::Dismiss => "dismiss",
-            Self::Undismiss => "undismiss",
-        }
+        self.into()
     }
 }
 

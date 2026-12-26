@@ -4,9 +4,11 @@ use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::DocumentUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
 pub enum ManageCircleAction {
     List,
@@ -22,17 +24,7 @@ pub enum ManageCircleAction {
 
 impl ManageCircleAction {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::List => "list",
-            Self::Create => "create",
-            Self::Update => "update",
-            Self::Archive => "archive",
-            Self::Restore => "restore",
-            Self::Invite => "invite",
-            Self::SetRole => "set_role",
-            Self::Remove => "remove",
-            Self::Leave => "leave",
-        }
+        self.into()
     }
 }
 
@@ -54,8 +46,9 @@ pub struct ManageCircleInput {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
 pub enum ManageDocumentAccessAction {
     AddMember,
@@ -69,15 +62,7 @@ pub enum ManageDocumentAccessAction {
 
 impl ManageDocumentAccessAction {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AddMember => "add_member",
-            Self::SetMemberRole => "set_member_role",
-            Self::RemoveMember => "remove_member",
-            Self::Leave => "leave",
-            Self::LinkCircle => "link_circle",
-            Self::SetCircleAccess => "set_circle_access",
-            Self::UnlinkCircle => "unlink_circle",
-        }
+        self.into()
     }
 }
 
@@ -94,8 +79,9 @@ pub struct ManageDocumentAccessInput {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
 pub enum ManageDocumentLinksAction {
     Link,
@@ -104,10 +90,7 @@ pub enum ManageDocumentLinksAction {
 
 impl ManageDocumentLinksAction {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Link => "link",
-            Self::Unlink => "unlink",
-        }
+        self.into()
     }
 }
 
