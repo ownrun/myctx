@@ -144,14 +144,15 @@ An operator is someone with the [database owner login](#operator-commands). A ve
 | Sign-in unlinked | Those using it end | Refused in `invite_only` mode. In the other modes, the next use can create a new, empty account | Keep working until they expire |
 
 - An assistant that can renew its token at the provider can connect again after **sign out everywhere**. Revoke it at the provider too.
-- Every transaction on documents, files and secrets checks again that the account is enabled. A request that is already running when the person signs out can finish.
+- Every transaction on documents, files and secrets checks again that the account is enabled. A request that is already running when the person signs out can finish, and a link that it creates can work until it expires.
+- Unused invites stay valid after **sign out everywhere**. Disabling the account ends them for good.
 - Linking a sign-in or accepting an invite can finish if it started before **sign out everywhere**.
 
 ### 2.4 Merging accounts
 
 An operator can merge one account into another. Sign-ins, documents, sources, shares and circle memberships move over. Where both accounts had access, the stronger role and the earlier start date win. Where only the old account had access, the new account keeps its role and start date. The old account is disabled and its sessions and invites end.
 
-Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again.
+Limits and approvals for assistants do not move. Assistant tokens issued before the merge work on the new account without the old limits, so set the limits there again. Tokens from before the last **sign out everywhere** on either account stay refused. So do those that disabling the old account had ended.
 
 <a name="database-roles"></a>
 

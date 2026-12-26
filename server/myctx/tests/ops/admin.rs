@@ -16,6 +16,7 @@ use myctx::{
 };
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{EffectiveScopes, UserId};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
@@ -26,6 +27,32 @@ fn console_ctx(env: &TestServer, user: UserId) -> TxContext {
         None,
         env.pools.default_statement_timeout(),
     )
+}
+
+async fn seed_session(pool: &PgPool, user: UserId, issuer: &str, subject: &str) -> Result<()> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO mcp.web_sessions (id, token_hash, user_id, identity_issuer, identity_subject, csrf_secret, user_agent, authenticated_at, last_seen_at, idle_expires_at, absolute_expires_at, eligibility_checked_at)
+         VALUES ($1, $2, $3, $4, $5, $2, 'e2e', now(), now(), now() + interval '1 hour', now() + interval '1 day', now())",
+    )
+    .bind(id)
+    .bind(hash_token(&id.to_string()).as_slice())
+    .bind(user.as_uuid())
+    .bind(issuer)
+    .bind(subject)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn open_sessions(pool: &PgPool, user: UserId) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT identity_subject FROM mcp.web_sessions
+         WHERE user_id = $1 AND revoked_at IS NULL ORDER BY 1",
+    )
+    .bind(user.as_uuid())
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
@@ -312,7 +339,21 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .execute(&ctx_pool)
     .await?;
 
+    seed_session(&ctx_pool, dst_uid, iss2, "sub-dave-p2").await?;
     let disable_res = disable_user(&ctx_pool, "dave_old").await?;
+    assert_eq!(
+        open_sessions(&ctx_pool, dst_uid).await?,
+        ["sub-dave-p2"],
+        "disabling one account must not end the sessions of another"
+    );
+    let disable_audits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM context.audit_log
+         WHERE table_name = 'context.users' AND change_reason = 'CLI users disable'
+           AND changed_fields = ARRAY['enabled', 'tokens_valid_after']",
+    )
+    .fetch_one(&ctx_pool)
+    .await?;
+    assert_eq!(disable_audits, 1);
     assert_eq!(
         disable_res, 1,
         "[M-5] disable_user must count only active non-expired sessions"
@@ -555,6 +596,14 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     };
     let history_start = started(src_uid).await?;
 
+    // A sign-in can have a stricter cutoff than its account. The merge must keep it.
+    sqlx::query(
+        "UPDATE mcp.user_identities SET tokens_valid_after = '2100-01-01Z'
+         WHERE subject = 'sub-dave-old'",
+    )
+    .execute(&ctx_pool)
+    .await?;
+
     // Real merge succeeds, upgrades roles, preserves AAD decryptability, reparents identities, and retires `dave_old`!
     let merged = merge_users(
         &ctx_pool,
@@ -573,6 +622,22 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     assert_eq!(merged.identities_reparented, 1);
     assert_eq!(merged.web_sessions_revoked, 1);
     assert_eq!(merged.invites_revoked, 1);
+    let cutoffs: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT subject, tokens_valid_after IS NULL,
+                COALESCE(tokens_valid_after = '2100-01-01Z', FALSE)
+         FROM mcp.user_identities WHERE user_id = $1 ORDER BY 1",
+    )
+    .bind(dst_uid.as_uuid())
+    .fetch_all(&ctx_pool)
+    .await?;
+    assert_eq!(
+        cutoffs,
+        [
+            ("sub-dave-old".to_string(), false, true),
+            ("sub-dave-p2".to_string(), true, false),
+        ],
+        "the stricter cutoff moves along and the other sign-in keeps its own"
+    );
     assert_eq!(
         started(dst_uid).await?,
         history_start,
@@ -613,9 +678,17 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let (_, _, post_ids) = list_user_identities(&ctx_pool, "dave").await?;
     assert_eq!(post_ids.len(), 2);
     assert!(enable_user(&ctx_pool, "dave_old").await.is_err());
+    // Its sign-ins belong to `dave` now, so these would report success and end nothing.
+    assert!(disable_user(&ctx_pool, "dave_old").await.is_err());
+    assert!(
+        revoke_user_sessions(&ctx_pool, Some("dave_old"))
+            .await
+            .is_err()
+    );
 
-    // Unlink one identity via CLI.
-    unlink_user_identity(
+    // Unlink one identity via CLI. Only its sessions end.
+    seed_session(&ctx_pool, dst_uid, &iss1, "sub-dave-old").await?;
+    let unlinked_sessions = unlink_user_identity(
         &ctx_pool,
         &UsersUnlinkArgs {
             user: "dave".to_string(),
@@ -624,6 +697,42 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         },
     )
     .await?;
+    assert_eq!(unlinked_sessions, 1);
+    assert_eq!(open_sessions(&ctx_pool, dst_uid).await?, ["sub-dave-old"]);
+
+    // Everyone, not only one account.
+    seed_session(&ctx_pool, src_uid, &iss1, "sub-other").await?;
+    let everyone = revoke_user_sessions(&ctx_pool, None).await?;
+    assert_eq!(everyone.web_sessions_revoked, 2);
+    assert!(open_sessions(&ctx_pool, dst_uid).await?.is_empty());
+    assert!(open_sessions(&ctx_pool, src_uid).await?.is_empty());
+    let without_cutoff: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM context.users WHERE tokens_valid_after = '-infinity'",
+    )
+    .fetch_one(&ctx_pool)
+    .await?;
+    assert_eq!(without_cutoff, 0);
+
+    // An invite made while the account is being disabled must not survive.
+    let mut disabling = ctx_pool.begin().await?;
+    sqlx::query("UPDATE context.users SET enabled = FALSE WHERE id = $1")
+        .bind(dst_uid.as_uuid())
+        .execute(&mut *disabling)
+        .await?;
+    let invite_args = UsersInviteArgs {
+        user: "dave".to_string(),
+        provider: None,
+        email: None,
+        circles: vec![],
+        ttl_hours: 72,
+        public_base_url: Some(env.base_url.clone()),
+    };
+    let (invite, committed) = tokio::join!(create_user_invite(&ctx_pool, &invite_args), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        disabling.commit().await
+    });
+    committed?;
+    assert!(invite.is_err());
 
     ctx_pool.close().await;
     Ok(())
