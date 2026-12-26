@@ -3,7 +3,7 @@ name = "myctx-core"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
-description = "PostgreSQL pools and transactions, error mapping, runtime types, and the sign-in log for myctx"
+description = "PostgreSQL pools and transactions, row decoding, error mapping, and runtime types for myctx"
 
 [dependencies]
 anyhow = { workspace = true }

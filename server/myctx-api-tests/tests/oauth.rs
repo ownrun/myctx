@@ -833,17 +833,18 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(ids_resp["identities"].as_array().map(Vec::len), Some(2));
 
-    // Unlink second identity -> succeeds; attempting to unlink last identity -> 400!
+    // Unlink second identity -> succeeds, and again -> 404; attempting to unlink last identity -> 400!
     let p2_id = encode_identity_id(&srv.idp.issuer2, "sub-carol-p2");
-    let unlink_ok = srv
-        .http
-        .delete(format!("{}/api/auth/identities/{p2_id}", srv.server_url))
-        .header(header::ORIGIN, &srv.server_url)
-        .header(header::COOKIE, &fresh_cookie)
-        .header("x-csrf-token", &fresh_csrf)
-        .send()
-        .await?;
-    assert_eq!(unlink_ok.status(), StatusCode::OK);
+    let unlink_second = || {
+        srv.http
+            .delete(format!("{}/api/auth/identities/{p2_id}", srv.server_url))
+            .header(header::ORIGIN, &srv.server_url)
+            .header(header::COOKIE, &fresh_cookie)
+            .header("x-csrf-token", &fresh_csrf)
+            .send()
+    };
+    assert_eq!(unlink_second().await?.status(), StatusCode::OK);
+    assert_eq!(unlink_second().await?.status(), StatusCode::NOT_FOUND);
 
     let p1_id = encode_identity_id(&srv.idp.issuer1, "sub-carol");
     let unlink_last = srv
