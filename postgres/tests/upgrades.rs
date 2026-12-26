@@ -603,7 +603,7 @@ async fn verify_domain_text_constraints(pool: &sqlx::PgPool) -> Result<()> {
     let before = RevertArgs {
         database_url: None,
         steps: None,
-        to: Some(20261226000001),
+        to: Some(20261226000002),
         dry_run: false,
         yes: true,
     };
