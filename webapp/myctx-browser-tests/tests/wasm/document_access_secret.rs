@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
     household_vault_doc, secret_reveal_response, signed_in_me, vault_overview,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{AgentName, DocumentUuid, FileUuid, SecretFieldKey, Username};
+use myctx_types::{AgentName, DocumentUuid, FileUuid, SecretFieldKey, UploadFilename, Username};
 use myctx_wire::circles::CirclesListResponse;
 use myctx_wire::content::{
     PutSecretRequest, PutSecretResponse, SecretFieldInput, SecretReadTarget, SecretReadView,
@@ -227,7 +227,7 @@ async fn owners_see_who_opened_a_secret_file_without_secret_fields() -> Result<(
         vec![SecretReadView {
             read_at: "2026-12-20T12:00:00Z".parse()?,
             person: Username::try_new("bob")?,
-            target: SecretReadTarget::File(Some("one.txt".to_string())),
+            target: SecretReadTarget::File(Some(UploadFilename::try_new("one.txt")?)),
             reader: SecretReader::Console,
         }],
     )

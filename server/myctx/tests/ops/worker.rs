@@ -246,26 +246,20 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
         removing
             .execute("UPDATE vault.entries SET archived_at = now()")
             .await?;
-        while_running_in(
+        while_running(
             dir.path(),
             &url,
             &["worker"],
             "myctx worker started",
             async |_log| {
-                tokio::time::timeout(Duration::from_secs(20), async {
-                    while !sqlx::query_scalar::<_, bool>(
+                wait_for("the worker to wait for the removal", async || {
+                    let waits = sqlx::query_scalar(
                         "SELECT EXISTS (SELECT FROM pg_stat_activity
                          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
-                    )
-                    .fetch_one(&db.admin)
-                    .await?
-                    {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    anyhow::Ok(())
+                    );
+                    Ok(waits.fetch_one(&db.admin).await?)
                 })
-                .await
-                .context("the worker did not wait for the removal")??;
+                .await?;
                 Ok(removing.commit().await?)
             },
         )
