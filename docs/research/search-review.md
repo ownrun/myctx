@@ -110,7 +110,7 @@ The wait depends on [who hosts the model](embedding-hosts.md).
 ## 7. Checking relevance
 
 The [quality study](search-quality.md) ran in a lab on private data and
-cannot be repeated here. The [relevance suite](../../database/sql/tests/35_relevance.sql)
+cannot be repeated here. The [relevance suite](../../database/sql/rules/11_search.tests/relevance.sql)
 holds a small fictional library and the document a person would expect first
 for each query. It runs with the other SQL suites. Add a query there before
 tuning the ranking. It is too small to compare two good rankings, and it

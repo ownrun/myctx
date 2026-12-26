@@ -1,6 +1,6 @@
 -- A filename, a field name and an extracted passage have independent visibility.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('target_owner');
 INSERT INTO context.embedding_users VALUES (context.resolve_user_id('target_owner'), true);
 DO $$

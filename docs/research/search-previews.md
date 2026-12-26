@@ -106,7 +106,7 @@ vocabularies. More distinct words and more languages can increase storage
 and write cost. The transactional migration builds existing maps before
 releasing its lock on document writes. Allow for that work during upgrades.
 
-The [regression suite](../../database/sql/tests/25_preview_passages.sql) also checks
+The [regression suite](../../database/sql/rules/11_search.tests/previews.sql) also checks
 phrases across boundaries, distant matches, typo expansion, accents,
 language changes and revocation. Real documents can have different
 surrounding words in a shortened excerpt.

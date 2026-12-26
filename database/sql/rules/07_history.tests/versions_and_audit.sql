@@ -1,4 +1,4 @@
--- SQL Test Suite 02: Versioning, Google Docs Restore, Diff-Only Audit, Redaction & Vault Hygiene
+-- Versioning, Google Docs Restore, Diff-Only Audit, Redaction & Vault Hygiene
 
 BEGIN;
 
@@ -357,7 +357,6 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob still saw vault.secret_versions after move back to v_alice'; END IF;
 
-  RAISE NOTICE 'PASS: 02_versioning_and_audit.sql';
 END $$;
 
 ROLLBACK;

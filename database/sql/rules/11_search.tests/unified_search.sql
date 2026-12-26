@@ -1,7 +1,7 @@
 -- Search is discovery only, including for agents with document-only access.
 BEGIN;
 SET LOCAL track_functions = 'all';
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('search_author'), ('search_other');
 DO $$
 DECLARE

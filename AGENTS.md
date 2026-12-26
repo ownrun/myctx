@@ -19,7 +19,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `database/sql/rules/` - the current access rules by topic: functions, policies, triggers, views and grants. `myctx db migrate` loads them as DB owner `context`.
 - `database/sql/migrations/` - `sqlx` PostgreSQL 18 migrations for tables and data.
 - `database/sql/tables/` - the tables as they are now, for reading. A [test](database/myctx-database-tests/tests/upgrades.rs) compares them with the migrations.
-- `database/sql/tests/` - SQL tests, found at runtime. Keep manual benchmarks in `database/sql/benchmarks/`.
+- `database/sql/{rules,tables}/<topic>.tests/` - the SQL tests of the file with the same name, found at runtime. Every rules file needs tests. Keep manual benchmarks in `database/sql/benchmarks/`.
 - `database/myctx-database-tests/` - disposable databases, the runner of the SQL tests, and tests of migrations and upgrades.
 - `.github/docker/` - build, verify and publish release artifacts. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
 - `.github/ci/` - CI path lists, migration and dependency checks, and tests for the release scripts.

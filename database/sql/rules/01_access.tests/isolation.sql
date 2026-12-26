@@ -1,4 +1,4 @@
--- SQL Test Suite 01: RLS, Circle & Personal Isolation, Vault Capability Roles, and Zero-DDL Circles
+-- RLS, Circle & Personal Isolation, Vault Capability Roles, and Zero-DDL Circles
 
 BEGIN;
 
@@ -177,7 +177,6 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-vault role executed vault.log_secret_read'; END IF;
 
-  RAISE NOTICE 'PASS: 01_rls_and_isolation.sql';
 END $$;
 
 ROLLBACK;

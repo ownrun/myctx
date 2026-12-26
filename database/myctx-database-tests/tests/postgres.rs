@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -65,14 +65,55 @@ async fn cleanup_failure_preserves_test_error() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn transactional_sql() -> Result<()> {
-    let mut suites = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql/tests"))?
+/// The files in a folder that have this extension, in order.
+fn list(folder: &Path, extension: &str) -> Result<Vec<PathBuf>> {
+    let mut paths = fs::read_dir(folder)
+        .with_context(|| format!("reading {}", folder.display()))?
         .map(|entry| entry.map(|e| e.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
-    suites.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
-    suites.sort();
-    anyhow::ensure!(!suites.is_empty(), "No transactional SQL suites found");
+    paths.retain(|path| path.extension().is_some_and(|ext| ext == extension));
+    paths.sort();
+    Ok(paths)
+}
+
+/// `rules/05_sharing.sql` has its tests in `rules/05_sharing.tests/`.
+fn sql_suites() -> Result<Vec<PathBuf>> {
+    let sql = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sql");
+    let suites = ["rules", "tables"]
+        .into_iter()
+        .map(|folder| list(&sql.join(folder), "tests"))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .map(|tests| {
+            anyhow::ensure!(
+                tests.with_extension("sql").is_file(),
+                "{} has no SQL file of the same name",
+                tests.display()
+            );
+            list(&tests, "sql")
+        })
+        .collect::<Result<Vec<_>>>()?
+        .concat();
+    list(&sql.join("rules"), "sql")?
+        .into_iter()
+        .filter(|rules| !rules.ends_with("00_reset.sql"))
+        .try_for_each(|rules| {
+            let tests = rules.with_extension("tests");
+            anyhow::ensure!(
+                suites.iter().any(|suite| suite.starts_with(&tests)),
+                "{} has no tests in {}",
+                rules.display(),
+                tests.display()
+            );
+            Ok(())
+        })?;
+    Ok(suites)
+}
+
+#[tokio::test]
+async fn transactional_sql() -> Result<()> {
+    let suites = sql_suites()?;
 
     exclusive(async |db| {
         db.admin.execute(myctx::ROLES_SQL).await?;

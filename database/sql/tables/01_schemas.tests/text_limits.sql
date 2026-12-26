@@ -1,4 +1,4 @@
--- SQL Test Suite 41: Domain text CHECK constraint parity with domain/myctx-types.
+-- Domain text CHECK constraint parity with domain/myctx-types.
 BEGIN;
 
 INSERT INTO context.users (username)
@@ -335,7 +335,6 @@ BEGIN
   ALTER TABLE vault.files ENABLE TRIGGER USER;
   ALTER TABLE context.documents ENABLE TRIGGER USER;
 
-  RAISE NOTICE 'PASS: 41_domain_text_constraints.sql';
 END $$;
 
 ROLLBACK;

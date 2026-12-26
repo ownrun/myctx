@@ -1,4 +1,4 @@
--- SQL Test Suite 09: RFC 0006 Phase 2 (`mcp.blob_uploads`, `mcp.blob_upload_parts`,
+-- Uploads in progress (`mcp.blob_uploads`, `mcp.blob_upload_parts`,
 -- `mcp.check_file_published`, `context.assert_upload_publishable`, static role grants).
 -- Verifies CHECK constraints, state-machine lifecycles, partial unique cap-hash index,
 -- ON DELETE CASCADE, SECURITY DEFINER RPC semantics, and strict role privilege isolation.
@@ -580,7 +580,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: ON DELETE CASCADE left % orphan rows in mcp.blob_upload_parts', v_cnt;
   END IF;
 
-  RAISE NOTICE 'PASS: Test Suite 09 (RFC 0006 Phase 2 mcp.blob_uploads & RPCs)';
 END $$;
 
 ROLLBACK;

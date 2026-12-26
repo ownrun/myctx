@@ -1,4 +1,4 @@
--- SQL Test Suite 11: Search ranking rework (RFC 0009): configurable search languages, token
+-- Search ranking rework (RFC 0009): configurable search languages, token
 -- splitting, typo and prefix expansion, phrase / exclusion syntax, coverage ranking, match types,
 -- vocabulary maintenance, and vocabulary isolation between users.
 
@@ -258,7 +258,6 @@ BEGIN
   END;
   IF NOT v_rejected THEN RAISE EXCEPTION 'FAIL: duplicate search languages were accepted'; END IF;
 
-  RAISE NOTICE 'PASS: 11_search_ranking.sql';
 END $$;
 
 ROLLBACK;

@@ -222,7 +222,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: dad lost his key in the rename';
   END IF;
 
-  RAISE NOTICE 'PASS: 36_document_keys.sql';
 END $$;
 
 ROLLBACK;

@@ -1,4 +1,4 @@
--- SQL Test Suite 07: SQL-Managed Users (UUIDv7 Internal Identity),
+-- SQL-Managed Users (UUIDv7 Internal Identity),
 -- Fail-Closed Empty/Invalid GUC, context.user_directory, Scoped Vault Defense-in-Depth,
 -- Immutable user_id, Username Rename + Space Sync + AAD Preservation,
 -- Bidirectional users <-> circles Collision Guard, Invite Lifecycle (issuer/email pinning),
@@ -1071,7 +1071,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: app capability roles unexpectedly have EXECUTE on mcp.provision_oidc_user';
   END IF;
 
-  RAISE NOTICE 'PASS: 07_sql_users_and_admin.sql';
 END $$;
 
 ROLLBACK;

@@ -42,7 +42,6 @@ BEGIN
   PERFORM set_config('myctx.scopes', 'context:read,context:write', true);
   IF context.circle_has_secret('s_home') THEN RAISE EXCEPTION 'FAIL: answered without sharing:write'; END IF;
 
-  RAISE NOTICE 'PASS: 37_circle_secrets.sql';
 END $$;
 
 ROLLBACK;

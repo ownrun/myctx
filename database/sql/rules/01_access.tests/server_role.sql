@@ -1,4 +1,4 @@
--- SQL Test Suite 04: myctx_mcp Fail-Closed Proxy Role, Static Capability Role Switch,
+-- myctx_mcp Fail-Closed Proxy Role, Static Capability Role Switch,
 -- context.acting_user_id()/acting_user() Attribution, mcp.* / ingest.* Mutual Isolation & Instant Kill-Switch
 
 BEGIN;
@@ -265,7 +265,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_mcp was allowed to DELETE from mcp.auth_audit_log';
   END IF;
 
-  -- 2d. Sources are managed as their owner. 40_source_rules.sql covers the row rules.
+  -- 2d. Sources are managed as their owner. 14_sources.tests covers the row rules.
   PERFORM
     pg_catalog.set_config('role', 'myctx_user', true),
     pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true),
@@ -601,7 +601,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: disabled user could still read vault.files under RLS';
   END IF;
 
-  RAISE NOTICE 'PASS: 04_mcp_proxy_role.sql';
 END $$;
 
 ROLLBACK;

@@ -126,6 +126,5 @@ BEGIN
     UPDATE context.circles SET archived_at = now() WHERE name = 'm_circle';
   END LOOP;
 
-  RAISE NOTICE 'PASS: 42_role_matrix.sql';
 END $$;
 ROLLBACK;

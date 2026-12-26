@@ -1,7 +1,7 @@
 -- OCR is searchable without inventing a physical page. Extracted PDF
 -- pages replace the import together with any vectors made from it.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('coverage_user');
 INSERT INTO context.embedding_users (user_id) VALUES (context.resolve_user_id('coverage_user'));
 DO $$
@@ -60,7 +60,7 @@ ROLLBACK;
 -- File embeddings require both sides of a shared enrollment. Losing
 -- enrollment leaves keyword search available while losing membership does not.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('coverage_owner'), ('coverage_reader');
 INSERT INTO context.embedding_users (user_id, include_files)
 SELECT

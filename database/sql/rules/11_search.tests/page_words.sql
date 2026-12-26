@@ -1,6 +1,6 @@
 -- Attachment pages match by words. Quoted phrases match as written.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 SELECT context.search_set_languages('{}');
 INSERT INTO context.users (username) VALUES ('words_owner');
 CREATE TEMP TABLE expected (q text, wanted boolean);

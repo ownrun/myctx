@@ -1,4 +1,4 @@
--- SQL Test Suite 05: SQL-Managed Circles, Direct Document Ownership, Iron Ownership Rules,
+-- SQL-Managed Circles, Direct Document Ownership, Iron Ownership Rules,
 -- Read/Write/Owner Vault Enforcement, History Privacy, Auto-Detach & Oracle Prevention (RFC 0002)
 
 BEGIN;
@@ -397,7 +397,6 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: app role was allowed to call internal _document_access_for_user'; END IF;
 
-  RAISE NOTICE 'PASS: 05_circles_and_document_acl.sql';
 END $$;
 
 ROLLBACK;

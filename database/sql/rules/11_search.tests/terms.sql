@@ -1,6 +1,6 @@
 -- Derived terms must follow edits, grants and file protection in the same transaction.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('term_owner'), ('term_reader');
 DO $$
 DECLARE

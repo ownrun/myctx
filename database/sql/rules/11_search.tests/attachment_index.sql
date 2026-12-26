@@ -1,7 +1,7 @@
 -- Check work in the real search function on a reusable plan. The index
 -- should avoid reading unrelated pages for rare and absent words.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('page_owner'), ('page_other');
 DO $$

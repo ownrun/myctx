@@ -1,6 +1,6 @@
 # Keep the current SQL in files, migrate only tables and data
 
-**Accepted.** Built, except that the tests are not yet grouped like the rules
+**Accepted.** Built
 
 ## 1. Context
 
@@ -23,10 +23,13 @@ it. The files in `tables/` and `rules/` have the same names, one for each topic.
   baseline replaces the migrations before it.
 - **[`tables/`](../../database/sql/tables/) shows the tables as they are now.** It is
   for reading and never runs on an installation.
+- **Tests are next to what they test.** `rules/05_sharing.sql` has its tests in
+  `rules/05_sharing.tests/`. They need their own folder, because the server
+  embeds every SQL file that is directly in `rules/`.
 
 A [test](../../database/myctx-database-tests/tests/upgrades.rs) builds one database from the
 migrations and one from `tables/`, loads the rules into both and compares them
-with a [query](../../database/sql/tests/helpers/list_objects.sql) that lists all
+with a [query](../../database/sql/helpers/list_objects.sql) that lists all
 objects. It names each table, column, check or rule that differs. So a migration
 cannot forget to update `tables/`, and `tables/` cannot show something that no
 migration creates.

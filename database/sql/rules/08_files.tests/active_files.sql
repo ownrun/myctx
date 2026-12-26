@@ -1,4 +1,4 @@
--- SQL Test Suite 08: RFC 0006 Phase 1 (`vault.files.external_size_bytes` & `vault.active_files`)
+-- File sizes and the view of active files (`vault.files.external_size_bytes` & `vault.active_files`)
 -- Verifies BIGINT storage (> i32::MAX), CHECK constraint (>= 0), view column order,
 -- `security_invoker = true`, static role grants, archive filtering, and RLS isolation.
 
@@ -168,7 +168,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_user was allowed to SELECT vault.active_files';
   END IF;
 
-  RAISE NOTICE 'PASS: Test Suite 08 (RFC 0006 Phase 1 external_size_bytes & vault.active_files)';
 END $$;
 
 ROLLBACK;

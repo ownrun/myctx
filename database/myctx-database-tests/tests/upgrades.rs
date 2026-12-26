@@ -260,6 +260,7 @@ async fn load(conn: &mut PgConnection, folder: &str) -> Result<()> {
         std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))?
             .map(|entry| entry.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
+    files.retain(|path| path.extension().is_some_and(|ext| ext == "sql"));
     files.sort();
     let mut tx = conn.begin().await?;
     for file in files {
@@ -276,7 +277,7 @@ async fn describe(conn: &mut PgConnection) -> Result<Vec<(String, String)>> {
     // Print every name with its schema.
     conn.execute("SET search_path = pg_catalog").await?;
     Ok(
-        sqlx::query_as(include_str!("../../sql/tests/helpers/list_objects.sql"))
+        sqlx::query_as(include_str!("../../sql/helpers/list_objects.sql"))
             .fetch_all(conn)
             .await?,
     )

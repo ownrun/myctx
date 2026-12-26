@@ -110,7 +110,6 @@ BEGIN
   IF (v_reads.agent_id, v_reads.agent_name) IS DISTINCT FROM ('gone'::text, NULL::text) THEN RAISE EXCEPTION 'FAIL: old entry: %', v_reads; END IF;
   RESET ROLE;
 
-  RAISE NOTICE 'PASS: 38_secret_visibility.sql';
 END $$;
 
 ROLLBACK;

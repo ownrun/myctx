@@ -1,4 +1,4 @@
--- SQL Test Suite 03: Multilingual Search (EN + RU FTS, Title Boost, Fallback Fuzzy, Snippets),
+-- Multilingual Search (EN + RU FTS, Title Boost, Fallback Fuzzy, Snippets),
 -- Views (catalog, expiring_soon), and Idempotent ON CONFLICT Upserts
 
 BEGIN;
@@ -155,7 +155,6 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_doc_id AND version = 2 AND body = 'Body 2';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: a changed body did not bump to v2'; END IF;
 
-  RAISE NOTICE 'PASS: 03_search_and_views.sql';
 END $$;
 
 ROLLBACK;

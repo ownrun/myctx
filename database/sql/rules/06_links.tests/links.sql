@@ -1,4 +1,4 @@
--- SQL Test Suite 06: Typed Directional Document Links (`context.document_links`),
+-- Typed Directional Document Links (`context.document_links`),
 -- Two-Sided Privacy-Safe RLS, Leak-Free Audit Log & Read-Only Enforcement.
 
 BEGIN;

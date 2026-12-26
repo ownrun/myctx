@@ -1,4 +1,4 @@
--- SQL Test Suite 10: External-AS Scoped RLS (10-Table AS RESTRICTIVE Matrix),
+-- External-AS Scoped RLS (10-Table AS RESTRICTIVE Matrix),
 -- Write-Requires-Read Scope Lattice, Cross-Schema Scoped Bridges (`document_has_secret`,
 -- `vault_parent_document_meta`), Multi-Provider Identity Link/Unlink RPCs, Durable Console
 -- Session & Auth Tables, and Legacy Object Removal Verification.
@@ -594,7 +594,6 @@ BEGIN
     RAISE EXCEPTION 'FAIL: % legacy admin/broker function(s) still exist', v_cnt;
   END IF;
 
-  RAISE NOTICE 'PASS: 10_scoped_rls_and_external_as.sql';
 END $$;
 
 ROLLBACK;

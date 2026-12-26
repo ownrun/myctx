@@ -1,7 +1,7 @@
 -- Measure database work inside the transaction. A larger attachment must
 -- not cause an access lookup per page, even when there are no hits.
 BEGIN;
-\ir helpers/search_targets.sql
+\ir ../../helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'none';
 INSERT INTO context.users (username) VALUES ('keyword_owner');
