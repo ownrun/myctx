@@ -9,17 +9,24 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
 use http::{StatusCode, header};
-use myctx::db::TxContext;
+use myctx::db::{DbPools, TxContext};
 use myctx::files::FilesState;
 use myctx::self_check::verify_ingest_schema;
 use myctx::server::{ServerComponents, build_app};
-use myctx::sources::store::{get_user_source, list_sources_to_sync};
+use myctx::sources::store::{
+    ImapCursor, ImapSourceConfig, SourceRecord, SyncClaim, get_user_source, list_sources_to_sync,
+};
+use myctx::sources::{
+    FolderFetchResult, ImapCredentials, ImapTransport, SourceCipher, SourceSyncEngine,
+};
+use myctx::types::BoxFuture;
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_test_support::fixtures::{
     TestServer, WebClient, assert_no_store_headers, build_multipart_body, extract_location_url,
     extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
-use myctx_types::EffectiveScopes;
+use myctx_test_support::mocks::MockImapTransport;
+use myctx_types::{EffectiveScopes, ImapFolder};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -451,6 +458,8 @@ pub async fn sources_ui_and_sync(
     assert_eq!(stale_retry.imported_documents, 0);
     assert_eq!(stale_retry.fetched_messages, 0);
     assert!(env.sync_engine.sync_due_sources().await?.is_empty());
+
+    check_second_server(env, &queued).await?;
 
     // The scheduler finds a due mailbox and syncs it as its owner, but not one that changed
     // after it was listed.
@@ -3322,19 +3331,105 @@ fn alice_ctx(env: &TestServer) -> TxContext {
     )
 }
 
+/// A mail server that looks at the database while a sync waits for its answer.
+struct SlowMail {
+    pools: DbPools,
+    other: Arc<SourceSyncEngine>,
+    source: SourceRecord,
+}
+
+impl ImapTransport for SlowMail {
+    fn test_and_list_folders<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        MockImapTransport.test_and_list_folders(cfg, creds, hosts)
+    }
+
+    fn fetch_folder<'a>(
+        &'a self,
+        cfg: &'a ImapSourceConfig,
+        creds: &'a ImapCredentials,
+        folder: &'a ImapFolder,
+        cursor: Option<&'a ImapCursor>,
+        max_bytes: usize,
+        hosts: &'a [String],
+    ) -> BoxFuture<'a, Result<FolderFetchResult>> {
+        Box::pin(async move {
+            let Err(busy) = self.other.sync_source_record(&self.source).await else {
+                anyhow::bail!("two servers synced the same mailbox");
+            };
+            anyhow::ensure!(busy.to_string().contains("already in progress"), busy);
+            // A connection returns to the pool in the background.
+            let pool = self.pools.main_pool();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while pool.num_idle() < pool.size() as usize {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .context("the sync keeps a database connection while it waits")?;
+            MockImapTransport
+                .fetch_folder(cfg, creds, folder, cursor, max_bytes, hosts)
+                .await
+        })
+    }
+}
+
+async fn check_second_server(env: &TestServer, source: &SourceRecord) -> Result<()> {
+    let pools = DbPools::connect(&env.config).await?;
+    let key = env.config.secrets.parse_sources_key()?;
+    let server = SourceSyncEngine::with_transport(
+        env.config.clone(),
+        pools.clone(),
+        env.blobs.clone(),
+        Arc::new(SourceCipher::new(&*key.context("sources key")?)?),
+        Arc::new(SlowMail {
+            pools: pools.clone(),
+            other: env.sync_engine.clone(),
+            source: source.clone(),
+        }),
+    );
+    server.sync_source_record(source).await?;
+
+    // Someone closes the page during a sync.
+    let claim = SyncClaim::take(&pools, source.id).await?.context("free")?;
+    assert!(SyncClaim::take(&env.pools, source.id).await?.is_none());
+    drop(claim);
+    let next = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(claim) = SyncClaim::take(&env.pools, source.id).await? {
+                return anyhow::Ok(claim);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("a stopped sync keeps its claim")??;
+    next.release().await;
+    pools.close().await;
+    Ok(())
+}
+
 async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()> {
     use myctx::sources::store::{advance_imap_cursor, get_imap_cursor};
-    use myctx_types::{ImapFolder, ImapUid, ImapUidValidity};
+    use myctx_types::{ImapUid, ImapUidValidity};
     let source_uuid = myctx_types::SourceUuid::from_non_nil(source_id)?;
     let (pools, ctx) = (&env.pools, &alice_ctx(env));
     let source = get_user_source(pools, ctx, source_uuid)
         .await?
         .context("new mailbox")?;
+    let claim = SyncClaim::take(pools, source_uuid)
+        .await?
+        .context("free mailbox")?;
+    let ticket = claim.ticket(&source);
     let folder = ImapFolder::try_new("test-folder")?;
     let first = advance_imap_cursor(
         pools,
         ctx,
-        &source,
+        ticket,
         &folder,
         None,
         ImapUidValidity::new(5),
@@ -3344,7 +3439,7 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
     let next = advance_imap_cursor(
         pools,
         ctx,
-        &source,
+        ticket,
         &folder,
         Some(&first),
         ImapUidValidity::new(6),
@@ -3355,7 +3450,7 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
         advance_imap_cursor(
             pools,
             ctx,
-            &source,
+            ticket,
             &folder,
             Some(&first),
             ImapUidValidity::new(5),
@@ -3382,7 +3477,7 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
         advance_imap_cursor(
             pools,
             ctx,
-            &source,
+            ticket,
             &folder,
             None,
             ImapUidValidity::new(5),
@@ -3396,5 +3491,6 @@ async fn check_cursor_conflicts(env: &TestServer, source_id: Uuid) -> Result<()>
             .await?
             .is_none()
     );
+    claim.release().await;
     Ok(())
 }

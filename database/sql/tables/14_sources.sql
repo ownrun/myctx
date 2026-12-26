@@ -30,6 +30,14 @@ ALTER TABLE ingest.sources ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.sources IS
 'Per-user connected ingestion sources (IMAP, Paperless) with AES-256-GCM encrypted credentials. Keyed by owner_user_id -> context.users(id); aad_owner stores immutable AAD owner string (legacy slug or owner_user_id::text) so ciphertexts survive username renames with zero re-encryption. Row rules limit access to the owner.';
 
+-- One server at a time syncs a source.
+CREATE TABLE ingest.sync_claims (
+  source_id uuid PRIMARY KEY REFERENCES ingest.sources (id) ON DELETE CASCADE,
+  ticket uuid NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+ALTER TABLE ingest.sync_claims ENABLE ROW LEVEL SECURITY;
+
 CREATE TABLE ingest.imap_cursors (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,
   folder text NOT NULL,

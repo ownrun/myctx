@@ -30,13 +30,13 @@ tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 tokio-rustls = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
+uuid = { workspace = true }
 webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 myctx-database-tests = { workspace = true }
 rstest = { workspace = true }
-uuid = { workspace = true }
 
 [lints]
 workspace = true

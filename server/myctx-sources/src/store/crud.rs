@@ -9,6 +9,7 @@ use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, UserId};
 use sqlx::Row;
 
+use super::claim::SyncTicket;
 use super::types::{
     CredentialUpdate, ImapCursor, SourceChange, SourceConfig, SourceKind, SourceOwner, SourceRecord,
 };
@@ -652,6 +653,7 @@ pub async fn record_sync_success(
     pools: &DbPools,
     ctx: &TxContext,
     source: &SourceRecord,
+    ticket: SyncTicket,
     imported_count: u32,
 ) -> Result<(), AppError> {
     let interval_secs = source
@@ -660,6 +662,7 @@ pub async fn record_sync_success(
         .clamp(Duration::from_secs(60), Duration::from_secs(86_400))
         .as_secs() as f64;
     let mut tx = pools.begin_user_tx(ctx).await?;
+    ticket.renew_in_tx(&mut tx).await?;
     let updated = sqlx::query(
         "UPDATE ingest.sources
          SET last_sync_at = now(),
@@ -686,6 +689,7 @@ pub async fn record_sync_error(
     pools: &DbPools,
     ctx: &TxContext,
     source: &SourceRecord,
+    ticket: SyncTicket,
     error_message: &str,
 ) -> Result<(), AppError> {
     let bounded: String = error_message.chars().take(500).collect();
@@ -693,6 +697,7 @@ pub async fn record_sync_error(
         compute_error_backoff(source.config.poll_interval(), source.consecutive_errors).as_secs()
             as f64;
     let mut tx = pools.begin_user_tx(ctx).await?;
+    ticket.renew_in_tx(&mut tx).await?;
     let updated = sqlx::query(
         "UPDATE ingest.sources
          SET last_sync_at = now(),
@@ -758,25 +763,18 @@ fn require_current_source(current: bool) -> Result<(), AppError> {
 }
 
 /// Serialize against source edits, including resets that delete all cursors.
-/// A worker with a lost advisory lock must still match the previous watermark.
+/// It must also match the previous watermark.
 pub async fn advance_imap_cursor(
     pools: &DbPools,
     ctx: &TxContext,
-    source: &SourceRecord,
+    ticket: SyncTicket,
     folder: &ImapFolder,
     previous: Option<&ImapCursor>,
     uidvalidity: Option<ImapUidValidity>,
     last_uid: Option<ImapUid>,
 ) -> Result<ImapCursor, AppError> {
     let mut tx = pools.begin_user_tx(ctx).await?;
-    let current = sqlx::query(
-        "SELECT 1 FROM ingest.sources WHERE id=$1 AND enabled AND updated_at=$2 FOR UPDATE",
-    )
-    .bind(source.id.as_uuid())
-    .bind(source.updated_at.to_sqlx())
-    .fetch_optional(&mut *tx)
-    .await?;
-    require_current_source(current.is_some())?;
+    ticket.renew_in_tx(&mut tx).await?;
     let uidvalidity_i64 = uidvalidity.map_or(0i64, i64::from);
     let last_uid_i64 = last_uid.map_or(0i64, i64::from);
     let result = if let Some(cursor) = previous {
@@ -785,7 +783,7 @@ pub async fn advance_imap_cursor(
             WHERE source_id=$1 AND folder=$2 AND uidvalidity=$5 AND last_uid=$6
               AND (uidvalidity<>$3 OR last_uid<=$4)",
         )
-        .bind(source.id.as_uuid())
+        .bind(ticket.source_id.as_uuid())
         .bind(folder.as_str())
         .bind(uidvalidity_i64)
         .bind(last_uid_i64)
@@ -798,7 +796,7 @@ pub async fn advance_imap_cursor(
             "INSERT INTO ingest.imap_cursors (source_id,folder,uidvalidity,last_uid)
             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
         )
-        .bind(source.id.as_uuid())
+        .bind(ticket.source_id.as_uuid())
         .bind(folder.as_str())
         .bind(uidvalidity_i64)
         .bind(last_uid_i64)
@@ -808,7 +806,7 @@ pub async fn advance_imap_cursor(
     require_current_source(result.rows_affected() == 1)?;
     tx.commit().await?;
     Ok(ImapCursor {
-        source_id: source.id,
+        source_id: ticket.source_id,
         folder: folder.clone(),
         uidvalidity,
         last_uid,
