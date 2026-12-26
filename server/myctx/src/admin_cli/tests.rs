@@ -61,15 +61,7 @@ fn validate_display_name_rejects_control_chars() -> Result<()> {
 #[rstest]
 #[case::valid("alice", true)]
 #[case::valid_digits("kid_1", true)]
-#[case::rejects_postgres("postgres", false)]
-#[case::rejects_context("context", false)]
-#[case::rejects_mcp("myctx_mcp", false)]
-#[case::rejects_user("myctx_user", false)]
-#[case::rejects_vault("myctx_vault", false)]
-#[case::rejects_app("myctx_app", false)]
-#[case::rejects_public("public", false)]
-#[case::rejects_space("space_family", false)]
-#[case::rejects_pg("pg_stat", false)]
+#[case::like_a_database_role("postgres", true)]
 #[case::rejects_uppercase("Alice", false)]
 fn validate_username_cases(#[case] raw: &str, #[case] valid: bool) {
     assert_eq!(validate_username(raw).is_ok(), valid);

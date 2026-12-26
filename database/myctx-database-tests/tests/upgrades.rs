@@ -218,6 +218,15 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
         db.create_user("ana").await?;
         let key = "SELECT encode(key_bytes, 'hex') FROM mcp.approval_binding_key";
         let before: String = sqlx::query_scalar(key).fetch_one(&owner).await?;
+        // The old versions have the tables of the baseline.
+        let to_baseline = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20261227000001),
+            dry_run: false,
+            yes: true,
+        };
+        cmd_revert(&owner, &to_baseline).await?;
         owner.execute("COMMENT ON SCHEMA context IS NULL").await?;
         // The last version before the baseline, then an older one whose tables differ.
         for (version, supported) in [
@@ -233,6 +242,7 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
             if supported {
                 upgraded?;
                 check_schema_version(&owner).await?;
+                cmd_revert(&owner, &to_baseline).await?;
             } else {
                 let error = upgraded.err().context("upgraded tables it does not know")?;
                 assert!(format!("{error:#}").contains("CHANGELOG.md"), "{error:#}");

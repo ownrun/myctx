@@ -61,7 +61,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp
 DECLARE
   v_cur_space TEXT;
   v_ext_key   TEXT;
-  v_created   TEXT;
+  v_created   UUID;
   v_archived  TIMESTAMPTZ;
   v_new_space TEXT;
   v_new_ext   TEXT;
@@ -89,7 +89,7 @@ BEGIN
     FROM context.document_members im
     JOIN context.users u ON u.id = im.user_id
     WHERE im.document_id = OLD.document_id AND im.role = 'owner'
-    ORDER BY (u.username = v_created) DESC, u.username ASC
+    ORDER BY (u.id = v_created) DESC NULLS LAST, u.username ASC
     LIMIT 1;
   END IF;
 
@@ -152,25 +152,11 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_document_circles_after_insert_co_own()
 CREATE FUNCTION context.trg_document_circles_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
 DECLARE
-  v_user_id  UUID := context.acting_user_id();
-  v_actor    TEXT := context.acting_user();
-  v_pg_role  TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor    UUID := context.acting_person();
   v_archived TIMESTAMPTZ;
   v_document_ver INTEGER;
   v_sec_ver  INTEGER;
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   IF TG_OP = 'INSERT' THEN
     NEW.circle := lower(btrim(NEW.circle));
 
@@ -226,24 +212,11 @@ CREATE FUNCTION context.trg_document_members_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, vault AS $$
 DECLARE
   v_caller_id    UUID := context.acting_user_id();
-  v_actor        TEXT := context.acting_user();
-  v_pg_role      TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+  v_actor        UUID := context.acting_person();
   v_document_ver     INTEGER;
   v_sec_ver      INTEGER;
   v_other_owners INTEGER;
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_caller_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_caller_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   IF TG_OP = 'INSERT' THEN
     IF NEW.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM context.users WHERE id = NEW.user_id) THEN
       RAISE EXCEPTION 'User % does not exist', NEW.user_id

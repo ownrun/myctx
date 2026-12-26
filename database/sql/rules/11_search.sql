@@ -28,7 +28,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                 ELSE context.document_headline(i.body,w.query_terms::tsquery,
                     (SELECT languages FROM context.search_settings),b.passages)
            END,i.tags,i.external_key,i.starts_on,i.ends_on,i.version,i.updated_at,
-           i.updated_by,w.relevance,w.match_kind
+           context.person_name(i.updated_by),w.relevance,w.match_kind
     FROM context.keyword_window(p_query,nullif(lower(btrim(p_space)),''),
         (SELECT array_agg(DISTINCT lower(btrim(t))) FROM unnest(p_tags) t WHERE btrim(t)<>''),
         p_include_archived,coalesce(p_limit,10),NULL,false,false,NULL,NULL,false,1,

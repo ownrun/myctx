@@ -8,7 +8,7 @@ SELECT context.search_set_languages(ARRAY['english', 'russian']::REGCONFIG[]);
 
 INSERT INTO context.users (username) VALUES ('s_alice');
 
-INSERT INTO context.circles (name, created_by) VALUES ('s_family', 's_alice');
+INSERT INTO context.circles (name, created_by) VALUES ('s_family', context.resolve_user_id('s_alice'));
 
 DO $$
 DECLARE

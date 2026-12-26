@@ -569,7 +569,8 @@ macro_rules! active_files_sql {
             "WITH active_files AS (
                 SELECT id, document_id, revision, filename, description, mime_type, external_uri,
                        data IS NOT NULL AS has_data, size_bytes::bigint AS size_bytes,
-                       external_size_bytes, checksum, created_by, created_at, is_secret
+                       external_size_bytes, checksum,
+                       context.person_name(created_by) AS created_by, created_at, is_secret
                   FROM vault.files WHERE ",
             $filter,
             ") ",

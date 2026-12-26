@@ -379,7 +379,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: recent_changes document_title expected user:u7_newbie, got %', v_text;
   END IF;
 
-  -- 4b. Bidirectional users <-> circles collision guard & reserved names
+  -- 4b. Bidirectional users <-> circles collision guard
   PERFORM pg_catalog.set_config('myctx.user_id', v_owner1_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
 
@@ -405,16 +405,6 @@ BEGIN
   IF v_sqlstate IS DISTINCT FROM '23514' OR v_detail IS DISTINCT FROM 'username_conflicts_with_circle' THEN
     RAISE EXCEPTION 'FAIL: user colliding with circle expected 23514/username_conflicts_with_circle, got %/%', v_sqlstate, v_detail;
   END IF;
-
-  FOREACH v_text IN ARRAY ARRAY['myctx_app', 'myctx_user', 'myctx_vault', 'pg_monitor', 'space_family', 'public'] LOOP
-    v_blocked := FALSE;
-    BEGIN
-      INSERT INTO context.users (username, display_name) VALUES (v_text, 'Reserved');
-    EXCEPTION WHEN check_violation THEN
-      v_blocked := TRUE;
-    END;
-    IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: reserved username % was allowed', v_text; END IF;
-  END LOOP;
 
   -- 4c. Immutable user_id & self-merge CHECK guard
   INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
@@ -444,7 +434,7 @@ BEGIN
   RETURNING id INTO v_rename_uid;
 
   INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-  VALUES ('u7_circle_a', v_rename_uid, 'write', 'u7_owner1');
+  VALUES ('u7_circle_a', v_rename_uid, 'write', v_owner1_uid);
 
   SET LOCAL ROLE myctx_vault;
   PERFORM pg_catalog.set_config('myctx.user_id', v_rename_uid::text, true);
@@ -593,24 +583,24 @@ BEGIN
   -- ==========================================================================
   -- Make u7_newbie ALREADY an owner of u7_circle_a to verify redeem_invite NEVER downgrades existing owner!
   INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-  VALUES ('u7_circle_a', v_newbie_uid, 'owner', 'u7_owner1');
+  VALUES ('u7_circle_a', v_newbie_uid, 'owner', v_owner1_uid);
 
-  INSERT INTO mcp.user_invites (token_hash, user_id, created_by, created_by_user_id, starter_circles, expires_at, revoked_at)
-  VALUES (v_tok_revoke, v_newbie_uid, 'u7_owner1', v_owner1_uid, '{}', now() + interval '1 hour', now());
+  INSERT INTO mcp.user_invites (token_hash, user_id, created_by, starter_circles, expires_at, revoked_at)
+  VALUES (v_tok_revoke, v_newbie_uid, v_owner1_uid, '{}', now() + interval '1 hour', now());
 
-  INSERT INTO mcp.user_invites (token_hash, user_id, created_by, created_by_user_id, starter_circles, expires_at)
+  INSERT INTO mcp.user_invites (token_hash, user_id, created_by, starter_circles, expires_at)
   VALUES
-    (v_tok_1,          v_newbie_uid,  'u7_owner1',           v_owner1_uid,     ARRAY['u7_circle_b', 'u7_circle_a'], now() + interval '1 hour'),
-    (v_tok_conflict,   v_vaulted_uid, 'u7_owner1',           v_owner1_uid,     '{}',                                now() + interval '1 hour'),
-    (v_tok_expired,    v_vaulted_uid, 'u7_owner1',           v_owner1_uid,     '{}',                                now() - interval '1 minute'),
-    (v_tok_disabled_c, v_vaulted_uid, 'u7_disabled_creator', v_disabled_c_uid, ARRAY['u7_circle_a'],                now() + interval '1 hour');
+    (v_tok_1,          v_newbie_uid,  v_owner1_uid,     ARRAY['u7_circle_b', 'u7_circle_a'], now() + interval '1 hour'),
+    (v_tok_conflict,   v_vaulted_uid, v_owner1_uid,     '{}',                                now() + interval '1 hour'),
+    (v_tok_expired,    v_vaulted_uid, v_owner1_uid,     '{}',                                now() - interval '1 minute'),
+    (v_tok_disabled_c, v_vaulted_uid, v_disabled_c_uid, ARRAY['u7_circle_a'],                now() + interval '1 hour');
 
   INSERT INTO mcp.user_invites (
-    token_hash, user_id, created_by, created_by_user_id, starter_circles, expires_at,
+    token_hash, user_id, created_by, starter_circles, expires_at,
     allowed_issuer, expected_email
   )
   VALUES (
-    v_tok_pinned, v_vaulted_uid, 'u7_owner1', v_owner1_uid, '{}', now() + interval '1 hour',
+    v_tok_pinned, v_vaulted_uid, v_owner1_uid, '{}', now() + interval '1 hour',
     'https://pinned.example.com', 'Expected@Example.COM'
   );
 
@@ -1016,7 +1006,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: disabled user provision_oidc_user created a new user';
   END IF;
 
-  -- 7e. Circle collisions, 63-char truncation, reserved prefixes, and bare 'space'/'pg' collision guards
+  -- 7e. Circle collisions, 63-char truncation, and names that do not start with a letter
   SET LOCAL SESSION AUTHORIZATION myctx_mcp;
   SELECT username INTO v_prov_user
   FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-circle-collide', 'u7_circle_a', 'Circle Collide', '', FALSE, '{}');
@@ -1035,26 +1025,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: long slug 2 unexpected: %', v_prov_user;
   END IF;
 
-  FOREACH v_text IN ARRAY ARRAY['postgres', 'myctx_mcp', 'space_foo', 'pg_bar', '12345', ''] LOOP
+  FOREACH v_text IN ARRAY ARRAY['12345', ''] LOOP
     SELECT username INTO v_prov_user
-    FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-reserved-' || v_text, v_text, 'Reserved Test', '', FALSE, '{}');
+    FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-start-' || v_text, v_text, 'Start Test', '', FALSE, '{}');
     IF v_prov_user NOT LIKE 'u_%' OR v_prov_user !~ '^[a-z][a-z0-9_]*$' THEN
-      RAISE EXCEPTION 'FAIL: reserved slug % mapped to unsafe username %', v_text, v_prov_user;
+      RAISE EXCEPTION 'FAIL: slug % mapped to unsafe username %', v_text, v_prov_user;
     END IF;
-  END LOOP;
-
-  FOREACH v_text IN ARRAY ARRAY['space', 'pg'] LOOP
-    SELECT username INTO v_prov_user
-    FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-' || v_text || '-1', v_text, 'First', '', FALSE, '{}');
-    IF v_prov_user <> v_text THEN RAISE EXCEPTION 'FAIL: first bare % slug got %', v_text, v_prov_user; END IF;
-
-    SELECT username INTO v_prov_user
-    FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-' || v_text || '-2', v_text, 'Second', '', FALSE, '{}');
-    IF v_prov_user <> 'u_' || v_text THEN RAISE EXCEPTION 'FAIL: second bare % slug got %', v_text, v_prov_user; END IF;
-
-    SELECT username INTO v_prov_user
-    FROM mcp.provision_oidc_user('https://accounts.google.com', 'google-sub-' || v_text || '-3', v_text, 'Third', '', FALSE, '{}');
-    IF v_prov_user <> 'u_' || v_text || '_2' THEN RAISE EXCEPTION 'FAIL: third bare % slug got %', v_text, v_prov_user; END IF;
   END LOOP;
 
   -- 7f. myctx_user and myctx_vault CANNOT execute mcp.provision_oidc_user

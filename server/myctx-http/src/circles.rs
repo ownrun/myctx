@@ -861,8 +861,6 @@ mod tests {
         assert!(normalize_circle_name(&"a".repeat(64)).is_err());
 
         assert_eq!(normalize_member_role(" Alice ")?, "alice");
-        assert!(normalize_member_role("postgres").is_err());
-        assert!(normalize_member_role("myctx_mcp").is_err());
         assert!(normalize_member_role("bad-dash").is_err());
 
         assert_eq!(parse_acl_role_enum("Owner")?, AclRole::Owner);
@@ -1060,7 +1058,7 @@ mod tests {
             .context("expected invalid InviteCircleMemberRequest")?,
             InviteCircleMemberRequest::try_from(
                 serde_json::from_str::<RawInviteCircleMemberInput>(
-                    r#"{"member":"postgres","role":"read"}"#,
+                    r#"{"member":"kid-1","role":"read"}"#,
                 )?,
             )
             .err()

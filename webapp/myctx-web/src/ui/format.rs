@@ -15,6 +15,15 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Who made a change. The server sends no name when it was not a person.
+pub fn format_person(name: &str) -> &str {
+    if name.is_empty() {
+        "administrator or server"
+    } else {
+        name
+    }
+}
+
 pub const SHORT_MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];

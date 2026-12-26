@@ -18,7 +18,7 @@ use crate::routes::ConsoleRoute;
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
     DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
-    LoadingBox, MarkdownBodyView, format_relative_past_ts, format_ts_iso,
+    LoadingBox, MarkdownBodyView, format_person, format_relative_past_ts, format_ts_iso,
 };
 
 #[component]
@@ -440,7 +440,7 @@ pub fn HistoryPanel(
                                                         {is_cur.then(|| view! { <span class="history-rev-badge">"Current"</span> })}
                                                         <span aria-hidden="true">"\u{00B7}"</span>
                                                         <span title=changed_iso>
-                                                            {format!("{when_label} by {}", detail.changed_by)}
+                                                            {format!("{when_label} by {}", format_person(&detail.changed_by))}
                                                         </span>
                                                         {detail.change_reason.as_ref().map(|r| view! {
                                                             <span aria-hidden="true">"\u{00B7}"</span>
@@ -742,7 +742,7 @@ pub fn HistoryPanel(
                                                         <span class="history-rev-when tabular" title=changed_iso>{when}</span>
                                                     </span>
                                                     <span class="history-rev-meta">
-                                                        <span>{ver.changed_by}</span>
+                                                        <span>{format_person(&ver.changed_by).to_string()}</span>
                                                         {ver.actor_app.map(|a| view! {
                                                             <span aria-hidden="true">"\u{00B7}"</span>
                                                             <span>{a}</span>

@@ -1,4 +1,5 @@
 -- Every change to documents, circles, sharing, files and secrets.
+-- As in all tables, a missing person means the administrator or the server.
 
 CREATE TABLE context.audit_log (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -8,7 +9,7 @@ CREATE TABLE context.audit_log (
   document_id uuid,
   document_version integer,
   space text NOT NULL,
-  changed_by text NOT NULL,
+  changed_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   actor_app text,
   change_reason text,
   changed_fields text[] DEFAULT '{}' NOT NULL,

@@ -4,7 +4,7 @@
 SELECT i.id,i.space,i.title,w.query_terms AS terms,i.tags,
        context.document_key(i.id,i.space,i.external_key) AS external_key,i.starts_on,i.ends_on,
        floor(extract(epoch FROM (i.ends_on-now()))/86400)::integer AS days_left,
-       i.version,i.updated_at,i.updated_by,i.created_at,i.archived_at,
+       i.version,i.updated_at,context.person_name(i.updated_by) AS updated_by,i.created_at,i.archived_at,
        w.relevance AS score,w.match_kind AS match_type,w.exact AS exact_title,
        w.evidence AS matches,
        w.my_level AS my_access_level,w.access_us

@@ -1011,8 +1011,8 @@ pub async fn console_providers(env: &TestServer) -> Result<()> {
         .execute(&mut *conn)
         .await?;
         sqlx::query(
-            "INSERT INTO mcp.user_invites (token_hash, user_id, created_by, starter_circles, expires_at)
-             VALUES ($1, $2, 'context', ARRAY['family'], now() + interval '1 hour')",
+            "INSERT INTO mcp.user_invites (token_hash, user_id, starter_circles, expires_at)
+             VALUES ($1, $2, ARRAY['family'], now() + interval '1 hour')",
         )
         .bind(token_hash.as_slice())
         .bind(guest_user_id.as_uuid())

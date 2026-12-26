@@ -6,7 +6,7 @@
 CREATE TABLE vault.secrets (
   document_id uuid PRIMARY KEY REFERENCES context.documents (id),
   data jsonb NOT NULL CHECK (jsonb_typeof(data) = 'object'),
-  updated_by text DEFAULT context.acting_user() NOT NULL,
+  updated_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   updated_at timestamptz DEFAULT now() NOT NULL,
   version integer DEFAULT 1 NOT NULL CHECK (version >= 1),
   key_versions jsonb,
@@ -25,7 +25,7 @@ CREATE TABLE vault.secret_versions (
   data jsonb NOT NULL CHECK (jsonb_typeof(data) = 'object'),
   changed_fields text[] DEFAULT '{}' NOT NULL,
   changed_at timestamptz DEFAULT now() NOT NULL,
-  changed_by text NOT NULL,
+  changed_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   actor_app text,
   change_reason text,
   CONSTRAINT secret_versions_document_id_version_key UNIQUE (document_id, version),

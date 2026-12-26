@@ -11,7 +11,44 @@ GRANT USAGE ON SCHEMA vault TO myctx_vault;
 GRANT USAGE ON SCHEMA mcp TO myctx_mcp;
 GRANT USAGE ON SCHEMA ingest TO myctx_mcp, myctx_user;
 
+CREATE FUNCTION context.acting_user() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
+  SELECT u.username
+  FROM context.users u
+  WHERE u.id = context.acting_user_id()
+    AND u.enabled = TRUE;
+$$;
 GRANT EXECUTE ON FUNCTION context.acting_user() TO myctx_user;
+
+-- Who to record for a change. NULL means the administrator or, if allowed, the server itself.
+CREATE FUNCTION context.acting_person(p_allow_server boolean DEFAULT false) RETURNS uuid
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
+DECLARE
+  v_user_id UUID := context.acting_user_id();
+  v_actor   UUID := context._acting_enabled_user_id();
+  v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
+BEGIN
+  IF v_actor IS NOT NULL
+     OR v_pg_role IN ('postgres', 'context')
+     OR p_allow_server AND v_pg_role = 'myctx_mcp' AND v_user_id IS NULL THEN
+    RETURN v_actor;
+  END IF;
+  IF v_user_id IS NOT NULL THEN
+    RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
+      USING ERRCODE = '42501', DETAIL = 'user_disabled';
+  END IF;
+  RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
+    USING ERRCODE = '42501';
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.acting_person(boolean) TO myctx_user;
+
+-- A person's current name, for display only. Empty for the administrator and the server.
+CREATE FUNCTION context.person_name(p_id uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
+  SELECT COALESCE((SELECT u.username FROM context.users u WHERE u.id = p_id), '');
+$$;
+GRANT EXECUTE ON FUNCTION context.person_name(uuid) TO myctx_user;
 
 GRANT EXECUTE ON FUNCTION context.valid_tags(text[]) TO myctx_user;
 

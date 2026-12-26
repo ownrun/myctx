@@ -35,29 +35,17 @@ fn username_covers_all_variants_sanitization_and_serde() -> Result<(), Box<dyn s
         Err(UsernameError::InvalidCharacters)
     );
 
-    [
-        "postgres",
-        "context",
-        "myctx_mcp",
-        "myctx_user",
-        "myctx_vault",
-        "myctx_app",
-        "public",
-        "space_family",
-        "pg_monitor",
-    ]
-    .into_iter()
-    .for_each(|reserved| {
-        let err = Username::try_new(reserved);
-        assert_eq!(err, Err(UsernameError::Reserved(reserved.to_string())));
-    });
+    // People are not database roles, so any other name is fine.
+    ["postgres", "context", "public", "space_family", "pgadmin"]
+        .into_iter()
+        .for_each(|name| assert!(Username::try_new(name).is_ok(), "{name}"));
 
     // Serde roundtrip + rejection
     let json = serde_json::to_string(&u)?;
     assert_eq!(json, "\"alice_1\"");
     let back: Username = serde_json::from_str(&json)?;
     assert_eq!(back, u);
-    assert!(serde_json::from_str::<Username>("\"postgres\"").is_err());
+    assert!(serde_json::from_str::<Username>("\"Postgres\"").is_err());
 
     // Unified ValidationError conversion
     let ve: ValidationError = UsernameError::Empty.into();
@@ -126,15 +114,15 @@ fn derive_username_handles_edge_cases() {
     );
     assert_eq!(
         Username::derive_candidate(Some("postgres"), None, None),
-        "u_postgres"
+        "postgres"
     );
     assert_eq!(
         Username::derive_candidate(Some("space_home"), None, None),
-        "u_space_home"
+        "space_home"
     );
     assert_eq!(
         Username::derive_candidate(Some("pg_stat"), None, None),
-        "u_pg_stat"
+        "pg_stat"
     );
     assert_eq!(
         Username::derive_candidate(Some("12345"), None, None),

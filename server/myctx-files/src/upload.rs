@@ -481,7 +481,8 @@ async fn publish_upload(
         "INSERT INTO vault.files (id, document_id, filename, description, mime_type,
                                   data, external_uri, external_size_bytes, checksum, is_secret, attachment_id)
          VALUES (coalesce($1, uuidv7()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         RETURNING id, filename, description, mime_type, external_uri, checksum, created_by, created_at",
+         RETURNING id, filename, description, mime_type, external_uri, checksum,
+                   context.person_name(created_by) AS created_by, created_at",
     )
     .bind(preallocated_file_id.map(FileUuid::into_uuid))
     .bind(document_id.as_uuid())

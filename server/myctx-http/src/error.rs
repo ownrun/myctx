@@ -331,11 +331,11 @@ mod tests {
 
     #[test]
     fn validation_errors_map_to_bad_request_and_invalid_input() -> anyhow::Result<()> {
-        let err: AppError = UsernameError::Reserved("postgres".to_string()).into();
+        let err: AppError = UsernameError::InvalidCharacters.into();
         assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
         let payload = err.mcp_error_payload();
         assert_eq!(payload.error.code, ErrorCode::InvalidInput);
-        assert!(payload.error.message.contains("postgres"));
+        assert!(payload.error.message.contains("username"));
         Ok(())
     }
 

@@ -55,7 +55,7 @@ own.
 
 - A change to a rule is a normal diff in one file and needs no migration.
 - A change to a table needs a migration and the same change in `tables/`.
-- A migration cannot use the rules, because they are gone while it runs. Three
+- A migration cannot use the rules, because they are gone while it runs. The
   functions that columns call are part of the tables.
 - An upgrade locks all tables until it ends. The server is stopped then anyway.
 - After `myctx db revert` only the owner has access, until the older version loads

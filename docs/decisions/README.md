@@ -23,6 +23,7 @@ These records explain why we chose a design. For current behavior see
 - [Keep access rules in PostgreSQL, move the rest out](0011-database-boundary.md)
 - [Ask before access to secrets grows](0012-permission-changes.md)
 - [Keep the current SQL in files, migrate only tables and data](0013-sql-layout.md)
+- [Decide by ID, not by a name someone typed](0014-ids-not-names.md)
 
 <a name="earlier-rfcs"></a>
 

@@ -39,7 +39,7 @@ GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
 -- context.circles
 GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
 CREATE POLICY rls_circles_insert ON context.circles FOR INSERT
-WITH CHECK (created_by = context.acting_user());
+WITH CHECK (created_by = context.acting_user_id());
 CREATE POLICY rls_circles_scope_insert ON context.circles AS RESTRICTIVE FOR INSERT
 WITH CHECK (context.has_scope('context:write'));
 CREATE POLICY rls_circles_scope_select ON context.circles AS RESTRICTIVE FOR SELECT
@@ -50,7 +50,7 @@ CREATE POLICY rls_circles_scope_update ON context.circles AS RESTRICTIVE FOR UPD
 USING (context.has_scope('sharing:write'))
 WITH CHECK (context.has_scope('sharing:write'));
 CREATE POLICY rls_circles_select ON context.circles FOR SELECT
-USING (context.my_circle_member_exists(name) OR NOT acl_ready AND created_by = context.acting_user());
+USING (context.my_circle_member_exists(name) OR NOT acl_ready AND created_by = context.acting_user_id());
 CREATE POLICY rls_circles_update ON context.circles FOR UPDATE
 USING (context.my_circle_access_any(name) = 3)
 WITH CHECK (context.my_circle_access_any(name) = 3);
@@ -127,28 +127,11 @@ CREATE FUNCTION context.trg_circle_members_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_caller_id    UUID := context.acting_user_id();
-  v_actor        TEXT := context.acting_user();
+  v_actor        UUID := context.acting_person(true);
   v_pg_role      TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
   v_other_owners INTEGER;
   v_archived     TIMESTAMPTZ;
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_pg_role = 'myctx_mcp' AND v_caller_id IS NULL THEN
-      v_actor := COALESCE(
-        NULLIF(btrim(COALESCE(pg_catalog.current_setting('myctx.actor', true), '')), ''),
-        'system'
-      );
-    ELSIF v_caller_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_caller_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   IF TG_OP = 'INSERT' THEN
     NEW.circle := lower(btrim(NEW.circle));
 
@@ -172,13 +155,8 @@ BEGIN
         USING ERRCODE = '23514', DETAIL = 'member_not_found';
     END IF;
 
-    IF v_pg_role IN ('postgres', 'context', 'myctx_mcp')
-       AND v_caller_id IS NULL
-       AND NULLIF(btrim(COALESCE(NEW.invited_by, '')), '') IS NOT NULL THEN
-      NEW.invited_by := lower(btrim(NEW.invited_by));
-    ELSE
-      NEW.invited_by := v_actor;
-    END IF;
+    -- Only the administrator and the server can name someone else.
+    NEW.invited_by := COALESCE(v_actor, NEW.invited_by);
     NEW.joined_at := now();
     RETURN NEW;
   END IF;
@@ -238,16 +216,8 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_circle_members_before_write();
 CREATE FUNCTION context.trg_circles_after_insert_owner() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_owner_id UUID;
+  v_owner_id UUID := COALESCE(context._acting_enabled_user_id(), NEW.created_by);
 BEGIN
-  v_owner_id := context._acting_enabled_user_id();
-
-  IF v_owner_id IS NULL THEN
-    SELECT u.id INTO v_owner_id
-    FROM context.users u
-    WHERE u.username = NEW.created_by;
-  END IF;
-
   IF v_owner_id IS NOT NULL THEN
     INSERT INTO context.circle_members (circle, user_id, role, invited_by, joined_at)
     VALUES (NEW.name, v_owner_id, 'owner', NEW.created_by, NEW.created_at)
@@ -264,22 +234,9 @@ FOR EACH ROW EXECUTE FUNCTION context.trg_circles_after_insert_owner();
 CREATE FUNCTION context.trg_circles_before_write() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
-  v_user_id UUID := context.acting_user_id();
-  v_actor   TEXT := context.acting_user();
+  v_actor   UUID := context.acting_person();
   v_pg_role TEXT := COALESCE(NULLIF(NULLIF(pg_catalog.current_setting('role', true), 'none'), ''), session_user);
 BEGIN
-  IF v_actor IS NULL THEN
-    IF v_pg_role IN ('postgres', 'context') THEN
-      v_actor := v_pg_role;
-    ELSIF v_user_id IS NOT NULL THEN
-      RAISE EXCEPTION 'permission denied: user account % is not active', v_user_id
-        USING ERRCODE = '42501', DETAIL = 'user_disabled';
-    ELSE
-      RAISE EXCEPTION 'permission denied: myctx.user_id is not set'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
   NEW.name        := lower(btrim(NEW.name));
   NEW.description := btrim(COALESCE(NEW.description, ''));
 
@@ -292,12 +249,8 @@ BEGIN
         USING ERRCODE = '23514', DETAIL = 'circle_name_reserved';
     END IF;
 
-    -- Normal runtime roles cannot spoof created_by; offline owner/superuser bootstrap may pass explicit created_by
-    IF v_pg_role NOT IN ('postgres', 'context') OR NULLIF(btrim(COALESCE(NEW.created_by, '')), '') IS NULL THEN
-      NEW.created_by := v_actor;
-    ELSE
-      NEW.created_by := lower(btrim(NEW.created_by));
-    END IF;
+    -- Only the administrator can name someone else.
+    NEW.created_by := COALESCE(v_actor, NEW.created_by);
     NEW.created_at := now();
     NEW.acl_ready  := FALSE;
   ELSE

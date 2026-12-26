@@ -660,7 +660,7 @@ pub async fn query_expiring_documents(
                 $snippet,
                 " AS snippet,
                    e.tags, context.document_key(i.id, i.space, i.external_key) AS external_key, e.starts_on, e.ends_on, e.days_left,
-                   i.version, e.updated_at, i.updated_by, i.archived_at,
+                   i.version, e.updated_at, context.person_name(i.updated_by) AS updated_by, i.archived_at,
                    context.my_document_access(i.id) AS my_access_level
                  FROM context.expiring_soon e
                  JOIN context.documents i ON i.id = e.id
@@ -747,7 +747,7 @@ pub async fn query_browse_documents(
                      THEN FLOOR(EXTRACT(EPOCH FROM (i.ends_on - now())) / 86400)::integer
                      ELSE NULL
                    END AS days_left,
-                   i.version, i.updated_at, i.updated_by, i.archived_at,
+                   i.version, i.updated_at, context.person_name(i.updated_by) AS updated_by, i.archived_at,
                    context.my_document_access(i.id) AS my_access_level
                  FROM context.documents i
                  WHERE ($1::boolean OR i.archived_at IS NULL)
@@ -873,7 +873,7 @@ pub async fn load_document_links_by_dir(
     macro_rules! link_sql {
         ($join_col:literal, $where_col:literal, $order:literal) => {
             concat!(
-                "SELECT l.relation, l.note, l.created_by, l.created_at,
+                "SELECT l.relation, l.note, context.person_name(l.created_by) AS created_by, l.created_at,
                         i.id AS document_id, i.space, i.title,
                         context.document_key(i.id, i.space, i.external_key) AS external_key,
                         i.version, i.updated_at, i.archived_at
@@ -1030,7 +1030,8 @@ pub async fn get_document_detail_in_tx(
                    version, ",
                 $arch_expr,
                 " AS archived_at,
-                   created_by, updated_by, created_at, updated_at,
+                   context.person_name(created_by) AS created_by,
+                   context.person_name(updated_by) AS updated_by, created_at, updated_at,
                    context.my_document_access(id) AS my_access_level,
                    (pg_catalog.has_schema_privilege(current_user, 'vault', 'USAGE')
                     AND context.has_scope('vault:read')) AS can_access_vault,
@@ -1279,7 +1280,8 @@ async fn fetch_document_diag(
     document_id: DocumentUuid,
 ) -> Result<sqlx::postgres::PgRow, AppError> {
     sqlx::query(
-        "SELECT id, space, title, version, archived_at, updated_at, updated_by,
+        "SELECT id, space, title, version, archived_at, updated_at,
+                context.person_name(updated_by) AS updated_by,
                 context.my_document_access(id) AS my_access
          FROM context.documents WHERE id = $1::uuid",
     )
@@ -1602,7 +1604,8 @@ pub async fn upsert_document_link(
                     "INSERT INTO context.document_links (from_id, to_id, relation, note)
                      VALUES ($1::uuid, $2::uuid, $3, $4)
                      ON CONFLICT (from_id, to_id, relation) DO UPDATE SET note = EXCLUDED.note
-                     RETURNING from_id, to_id, relation, note, created_by, created_at,
+                     RETURNING from_id, to_id, relation, note,
+                               context.person_name(created_by) AS created_by, created_at,
                                (old.note IS DISTINCT FROM new.note) AS changed",
                 )
                 .bind(from_id.as_uuid())

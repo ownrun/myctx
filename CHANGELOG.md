@@ -60,6 +60,10 @@ Approvals and version history stay as they are. If the command stops early, for 
 
 `myctx db migrate` now changes everything in one transaction. If an upgrade fails, the database stays as it was. The roles from `myctx db roles-sql` must exist first, as the setup guide already says.
 
+The history now records who made a change by their account, not by their name. After a rename it shows the current name, and someone who takes the old name no longer appears in it. The Console shows "administrator or server" when a change was not made by a person. The API and MCP tools return an empty name then.
+
+No username or circle name is reserved any more, so `spaceship` and `postgres` are fine.
+
 The access rules are now readable files in [`database/sql/rules/`](database/sql/rules/), one for each topic.
 
 Secret values, including their earlier versions, are now encrypted in the database. A copy of the database no longer reveals them. Servers that use secrets need a [new key](docs/operations/secrets.md) and one extra step during the upgrade.

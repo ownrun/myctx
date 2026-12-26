@@ -154,7 +154,8 @@ pub async fn reveal_secret(
                      CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
                      WHERE s.document_id = $1::uuid"
                 } else {
-                    "SELECT m.id, m.space, s.version, s.data, s.updated_at, s.updated_by
+                    "SELECT m.id, m.space, s.version, s.data, s.updated_at,
+                            context.person_name(s.updated_by) AS updated_by
                      FROM vault.secrets s
                      CROSS JOIN LATERAL context.vault_parent_document_meta(s.document_id, false) m
                      WHERE s.document_id = $1::uuid"
@@ -230,7 +231,8 @@ pub async fn reveal_secret(
 
                 let mut out = if let Some(req_ver) = requested_version {
                     let ver_row = sqlx::query(
-                        "SELECT version, space, data, changed_at, changed_by, actor_app, change_reason, changed_fields
+                        "SELECT version, space, data, changed_at,
+                                context.person_name(changed_by) AS changed_by, actor_app, change_reason, changed_fields
                          FROM vault.secret_versions WHERE document_id = $1::uuid AND version = $2::integer",
                     )
                     .bind(document_id.as_uuid())
@@ -356,7 +358,7 @@ pub async fn list_secret_versions(
                 .map_err(AppError::from_sqlx)?;
 
                 let versions = sqlx::query(
-                    "SELECT version, changed_by, changed_at
+                    "SELECT version, context.person_name(changed_by) AS changed_by, changed_at
                      FROM vault.secret_versions
                      WHERE document_id = $1::uuid ORDER BY version DESC LIMIT $2",
                 )
@@ -571,7 +573,8 @@ pub async fn upsert_secret(
                         concat!(
                             "INSERT INTO vault.secrets (document_id, data) VALUES ($1::uuid, $2::jsonb)",
                             $conflict,
-                            " RETURNING version, updated_at, updated_by,
+                            " RETURNING version, updated_at,
+                               context.person_name(updated_by) AS updated_by,
                                ARRAY(SELECT k FROM jsonb_object_keys(data) AS k ORDER BY k) AS keys,
                                EXISTS (SELECT FROM jsonb_object_keys(data) AS k
                                        WHERE NOT (coalesce(old.data, '{}'::jsonb) ? k)) AS added_key"

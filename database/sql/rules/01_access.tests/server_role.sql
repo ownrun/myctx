@@ -9,9 +9,9 @@ INSERT INTO context.users (username) VALUES ('t_mcp_alice'), ('t_mcp_bob');
 INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
 VALUES ('https://id.example.com', 'sub-t-mcp-alice', context.resolve_user_id('t_mcp_alice'), 'alice@example.com', TRUE);
 
-INSERT INTO context.circles (name, created_by) VALUES ('t_mcp_family', 't_mcp_alice');
+INSERT INTO context.circles (name, created_by) VALUES ('t_mcp_family', context.resolve_user_id('t_mcp_alice'));
 INSERT INTO context.circle_members (circle, user_id, role, invited_by)
-VALUES ('t_mcp_family', context.resolve_user_id('t_mcp_bob'), 'write', 't_mcp_alice');
+VALUES ('t_mcp_family', context.resolve_user_id('t_mcp_bob'), 'write', context.resolve_user_id('t_mcp_alice'));
 
 DO $$
 DECLARE
@@ -205,7 +205,7 @@ BEGIN
   v_blocked := FALSE;
   BEGIN
     INSERT INTO mcp.user_invites (token_hash, user_id, created_by, expires_at)
-    VALUES (sha256('evil'::bytea), v_bob_uid, 't_mcp_alice', now() + interval '1 hour');
+    VALUES (sha256('evil'::bytea), v_bob_uid, v_alice_uid, now() + interval '1 hour');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
@@ -495,7 +495,7 @@ BEGIN
   VALUES ('t_mcp_alice', 'Alice MCP Note', 'Created via MCP proxy', ARRAY['personal', 'mcp'])
   RETURNING id INTO v_document_id;
 
-  SELECT changed_by, actor_app, change_reason
+  SELECT context.person_name(changed_by), actor_app, change_reason
   INTO v_actor, v_app, v_reason
   FROM context.audit_log
   WHERE document_id = v_document_id AND action = 'INSERT';
