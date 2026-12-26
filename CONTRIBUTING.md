@@ -24,7 +24,7 @@ cargo build --locked -p myctx
 ./target/debug/myctx --help
 ```
 
-Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Backend and Frontend steps are single commands you can copy.
+Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI](.github/workflows/ci.yml) jobs that match your change. The Rust steps are single commands you can copy.
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
@@ -37,9 +37,10 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `Cargo.toml` or `Cargo.lock` | Dependencies | `cargo-machete` and `cargo-deny` |
 | Docs or workflows | Repository | `rumdl`, Python 3.11+ and `uv` |
 
-Three checks run differently on your machine:
+Four checks run differently on your machine:
 
 - To fix formatting instead of only checking it, leave out `-- --check`.
+- Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
 - To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.
 - To check that you did not edit an applied migration, run `BASE_SHA=origin/main python3 -B .github/ci/history.py`.
 
