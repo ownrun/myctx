@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use myctx_api_tests::with_server;
 use myctx_browser_tests::{FilePayload, Locator, NameMatch, Page, PageGuard, WasmTestEnv};
 use myctx_test_support::fixtures::{TestServer, json_str};
-use myctx_types::validated::UserId;
+use myctx_types::UserId;
 use serde_json::{Value, json};
 
 const TITLE: &str = "Kitchen filter test";
