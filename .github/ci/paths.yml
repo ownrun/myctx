@@ -6,7 +6,7 @@ server:
   - .github/workflows/ci.yml
   - .github/workflows/database.yml
   - .github/workflows/server.yml
-  - '**/Cargo.toml'
+  - "**/Cargo.toml"
   - Cargo.lock
   - clippy.toml
   - domain/**
@@ -19,7 +19,7 @@ server:
 frontend:
   - .github/workflows/ci.yml
   - .github/workflows/frontend.yml
-  - '**/Cargo.toml'
+  - "**/Cargo.toml"
   - Cargo.lock
   - clippy.toml
   - domain/**

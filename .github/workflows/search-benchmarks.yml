@@ -3,13 +3,13 @@ name: Search benchmarks
 on:
   pull_request:
     paths:
-      - '.github/workflows/search-benchmarks.yml'
-      - 'postgres/migrations/**'
-      - 'domain/myctx-types/src/content/search.rs'
-      - 'server/myctx-store/src/documents.rs'
-      - 'server/myctx-store/src/search_*.sql'
-      - 'server/myctx-store/src/embeddings/**'
-      - 'server/myctx-api-tests/benches/**'
+      - ".github/workflows/search-benchmarks.yml"
+      - "postgres/migrations/**"
+      - "domain/myctx-types/src/content/search.rs"
+      - "server/myctx-store/src/documents.rs"
+      - "server/myctx-store/src/search_*.sql"
+      - "server/myctx-store/src/embeddings/**"
+      - "server/myctx-api-tests/benches/**"
   workflow_dispatch:
     inputs:
       docs:

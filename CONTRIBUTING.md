@@ -28,7 +28,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 
 | You changed | CI jobs | You need |
 | --- | --- | --- |
-| Docs or workflows | [Lint](.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, Python 3.11+ and `uv` |
+| Docs or workflows | [Lint](.github/workflows/lint.yml) / Docs, workflows and scripts | `rumdl`, `biome`, Python 3.11+ and `uv` |
 | Any Rust code | Lint / Rust formatting and project rules | rustup, which installs the nightly toolchains these checks use |
 | `postgres/`, `server/` or `domain/` | [Database](.github/workflows/database.yml) / Access rules and migrations | [PostgreSQL](#postgresql) |
 | | [Server](.github/workflows/server.yml) / Lint and unit tests | `rustup target add wasm32-unknown-unknown` |
@@ -39,10 +39,11 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `server.json`, Docker or release files | Lint / MCP registry entry and [Release build](.github/workflows/release-build.yml) | Nothing. CI runs these for you |
 | A demo or the PDF service in `examples/` | Browser demo, Agent demo, Offline page and PDF service in [Examples](.github/workflows/examples.yml) | Docker, and [Trunk](#web-console) for the browser demo |
 
-Four checks run differently on your machine:
+Five checks run differently on your machine:
 
 - To fix formatting instead of only checking it, leave out `-- --check`.
 - Before the `cargo dylint` commands, run `export DYLINT_RUSTFLAGS=-Fprefer-functional-iteration`. Without it, explicit loops only cause a warning.
+- To format YAML files, run `biome format --write .`.
 - To check characters, run `uvx --from git+https://github.com/ownrun/charlint charlint`.
 - To check that you did not edit an applied migration, run `BASE_SHA=origin/main python3 -B .github/ci/history.py`.
 
