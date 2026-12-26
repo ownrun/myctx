@@ -1,5 +1,5 @@
 use myctx_text::markdown::HeadingEntry;
-use myctx_types::{DocumentUuid, SourcePrefix};
+use myctx_types::{DocumentUuid, SourcePrefix, UserId};
 use uuid::Uuid;
 
 use super::*;
@@ -73,14 +73,16 @@ fn builds_heading_ancestors_for_nested_h3_headings() {
 #[test]
 fn scopes_local_draft_storage_keys_by_user_id() -> anyhow::Result<()> {
     let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(42))?;
-    let alice_key = draft_storage_key("user-alice", doc_id);
-    let bob_key = draft_storage_key("user-bob", doc_id);
+    let alice_id = UserId::from_non_nil(Uuid::from_u128(101))?;
+    let bob_id = UserId::from_non_nil(Uuid::from_u128(102))?;
+    let alice_key = draft_storage_key(alice_id, doc_id);
+    let bob_key = draft_storage_key(bob_id, doc_id);
     assert!(alice_key.starts_with(LOCAL_DRAFT_PREFIX));
     assert!(bob_key.starts_with(LOCAL_DRAFT_PREFIX));
     assert_ne!(alice_key, bob_key);
     assert_eq!(
-        draft_storage_key("   ", doc_id),
-        format!("{LOCAL_DRAFT_PREFIX}{doc_id}")
+        alice_key,
+        format!("{LOCAL_DRAFT_PREFIX}{alice_id}:{doc_id}")
     );
     Ok(())
 }
@@ -90,7 +92,10 @@ fn doc_panel_view_query_parses_aliases_unknowns_and_roundtrips() {
     assert_eq!(DocPanel::from_view_query(None), DocPanel::Reader);
     assert_eq!(DocPanel::from_view_query(Some("")), DocPanel::Reader);
     assert_eq!(DocPanel::from_view_query(Some("unknown")), DocPanel::Reader);
-    assert_eq!(DocPanel::from_view_query(Some("History")), DocPanel::Reader);
+    assert_eq!(
+        DocPanel::from_view_query(Some("History")),
+        DocPanel::History
+    );
 
     assert_eq!(
         DocPanel::from_view_query(Some("history")),

@@ -4,7 +4,7 @@ mod approvals;
 pub mod sources;
 
 use leptos::prelude::*;
-use myctx_types::{AgentId, DocumentUuid, SourceUuid};
+use myctx_types::{AgentId, DocumentUuid, SourceUuid, SpaceName, Username};
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
 use self::account::AccountSettingsView;
@@ -17,14 +17,14 @@ use crate::routes::{FlashMessage, SettingsRoute, SettingsTab, ThemeMode};
 #[component]
 pub fn SettingsView(
     api: ConsoleApi,
-    username: String,
+    username: Username,
     display_name: String,
     secrets_enabled: bool,
     sources_enabled: bool,
     sources: ReadSignal<Vec<SourceView>>,
     set_sources: WriteSignal<Vec<SourceView>>,
     source_defaults: SourceDefaultsView,
-    target_space: String,
+    target_space: SpaceName,
     pending_draft: ReadSignal<Option<BoundSourceDraft>>,
     set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
     route: Signal<SettingsRoute>,
@@ -44,8 +44,6 @@ pub fn SettingsView(
     let active_tab = Memo::new(move |_| route.get().tab);
     let no_embedded_agent = Signal::derive(|| Option::<AgentId>::None);
     let defaults_store = StoredValue::new_local(source_defaults);
-    let target_space_store = StoredValue::new_local(target_space);
-    let username_store = StoredValue::new_local(username);
     let display_name_store = StoredValue::new_local(display_name);
 
     on_cleanup(move || {
@@ -68,9 +66,9 @@ pub fn SettingsView(
                 SettingsTab::Account => view! {
                     <AccountSettingsView
                         api=api.clone()
-                        username=username_store.try_get_value().unwrap_or_default()
+                        username=username.clone()
                         display_name=display_name_store.try_get_value().unwrap_or_default()
-                        target_space=target_space_store.try_get_value().unwrap_or_default()
+                        target_space=target_space.clone()
                         route=route
                         on_select_route=on_select_route
                         on_replace_route=on_replace_route
@@ -108,7 +106,7 @@ pub fn SettingsView(
                                 max_initial_messages: 50,
                                 poll_interval: std::time::Duration::from_secs(300),
                             })
-                            target_space=target_space_store.try_get_value().unwrap_or_default()
+                            target_space=target_space.clone()
                             pending_draft=pending_draft
                             set_pending_draft=set_pending_draft
                             route=route

@@ -60,7 +60,7 @@ pub fn FilesView(
     // Known only after a load without filters. A reload empties `items`, so `items` alone would
     // remove the text box while the person is typing in it.
     let (no_files, set_no_files) = signal(
-        kind.get_untracked() == FileKindFilter::All
+        kind.get_untracked().is_all()
             && space.with_untracked(Option::is_none)
             && query.with_untracked(Option::is_none),
     );
@@ -280,7 +280,7 @@ pub fn FilesView(
     });
 
     let has_any_filter = Signal::derive(move || {
-        kind.get() != FileKindFilter::All || space.get().is_some() || query.get().is_some()
+        !kind.get().is_all() || space.get().is_some() || query.get().is_some()
     });
 
     let clear_all_filters = Callback::new(move |()| {
@@ -289,7 +289,7 @@ pub fn FilesView(
         set_filter_input.set(String::new());
         let _ = on_update_route.try_run((
             ConsoleRoute::Files {
-                kind: FileKindFilter::All,
+                kind: FileKindFilter::ALL,
                 space: None,
                 query: None,
             },

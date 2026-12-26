@@ -110,13 +110,11 @@ fn formats_summary_filters_invitees_and_validates_create_inputs() -> anyhow::Res
         format_circle_summary(&c),
         "alice, bob, lee +1 \u{00B7} Joint ownership"
     );
-    let known = vec![
-        "alice".to_string(),
-        "bob".to_string(),
-        "mom".to_string(),
-        "dad".to_string(),
-    ];
-    assert_eq!(available_invitees(&c, &known), vec!["mom", "dad"]);
+    let known = known_users(&["alice", "bob", "mom", "dad"])?;
+    assert_eq!(
+        available_invitees(&c, &known),
+        known_users(&["mom", "dad"])?
+    );
 
     let (name, desc) = validate_create_inputs(" Tax-2026 ", "Household taxes")?;
     assert_eq!(name.as_str(), "tax-2026");
@@ -187,11 +185,12 @@ fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() -> anyh
     upsert_circle_in_list(&mut list, updated, true);
     assert_eq!(list.len(), 1);
 
-    remove_circle_from_list(&mut list, "family");
+    let family = CircleName::try_new("family")?;
+    remove_circle_from_list(&mut list, &family);
     assert!(list.is_empty());
 
-    let known = vec!["alice".to_string(), "bob".to_string(), "lee".to_string()];
-    let available = vec!["lee".to_string()];
+    let known = known_users(&["alice", "bob", "lee"])?;
+    let available = known_users(&["lee"])?;
     assert_eq!(
         reconcile_invitee_selection("lee", &available, &known),
         "lee"
@@ -206,23 +205,25 @@ fn reconciles_circle_list_seeds_empty_snapshot_and_reconciles_invitees() -> anyh
 #[test]
 fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_flight_gets()
 -> anyhow::Result<()> {
+    let family = CircleName::try_new("family")?;
+    let cabin = CircleName::try_new("cabin")?;
     let mut state = CircleMutationState::default();
 
     // Locking circle A prevents any second concurrent mutation (including creation) on A,
     // while circle B can still mutate independently without overwriting A's lock.
-    let epoch_a1 = state.try_lock("family");
+    let epoch_a1 = state.try_lock(&family);
     assert_eq!(epoch_a1, Some(1));
-    assert!(state.try_lock("family").is_none());
+    assert!(state.try_lock(&family).is_none());
 
-    let epoch_b1 = state.try_lock("cabin");
+    let epoch_b1 = state.try_lock(&cabin);
     assert_eq!(epoch_b1, Some(1));
-    assert!(state.is_locked("family"));
-    assert!(state.is_locked("cabin"));
+    assert!(state.is_locked(&family));
+    assert!(state.is_locked(&cabin));
 
     // A GET started *while* family is in flight (started epoch == 1) must NOT overwrite
     // family's newly applied state after family succeeds (applied epoch == 2).
     let mid_mutation_get_epochs = state.snapshot_epochs();
-    assert!(state.finish_success("family", 1));
+    assert!(state.finish_success(&family, 1));
     let local_after_mutation = CirclesListResponse {
         circles: vec![sample_circle(
             &[("alice", AclRole::Owner), ("bob", AclRole::Write)],
@@ -246,8 +247,8 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
 
     // A definitive error on cabin unlocks cabin without preventing a concurrent GET from updating it.
     let pre_error_get_epochs = HashMap::new();
-    state.finish_definitive_error("cabin", 1);
-    assert!(!state.is_locked("cabin"));
+    state.finish_definitive_error(&cabin, 1);
+    assert!(!state.is_locked(&cabin));
     let fresh_cabin = CirclesListResponse {
         circles: vec![sample_circle_named(
             "cabin",
@@ -260,27 +261,28 @@ fn mutation_state_serializes_per_circle_and_rejects_stale_envelopes_and_in_fligh
     assert!(merged_cabin.circles[0].auto_co_own);
 
     // A stale completion with an older epoch is ignored without unlocking the active epoch.
-    let epoch_a2 = state.try_lock("family");
+    let epoch_a2 = state.try_lock(&family);
     assert_eq!(epoch_a2, Some(3));
-    assert!(!state.finish_success("family", 1));
-    assert!(state.is_locked("family"));
-    assert!(state.finish_success("family", 3));
-    assert!(!state.is_locked("family"));
+    assert!(!state.finish_success(&family, 1));
+    assert!(state.is_locked(&family));
+    assert!(state.finish_success(&family, 3));
+    assert!(!state.is_locked(&family));
     Ok(())
 }
 
 #[test]
 fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() -> anyhow::Result<()> {
+    let family = CircleName::try_new("family")?;
     let mut state = CircleMutationState::default();
-    let epoch = state.try_lock("family");
+    let epoch = state.try_lock(&family);
     assert_eq!(epoch, Some(1));
     // Even a GET started *while* the request was in flight must not unlock after mark_ambiguous.
     let in_flight_epochs = state.snapshot_epochs();
 
-    state.mark_ambiguous("family", 1, "Outcome uncertain".to_string());
-    assert!(state.is_locked("family"));
-    assert_eq!(state.reconciling_note("family"), Some("Outcome uncertain"));
-    assert!(state.try_lock("family").is_none());
+    state.mark_ambiguous(&family, 1, "Outcome uncertain".to_string());
+    assert!(state.is_locked(&family));
+    assert_eq!(state.reconciling_note(&family), Some("Outcome uncertain"));
+    assert!(state.try_lock(&family).is_none());
 
     let authoritative = CirclesListResponse {
         circles: vec![sample_circle(
@@ -290,14 +292,14 @@ fn ambiguous_failure_locks_circle_until_post_failure_refresh_reconciles() -> any
         known_users: known_users(&["alice", "bob"])?,
     };
     let _ = state.reconcile_fetched_list(&in_flight_epochs, authoritative.clone(), None);
-    assert!(state.is_locked("family"));
-    assert!(state.reconciling_note("family").is_some());
+    assert!(state.is_locked(&family));
+    assert!(state.reconciling_note(&family).is_some());
 
     // A GET started AFTER mark_ambiguous reconciles, unlocks, and clears the uncertainty note.
     let post_failure_epochs = state.snapshot_epochs();
     let merged = state.reconcile_fetched_list(&post_failure_epochs, authoritative, None);
-    assert!(!state.is_locked("family"));
-    assert!(state.reconciling_note("family").is_none());
+    assert!(!state.is_locked(&family));
+    assert!(state.reconciling_note(&family).is_none());
     assert_eq!(merged.circles[0].members[1].role, AclRole::Owner);
     Ok(())
 }
@@ -328,20 +330,21 @@ fn formats_member_subtitles_and_role_dropdown_options() -> anyhow::Result<()> {
         })
     };
 
+    let alice = Username::try_new("alice")?;
     assert_eq!(
-        member_subtitle(&make_member("alice", AclRole::Owner)?, "alice"),
+        member_subtitle(&make_member("alice", AclRole::Owner)?, &alice),
         None
     );
     assert_eq!(
-        member_subtitle(&make_member("bob", AclRole::Owner)?, "alice").as_deref(),
+        member_subtitle(&make_member("bob", AclRole::Owner)?, &alice).as_deref(),
         Some("Only bob can step down")
     );
     assert_eq!(
-        member_subtitle(&make_member("lee", AclRole::Write)?, "alice"),
+        member_subtitle(&make_member("lee", AclRole::Write)?, &alice),
         None
     );
     assert_eq!(
-        member_subtitle(&make_member("harvey", AclRole::Read)?, "alice"),
+        member_subtitle(&make_member("harvey", AclRole::Read)?, &alice),
         None
     );
 

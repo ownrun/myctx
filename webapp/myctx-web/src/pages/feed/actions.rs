@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, LinkRelation, SourceUuid, SpaceName};
+use myctx_types::{DocumentUuid, SourceUuid, SpaceName};
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailFeedPayload, EmailImportPayload, EmailImportStatusWire,
@@ -21,7 +21,7 @@ use super::model::{
 };
 use super::state::FeedState;
 use crate::api::ApiClientError;
-use crate::routes::{FeedStatusFilter, FlashMessage, is_auth_redirect_error};
+use crate::routes::{FeedStatusFilter, FlashMessage, LinkRelationPreset, is_auth_redirect_error};
 
 impl FeedState {
     pub(super) fn mark_mutation_completed(self) {
@@ -481,19 +481,19 @@ impl FeedState {
                 .map(|p| p.subject.clone())
                 .unwrap_or_else(|| hit.subject.clone())
         };
-        let space_str = self.import_space.get_untracked();
+        let target_space = self.import_space.get_untracked();
         let custom_title_val = self.import_title.get_untracked();
         let custom_tags_val = self.import_tags.get_untracked();
-        let link_rel_val = self.link_relation.get_untracked();
+        let link_relation = self.link_relation.get_untracked();
         let link_note_val = self.link_note.get_untracked();
         let custom = match build_custom_import_fields(&CustomImportInput {
-            target_space: &space_str,
+            target_space,
             base_title: &base_title,
             use_custom,
             custom_title_raw: &custom_title_val,
             custom_tags_csv: &custom_tags_val,
             link_to_id: self.link_target_id.get_untracked(),
-            link_relation_raw: &link_rel_val,
+            link_relation,
             link_note_raw: &link_note_val,
         }) {
             Ok(c) => c,
@@ -713,8 +713,7 @@ impl FeedState {
         };
         let p_key = hit_key(&hit);
         let m_key = member_preview_key(hit.source_id, &member);
-        let space_str = self.import_space.get_untracked();
-        let space = SpaceName::try_new(space_str.trim()).ok();
+        let space = Some(self.import_space.get_untracked());
         let active_link = self.link_target_id.get_untracked();
         let req = EmailImportPayload {
             folder: member.folder,
@@ -726,7 +725,8 @@ impl FeedState {
             save_attachments: Some(true),
             attachment_indices: None,
             link_to_id: active_link,
-            link_relation: active_link.and_then(|_| LinkRelation::try_new("evidence_for").ok()),
+            link_relation: active_link
+                .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok()),
             link_note: None,
             reason: Some("Single message import from email chain via web console".to_string()),
         };
@@ -1188,7 +1188,7 @@ impl FeedState {
         let Some(alive_tok) = self.alive.token() else {
             return;
         };
-        let target_sp = SpaceName::try_new(self.import_space.get_untracked().trim()).ok();
+        let target_sp = Some(self.import_space.get_untracked());
         let active_link = self.link_target_id.get_untracked();
         let active_prev = self.email_preview.get_untracked();
         let cache_snapshot = self.email_cache.get_untracked();
@@ -1230,8 +1230,8 @@ impl FeedState {
                     } else {
                         HashSet::new()
                     };
-                    let link_relation =
-                        active_link.and_then(|_| LinkRelation::try_new("evidence_for").ok());
+                    let link_relation = active_link
+                        .and_then(|_| LinkRelationPreset::EvidenceFor.to_link_relation().ok());
                     let res = if hit.kind == SourceKindWire::Paperless {
                         let Some(doc_id) = hit_doc_id(&hit) else {
                             failed += 1;

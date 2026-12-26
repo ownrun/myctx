@@ -6,24 +6,24 @@ use myctx_wire::content::ContentDocumentDetailResponse;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EffectivePerson {
-    pub(super) username: String,
+    pub(super) username: Username,
     pub(super) effective_role: AclRole,
     pub(super) direct_role: Option<AclRole>,
     pub(super) direct_from_version: Option<i32>,
-    pub(super) via_circles: Vec<(String, AclRole)>,
+    pub(super) via_circles: Vec<(CircleName, AclRole)>,
 }
 
 pub(super) fn merge_effective_people(
     doc: &ContentDocumentDetailResponse,
     all_circles: &[CircleView],
-    current_username: &str,
+    current_username: &Username,
 ) -> Vec<EffectivePerson> {
-    let mut map: BTreeMap<String, EffectivePerson> = BTreeMap::new();
+    let mut map: BTreeMap<Username, EffectivePerson> = BTreeMap::new();
     doc.members.iter().for_each(|m| {
         map.insert(
-            m.member.as_str().to_string(),
+            m.member.clone(),
             EffectivePerson {
-                username: m.member.as_str().to_string(),
+                username: m.member.clone(),
                 effective_role: m.role,
                 direct_role: Some(m.role),
                 direct_from_version: Some(m.from_version),
@@ -47,9 +47,9 @@ pub(super) fn merge_effective_people(
                 circle_cap
             };
             let entry = map
-                .entry(cm.member.as_str().to_string())
+                .entry(cm.member.clone())
                 .or_insert_with(|| EffectivePerson {
-                    username: cm.member.as_str().to_string(),
+                    username: cm.member.clone(),
                     effective_role: inherited,
                     direct_role: None,
                     direct_from_version: None,
@@ -58,9 +58,7 @@ pub(super) fn merge_effective_people(
             if inherited > entry.effective_role {
                 entry.effective_role = inherited;
             }
-            entry
-                .via_circles
-                .push((linked.circle.as_str().to_string(), inherited));
+            entry.via_circles.push((linked.circle.clone(), inherited));
         });
     });
 
@@ -69,8 +67,8 @@ pub(super) fn merge_effective_people(
         b.effective_role
             .cmp(&a.effective_role)
             .then_with(|| {
-                let a_self = a.username.eq_ignore_ascii_case(current_username);
-                let b_self = b.username.eq_ignore_ascii_case(current_username);
+                let a_self = a.username == *current_username;
+                let b_self = b.username == *current_username;
                 b_self.cmp(&a_self)
             })
             .then_with(|| a.username.cmp(&b.username))
@@ -93,15 +91,15 @@ pub(super) enum PendingAccessAction {
         access: CircleAccess,
     },
     PromoteOrDemoteMember {
-        member: String,
+        member: Username,
         new_role: AclRole,
         is_self_step_down: bool,
     },
     RemoveMember {
-        member: String,
+        member: Username,
         is_self: bool,
     },
     UnlinkCircle {
-        circle: String,
+        circle: CircleName,
     },
 }

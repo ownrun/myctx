@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentUuid, SourceUuid};
+use myctx_types::{DocumentUuid, SourceUuid, SpaceName};
 use myctx_wire::Date;
 use myctx_wire::content::ContentDocumentSummary;
 use myctx_wire::sources::{
@@ -15,7 +15,7 @@ use super::model::{
     is_batch_selectable,
 };
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::{FeedStatusFilter, FlashMessage};
+use crate::routes::{FeedStatusFilter, FlashMessage, LinkRelationPreset};
 use crate::ui::{AliveGuard, GenCounter, TimerSlot};
 
 pub(super) fn check_wide_split() -> bool {
@@ -28,7 +28,7 @@ pub(super) fn check_wide_split() -> bool {
 pub(super) struct FeedState {
     pub alive: AliveGuard,
     pub api_store: StoredValue<ConsoleApi, LocalStorage>,
-    pub default_space_store: StoredValue<String, LocalStorage>,
+    pub default_space_store: StoredValue<SpaceName, LocalStorage>,
     pub feed_gen: GenCounter,
     pub feed_mutation_rev: GenCounter,
     pub preview_gen: GenCounter,
@@ -38,7 +38,7 @@ pub(super) struct FeedState {
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
     pub route_link_id: Signal<Option<DocumentUuid>>,
-    pub allowed_spaces: Signal<Vec<String>>,
+    pub allowed_spaces: Signal<Vec<SpaceName>>,
     pub on_update_route: Callback<FeedRouteParams>,
     pub on_open_doc: Callback<DocumentUuid>,
     pub on_open_sources_settings: Callback<()>,
@@ -96,8 +96,8 @@ pub(super) struct FeedState {
     pub set_paperless_save_pdf: WriteSignal<bool>,
     pub customize_open: ReadSignal<bool>,
     pub set_customize_open: WriteSignal<bool>,
-    pub import_space: ReadSignal<String>,
-    pub set_import_space: WriteSignal<String>,
+    pub import_space: ReadSignal<SpaceName>,
+    pub set_import_space: WriteSignal<SpaceName>,
     pub import_title: ReadSignal<String>,
     pub set_import_title: WriteSignal<String>,
     pub import_tags: ReadSignal<String>,
@@ -106,8 +106,8 @@ pub(super) struct FeedState {
     pub set_link_target_id: WriteSignal<Option<DocumentUuid>>,
     pub link_target_label: ReadSignal<Option<String>>,
     pub set_link_target_label: WriteSignal<Option<String>>,
-    pub link_relation: ReadSignal<String>,
-    pub set_link_relation: WriteSignal<String>,
+    pub link_relation: ReadSignal<LinkRelationPreset>,
+    pub set_link_relation: WriteSignal<LinkRelationPreset>,
     pub link_note: ReadSignal<String>,
     pub set_link_note: WriteSignal<String>,
     pub doc_search_q: ReadSignal<String>,
@@ -167,8 +167,8 @@ impl FeedState {
         status_filter: Signal<FeedStatusFilter>,
         route_query: Signal<Option<String>>,
         route_link_id: Signal<Option<DocumentUuid>>,
-        allowed_spaces: Signal<Vec<String>>,
-        target_space: String,
+        allowed_spaces: Signal<Vec<SpaceName>>,
+        target_space: SpaceName,
         on_update_route: Callback<FeedRouteParams>,
         on_open_doc: Callback<DocumentUuid>,
         on_open_sources_settings: Callback<()>,
@@ -226,7 +226,7 @@ impl FeedState {
         let (import_tags, set_import_tags) = signal(String::new());
         let (link_target_id, set_link_target_id) = signal(route_link_id.get_untracked());
         let (link_target_label, set_link_target_label) = signal(Option::<String>::None);
-        let (link_relation, set_link_relation) = signal("evidence_for".to_string());
+        let (link_relation, set_link_relation) = signal(LinkRelationPreset::EvidenceFor);
         let (link_note, set_link_note) = signal(String::new());
         let (doc_search_q, set_doc_search_q) = signal(String::new());
         let (doc_search_results, set_doc_search_results) =

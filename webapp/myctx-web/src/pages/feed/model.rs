@@ -5,7 +5,7 @@ use std::fmt;
 use myctx_types::{
     DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapUid, ImapUidValidity,
     LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription, ShortDescriptionError,
-    SourceUuid, SpaceName, SpaceNameError,
+    SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -16,7 +16,7 @@ use myctx_wire::sources::{
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::pages::settings::sources::parse_csv_list;
-use crate::routes::FeedStatusFilter;
+use crate::routes::{FeedStatusFilter, LinkRelationPreset};
 
 pub const MAX_THREAD_IMPORT_MESSAGES: usize = 25;
 pub const MAX_BATCH_SELECT: usize = 50;
@@ -110,7 +110,7 @@ pub(super) enum FeedListKey {
     Group(&'static str, usize),
     Hit {
         key: FeedItemKey,
-        status: &'static str,
+        status: EmailImportStatusWire,
         thread_count: usize,
         thread_status_counts: (usize, usize, usize),
     },
@@ -138,12 +138,7 @@ impl FeedListEntry {
                     });
                 FeedListKey::Hit {
                     key: hit_key(hit),
-                    status: match hit.import_status {
-                        EmailImportStatusWire::New => "new",
-                        EmailImportStatusWire::Imported => "imported",
-                        EmailImportStatusWire::Dismissed => "dismissed",
-                        EmailImportStatusWire::Archived => "archived",
-                    },
+                    status: hit.import_status,
                     thread_count: chain_count(hit),
                     thread_status_counts: (new_n, imported_n, dismissed_n),
                 }
@@ -176,7 +171,6 @@ pub(super) fn build_feed_list_entries_with(
 /// Typed validation errors for Feed import customization options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedImportError {
-    Space(SpaceNameError),
     Title(DocumentTitleError),
     LinkRelation(LinkRelationError),
     LinkNote(ShortDescriptionError),
@@ -185,7 +179,6 @@ pub enum FeedImportError {
 impl fmt::Display for FeedImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Space(err) => write!(f, "{err}"),
             Self::Title(err) => write!(f, "{err}"),
             Self::LinkRelation(err) => write!(f, "{err}"),
             Self::LinkNote(err) => write!(f, "{err}"),
@@ -196,7 +189,6 @@ impl fmt::Display for FeedImportError {
 impl Error for FeedImportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Space(err) => Some(err),
             Self::Title(err) => Some(err),
             Self::LinkRelation(err) => Some(err),
             Self::LinkNote(err) => Some(err),
@@ -499,13 +491,13 @@ pub struct FeedRouteParams {
 
 #[derive(Debug, Clone)]
 pub(super) struct CustomImportInput<'a> {
-    pub(super) target_space: &'a str,
+    pub(super) target_space: SpaceName,
     pub(super) base_title: &'a str,
     pub(super) use_custom: bool,
     pub(super) custom_title_raw: &'a str,
     pub(super) custom_tags_csv: &'a str,
     pub(super) link_to_id: Option<DocumentUuid>,
-    pub(super) link_relation_raw: &'a str,
+    pub(super) link_relation: LinkRelationPreset,
     pub(super) link_note_raw: &'a str,
 }
 
@@ -522,11 +514,7 @@ pub(super) struct CustomImportFields {
 pub(super) fn build_custom_import_fields(
     input: &CustomImportInput<'_>,
 ) -> Result<CustomImportFields, FeedImportError> {
-    let space = if !input.target_space.trim().is_empty() {
-        Some(SpaceName::try_new(input.target_space.trim()).map_err(FeedImportError::Space)?)
-    } else {
-        None
-    };
+    let space = Some(input.target_space.clone());
 
     let title = if input.use_custom {
         let trimmed = input.custom_title_raw.trim();
@@ -546,12 +534,14 @@ pub(super) fn build_custom_import_fields(
     };
 
     let (link_relation, link_note) = if input.link_to_id.is_some() {
-        let rel = if input.use_custom {
-            LinkRelation::try_new(input.link_relation_raw.trim())
-                .map_err(FeedImportError::LinkRelation)?
+        let preset = if input.use_custom {
+            input.link_relation
         } else {
-            LinkRelation::try_new("evidence_for").map_err(FeedImportError::LinkRelation)?
+            LinkRelationPreset::EvidenceFor
         };
+        let rel = preset
+            .to_link_relation()
+            .map_err(FeedImportError::LinkRelation)?;
         let note = if input.use_custom {
             let trimmed = input.link_note_raw.trim();
             if trimmed.is_empty() {

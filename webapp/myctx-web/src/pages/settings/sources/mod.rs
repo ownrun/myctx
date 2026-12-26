@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::SourceUuid;
+use myctx_types::{SourceUuid, SpaceName};
 use myctx_wire::sources::{
     SourceDefaultsView, SourceKindWire, SourcePayload, SourceView, SyncModeWire,
 };
@@ -30,7 +30,7 @@ pub fn SourcesSettingsView(
     sources: ReadSignal<Vec<SourceView>>,
     set_sources: WriteSignal<Vec<SourceView>>,
     defaults: SourceDefaultsView,
-    target_space: String,
+    target_space: SpaceName,
     pending_draft: ReadSignal<Option<BoundSourceDraft>>,
     set_pending_draft: WriteSignal<Option<BoundSourceDraft>>,
     route: Signal<SettingsRoute>,
@@ -45,7 +45,6 @@ pub fn SourcesSettingsView(
     let alive = AliveGuard::new();
     let editor_gen = GenCounter::new();
     let api_store = StoredValue::new_local(api);
-    let target_space_store = StoredValue::new_local(target_space);
 
     let (add_kind, set_add_kind) = signal(Option::<SourceKindWire>::None);
     let (focus_secret_target, set_focus_secret_target) = signal(Option::<SourceUuid>::None);
@@ -769,7 +768,7 @@ pub fn SourcesSettingsView(
                                 clear_secret_nonce=clear_secret_nonce
                                 focus_secret=false
                                 defaults=defaults.clone()
-                                target_space=target_space_store.try_get_value().unwrap_or_default()
+                                target_space=target_space.clone()
                                 saving=saving
                                 server_error=editor_error
                                 busy=Signal::derive(|| None)
@@ -845,7 +844,7 @@ pub fn SourcesSettingsView(
                                     clear_secret_nonce=clear_secret_nonce
                                     focus_secret=should_focus_secret
                                     defaults=defaults.clone()
-                                    target_space=target_space_store.try_get_value().unwrap_or_default()
+                                    target_space=target_space.clone()
                                     saving=saving
                                     server_error=editor_error
                                     busy=busy_sig

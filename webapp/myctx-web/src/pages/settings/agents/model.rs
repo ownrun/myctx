@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use myctx_types::{AgentId, CircleName, DocumentUuid};
+use myctx_types::{AgentId, AuthScope, CircleName, DocumentUuid};
 use myctx_wire::agents::{AgentDocumentView, AgentDocumentsPage, AgentView, SecretApprovalView};
 
 use super::super::approvals::{format_client_id_display, group_approvals_by_agent};
@@ -85,18 +85,22 @@ pub(super) fn is_agent_connected(agent: &AgentView, now_ms: f64) -> bool {
 pub(super) fn active_agent_scopes_from_exp_ms<'a>(
     tokens: impl IntoIterator<Item = (f64, &'a [String])>,
     now_ms: f64,
-) -> HashSet<String> {
+) -> HashSet<AuthScope> {
     if !now_ms.is_finite() {
         return HashSet::new();
     }
     tokens
         .into_iter()
         .filter(|(until_ms, _)| until_ms.is_finite() && *until_ms > now_ms)
-        .flat_map(|(_, scopes)| scopes.iter().cloned())
+        .flat_map(|(_, scopes)| {
+            scopes
+                .iter()
+                .filter_map(|raw| AuthScope::parse_external(raw))
+        })
         .collect()
 }
 
-pub(super) fn active_agent_scopes(agent: &AgentView, now_ms: f64) -> HashSet<String> {
+pub(super) fn active_agent_scopes(agent: &AgentView, now_ms: f64) -> HashSet<AuthScope> {
     active_agent_scopes_from_exp_ms(
         agent
             .tokens
@@ -210,7 +214,7 @@ pub(super) fn merge_directory_entries(
 
 pub(super) fn format_document_access(
     agent: &AgentView,
-    active_scopes: &HashSet<String>,
+    active_scopes: &HashSet<AuthScope>,
     row: &AgentDocumentView,
     secrets_enabled: bool,
     has_approved_secret: bool,
@@ -223,23 +227,25 @@ pub(super) fn format_document_access(
     if empty_selection {
         return "No access".to_string();
     }
-    let notes = active_scopes.contains("context:read");
-    let downloads = active_scopes.contains("vault:read");
+    let notes = active_scopes.contains(&AuthScope::ContextRead);
+    let downloads = active_scopes.contains(&AuthScope::VaultRead);
     let secrets = secrets_enabled && (notes || downloads);
 
     let mut labels: Vec<&'static str> = Vec::new();
     let can_write = row.role.can_write();
     if notes {
-        labels.push(if can_write && active_scopes.contains("context:write") {
-            "Edit"
-        } else {
-            "Read"
-        });
+        labels.push(
+            if can_write && active_scopes.contains(&AuthScope::ContextWrite) {
+                "Edit"
+            } else {
+                "Read"
+            },
+        );
     }
-    if downloads && !row.archived && can_write && active_scopes.contains("vault:write") {
+    if downloads && !row.archived && can_write && active_scopes.contains(&AuthScope::VaultWrite) {
         labels.push("Upload");
     }
-    if active_scopes.contains("sharing:write") && row.role.is_owner() {
+    if active_scopes.contains(&AuthScope::SharingWrite) && row.role.is_owner() {
         labels.push("Share");
     }
     if secrets && !row.archived && row.has_secret {

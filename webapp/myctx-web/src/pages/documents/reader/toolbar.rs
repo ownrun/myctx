@@ -65,11 +65,11 @@ pub(super) fn ReaderTopbarAndConfirm(
         let hmode = history_mode_state.get_untracked();
         let cur_route = ConsoleRoute::Document {
             id,
-            view: panel.as_view_query().map(str::to_string),
-            hmode: if panel == DocPanel::History && hmode == HistoryMode::Snapshot {
-                Some("snapshot".to_string())
+            view: panel,
+            hmode: if panel == DocPanel::History {
+                hmode
             } else {
-                None
+                HistoryMode::Diff
             },
             version: if panel == DocPanel::History {
                 history_ver_state.get_untracked()

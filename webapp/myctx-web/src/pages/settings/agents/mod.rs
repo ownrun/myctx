@@ -10,7 +10,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{AgentId, AgentName, CircleName, DocumentUuid};
+use myctx_types::{AgentId, AgentName, AuthScope, CircleName, DocumentUuid};
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
     InactiveAgentView, SecretApprovalView,
@@ -969,8 +969,10 @@ pub fn AgentsSettingsView(
                         let scopes_for_rows = active_scopes.clone();
                         let empty_selection =
                             agent.selected && agent.documents.is_empty() && agent.circles.is_empty();
-                        let has_notes = !empty_selection && active_scopes.contains("context:read");
-                        let has_downloads = !empty_selection && active_scopes.contains("vault:read");
+                        let has_notes =
+                            !empty_selection && active_scopes.contains(&AuthScope::ContextRead);
+                        let has_downloads =
+                            !empty_selection && active_scopes.contains(&AuthScope::VaultRead);
                         let has_secrets_cap = secrets_enabled && (has_notes || has_downloads);
                         let granted_secrets_count = live_approvals
                             .iter()
@@ -980,20 +982,22 @@ pub fn AgentsSettingsView(
                                     && !r.decision.is_pending()
                             })
                             .count();
-                        let docs_cap_label = if has_notes && active_scopes.contains("context:write") {
-                            "Read and edit"
-                        } else if has_notes {
-                            "Read"
-                        } else {
-                            "No access"
-                        };
-                        let files_cap_label = if has_downloads && active_scopes.contains("vault:write") {
-                            "Read and upload"
-                        } else if has_downloads {
-                            "Read"
-                        } else {
-                            "No access"
-                        };
+                        let docs_cap_label =
+                            if has_notes && active_scopes.contains(&AuthScope::ContextWrite) {
+                                "Read and edit"
+                            } else if has_notes {
+                                "Read"
+                            } else {
+                                "No access"
+                            };
+                        let files_cap_label =
+                            if has_downloads && active_scopes.contains(&AuthScope::VaultWrite) {
+                                "Read and upload"
+                            } else if has_downloads {
+                                "Read"
+                            } else {
+                                "No access"
+                            };
                         let secrets_cap_label = if !has_secrets_cap {
                             "No access".to_string()
                         } else if granted_secrets_count > 0 {
@@ -1001,14 +1005,15 @@ pub fn AgentsSettingsView(
                         } else {
                             "Ask first".to_string()
                         };
-                        let sources_cap_label = (sources_enabled && active_scopes.contains("sources:read"))
-                            .then(|| {
-                                if active_scopes.contains("sources:write") {
-                                    "Read and manage"
-                                } else {
-                                    "Read"
-                                }
-                            });
+                        let sources_cap_label = (sources_enabled
+                            && active_scopes.contains(&AuthScope::SourcesRead))
+                        .then(|| {
+                            if active_scopes.contains(&AuthScope::SourcesWrite) {
+                                "Read and manage"
+                            } else {
+                                "Read"
+                            }
+                        });
                         let scope_summary_text = if empty_selection {
                             "No documents selected.".to_string()
                         } else if agent.selected {

@@ -200,25 +200,28 @@ pub(super) fn build_toolbar_menus(
         let mut opts = Vec::new();
         if route.searching.get() {
             opts.push(
-                DropdownOption::new("relevance", "Relevance")
+                DropdownOption::new(DocumentSortOrder::Relevance.as_str(), "Relevance")
                     .checked(cur == DocumentSortOrder::Relevance),
             );
         }
         opts.push(
-            DropdownOption::new("updated", "Updated").checked(cur == DocumentSortOrder::Updated),
+            DropdownOption::new(DocumentSortOrder::Updated.as_str(), "Updated")
+                .checked(cur == DocumentSortOrder::Updated),
         );
         opts.push(
-            DropdownOption::new("created", "Created").checked(cur == DocumentSortOrder::Created),
+            DropdownOption::new(DocumentSortOrder::Created.as_str(), "Created")
+                .checked(cur == DocumentSortOrder::Created),
         );
         opts.push(
-            DropdownOption::new("title", "Title A-Z").checked(cur == DocumentSortOrder::Title),
+            DropdownOption::new(DocumentSortOrder::Title.as_str(), "Title A-Z")
+                .checked(cur == DocumentSortOrder::Title),
         );
         opts.push(
-            DropdownOption::new("expiring", "Expiring soon")
+            DropdownOption::new(DocumentSortOrder::Expiring.as_str(), "Expiring soon")
                 .checked(cur == DocumentSortOrder::Expiring),
         );
         opts.push(
-            DropdownOption::new("version", "Most revised")
+            DropdownOption::new(DocumentSortOrder::Version.as_str(), "Most revised")
                 .checked(cur == DocumentSortOrder::Version),
         );
         opts
@@ -522,7 +525,7 @@ pub(super) fn ListMobileFilterbar(
     filter_input: ReadSignal<String>,
     filter_input_ref: NodeRef<leptos::html::Input>,
     set_keyword_filter_open: WriteSignal<bool>,
-    on_set_sort: Callback<String>,
+    on_set_sort: Callback<DocumentSortOrder>,
     on_inline_input: Callback<String>,
     on_clear_inline: Callback<()>,
 ) -> impl IntoView {
@@ -548,7 +551,11 @@ pub(super) fn ListMobileFilterbar(
                         options=menus.sort_menu_options
                         variant=DropdownVariant::Secondary
                         align=DropdownAlign::Left
-                        on_select=on_set_sort
+                        on_select=Callback::new(move |val: String| {
+                            if let Some(parsed) = DocumentSortOrder::parse_case_insensitive(&val) {
+                                let _ = on_set_sort.try_run(parsed);
+                            }
+                        })
                     />
                     <Show when=move || !bulk.archivable_ids.get().is_empty() || bulk.select_mode.get()>
                         <button

@@ -26,7 +26,7 @@ use crate::ui::{
 #[component]
 pub fn CirclesView(
     api: ConsoleApi,
-    current_user: String,
+    current_user: Username,
     coordinator: CirclesCoordinator,
     target: Signal<Option<CircleRouteTarget>>,
     on_select_target: Callback<Option<CircleRouteTarget>>,
@@ -64,7 +64,7 @@ pub fn CirclesView(
 
     // Member management & archive state
     let (invite_member, set_invite_member) = signal(String::new());
-    let (invite_role, set_invite_role) = signal("write".to_string());
+    let (invite_role, set_invite_role) = signal(AclRole::Write);
     let (member_error, set_member_error) = signal(Option::<String>::None);
     let (confirm_modal, set_confirm_modal) = signal(Option::<PendingConfirm>::None);
 
@@ -85,7 +85,7 @@ pub fn CirclesView(
             let _ = set_member_error.try_set(None);
             let _ = set_create_error.try_set(None);
             let _ = set_invite_member.try_set(String::new());
-            let _ = set_invite_role.try_set("write".to_string());
+            let _ = set_invite_role.try_set(AclRole::Write);
         }
     });
 
@@ -205,15 +205,10 @@ pub fn CirclesView(
         let Some(circle) = selected_circle.get() else {
             return;
         };
-        let known_users: Vec<String> = coordinator
+        let known_users: Vec<Username> = coordinator
             .list_data
             .get()
-            .map(|d| {
-                d.known_users
-                    .into_iter()
-                    .map(Username::into_inner)
-                    .collect()
-            })
+            .map(|d| d.known_users)
             .unwrap_or_default();
         let available = available_invitees(&circle, &known_users);
         let current = invite_member.get_untracked();
@@ -223,7 +218,7 @@ pub fn CirclesView(
         }
     });
 
-    let try_lock_circle = move |circle_name: &str| -> Option<u64> {
+    let try_lock_circle = move |circle_name: &CircleName| -> Option<u64> {
         let mut locked_epoch = None;
         let _ = coordinator.state.try_update(|m| {
             locked_epoch = m.try_lock(circle_name);
@@ -231,7 +226,7 @@ pub fn CirclesView(
         locked_epoch
     };
 
-    let handle_mutation_error = move |circle_name: &str,
+    let handle_mutation_error = move |circle_name: &CircleName,
                                       epoch: u64,
                                       err: ApiClientError,
                                       is_alive: bool,
@@ -281,22 +276,10 @@ pub fn CirclesView(
         }
     };
 
-    let execute_invite = move |circle_name: String,
-                               member: String,
-                               role: String,
+    let execute_invite = move |typed_circle: CircleName,
+                               typed_member: Username,
+                               typed_role: AclRole,
                                confirm_share_secret: bool| {
-        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
-            set_member_error.set(Some("Invalid circle name.".to_string()));
-            return;
-        };
-        let Ok(typed_member) = Username::parse_normalized(&member) else {
-            set_member_error.set(Some("Invalid username.".to_string()));
-            return;
-        };
-        let Some(typed_role) = AclRole::parse_case_insensitive(&role) else {
-            set_member_error.set(Some("Invalid role.".to_string()));
-            return;
-        };
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -306,7 +289,7 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
+        let Some(epoch) = try_lock_circle(&typed_circle) else {
             return;
         };
         set_member_error.set(None);
@@ -331,7 +314,7 @@ pub fn CirclesView(
                 Ok(env) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
+                        should_apply = m.finish_success(&typed_circle, epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -340,7 +323,7 @@ pub fn CirclesView(
                     coordinator.notify_changed();
                     if same_selection {
                         let _ = set_invite_member.try_set(String::new());
-                        let _ = set_invite_role.try_set("write".to_string());
+                        let _ = set_invite_role.try_set(AclRole::Write);
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
                         "Added {typed_member} to \"{typed_circle}\" as {typed_role}."
@@ -360,16 +343,16 @@ pub fn CirclesView(
                                 danger: true,
                             },
                             action: PendingCircleAction::InviteWithSecret {
-                                circle: typed_circle.to_string(),
-                                member: typed_member.to_string(),
-                                role: typed_role.to_string(),
+                                circle: typed_circle,
+                                member: typed_member,
+                                role: typed_role,
                             },
                         },
                     );
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        typed_circle.as_str(),
+                        &typed_circle,
                         epoch,
                         err,
                         is_alive,
@@ -382,179 +365,8 @@ pub fn CirclesView(
         });
     };
 
-    let execute_role_change = move |circle_name: String, member: String, next_role: String| {
-        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
-            set_member_error.set(Some("Invalid circle name.".to_string()));
-            return;
-        };
-        let Ok(typed_member) = Username::parse_normalized(&member) else {
-            set_member_error.set(Some("Invalid username.".to_string()));
-            return;
-        };
-        let Some(typed_role) = AclRole::parse_case_insensitive(&next_role) else {
-            set_member_error.set(Some("Invalid role.".to_string()));
-            return;
-        };
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-            return;
-        };
-        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
-            return;
-        };
-        set_member_error.set(None);
-        spawn_local(async move {
-            let res = client
-                .set_circle_member_role(
-                    &typed_circle,
-                    &typed_member,
-                    &SetRoleRequest {
-                        role: typed_role,
-                        reason: None,
-                    },
-                )
-                .await;
-            let is_alive = alive_tok.load(Ordering::Acquire);
-            if is_alive {
-                let _ = set_confirm_modal.try_set(None);
-            }
-            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-            match res {
-                Ok(env) => {
-                    let mut should_apply = false;
-                    let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
-                    });
-                    if should_apply {
-                        coordinator.apply_circle_update(env.circle);
-                    }
-                    let _ = on_mutated.try_run(());
-                    coordinator.notify_changed();
-                    let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Updated {typed_member}'s role in \"{typed_circle}\" to {typed_role}."
-                    )));
-                }
-                Err(err) => {
-                    handle_mutation_error(
-                        typed_circle.as_str(),
-                        epoch,
-                        err,
-                        is_alive,
-                        same_selection,
-                        set_member_error,
-                        &format!("Updating {typed_member}'s role in \"{typed_circle}\""),
-                    );
-                }
-            }
-        });
-    };
-
-    let execute_remove_member = move |circle_name: String, member: String, is_self: bool| {
-        let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
-            set_member_error.set(Some("Invalid circle name.".to_string()));
-            return;
-        };
-        let Ok(typed_member) = Username::parse_normalized(&member) else {
-            set_member_error.set(Some("Invalid username.".to_string()));
-            return;
-        };
-        let Some(client) = api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = alive.token() else {
-            return;
-        };
-        let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-            return;
-        };
-        let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
-            return;
-        };
-        set_member_error.set(None);
-        spawn_local(async move {
-            let res = client
-                .remove_circle_member(&typed_circle, &typed_member, None)
-                .await;
-            let is_alive = alive_tok.load(Ordering::Acquire);
-            if is_alive {
-                let _ = set_confirm_modal.try_set(None);
-            }
-            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-            match res {
-                Ok(resp) => {
-                    let mut should_apply = false;
-                    let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(typed_circle.as_str(), epoch);
-                    });
-                    if should_apply {
-                        if is_self {
-                            coordinator.apply_circle_removal(typed_circle.as_str());
-                        } else if let Some(updated) = resp.circle {
-                            coordinator.apply_circle_update(updated);
-                        } else {
-                            coordinator.apply_circle_removal(typed_circle.as_str());
-                        }
-                    }
-                    let _ = on_mutated.try_run(());
-                    coordinator.notify_changed();
-                    if is_self {
-                        if same_selection {
-                            let _ = on_unsaved.try_run(false);
-                            navigate_target(None);
-                        }
-                        let detached = if resp.detached_document_count > 0 {
-                            let noun = if resp.detached_document_count == 1 {
-                                "document"
-                            } else {
-                                "documents"
-                            };
-                            format!(
-                                " ({} {noun} detached from this circle)",
-                                resp.detached_document_count
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Left circle \"{typed_circle}\"{detached}."
-                        )));
-                    } else {
-                        let _ = on_flash.try_run(FlashMessage::ok(format!(
-                            "Removed {typed_member} from \"{typed_circle}\"."
-                        )));
-                    }
-                }
-                Err(err) => {
-                    let label = if is_self {
-                        format!("Leaving circle \"{typed_circle}\"")
-                    } else {
-                        format!("Removing {typed_member} from \"{typed_circle}\"")
-                    };
-                    handle_mutation_error(
-                        typed_circle.as_str(),
-                        epoch,
-                        err,
-                        is_alive,
-                        same_selection,
-                        set_member_error,
-                        &label,
-                    );
-                }
-            }
-        });
-    };
-
-    let execute_archive_toggle =
-        move |circle_name: String, archive: bool, confirm_share_secret: bool| {
-            let Ok(typed_circle) = CircleName::try_new(&circle_name) else {
-                set_member_error.set(Some("Invalid circle name.".to_string()));
-                return;
-            };
+    let execute_role_change =
+        move |typed_circle: CircleName, typed_member: Username, typed_role: AclRole| {
             let Some(client) = api_store.try_get_value() else {
                 return;
             };
@@ -564,7 +376,156 @@ pub fn CirclesView(
             let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
                 return;
             };
-            let Some(epoch) = try_lock_circle(typed_circle.as_str()) else {
+            let Some(epoch) = try_lock_circle(&typed_circle) else {
+                return;
+            };
+            set_member_error.set(None);
+            spawn_local(async move {
+                let res = client
+                    .set_circle_member_role(
+                        &typed_circle,
+                        &typed_member,
+                        &SetRoleRequest {
+                            role: typed_role,
+                            reason: None,
+                        },
+                    )
+                    .await;
+                let is_alive = alive_tok.load(Ordering::Acquire);
+                if is_alive {
+                    let _ = set_confirm_modal.try_set(None);
+                }
+                let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
+                match res {
+                    Ok(env) => {
+                        let mut should_apply = false;
+                        let _ = coordinator.state.try_update(|m| {
+                            should_apply = m.finish_success(&typed_circle, epoch);
+                        });
+                        if should_apply {
+                            coordinator.apply_circle_update(env.circle);
+                        }
+                        let _ = on_mutated.try_run(());
+                        coordinator.notify_changed();
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
+                            "Updated {typed_member}'s role in \"{typed_circle}\" to {typed_role}."
+                        )));
+                    }
+                    Err(err) => {
+                        handle_mutation_error(
+                            &typed_circle,
+                            epoch,
+                            err,
+                            is_alive,
+                            same_selection,
+                            set_member_error,
+                            &format!("Updating {typed_member}'s role in \"{typed_circle}\""),
+                        );
+                    }
+                }
+            });
+        };
+
+    let execute_remove_member =
+        move |typed_circle: CircleName, typed_member: Username, is_self: bool| {
+            let Some(client) = api_store.try_get_value() else {
+                return;
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
+                return;
+            };
+            let Some(epoch) = try_lock_circle(&typed_circle) else {
+                return;
+            };
+            set_member_error.set(None);
+            spawn_local(async move {
+                let res = client
+                    .remove_circle_member(&typed_circle, &typed_member, None)
+                    .await;
+                let is_alive = alive_tok.load(Ordering::Acquire);
+                if is_alive {
+                    let _ = set_confirm_modal.try_set(None);
+                }
+                let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
+                match res {
+                    Ok(resp) => {
+                        let mut should_apply = false;
+                        let _ = coordinator.state.try_update(|m| {
+                            should_apply = m.finish_success(&typed_circle, epoch);
+                        });
+                        if should_apply {
+                            if is_self {
+                                coordinator.apply_circle_removal(&typed_circle);
+                            } else if let Some(updated) = resp.circle {
+                                coordinator.apply_circle_update(updated);
+                            } else {
+                                coordinator.apply_circle_removal(&typed_circle);
+                            }
+                        }
+                        let _ = on_mutated.try_run(());
+                        coordinator.notify_changed();
+                        if is_self {
+                            if same_selection {
+                                let _ = on_unsaved.try_run(false);
+                                navigate_target(None);
+                            }
+                            let detached = if resp.detached_document_count > 0 {
+                                let noun = if resp.detached_document_count == 1 {
+                                    "document"
+                                } else {
+                                    "documents"
+                                };
+                                format!(
+                                    " ({} {noun} detached from this circle)",
+                                    resp.detached_document_count
+                                )
+                            } else {
+                                String::new()
+                            };
+                            let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                "Left circle \"{typed_circle}\"{detached}."
+                            )));
+                        } else {
+                            let _ = on_flash.try_run(FlashMessage::ok(format!(
+                                "Removed {typed_member} from \"{typed_circle}\"."
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        let label = if is_self {
+                            format!("Leaving circle \"{typed_circle}\"")
+                        } else {
+                            format!("Removing {typed_member} from \"{typed_circle}\"")
+                        };
+                        handle_mutation_error(
+                            &typed_circle,
+                            epoch,
+                            err,
+                            is_alive,
+                            same_selection,
+                            set_member_error,
+                            &label,
+                        );
+                    }
+                }
+            });
+        };
+
+    let execute_archive_toggle =
+        move |typed_circle: CircleName, archive: bool, confirm_share_secret: bool| {
+            let Some(client) = api_store.try_get_value() else {
+                return;
+            };
+            let Some(alive_tok) = alive.token() else {
+                return;
+            };
+            let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
+                return;
+            };
+            let Some(epoch) = try_lock_circle(&typed_circle) else {
                 return;
             };
             set_member_error.set(None);
@@ -587,7 +548,7 @@ pub fn CirclesView(
                     Ok(env) => {
                         let mut should_apply = false;
                         let _ = coordinator.state.try_update(|m| {
-                            should_apply = m.finish_success(typed_circle.as_str(), epoch);
+                            should_apply = m.finish_success(&typed_circle, epoch);
                         });
                         if should_apply {
                             coordinator.apply_circle_update(env.circle);
@@ -619,7 +580,7 @@ pub fn CirclesView(
                                 danger: true,
                             },
                             action: PendingCircleAction::RestoreWithSecret {
-                                circle: typed_circle.to_string(),
+                                circle: typed_circle,
                             },
                         },
                     );
@@ -627,7 +588,7 @@ pub fn CirclesView(
                     Err(err) => {
                         let verb = if archive { "Archiving" } else { "Restoring" };
                         handle_mutation_error(
-                            typed_circle.as_str(),
+                            &typed_circle,
                             epoch,
                             err,
                             is_alive,
@@ -654,7 +615,7 @@ pub fn CirclesView(
         };
         match pending.action {
             PendingCircleAction::InviteOwner { circle, member } => {
-                execute_invite(circle, member, "owner".to_string(), false);
+                execute_invite(circle, member, AclRole::Owner, false);
             }
             PendingCircleAction::ChangeRole {
                 circle,
@@ -709,7 +670,7 @@ pub fn CirclesView(
         let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
             return;
         };
-        let Some(epoch) = try_lock_circle(name.as_str()) else {
+        let Some(epoch) = try_lock_circle(&name) else {
             set_create_error.set(Some(format!(
                 "An operation for circle \"{name}\" is already in progress."
             )));
@@ -740,7 +701,7 @@ pub fn CirclesView(
                     let created_name = env.circle.name.clone();
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(name.as_str(), epoch);
+                        should_apply = m.finish_success(&name, epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -762,7 +723,7 @@ pub fn CirclesView(
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        name.as_str(),
+                        &name,
                         epoch,
                         err,
                         is_alive,
@@ -810,7 +771,7 @@ pub fn CirclesView(
             return;
         };
         let cname = circle.name;
-        let Some(epoch) = try_lock_circle(cname.as_str()) else {
+        let Some(epoch) = try_lock_circle(&cname) else {
             return;
         };
         set_settings_error.set(None);
@@ -825,7 +786,7 @@ pub fn CirclesView(
                 Ok(env) => {
                     let mut should_apply = false;
                     let _ = coordinator.state.try_update(|m| {
-                        should_apply = m.finish_success(cname.as_str(), epoch);
+                        should_apply = m.finish_success(&cname, epoch);
                     });
                     if should_apply {
                         coordinator.apply_circle_update(env.circle);
@@ -837,7 +798,7 @@ pub fn CirclesView(
                 }
                 Err(err) => {
                     handle_mutation_error(
-                        cname.as_str(),
+                        &cname,
                         epoch,
                         err,
                         is_alive,
@@ -864,12 +825,9 @@ pub fn CirclesView(
             return;
         }
         let raw_member = invite_member.get_untracked();
-        let member = match Username::try_new(raw_member.trim().to_ascii_lowercase()) {
-            Ok(u) => u.into_inner(),
-            Err(_) => {
-                set_member_error.set(Some("Enter a valid username.".to_string()));
-                return;
-            }
+        let Ok(member) = Username::parse_normalized(&raw_member) else {
+            set_member_error.set(Some("Enter a valid username.".to_string()));
+            return;
         };
         if circle.members.iter().any(|m| m.member == member) {
             set_member_error.set(Some(format!(
@@ -878,8 +836,8 @@ pub fn CirclesView(
             return;
         }
         let role = invite_role.get_untracked();
-        if role == "owner" {
-            let cname = circle.name.into_inner();
+        if role.is_owner() {
+            let cname = circle.name;
             open_confirm(PendingConfirm {
                 spec: ConfirmDialogSpec {
                     title: format!("Make {member} a co-owner of \"{cname}\"?"),
@@ -893,7 +851,7 @@ pub fn CirclesView(
                 },
             });
         } else {
-            execute_invite(circle.name.into_inner(), member, role, false);
+            execute_invite(circle.name, member, role, false);
         }
     };
 
@@ -1080,7 +1038,7 @@ pub fn CirclesView(
                                                 <span>"Circles"</span>
                                             </button>
                                             <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                                            <span class="topbar-crumb-title">{target_store.get_value()}</span>
+                                            <span class="topbar-crumb-title">{target_store.get_value().into_inner()}</span>
                                         </div>
                                     </Show>
                                     {render_refresh_error}
@@ -1132,7 +1090,7 @@ pub fn CirclesView(
                                     <span>"Circles"</span>
                                 </button>
                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
-                                <span class="topbar-crumb-title">{target_store.get_value()}</span>
+                                <span class="topbar-crumb-title">{target_store.get_value().into_inner()}</span>
                                 {move || is_archived.get().then(|| view! {
                                     <span class="archived-badge">"Archived"</span>
                                 })}
@@ -1165,7 +1123,8 @@ pub fn CirclesView(
                         <section class="section-block" aria-label="Circle overview">
                             <SectionHead title="Overview">
                                 {move || (!is_archived.get()).then(|| {
-                                    let space_parsed = SpaceName::try_new(target_store.get_value()).ok();
+                                    let space_parsed = target_store
+                                        .with_value(|c| SpaceName::try_new(c.as_str()).ok());
                                     space_parsed.map(|sp| {
                                         let href = format!("/?space={}", sp.as_str());
                                         view! {
@@ -1280,9 +1239,11 @@ pub fn CirclesView(
                                     each=move || members_list.get()
                                     key=|m| (m.member.clone(), m.role)
                                     children=move |m| {
-                                        let me = current_user_store.try_get_value().unwrap_or_default();
-                                        let is_self = m.member == me;
-                                        let subtitle = member_subtitle(&m, &me);
+                                        let (is_self, subtitle) = current_user_store
+                                            .try_with_value(|me| {
+                                                (m.member == *me, member_subtitle(&m, me))
+                                            })
+                                            .unwrap_or((false, None));
                                         let member_name = m.member.clone();
                                         let member_store = StoredValue::new(m.member);
                                         let role_store = StoredValue::new(m.role);
@@ -1331,11 +1292,14 @@ pub fn CirclesView(
                                                                     align=DropdownAlign::Right
                                                                     options=role_opts
                                                                     disabled=is_circle_busy
-                                                                    on_select=Callback::new(move |next_role: String| {
-                                                                        if next_role == role_cur.as_str() {
+                                                                    on_select=Callback::new(move |val: String| {
+                                                                        let Some(next_role) = AclRole::parse_case_insensitive(&val) else {
+                                                                            return;
+                                                                        };
+                                                                        if next_role == role_cur {
                                                                             return;
                                                                         }
-                                                                        if next_role == "owner" {
+                                                                        if next_role.is_owner() {
                                                                             open_confirm(PendingConfirm {
                                                                                 spec: ConfirmDialogSpec {
                                                                                     title: format!(
@@ -1347,14 +1311,14 @@ pub fn CirclesView(
                                                                                 },
                                                                                 action: PendingCircleAction::ChangeRole {
                                                                                     circle: cname_role.clone(),
-                                                                                    member: member_for_role.as_str().to_string(),
+                                                                                    member: member_for_role.clone(),
                                                                                     next_role,
                                                                                 },
                                                                             });
                                                                         } else {
                                                                             execute_role_change(
                                                                                 cname_role.clone(),
-                                                                                member_for_role.as_str().to_string(),
+                                                                                member_for_role.clone(),
                                                                                 next_role,
                                                                             );
                                                                         }
@@ -1367,7 +1331,7 @@ pub fn CirclesView(
                                                             let cname_step = target_store.get_value();
                                                             view! {
                                                                 <DropdownMenu
-                                                                    label="owner".to_string()
+                                                                    label=AclRole::Owner.as_str()
                                                                     aria_label="Step down from owner role".to_string()
                                                                     sheet_title="Step down from owner".to_string()
                                                                     variant=DropdownVariant::Select
@@ -1375,8 +1339,11 @@ pub fn CirclesView(
                                                                     align=DropdownAlign::Right
                                                                     options=step_opts
                                                                     disabled=is_circle_busy
-                                                                    on_select=Callback::new(move |next_role: String| {
-                                                                        if next_role == "owner" {
+                                                                    on_select=Callback::new(move |val: String| {
+                                                                        let Some(next_role) = AclRole::parse_case_insensitive(&val) else {
+                                                                            return;
+                                                                        };
+                                                                        if next_role.is_owner() {
                                                                             return;
                                                                         }
                                                                         open_confirm(PendingConfirm {
@@ -1392,7 +1359,7 @@ pub fn CirclesView(
                                                                             },
                                                                             action: PendingCircleAction::ChangeRole {
                                                                                 circle: cname_step.clone(),
-                                                                                member: member_for_step.as_str().to_string(),
+                                                                                member: member_for_step.clone(),
                                                                                 next_role,
                                                                             },
                                                                         });
@@ -1426,7 +1393,7 @@ pub fn CirclesView(
                                                                         },
                                                                         action: PendingCircleAction::RemoveMember {
                                                                             circle: cname_remove.clone(),
-                                                                            member: member_for_remove.as_str().to_string(),
+                                                                            member: member_for_remove.clone(),
                                                                             is_self: false,
                                                                         },
                                                                     });
@@ -1444,15 +1411,10 @@ pub fn CirclesView(
 
                                 {move || can_edit_settings.get().then(|| {
                                     let invitees_memo = Memo::new(move |_| {
-                                        let known_users: Vec<String> = coordinator
+                                        let known_users: Vec<Username> = coordinator
                                             .list_data
                                             .get()
-                                            .map(|d| {
-                                                d.known_users
-                                                    .into_iter()
-                                                    .map(Username::into_inner)
-                                                    .collect()
-                                            })
+                                            .map(|d| d.known_users)
                                             .unwrap_or_default();
                                         selected_circle.with(|opt| {
                                             opt.as_ref()
@@ -1467,8 +1429,8 @@ pub fn CirclesView(
                                             .get()
                                             .iter()
                                             .map(|u| {
-                                                DropdownOption::new(u.clone(), u.clone())
-                                                    .checked(cur == *u)
+                                                DropdownOption::new(u.as_str(), u.as_str())
+                                                    .checked(cur == u.as_str())
                                             })
                                             .collect::<Vec<_>>()
                                     });
@@ -1481,9 +1443,7 @@ pub fn CirclesView(
                                         }
                                     });
                                     let invite_role_opts = Signal::derive(move || {
-                                        let role = AclRole::parse_case_insensitive(&invite_role.get())
-                                            .unwrap_or(AclRole::Write);
-                                        circle_role_options(role)
+                                        circle_role_options(invite_role.get())
                                     });
                                     view! {
                                         <form class="invite-inline-row" on:submit=on_invite_submit>
@@ -1522,7 +1482,7 @@ pub fn CirclesView(
                                             </Show>
 
                                             <DropdownMenu
-                                                label=invite_role
+                                                label=Signal::derive(move || invite_role.get().as_str().to_string())
                                                 aria_label="Role for invited member".to_string()
                                                 sheet_title="Member role".to_string()
                                                 variant=DropdownVariant::Select
@@ -1531,7 +1491,9 @@ pub fn CirclesView(
                                                 options=invite_role_opts
                                                 disabled=is_circle_busy
                                                 on_select=Callback::new(move |val: String| {
-                                                    set_invite_role.set(val);
+                                                    if let Some(role) = AclRole::parse_case_insensitive(&val) {
+                                                        set_invite_role.set(role);
+                                                    }
                                                 })
                                             />
 
@@ -1552,9 +1514,9 @@ pub fn CirclesView(
                             <SectionHead title="Danger zone" />
                             <div class="surface-box danger-box">
                                 {move || (!is_archived.get()).then(|| {
-                                    let cname_action = target_store.get_value();
-                                    let self_user = current_user_store.try_get_value().unwrap_or_default();
-                                    view! {
+                                    let cname_action = target_store.try_get_value()?;
+                                    let self_user = current_user_store.try_get_value()?;
+                                    Some(view! {
                                         <div class="list-row">
                                             <div class="row-main">
                                                 <div class="row-title">"Leave circle"</div>
@@ -1592,7 +1554,7 @@ pub fn CirclesView(
                                                 "Leave"
                                             </button>
                                         </div>
-                                    }
+                                    })
                                 })}
 
                                 {move || is_owner.get().then(|| {

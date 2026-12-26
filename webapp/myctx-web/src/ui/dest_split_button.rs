@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use leptos::ev;
 use leptos::portal::Portal;
 use leptos::prelude::*;
+use myctx_types::SpaceName;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -14,17 +15,17 @@ static NEXT_DEST_MENU_ID: AtomicU64 = AtomicU64::new(1);
 #[component]
 pub fn DestSplitButton(
     #[prop(into)] label: Signal<String>,
-    #[prop(into)] current_space: Signal<String>,
-    #[prop(into)] allowed_spaces: Signal<Vec<String>>,
-    #[prop(optional, into)] circle_spaces: Signal<Vec<String>>,
-    #[prop(into)] personal_space: String,
+    #[prop(into)] current_space: Signal<SpaceName>,
+    #[prop(into)] allowed_spaces: Signal<Vec<SpaceName>>,
+    #[prop(optional, into)] circle_spaces: Signal<Vec<SpaceName>>,
+    #[prop(into)] personal_space: SpaceName,
     #[prop(into)] open: Signal<bool>,
     #[prop(optional, into)] primary_disabled: Signal<bool>,
     #[prop(optional, into)] caret_disabled: Signal<bool>,
     #[prop(optional)] open_up: bool,
     on_primary: Callback<()>,
     on_toggle_menu: Callback<()>,
-    on_select_space: Callback<String>,
+    on_select_space: Callback<SpaceName>,
 ) -> impl IntoView {
     let uid = NEXT_DEST_MENU_ID.fetch_add(1, Ordering::Relaxed);
     let personal_store = StoredValue::new(personal_space);
@@ -76,8 +77,11 @@ pub fn DestSplitButton(
     Effect::new(move || {
         if open.get() {
             compute_placement();
-            let default_sp = personal_store.try_get_value().unwrap_or_default();
-            let list = resolve_space_list(allowed_spaces.get_untracked(), &default_sp);
+            let list = personal_store
+                .try_with_value(|default_sp| {
+                    resolve_space_list(allowed_spaces.get_untracked(), default_sp)
+                })
+                .unwrap_or_default();
             let cur_sp = current_space.get_untracked();
             set_focus_idx.set(initial_space_focus_index(&list, &cur_sp));
         } else {
@@ -150,8 +154,11 @@ pub fn DestSplitButton(
                 "ArrowDown" | "ArrowUp" | "Home" | "End" => {
                     ev.prevent_default();
                     ev.stop_propagation();
-                    let default_sp = personal_store.try_get_value().unwrap_or_default();
-                    let list = resolve_space_list(allowed_spaces.get_untracked(), &default_sp);
+                    let list = personal_store
+                        .try_with_value(|default_sp| {
+                            resolve_space_list(allowed_spaces.get_untracked(), default_sp)
+                        })
+                        .unwrap_or_default();
                     if let Some(next) =
                         step_space_focus_index(list.len(), focus_idx.get_untracked(), key.as_str())
                     {
@@ -178,8 +185,11 @@ pub fn DestSplitButton(
                         return;
                     }
                     if let Some(idx) = focus_idx.get_untracked() {
-                        let default_sp = personal_store.try_get_value().unwrap_or_default();
-                        let list = resolve_space_list(allowed_spaces.get_untracked(), &default_sp);
+                        let list = personal_store
+                            .try_with_value(|default_sp| {
+                                resolve_space_list(allowed_spaces.get_untracked(), default_sp)
+                            })
+                            .unwrap_or_default();
                         if let Some(space) = list.get(idx).cloned() {
                             ev.prevent_default();
                             ev.stop_propagation();
@@ -227,8 +237,9 @@ pub fn DestSplitButton(
             return None;
         }
         let idx = focus_idx.get()?;
-        let default_sp = personal_store.try_get_value().unwrap_or_default();
-        let len = resolve_space_list(allowed_spaces.get(), &default_sp).len();
+        let len = personal_store
+            .try_with_value(|default_sp| resolve_space_list(allowed_spaces.get(), default_sp).len())
+            .unwrap_or(0);
         (idx < len).then(|| format!("dest-{uid}-opt-{idx}"))
     };
 
@@ -236,8 +247,11 @@ pub fn DestSplitButton(
         let cur_sp = current_space.get();
         let spaces = allowed_spaces.get();
         let circles = circle_spaces.get();
-        let default_sp = personal_store.try_get_value().unwrap_or_default();
-        let list = resolve_space_list(spaces, &default_sp);
+        let (default_sp, list) = personal_store
+            .try_with_value(|default_sp| {
+                (default_sp.clone(), resolve_space_list(spaces, default_sp))
+            })
+            .unwrap_or_else(|| (cur_sp.clone(), Vec::new()));
         list.into_iter()
             .enumerate()
             .map(|(idx, sp)| {
@@ -283,7 +297,7 @@ pub fn DestSplitButton(
                                 }
                                 size=IconSize::Sm
                             />
-                            <span class="menu-item-label">{sp}</span>
+                            <span class="menu-item-label">{sp.into_inner()}</span>
                         </span>
                         <span class="menu-item-end">
                             <span class="menu-item-detail">
@@ -319,11 +333,9 @@ pub fn DestSplitButton(
                     <Icon name=IconName::Plus size=IconSize::Sm />
                     <span>
                         {move || label.get()}
-                        <Show when=move || !current_space.get().trim().is_empty()>
-                            <span class="split-btn-space">
-                                {move || format!(" \u{00B7} {}", current_space.get())}
-                            </span>
-                        </Show>
+                        <span class="split-btn-space">
+                            {move || format!(" \u{00B7} {}", current_space.get())}
+                        </span>
                     </span>
                 </button>
                 <button
@@ -439,15 +451,15 @@ fn should_flip_up(force_up: bool, viewport_height: f64, rect_top: f64, rect_bott
     space_below < 240.0 && space_above > space_below
 }
 
-fn resolve_space_list(spaces: Vec<String>, default_sp: &str) -> Vec<String> {
+fn resolve_space_list(spaces: Vec<SpaceName>, default_sp: &SpaceName) -> Vec<SpaceName> {
     if spaces.is_empty() {
-        vec![default_sp.to_string()]
+        vec![default_sp.clone()]
     } else {
         spaces
     }
 }
 
-fn initial_space_focus_index(spaces: &[String], current: &str) -> Option<usize> {
+fn initial_space_focus_index(spaces: &[SpaceName], current: &SpaceName) -> Option<usize> {
     if spaces.is_empty() {
         return None;
     }
@@ -477,6 +489,8 @@ fn step_space_focus_index(len: usize, current: Option<usize>, key: &str) -> Opti
 
 #[cfg(test)]
 mod tests {
+    use myctx_types::SpaceName;
+
     use super::{
         initial_space_focus_index, resolve_space_list, should_flip_up, step_space_focus_index,
     };
@@ -490,23 +504,31 @@ mod tests {
     }
 
     #[test]
-    fn resolves_default_space_when_allowed_list_is_empty() {
+    fn resolves_default_space_when_allowed_list_is_empty() -> anyhow::Result<()> {
+        let personal = SpaceName::try_new("personal")?;
+        let family = SpaceName::try_new("family")?;
+        let other = SpaceName::try_new("other")?;
         assert_eq!(
-            resolve_space_list(Vec::new(), "personal"),
-            vec!["personal".to_string()]
+            resolve_space_list(Vec::new(), &personal),
+            vec![personal.clone()]
         );
         assert_eq!(
-            resolve_space_list(vec!["personal".to_string(), "family".to_string()], "other"),
-            vec!["personal".to_string(), "family".to_string()]
+            resolve_space_list(vec![personal.clone(), family.clone()], &other),
+            vec![personal, family]
         );
+        Ok(())
     }
 
     #[test]
-    fn initial_space_focus_prefers_selected_then_zero() {
-        let spaces = vec!["personal".to_string(), "family".to_string()];
-        assert_eq!(initial_space_focus_index(&spaces, "family"), Some(1));
-        assert_eq!(initial_space_focus_index(&spaces, "unknown"), Some(0));
-        assert_eq!(initial_space_focus_index(&[], "personal"), None);
+    fn initial_space_focus_prefers_selected_then_zero() -> anyhow::Result<()> {
+        let personal = SpaceName::try_new("personal")?;
+        let family = SpaceName::try_new("family")?;
+        let unknown = SpaceName::try_new("unknown")?;
+        let spaces = vec![personal.clone(), family.clone()];
+        assert_eq!(initial_space_focus_index(&spaces, &family), Some(1));
+        assert_eq!(initial_space_focus_index(&spaces, &unknown), Some(0));
+        assert_eq!(initial_space_focus_index(&[], &personal), None);
+        Ok(())
     }
 
     #[test]

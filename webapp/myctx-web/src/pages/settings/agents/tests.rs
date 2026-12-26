@@ -57,15 +57,14 @@ fn validates_agent_names_and_toggles_selection_items() -> anyhow::Result<()> {
 #[test]
 fn computes_effective_document_access_summary() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
-    let scopes: HashSet<String> = [
-        "context:read",
-        "context:write",
-        "vault:read",
-        "vault:write",
-        "sharing:write",
+    let scopes: HashSet<AuthScope> = [
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::VaultRead,
+        AuthScope::VaultWrite,
+        AuthScope::SharingWrite,
     ]
     .into_iter()
-    .map(str::to_string)
     .collect();
     let doc = sample_doc(AclRole::Owner, true)?;
 
@@ -243,10 +242,13 @@ fn checks_agent_connection_and_active_scopes_from_expiry_timestamps() {
         ],
         now,
     );
-    let expected: HashSet<String> = ["context:read", "context:write", "vault:read"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let expected: HashSet<AuthScope> = [
+        AuthScope::ContextRead,
+        AuthScope::ContextWrite,
+        AuthScope::VaultRead,
+    ]
+    .into_iter()
+    .collect();
     assert_eq!(scopes, expected);
     assert!(
         active_agent_scopes_from_exp_ms([(now + 10_000.0, active_a.as_slice())], f64::NAN)

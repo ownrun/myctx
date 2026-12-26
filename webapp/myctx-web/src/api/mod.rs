@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use myctx_types::{
     AgentId, AgentName, ApprovalUuid, CircleName, DocumentUuid, FileUuid, OidcProviderId,
-    SessionUuid, SourceUuid, UploadUuid, Username,
+    SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
 };
 use myctx_wire::agents::{
     AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
@@ -258,10 +258,10 @@ impl ConsoleApi {
         self.call(ApiRequest::get("/api/me"))
     }
 
-    pub fn overview(&self, space: Option<&str>) -> ApiCall<ContentOverviewResponse> {
+    pub fn overview(&self, space: Option<&SpaceName>) -> ApiCall<ContentOverviewResponse> {
         let mut ser = form_urlencoded::Serializer::new(String::new());
-        if let Some(sp) = space.map(str::trim).filter(|s| !s.is_empty()) {
-            ser.append_pair("space", sp);
+        if let Some(sp) = space {
+            ser.append_pair("space", sp.as_str());
         }
         let qs = ser.finish();
         let path = if qs.is_empty() {

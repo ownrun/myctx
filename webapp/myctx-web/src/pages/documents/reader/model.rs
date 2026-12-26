@@ -2,75 +2,41 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use myctx_text::markdown::HeadingEntry;
-use myctx_types::{DocumentUuid, SourcePrefix};
+use myctx_types::{DocumentUuid, SourcePrefix, UserId};
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
+pub use crate::routes::{DocPanel, HistoryMode};
 use crate::ui::format_relative_past;
 
 pub(super) const SECRET_AUTOHIDE: Duration = Duration::from_secs(60);
 pub(super) const INSPECTOR_OPEN_STORAGE_KEY: &str = "lc_reader_inspector_open";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DocPanel {
-    Reader,
-    History,
-    Files,
-    Relations,
-    Access,
-    Secret,
-}
-
-impl DocPanel {
-    pub(super) fn from_view_query(raw: Option<&str>) -> Self {
-        match raw {
-            Some("history") => Self::History,
-            Some("links" | "relations") => Self::Relations,
-            Some("files") => Self::Files,
-            Some("access") => Self::Access,
-            Some("secret") => Self::Secret,
-            _ => Self::Reader,
-        }
-    }
-
-    pub(super) const fn as_view_query(self) -> Option<&'static str> {
-        match self {
-            Self::Reader => None,
-            Self::History => Some("history"),
-            Self::Relations => Some("links"),
-            Self::Files => Some("files"),
-            Self::Access => Some("access"),
-            Self::Secret => Some("secret"),
-        }
-    }
-}
-
 pub(super) const LOCAL_DRAFT_PREFIX: &str = "lc_doc_draft:";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocSubviewRoute {
-    pub view: Option<String>,
-    pub hmode: Option<String>,
+    pub view: DocPanel,
+    pub hmode: HistoryMode,
     pub version: Option<i32>,
     pub compare_from: Option<i32>,
 }
 
-pub(super) fn draft_storage_key(user_id: &str, id: DocumentUuid) -> String {
-    let scope = user_id.trim();
-    if scope.is_empty() {
-        format!("{LOCAL_DRAFT_PREFIX}{id}")
-    } else {
-        format!("{LOCAL_DRAFT_PREFIX}{scope}:{id}")
-    }
+pub(super) fn draft_storage_key(user_id: UserId, id: DocumentUuid) -> String {
+    format!("{LOCAL_DRAFT_PREFIX}{user_id}:{id}")
 }
 
-pub(super) fn load_local_draft(user_id: &str, id: DocumentUuid) -> Option<LocalDraftBackup> {
+pub(super) fn load_local_draft(user_id: UserId, id: DocumentUuid) -> Option<LocalDraftBackup> {
     let storage = web_sys::window()?.session_storage().ok()??;
     let raw = storage.get_item(&draft_storage_key(user_id, id)).ok()??;
     LocalDraftBackup::from_json_str(&raw)
 }
 
-pub(super) fn save_local_draft(user_id: &str, id: DocumentUuid, backup: &LocalDraftBackup) -> bool {
+pub(super) fn save_local_draft(
+    user_id: UserId,
+    id: DocumentUuid,
+    backup: &LocalDraftBackup,
+) -> bool {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
         return false;
     };
@@ -81,7 +47,7 @@ pub(super) fn save_local_draft(user_id: &str, id: DocumentUuid, backup: &LocalDr
     })
 }
 
-pub(super) fn clear_local_draft(user_id: &str, id: DocumentUuid) {
+pub(super) fn clear_local_draft(user_id: UserId, id: DocumentUuid) {
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
         crate::ui::report_browser_error(
             storage.remove_item(&draft_storage_key(user_id, id)),

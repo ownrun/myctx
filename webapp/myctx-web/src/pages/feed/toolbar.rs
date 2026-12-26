@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use myctx_types::SourceUuid;
+use myctx_types::{SourceUuid, SpaceName};
 use myctx_wire::sources::{EmailFeedSourceStatusView, SourceKindWire, SyncModeWire};
+use strum::VariantArray;
 
 use super::model::{FeedItemKey, FeedRouteParams, MAX_BATCH_SELECT, hit_key, is_batch_selectable};
 use super::state::FeedState;
@@ -72,16 +73,19 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
         ];
         if has_pl && has_imap {
             opts.push(
-                DropdownOption::new("kind:imap", "Email")
+                DropdownOption::new(format!("kind:{}", SourceKindWire::Imap.as_str()), "Email")
                     .group("By type")
                     .icon(IconName::Mail)
                     .checked(cur.is_none() && cur_kind == Some(SourceKindWire::Imap)),
             );
             opts.push(
-                DropdownOption::new("kind:paperless", "Paperless-ngx")
-                    .group("By type")
-                    .icon(IconName::FileText)
-                    .checked(cur.is_none() && cur_kind == Some(SourceKindWire::Paperless)),
+                DropdownOption::new(
+                    format!("kind:{}", SourceKindWire::Paperless.as_str()),
+                    "Paperless-ngx",
+                )
+                .group("By type")
+                .icon(IconName::FileText)
+                .checked(cur.is_none() && cur_kind == Some(SourceKindWire::Paperless)),
             );
         }
         srcs.into_iter().for_each(|s| {
@@ -166,19 +170,14 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
             DropdownOption::new("action:keyword", "Filter by keyword...")
                 .icon(IconName::Filter)
                 .detail("/"),
-            DropdownOption::new("status:new", "New")
-                .group("Status")
-                .checked(cur_status == FeedStatusFilter::New),
-            DropdownOption::new("status:imported", "Imported")
-                .group("Status")
-                .checked(cur_status == FeedStatusFilter::Imported),
-            DropdownOption::new("status:dismissed", "Skipped")
-                .group("Status")
-                .checked(cur_status == FeedStatusFilter::Dismissed),
-            DropdownOption::new("status:all", "All")
-                .group("Status")
-                .checked(cur_status == FeedStatusFilter::All),
         ];
+        FeedStatusFilter::VARIANTS.iter().copied().for_each(|st| {
+            opts.push(
+                DropdownOption::new(format!("status:{}", st.as_ref()), st.label())
+                    .group("Status")
+                    .checked(cur_status == st),
+            );
+        });
         if show_folder_options.get() {
             let cur_f = state.selected_folder.get();
             let def_f = default_folder.get();
@@ -201,18 +200,10 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
     });
 
     let on_scope_select = Callback::new(move |val: String| {
-        if val == "kind:imap" {
-            state.set_selected_kind.set(Some(SourceKindWire::Imap));
-            let _ = state.on_update_route.try_run(FeedRouteParams {
-                source: None,
-                status: state.status_filter.get_untracked(),
-                query: state.route_query.get_untracked(),
-                link: state.route_link_id.get_untracked(),
-            });
-            return;
-        }
-        if val == "kind:paperless" {
-            state.set_selected_kind.set(Some(SourceKindWire::Paperless));
+        if let Some(kind_raw) = val.strip_prefix("kind:")
+            && let Ok(kind) = kind_raw.parse::<SourceKindWire>()
+        {
+            state.set_selected_kind.set(Some(kind));
             let _ = state.on_update_route.try_run(FeedRouteParams {
                 source: None,
                 status: state.status_filter.get_untracked(),
@@ -238,12 +229,7 @@ pub(super) fn build_feed_toolbar_menus(state: FeedState) -> FeedToolbarMenus {
                 let _ = focus_inline_filter_input();
             });
         } else if let Some(st) = val.strip_prefix("status:") {
-            let next_st = match st {
-                "imported" => FeedStatusFilter::Imported,
-                "dismissed" => FeedStatusFilter::Dismissed,
-                "all" => FeedStatusFilter::All,
-                _ => FeedStatusFilter::New,
-            };
+            let next_st = FeedStatusFilter::from_query(Some(st));
             let _ = state.on_update_route.try_run(FeedRouteParams {
                 source: state.selected_source_id.get_untracked(),
                 status: next_st,
@@ -816,13 +802,13 @@ pub(super) fn FeedBatchBar(state: FeedState) -> impl IntoView {
                                 })
                                 current_space=state.import_space
                                 allowed_spaces=state.allowed_spaces
-                                personal_space=state.default_space_store.try_get_value().unwrap_or_default()
+                                personal_space=state.default_space_store.try_get_value().unwrap_or_else(|| state.import_space.get_untracked())
                                 open=state.dest_menu_open
                                 primary_disabled=Signal::derive(move || count == 0 || state.batch_busy.get())
                                 caret_disabled=Signal::derive(move || count == 0 || state.batch_busy.get())
                                 on_primary=Callback::new(move |()| state.run_batch_action(true))
                                 on_toggle_menu=Callback::new(move |()| state.set_dest_menu_open.update(|v| *v = !*v))
-                                on_select_space=Callback::new(move |sp: String| {
+                                on_select_space=Callback::new(move |sp: SpaceName| {
                                     state.set_import_space.set(sp);
                                     state.set_dest_menu_open.set(false);
                                 })

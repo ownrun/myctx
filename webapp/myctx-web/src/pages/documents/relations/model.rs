@@ -1,21 +1,11 @@
 use myctx_types::{DocumentUuid, LinkRelation};
 use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 
-pub(super) const RELATION_OPTIONS: &[(&str, &str, &str)] = &[
-    ("related_to", "related to", "General link"),
-    ("part_of", "part of", "Belongs to a parent"),
-    ("evidence_for", "evidence for", "Supports a claim or filing"),
-    ("supersedes", "supersedes", "Replaces an older document"),
-];
+use crate::routes::LinkRelationPreset;
 
 pub(super) fn relation_label(raw: &str) -> String {
-    match raw {
-        "related_to" => "related to".to_string(),
-        "part_of" => "part of".to_string(),
-        "evidence_for" => "evidence for".to_string(),
-        "supersedes" => "supersedes".to_string(),
-        other => other.replace('_', " "),
-    }
+    LinkRelationPreset::parse_str(raw)
+        .map_or_else(|| raw.replace('_', " "), |p| p.label().to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

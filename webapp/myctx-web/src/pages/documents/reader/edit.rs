@@ -4,7 +4,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentTitle, DocumentUuid, Tag};
+use myctx_types::{DocumentTitle, DocumentUuid, Tag, UserId};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 use super::model::{
@@ -23,7 +23,7 @@ use crate::ui::{
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
     pub id: DocumentUuid,
-    pub user_id_store: StoredValue<String>,
+    pub user_id: UserId,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
     pub load_gen: GenCounter,
@@ -66,7 +66,7 @@ impl EditorController {
     )]
     pub(super) fn new(
         id: DocumentUuid,
-        user_id_store: StoredValue<String>,
+        user_id: UserId,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
         load_gen: GenCounter,
@@ -84,9 +84,7 @@ impl EditorController {
     ) -> Self {
         let edit_load_gen = GenCounter::new();
         let (editor, set_editor) = signal(Option::<EditorState>::None);
-        let initial_draft = user_id_store
-            .try_with_value(|uid| load_local_draft(uid, id))
-            .flatten();
+        let initial_draft = load_local_draft(user_id, id);
         let (recovered_draft, set_recovered_draft) = signal(initial_draft);
         let (confirm_discard_conflict, set_confirm_discard_conflict) = signal(false);
         let (loading_full, set_loading_full) = signal(false);
@@ -101,7 +99,7 @@ impl EditorController {
 
         let ctrl = Self {
             id,
-            user_id_store,
+            user_id,
             api_store,
             alive,
             load_gen,
@@ -167,16 +165,11 @@ impl EditorController {
     }
 
     pub(super) fn clear_draft(self) {
-        let _ = self
-            .user_id_store
-            .try_with_value(|uid| clear_local_draft(uid, self.id));
+        clear_local_draft(self.user_id, self.id);
     }
 
     fn back_up_draft(self, backup: &LocalDraftBackup) {
-        let failed = !self
-            .user_id_store
-            .try_with_value(|uid| save_local_draft(uid, self.id, backup))
-            .unwrap_or(false);
+        let failed = !save_local_draft(self.user_id, self.id, backup);
         if failed && !self.backup_failed.get_value() {
             let _ = self.on_flash.try_run(FlashMessage::err(
                 "Could not back up the draft in this tab. Check that your edits save before leaving.",
@@ -324,7 +317,7 @@ impl EditorController {
         let Some(Ok(doc)) = self.doc_state.get_untracked() else {
             return;
         };
-        if !matches!(doc.my_access.as_str(), "owner" | "write") || doc.archived_at.is_some() {
+        if !doc.my_access.can_write() || doc.archived_at.is_some() {
             return;
         }
         self.inline_secret.clear();
@@ -502,8 +495,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
         {move || {
             let backup = edit.recovered_draft.get()?;
             let cur_doc = edit.doc_state.get().and_then(Result::ok)?;
-            let can_edit = matches!(cur_doc.my_access.as_str(), "owner" | "write")
-                && cur_doc.archived_at.is_none();
+            let can_edit = cur_doc.my_access.can_write() && cur_doc.archived_at.is_none();
             if !can_edit || backup.version != cur_doc.version {
                 return None;
             }

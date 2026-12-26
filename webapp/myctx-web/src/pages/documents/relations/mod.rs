@@ -8,16 +8,17 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, LinkRelation, ShortDescription};
+use myctx_types::{DocumentSortOrder, DocumentUuid, ShortDescription};
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentKind,
     RelatedDocumentView,
 };
+use strum::VariantArray;
 
-use self::model::{PendingUnlink, RELATION_OPTIONS, group_related_documents, relation_label};
+use self::model::{PendingUnlink, group_related_documents, relation_label};
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::FlashMessage;
+use crate::routes::{FlashMessage, LinkRelationPreset};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DocPickerOption, DocumentSearchPicker,
     DropdownAlign, DropdownMenu, DropdownOption, DropdownSize, DropdownVariant, FlashError,
@@ -53,7 +54,7 @@ pub fn RelationsPanel(
     let (submit_error, set_submit_error) = signal(Option::<String>::None);
     let (selected_target, set_selected_target) =
         signal(Option::<(DocumentUuid, String, String)>::None);
-    let (relation_input, set_relation_input) = signal("related_to".to_string());
+    let (relation_input, set_relation_input) = signal(LinkRelationPreset::RelatedTo);
     let (note_input, set_note_input) = signal(String::new());
     let (busy, set_busy) = signal(false);
     let (link_form_open, set_link_form_open) = signal(false);
@@ -115,7 +116,7 @@ pub fn RelationsPanel(
             let res = client
                 .documents(&DocumentsQuery {
                     q: (!is_empty_q).then_some(trimmed),
-                    sort: is_empty_q.then(|| "updated".to_string()),
+                    sort: is_empty_q.then(|| DocumentSortOrder::Updated.as_str().to_string()),
                     limit: Some("8".to_string()),
                     ..DocumentsQuery::default()
                 })
@@ -208,7 +209,7 @@ pub fn RelationsPanel(
             set_submit_error.set(Some("Cannot link a document to itself.".to_string()));
             return;
         }
-        let relation = match LinkRelation::try_new(relation_input.get()) {
+        let relation = match relation_input.get().to_link_relation() {
             Ok(rel) => rel,
             Err(err) => {
                 set_submit_error.set(Some(err.to_string()));
@@ -255,7 +256,7 @@ pub fn RelationsPanel(
                     let _ = set_picker_searching.try_set(false);
                     let _ = set_picker_searched.try_set(false);
                     let _ = set_note_input.try_set(String::new());
-                    let _ = set_relation_input.try_set("related_to".to_string());
+                    let _ = set_relation_input.try_set(LinkRelationPreset::RelatedTo);
                     let _ = set_link_form_open.try_set(false);
                     let _ = set_submit_error.try_set(None);
                     let _ = on_flash.try_run(FlashMessage::ok("Link added."));
@@ -338,12 +339,13 @@ pub fn RelationsPanel(
 
     let relation_dropdown_options = Signal::derive(move || {
         let cur = relation_input.get();
-        RELATION_OPTIONS
+        LinkRelationPreset::VARIANTS
             .iter()
-            .map(|(val, lbl, hint)| {
-                DropdownOption::new(*val, *lbl)
-                    .hint(*hint)
-                    .checked(cur == *val)
+            .copied()
+            .map(|preset| {
+                DropdownOption::new(preset.as_str(), preset.label())
+                    .hint(preset.hint())
+                    .checked(cur == preset)
             })
             .collect::<Vec<_>>()
     });
@@ -479,12 +481,16 @@ pub fn RelationsPanel(
 
                                         <div class="link-form-controls">
                                             <DropdownMenu
-                                                label=Signal::derive(move || relation_label(&relation_input.get()))
+                                                label=Signal::derive(move || relation_input.get().label().to_string())
                                                 aria_label="Link relation"
                                                 sheet_title="Relation"
                                                 options=relation_dropdown_options
                                                 disabled=Signal::derive(move || busy.get())
-                                                on_select=Callback::new(move |val: String| set_relation_input.set(val))
+                                                on_select=Callback::new(move |val: String| {
+                                                    if let Some(preset) = LinkRelationPreset::parse_str(&val) {
+                                                        set_relation_input.set(preset);
+                                                    }
+                                                })
                                                 variant=DropdownVariant::Select
                                                 size=DropdownSize::Md
                                                 align=DropdownAlign::Left
@@ -513,7 +519,7 @@ pub fn RelationsPanel(
                                                         set_picker_results.set(Vec::new());
                                                         set_picker_searching.set(false);
                                                         set_picker_searched.set(false);
-                                                        set_relation_input.set("related_to".to_string());
+                                                        set_relation_input.set(LinkRelationPreset::RelatedTo);
                                                         set_note_input.set(String::new());
                                                         set_search_error.set(None);
                                                         set_submit_error.set(None);
