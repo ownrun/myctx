@@ -11,7 +11,7 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use myctx_core::config::{
+use myctx_config::{
     ClientAuthMethod, Config, ExternalAsConfig, OidcProviderConfig, ProviderRegistrationMode,
     sanitize_actor,
 };
@@ -546,13 +546,13 @@ pub async fn verify_access_token_detailed(
     #[derive(serde::Serialize)]
     struct SecretClientBinding<'a> {
         #[serde(flatten)]
-        client: &'a myctx_core::types::AgentClientIdentity,
+        client: &'a myctx_types::AgentClientIdentity,
         binding: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         connection_until: Option<i64>,
     }
 
-    let verified = myctx_core::types::AgentClientIdentity {
+    let verified = myctx_types::AgentClientIdentity {
         issuer: identity.issuer.clone(),
         subject: identity.subject.clone(),
         client_id: if registered {
@@ -1513,7 +1513,7 @@ pub async fn probe_oidc_discovery_and_jwks(config: &Config) -> Result<OidcProbeS
 
 #[cfg(test)]
 mod tests {
-    use myctx_core::config::RuntimeSecrets;
+    use myctx_config::RuntimeSecrets;
 
     use super::*;
 

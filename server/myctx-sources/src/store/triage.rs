@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
 use myctx_core::RowValidated as _;
-use myctx_core::audit::{SourceAuditAction, SourceAuditMeta};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{ExternalKey, PaperlessDocId, SourceUuid};
 use sqlx::Row;
 
+use super::audit::{SourceAuditAction, SourceAuditMeta};
 use super::crud::insert_source_audit_in_tx;
 use super::types::{SourceKind, SourceOwner};
 

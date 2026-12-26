@@ -6,10 +6,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
-use myctx_core::types::BlobRef;
 use myctx_files::DownloadCap;
 use myctx_files::download::find_contents;
-use myctx_types::FileUuid;
+use myctx_types::{BlobRef, FileUuid};
 
 use super::FilesState;
 use crate::error::HttpError;

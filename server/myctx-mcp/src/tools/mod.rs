@@ -9,7 +9,7 @@ mod tests;
 use std::sync::Arc;
 
 use myctx_blobs::{BlobStore, StoreRegistry};
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;

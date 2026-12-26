@@ -10,7 +10,7 @@ use myctx_blobs::{
     open_local_key_envelope_backend_for_maintenance, recover_existing_local_encrypted_store,
     validate_pre_create_local_store_dirfd_overlaps,
 };
-use myctx_core::config::{
+use myctx_config::{
     EncryptedStoreBootstrapConfig, EncryptedStoreCliConfig, EncryptedStoreCliTarget, FilesConfig,
     RecipientPolicy,
 };

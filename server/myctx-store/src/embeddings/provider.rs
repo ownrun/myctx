@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use myctx_core::config::{BgeM3Host, EmbeddingBackend, check_owner_only_file_mode};
+use myctx_config::{BgeM3Host, EmbeddingBackend, check_owner_only_file_mode};
 use myctx_types::{EmbeddingModelKey, EmbeddingModelKeyError};
 use reqwest::Client;
 use serde::Deserialize;

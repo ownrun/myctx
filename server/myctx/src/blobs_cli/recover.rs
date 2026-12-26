@@ -7,9 +7,8 @@ use myctx_blobs::{
     BlobStore as _, MAX_GEN_ENVELOPE_BYTES, ParsedIdentities, RecoveredBlobInfo,
     decrypt_gen_kek_envelope_unpinned, decrypt_lcb2_reader_to_writer, encode_hex_lower,
 };
-use myctx_core::config::{EncryptedStoreCliConfig, RecipientPolicy};
-use myctx_core::types::BlobRef;
-use myctx_types::{BlobId, StoreId};
+use myctx_config::{EncryptedStoreCliConfig, RecipientPolicy};
+use myctx_types::{BlobId, BlobRef, StoreId};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt as _;

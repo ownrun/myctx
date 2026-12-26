@@ -5,15 +5,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::{Json, Router, http::StatusCode, routing::post};
-use myctx_core::config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
+use myctx_config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_database_tests::enroll_embeddings;
 use myctx_store::documents::{
     DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_search_documents,
 };
 use myctx_store::embeddings::model_identity;
-use myctx_types::{EffectiveScopes, PageNumber};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
@@ -258,7 +257,7 @@ async fn protected_passage_requires_approval_at_display_time() -> Result<()> {
             let matches = row.matches.context("missing protected passage")?;
             assert!(matches!(
                 matches[0],
-                myctx_core::types::SearchMatch::SecretFile { page: Some(page), .. } if page.into_inner() == 3
+                myctx_types::SearchMatch::SecretFile { page: Some(page), .. } if page.into_inner() == 3
             ));
             assert!(matches[0].excerpt().is_none());
             anyhow::Ok(())
@@ -294,7 +293,7 @@ async fn check_attachments(
     let id = matches[0].file_id().context("missing file id")?;
     assert_eq!(
         matches,
-        &[myctx_core::types::SearchMatch::File {
+        &[myctx_types::SearchMatch::File {
             file_id: id,
             filename: "review.txt".to_string(),
             page: PageNumber::try_new(3).ok(),

@@ -1,7 +1,7 @@
 use jiff::Timestamp;
-pub use myctx_core::types::{AclRole, CircleAccess as CircleLinkAccess};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::DocumentUuid;
+pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;

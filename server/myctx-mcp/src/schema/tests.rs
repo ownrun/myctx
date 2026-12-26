@@ -387,11 +387,8 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
         "limit": 10
     }))?;
     assert_eq!(search.limit, Some(10));
-    assert_eq!(
-        search.status,
-        Some(myctx_core::types::SourceStatusFilter::New)
-    );
-    assert_eq!(search.kind, Some(myctx_core::types::SourceKind::Imap));
+    assert_eq!(search.status, Some(myctx_types::SourceStatusFilter::New));
+    assert_eq!(search.kind, Some(myctx_types::SourceKind::Imap));
 
     // Unified cross-source search omits `source_id`
     let unified_search: SearchSourcesInput = serde_json::from_value(serde_json::json!({
@@ -403,38 +400,32 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
     assert!(unified_search.source_id.is_none());
     assert_eq!(
         unified_search.kind,
-        Some(myctx_core::types::SourceKind::Paperless)
+        Some(myctx_types::SourceKind::Paperless)
     );
 
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!("all"))?
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("all"))?
             .into_status(),
         None
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!("new"))?
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("new"))?
             .into_status(),
         Some(myctx_sources::EmailImportStatus::New)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
-            "imported"
-        ))?
-        .into_status(),
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("imported"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::Imported)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
-            "archived"
-        ))?
-        .into_status(),
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("archived"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::Archived)
     );
     assert_eq!(
-        serde_json::from_value::<myctx_core::types::SourceStatusFilter>(serde_json::json!(
-            "dismissed"
-        ))?
-        .into_status(),
+        serde_json::from_value::<myctx_types::SourceStatusFilter>(serde_json::json!("dismissed"))?
+            .into_status(),
         Some(myctx_sources::EmailImportStatus::Dismissed)
     );
     assert!(
@@ -597,7 +588,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
     let standalone = SourceSearchHit {
         source_id: src_id,
         source_name: SourceName::try_new("Gmail")?,
-        kind: myctx_core::types::SourceKind::Imap,
+        kind: myctx_types::SourceKind::Imap,
         external_key: Some(ExternalKey::try_new(format!(
             "email:{}:000000000000000000000001",
             src_id.as_uuid().simple()

@@ -20,8 +20,7 @@ use myctx_blobs::{
     BlobStore as _, EncryptedStore, ParsedIdentities, S3Client, S3EncryptedBlobStore,
     StoreRegistry, compute_gen_kek_commitment, run_s3_provider_qualification, wrap_session_dek,
 };
-use myctx_core::config::{Config, RuntimeSecrets, StoreSecrets};
-use myctx_core::types::BlobRef;
+use myctx_config::{Config, RuntimeSecrets, StoreSecrets};
 use myctx_files::{
     GcBlobsOptions, MigrateBlobsOptions, RotateGenReencryptOptions, run_gc_blobs_with_options,
     run_keys_drain_uploads, run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
@@ -30,7 +29,7 @@ use myctx_test_support::fixtures::{
     TEST_OIDC_ISSUER, TestServer, VaultBlob, encryption_toml_block, insert_vault_file_owner,
     sha256_hex,
 };
-use myctx_types::{BlobId, StoreId, StoreName};
+use myctx_types::{BlobId, BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
 use serde_json::json;
 use sqlx::Row as _;

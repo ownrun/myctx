@@ -1,6 +1,6 @@
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use myctx_core::config::ProviderRegistrationMode;
+use myctx_config::ProviderRegistrationMode;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthAuditAction;
 use myctx_types::{AuthTransactionPurpose, OidcEmail, SessionUuid, TokenHash, UserId};

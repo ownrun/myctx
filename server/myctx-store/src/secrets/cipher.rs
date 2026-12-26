@@ -3,7 +3,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_types::DocumentUuid;
 use rand::RngExt as _;
 use serde_json::Value;
@@ -160,7 +160,7 @@ mod tests {
             .lines()
             .find_map(|line| line.trim().strip_prefix("MYCTX_SECRETS_KEY: "))
             .context("demo key")?;
-        let cipher = SecretCipher::new(&*myctx_core::config::parse_32_byte_key(key)?);
+        let cipher = SecretCipher::new(&*myctx_config::parse_32_byte_key(key)?);
         [
             ("wifi_password", "DEMO-maple-42"),
             ("router_pin", "DEMO-private"),

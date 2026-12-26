@@ -1,4 +1,4 @@
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::error::AppError;
 use myctx_sources::ImapMessageFetchRef;
 use myctx_sources::crypto::{ImapCredentials, PaperlessCredentials};

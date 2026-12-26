@@ -1,10 +1,9 @@
 use std::collections::HashSet;
 
-use myctx_core::types::{MAX_QUERY_CHARS, PreviewKind};
 use myctx_files::security::is_inline_preview_allowed;
 use myctx_store::documents::catalog::{ListingParams, OriginFilter};
 use myctx_store::documents::{DocumentSortOrder as SortOrder, MAX_EXPIRING_FILTER_DAYS};
-use myctx_types::{FileUuid, SourcePrefix, Tag};
+use myctx_types::{FileUuid, MAX_QUERY_CHARS, PreviewKind, SourcePrefix, Tag};
 use serde::Deserialize;
 
 use super::dto::{

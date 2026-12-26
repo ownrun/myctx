@@ -4,11 +4,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
-pub use myctx_core::types::{ImapTlsMode, SourceKind, SyncMode};
 use myctx_types::{
     CredentialKeyVersion, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, Tag,
     UserId, Username,
 };
+pub use myctx_types::{ImapTlsMode, SourceKind, SyncMode};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{

@@ -1,6 +1,6 @@
 use anyhow::{Context as _, Result};
 use myctx_blobs::S3Client;
-use myctx_core::config::S3StoreCliConfig;
+use myctx_config::S3StoreCliConfig;
 use myctx_core::owner::assert_owner;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{FileUuid, MultipartUploadStatus, StoreId, StoreName, UploadUuid};

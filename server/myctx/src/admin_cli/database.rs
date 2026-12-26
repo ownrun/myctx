@@ -3,7 +3,7 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_core::config::{Config, load_secrets_key_from_env, normalize_database_url};
+use myctx_config::{Config, load_secrets_key_from_env, normalize_database_url};
 use myctx_core::owner::assert_owner;
 use myctx_database::{MIGRATOR, applied_migrations, check_access, check_version, up_migrations};
 use myctx_store::secrets::{self, SecretCipher};

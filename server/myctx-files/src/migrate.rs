@@ -4,10 +4,9 @@ use anyhow::{Context as _, Result};
 use futures_util::stream::{self, StreamExt as _};
 use myctx_blobs::blob_store::{BlobRangeStream, BlobStore as _, encode_hex_lower};
 use myctx_blobs::registry::StoreRegistry;
-use myctx_core::config::{Config, StoreConfig};
+use myctx_config::{Config, StoreConfig};
 use myctx_core::owner::{assert_owner, begin_owner_tx};
-use myctx_core::types::{BlobPutResult, BlobRef};
-use myctx_types::StoreName;
+use myctx_types::{BlobPutResult, BlobRef, StoreName};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
@@ -576,9 +575,8 @@ mod tests {
     use myctx_blobs::mock_s3::{DEFAULT_MOCK_MIN_PART_BYTES, MockS3Server};
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
     use myctx_blobs::test_helpers::TestS3Fixture;
-    use myctx_core::config::RecipientPolicy;
-    use myctx_core::types::BlobError;
-    use myctx_types::StoreName;
+    use myctx_config::RecipientPolicy;
+    use myctx_types::{BlobError, StoreName};
 
     use super::*;
 
@@ -780,7 +778,7 @@ mod tests {
 
         // Default verify policy: plaintext -> encrypted AND encrypted -> plaintext default to true;
         // encrypted -> encrypted defaults to false.
-        let cas_cfg = StoreConfig::LocalPlaintext(myctx_core::config::LocalPlaintextConfig {
+        let cas_cfg = StoreConfig::LocalPlaintext(myctx_config::LocalPlaintextConfig {
             blob_dir: local_root.path().to_path_buf(),
         });
         let enc_cfg = StoreConfig::LocalEncrypted(Box::new(enc_a_fx.config));

@@ -4,8 +4,11 @@ use jiff::Timestamp;
 use myctx_core::RowEntityUuid as _;
 use myctx_core::db::add_blob;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, BlobPutResult, IMPORTED_OCR_VERSION};
-use myctx_types::{ExternalKey, FileUuid, PaperlessDocId, SourceUuid, SpaceName};
+use myctx_core::types::AuthUser;
+use myctx_types::{
+    BlobPutResult, ExternalKey, FileUuid, IMPORTED_OCR_VERSION, PaperlessDocId, SourceUuid,
+    SpaceName,
+};
 use sqlx::Row as _;
 
 use super::feed::{classify_email_status, resolve_email_statuses, truncate_preview_body};

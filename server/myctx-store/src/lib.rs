@@ -8,10 +8,10 @@ pub mod secrets;
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AclRole, CircleAccess, FileKind, FileStorageKind};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuthScope, CircleName, DocumentUuid, FileUuid, PageNumber, SpaceName, UserId, Username,
+    AclRole, AuthScope, CircleAccess, CircleName, DocumentUuid, FILE_EXTRACTOR_VERSION, FileKind,
+    FileStorageKind, FileUuid, PageNumber, SpaceName, UserId, Username,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -452,8 +452,6 @@ fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> Result<RawFileRow, AppError> {
     })
 }
 
-pub use myctx_core::types::FILE_EXTRACTOR_VERSION;
-
 pub struct FileMatch {
     pub file: RawFileRow,
     pub title: Option<String>,
@@ -500,7 +498,7 @@ impl FileSearch {
         }
         if query
             .as_ref()
-            .is_some_and(|q| q.chars().count() > myctx_core::types::MAX_QUERY_CHARS)
+            .is_some_and(|q| q.chars().count() > myctx_types::MAX_QUERY_CHARS)
         {
             return Err(FileSearchError::QueryTooLong);
         }
@@ -603,7 +601,7 @@ pub async fn browse_files(
     .bind(id.map(FileUuid::into_uuid))
     .bind(search.limit + 1)
     .bind(FILE_EXTRACTOR_VERSION)
-    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+    .bind(myctx_types::IMPORTED_OCR_VERSION)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

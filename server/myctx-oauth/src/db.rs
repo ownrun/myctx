@@ -2,7 +2,7 @@
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::config::DbRole;
+use myctx_config::DbRole;
 use myctx_core::db::{DbPools, DbUser, parse_db_user_row};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp};

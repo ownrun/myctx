@@ -2,12 +2,12 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-pub use myctx_core::types::{ListingMode, OriginFilter};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{DocumentUuid, SourcePrefix, SpaceName};
+pub use myctx_types::{ListingMode, OriginFilter};
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 

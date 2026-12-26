@@ -6,11 +6,10 @@ mod vector;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use myctx_core::config::Config;
+use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::types::SearchMatch;
-use myctx_types::{EmbeddingModelKey, FileUuid};
+use myctx_types::{EmbeddingModelKey, FileUuid, SearchMatch};
 use sqlx::Row;
 use tokio::sync::Semaphore;
 
@@ -94,8 +93,8 @@ async fn set_search_scope(
         .bind(key.map(EmbeddingModelKey::as_str))
         .bind(&q.space)
         .bind(&q.tags)
-        .bind(crate::FILE_EXTRACTOR_VERSION)
-        .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+        .bind(myctx_types::FILE_EXTRACTOR_VERSION)
+        .bind(myctx_types::IMPORTED_OCR_VERSION)
         .bind(q.include_archived)
         .bind(trusted)
         .bind(resolve)
@@ -139,8 +138,8 @@ async fn try_search(
                 };
                 let ready = sqlx::query_scalar::<_, bool>(include_str!("ready.sql"))
                     .bind(profile.1.as_str())
-                    .bind(crate::FILE_EXTRACTOR_VERSION)
-                    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+                    .bind(myctx_types::FILE_EXTRACTOR_VERSION)
+                    .bind(myctx_types::IMPORTED_OCR_VERSION)
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -215,8 +214,8 @@ async fn try_search(
                     .bind(vector.as_slice())
                     .bind(model_key.as_str())
                     .bind(q.sql_limit)
-                    .bind(crate::FILE_EXTRACTOR_VERSION)
-                    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+                    .bind(myctx_types::FILE_EXTRACTOR_VERSION)
+                    .bind(myctx_types::IMPORTED_OCR_VERSION)
                     .fetch_all(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)
@@ -386,7 +385,7 @@ mod tests {
             updated_at: jiff::Timestamp::now(),
             updated_by: "test".into(),
             archived_at: None,
-            my_access: Some(myctx_core::types::AclRole::Owner),
+            my_access: Some(myctx_types::AclRole::Owner),
             exact_title: false,
             score: Some(0.7),
             match_type: Some(source.into()),

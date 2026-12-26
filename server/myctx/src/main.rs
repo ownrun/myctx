@@ -28,7 +28,7 @@ use myctx_blobs::{
     BlobStore, ParsedIdentities, S3Client, StoreRegistry, run_local_filesystem_qualification,
     run_s3_provider_qualification,
 };
-use myctx_core::config::{Config, DbRole, resolve_config_path};
+use myctx_config::{Config, DbRole, resolve_config_path};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_files::{
     DEFAULT_MIGRATE_CONCURRENCY, DEFAULT_ROTATE_GEN_CONCURRENCY, FilesState, GcBlobsOptions,
@@ -731,7 +731,7 @@ impl Runtime {
     #[expect(clippy::disallowed_methods, reason = "sign-in state lives in mcp.*")]
     fn spawn_jobs(&self, shutdown: &watch::Receiver<bool>) -> Result<JoinSet<()>> {
         let Self { config, pools, .. } = self;
-        let embeddings_on = config.embeddings.mode != myctx_core::config::EmbeddingMode::Off;
+        let embeddings_on = config.embeddings.mode != myctx_config::EmbeddingMode::Off;
         let mut jobs = JoinSet::new();
         if let Some(extractor) = myctx::pdf::Extractor::configured(embeddings_on)? {
             jobs.spawn(extractor.run(pools.clone(), self.blobs.clone(), shutdown.clone()));

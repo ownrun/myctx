@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
 use myctx_blobs::EncryptedStore;
-use myctx_core::config::FilesConfig;
+use myctx_config::FilesConfig;
 use myctx_core::owner::assert_owner;
-use myctx_core::types::BlobRef;
+use myctx_types::BlobRef;
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 

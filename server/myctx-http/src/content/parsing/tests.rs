@@ -1,6 +1,6 @@
-use myctx_core::types::MAX_QUERY_CHARS;
 use myctx_store::compute_body_pagination;
 use myctx_store::documents::DocumentSortOrder as SortOrder;
+use myctx_types::MAX_QUERY_CHARS;
 use rstest::rstest;
 
 use super::*;
@@ -321,18 +321,18 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
 }
 
 #[rstest]
-#[case::pdf(true, "application/pdf", Some(myctx_core::types::PreviewKind::Pdf))]
-#[case::png(true, "image/png", Some(myctx_core::types::PreviewKind::Image))]
-#[case::jpeg_upper(true, "IMAGE/JPEG", Some(myctx_core::types::PreviewKind::Image))]
-#[case::heic(true, "image/heic", Some(myctx_core::types::PreviewKind::Image))]
+#[case::pdf(true, "application/pdf", Some(myctx_types::PreviewKind::Pdf))]
+#[case::png(true, "image/png", Some(myctx_types::PreviewKind::Image))]
+#[case::jpeg_upper(true, "IMAGE/JPEG", Some(myctx_types::PreviewKind::Image))]
+#[case::heic(true, "image/heic", Some(myctx_types::PreviewKind::Image))]
 #[case::text_plain(
     true,
     "text/plain; charset=utf-8",
-    Some(myctx_core::types::PreviewKind::Text)
+    Some(myctx_types::PreviewKind::Text)
 )]
-#[case::markdown(true, "text/markdown", Some(myctx_core::types::PreviewKind::Text))]
-#[case::json(true, "application/json", Some(myctx_core::types::PreviewKind::Text))]
-#[case::yaml(true, "application/x-yaml", Some(myctx_core::types::PreviewKind::Text))]
+#[case::markdown(true, "text/markdown", Some(myctx_types::PreviewKind::Text))]
+#[case::json(true, "application/json", Some(myctx_types::PreviewKind::Text))]
+#[case::yaml(true, "application/x-yaml", Some(myctx_types::PreviewKind::Text))]
 #[case::rejects_svg(true, "image/svg+xml", None)]
 #[case::rejects_html(true, "text/html", None)]
 #[case::rejects_octet(true, "application/octet-stream", None)]
@@ -340,7 +340,7 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
 fn classify_preview_kind_cases(
     #[case] downloadable: bool,
     #[case] mime: &str,
-    #[case] expected: Option<myctx_core::types::PreviewKind>,
+    #[case] expected: Option<myctx_types::PreviewKind>,
 ) {
     assert_eq!(classify_preview_kind(downloadable, mime), expected);
 }

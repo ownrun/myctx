@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
-use myctx_core::config::EmbeddingBackend;
+use myctx_config::EmbeddingBackend;
 use myctx_core::owner::assert_owner;
-use myctx_core::types::{FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use myctx_store::embeddings::model_identity;
-use myctx_types::{EmbeddingModelState, EmbeddingProfile};
+use myctx_types::{
+    EmbeddingModelState, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION,
+};
 use sqlx::{PgConnection, PgPool, Row};
 
 #[derive(Debug, Clone, Subcommand)]

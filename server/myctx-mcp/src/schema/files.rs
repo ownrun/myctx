@@ -3,8 +3,7 @@ use std::fmt;
 use base64::Engine as _;
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{FileKind, FileStorageKind};
-use myctx_types::{DocumentUuid, FileUuid};
+use myctx_types::{DocumentUuid, FileKind, FileStorageKind, FileUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

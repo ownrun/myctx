@@ -17,6 +17,7 @@ http-body-util = { workspace = true }
 http-range-header = { workspace = true }
 jiff = { workspace = true }
 myctx-blobs = { workspace = true }
+myctx-config = { workspace = true }
 myctx-core = { workspace = true }
 myctx-files = { workspace = true }
 myctx-oauth = { workspace = true }

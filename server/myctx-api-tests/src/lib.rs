@@ -5,7 +5,7 @@ use std::ops::AsyncFnOnce;
 use anyhow::Result;
 use axum::Router;
 use myctx::server::{ServerComponents, build_app};
-use myctx_core::config::EmbeddingBackend;
+use myctx_config::EmbeddingBackend;
 use myctx_sources::SourcesHandle;
 use myctx_test_support::fixtures::{TestServer, with_fixture};
 use myctx_types::EmbeddingProfile;

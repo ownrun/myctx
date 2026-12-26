@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use myctx_blobs::BlobStore;
-use myctx_core::config::{Config, DbRole, RuntimeSecrets};
+use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::DbPools;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;

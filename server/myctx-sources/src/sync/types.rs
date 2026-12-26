@@ -4,12 +4,12 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::AppError;
-pub use myctx_core::types::{EmailImportStatus, ImportEmailStatus};
 use myctx_types::{
     AuditReason, DocumentTitle, DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
     LinkRelation, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId, ShortDescription, SourceName,
     SourceUuid, SpaceName, UserId, Username,
 };
+pub use myctx_types::{EmailImportStatus, ImportEmailStatus};
 use serde::{Serialize, Serializer};
 
 use super::SourceSyncEngine;

@@ -7,11 +7,10 @@ use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
 use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
+use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::RowEntityUuid;
-use myctx_core::config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::owner::assert_owner;
-use myctx_core::types::{BlobListEntry, BlobRef};
-use myctx_types::{BlobId, StoreId, StoreKind, StoreName};
+use myctx_types::{BlobId, BlobListEntry, BlobRef, StoreId, StoreKind, StoreName};
 use serde::Serialize;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Postgres, Row as _, Transaction};
@@ -777,14 +776,16 @@ mod tests {
     use myctx_blobs::crypto::{GenKekEnvelope, encrypt_gen_kek_envelope};
     use myctx_blobs::mock_s3::MockS3Server;
     use myctx_blobs::s3_store::S3EncryptedBlobStore;
-    use myctx_core::config::{
+    use myctx_config::{
         DEFAULT_S3_CONNECT_TIMEOUT, DEFAULT_S3_PROVIDER_MAX_OBJECT_BYTES,
         DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode,
         FilesConfig, GenerationConfig, RecipientPolicy, RuntimeSecrets, S3Credentials, S3SseMode,
         S3StoreConfig, StoreConfig, StoreEncryptionConfig,
     };
-    use myctx_core::types::{BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture};
-    use myctx_types::{AgeRecipient, S3Bucket, S3Prefix, S3Region, StoreId, StoreName};
+    use myctx_types::{
+        AgeRecipient, BlobDeleteBatchResult, BlobError, BlobListPage, BoxFuture, S3Bucket,
+        S3Prefix, S3Region, StoreId, StoreName,
+    };
     use secrecy::SecretString;
 
     use super::*;

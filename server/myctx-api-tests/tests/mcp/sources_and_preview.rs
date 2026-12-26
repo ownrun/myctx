@@ -1203,7 +1203,7 @@ async fn verify_content_preview_api(
     let mut tx = env.begin_vault_tx(env.alice_id).await?;
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 2, 'A rare verificationphrase here' FROM vault.active_files WHERE id = $1")
-        .bind(file_id).bind(myctx_store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+        .bind(file_id).bind(myctx_types::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let page_query = "/api/content/documents?q=verificationphrase";
     [
@@ -1236,7 +1236,7 @@ async fn verify_content_preview_api(
     sqlx::query("INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
                  SELECT id, checksum, $2, 3, 'longproof ' || repeat('filler ', 4000) || 'sectionproof of the longproof'
                  FROM vault.active_files WHERE id = $1")
-        .bind(file_id).bind(myctx_store::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
+        .bind(file_id).bind(myctx_types::FILE_EXTRACTOR_VERSION).execute(&mut *tx).await?;
     tx.commit().await?;
     let query = "q=longproof+sectionproof";
     let documents = alice

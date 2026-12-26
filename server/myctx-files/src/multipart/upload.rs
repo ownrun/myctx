@@ -12,11 +12,10 @@ use myctx_blobs::crypto::{
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_core::error::{AppError, UploadErrorCode};
-use myctx_core::types::{
-    LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES, LCB2_RECORD_OVERHEAD_BYTES,
-    MultipartUploadStatus,
+use myctx_types::{
+    BlobId, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
+    LCB2_RECORD_OVERHEAD_BYTES, MultipartUploadStatus, StoreId, UploadFilename, UploadUuid,
 };
-use myctx_types::{BlobId, StoreId, UploadFilename, UploadUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row as _;
 use uuid::Uuid;

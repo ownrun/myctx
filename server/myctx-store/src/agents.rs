@@ -4,8 +4,9 @@ use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::to_raw_uuids;
-use myctx_core::types::AclRole;
-use myctx_types::{AgentId, AuthScope, CircleName, DocumentUuid, SpaceName, StoredOidcIssuer};
+use myctx_types::{
+    AclRole, AgentId, AuthScope, CircleName, DocumentUuid, SpaceName, StoredOidcIssuer,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 

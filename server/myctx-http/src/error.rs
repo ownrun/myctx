@@ -104,8 +104,8 @@ impl HttpError for AppError {
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderValue, StatusCode, header};
-    use myctx_core::error::{BlobError, UploadErrorCode};
-    use myctx_types::UsernameError;
+    use myctx_core::error::UploadErrorCode;
+    use myctx_types::{BlobError, UsernameError};
 
     use super::*;
 
@@ -390,7 +390,7 @@ mod tests {
         );
 
         let parse_err: AppError = "paperless:doc/42"
-            .parse::<myctx_core::types::BlobRef>()
+            .parse::<myctx_types::BlobRef>()
             .err()
             .ok_or_else(|| anyhow::anyhow!("invalid blob URI must error"))?
             .into();

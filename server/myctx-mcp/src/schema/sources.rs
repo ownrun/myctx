@@ -1,11 +1,9 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{
-    EmailImportStatus, ImportEmailStatus, SourceKind, SourceStatusFilter, SyncMode,
-};
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid,
+    DocumentUuid, EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
+    ImportEmailStatus, SourceKind, SourceName, SourceStatusFilter, SourceUuid, SyncMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

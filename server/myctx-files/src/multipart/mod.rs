@@ -59,7 +59,7 @@ use std::sync::{Arc, Weak};
 
 use myctx_blobs::crypto::verify_gen_kek_commitment;
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
-use myctx_core::config::RecipientPolicy;
+use myctx_config::RecipientPolicy;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_types::{GenerationCommitment, UploadUuid};
 use tokio::sync::OwnedMutexGuard;

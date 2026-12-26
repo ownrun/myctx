@@ -6,11 +6,11 @@ use jiff_sqlx::ToSqlx;
 use myctx_blobs::StoreLockGuard;
 use myctx_core::db::{DbPools, TxContext, UploadTarget, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::types::{AuthUser, BlobPutResult};
+use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuditReason, AuthScope, DocumentUuid, ExternalKey, ImapFolder, ImapUid, SourceUuid, SpaceName,
-    Username,
+    AuditReason, AuthScope, BlobPutResult, DocumentUuid, ExternalKey, ImapFolder, ImapUid,
+    SourceUuid, SpaceName, Username,
 };
 use sqlx::Row;
 

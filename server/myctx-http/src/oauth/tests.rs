@@ -12,7 +12,7 @@ use jiff::SignedDuration;
 use jiff::Timestamp;
 use jsonwebtoken::jwk::{Jwk, JwkSet, KeyOperations, PublicKeyUse};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use myctx_core::config::{Config, DbRole, RuntimeSecrets};
+use myctx_config::{Config, DbRole, RuntimeSecrets};
 use myctx_core::db::{DbPools, DbUser};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AuthAuditAction, AuthUser};

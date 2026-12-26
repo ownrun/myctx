@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::Result;
-use myctx_core::config::EmbeddingBackend;
+use myctx_config::EmbeddingBackend;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, collect_entity_uuids};
@@ -319,10 +319,10 @@ async fn index_target(
                     .map_err(AppError::from_sqlx)?;
                 let row = sqlx::query(include_str!("next_target.sql"))
                     .bind(protected)
-                    .bind(crate::FILE_EXTRACTOR_VERSION)
+                    .bind(myctx_types::FILE_EXTRACTOR_VERSION)
                     .bind(model.as_str())
                     .bind(ticket)
-                    .bind(myctx_core::types::IMPORTED_OCR_VERSION)
+                    .bind(myctx_types::IMPORTED_OCR_VERSION)
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(AppError::from_sqlx)?;
@@ -551,8 +551,8 @@ async fn process_next(
         .bind(worker.provider.accepts_protected_inputs())
         .bind(protected)
         .bind([
-            crate::FILE_EXTRACTOR_VERSION,
-            myctx_core::types::IMPORTED_OCR_VERSION,
+            myctx_types::FILE_EXTRACTOR_VERSION,
+            myctx_types::IMPORTED_OCR_VERSION,
         ])
         .fetch_optional(pools.main_pool())
         .await?;

@@ -6,14 +6,13 @@ use std::time::Duration;
 use anyhow::Context as _;
 pub use cipher::SecretCipher;
 use jiff::Timestamp;
-use myctx_core::audit::AUDIT_ACTOR_UI;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-pub use myctx_core::types::ApprovalDecision as SecretApprovalDecision;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+pub use myctx_types::ApprovalDecision as SecretApprovalDecision;
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, AuthScope, ConnectionId, DocumentUuid, FileUuid,
-    SecretFieldId, SecretFieldKey, SecretRequestUuid, SecretUpsertOutcome, SpaceName,
+    AUDIT_ACTOR_UI, AgentId, AgentName, ApprovalUuid, AuthScope, ConnectionId, DocumentUuid,
+    FileUuid, SecretFieldId, SecretFieldKey, SecretRequestUuid, SecretUpsertOutcome, SpaceName,
     StoredOidcIssuer,
 };
 use serde::{Deserialize, Serialize};
