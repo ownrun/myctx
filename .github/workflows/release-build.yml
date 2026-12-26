@@ -58,7 +58,20 @@ jobs:
           tag=$(python3 .github/release.py version)
           echo "TAG=$tag" >> "$GITHUB_ENV"
       - name: Build the production Dockerfile
-        run: bash .github/docker/package.sh "${{ matrix.arch }}" "$TAG"
+        run: |
+          mcp_name=$(jq -er .name server.json)
+          image="dist/myctx-image-linux-${{ matrix.arch }}.tar"
+          mkdir dist
+          docker buildx build --platform "linux/${{ matrix.arch }}" --provenance=false \
+            --file examples/integrations/docker/Dockerfile \
+            --build-context web-dist=web-dist \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "io.modelcontextprotocol.server.name=$mcp_name" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "myctx:$TAG" --output "type=docker,dest=$image" .
+          gzip -n "$image"
       - name: Test the archive and extract the standalone download
         run: bash .github/docker/smoke.sh "${{ matrix.arch }}" "$TAG"
       - name: Bootstrap a disposable PostgreSQL cluster and resume interrupted setup
@@ -96,8 +109,16 @@ jobs:
           merge-multiple: true
           path: dist
       - uses: ./.github/actions/setup-grype
-      - name: Scan both release archives
-        run: bash .github/docker/scan.sh
+      - name: Scan the amd64 image
+        run: |
+          gunzip -c dist/myctx-image-linux-amd64.tar.gz > "$RUNNER_TEMP/amd64.tar"
+          "$GRYPE" "docker-archive:$RUNNER_TEMP/amd64.tar" --only-fixed --fail-on high
+      - name: Scan the arm64 image
+        # Also after a finding in the amd64 image, to show the findings of both.
+        if: ${{ !cancelled() }}
+        run: |
+          gunzip -c dist/myctx-image-linux-arm64.tar.gz > "$RUNNER_TEMP/arm64.tar"
+          "$GRYPE" "docker-archive:$RUNNER_TEMP/arm64.tar" --only-fixed --fail-on high
       - name: Rehearse publishing both platforms to a disposable registry
         run: bash .github/docker/verify_registry.sh
       - name: Render demo and checksum the release

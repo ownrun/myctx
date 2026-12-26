@@ -59,6 +59,10 @@ jobs:
           tar xzf "$RUNNER_TEMP/rumdl.tar.gz" -C "$RUNNER_TEMP" rumdl
           "$RUNNER_TEMP/rumdl" check .
 
+      # The publisher sends the metadata to the public registry for validation.
+      - name: Check the MCP registry entry
+        uses: ./.github/actions/validate-mcp
+
   rust:
     name: Rust formatting and project rules
     runs-on: ubuntu-26.04
@@ -121,13 +125,3 @@ jobs:
 
       - name: Check licenses, sources and security advisories
         run: cargo deny check bans licenses sources advisories
-
-  mcp:
-    name: MCP registry entry
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The publisher sends the metadata to the public registry for validation.
-      - uses: ./.github/actions/validate-mcp
