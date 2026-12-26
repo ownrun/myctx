@@ -1,6 +1,6 @@
 # Set up the database once, then leave the administrator out
 
-**Accepted.** `roles.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. The rest is not built
+**Accepted.** `roles.sql` and bootstrap no longer call anything `context` owns, and owner commands require its login. Bootstrap logs in as the owner first, keeps no marker and sends hashed passwords. The server requires its exact schema. `roles.sql` is the one definition of the setup. The shared access check and verified remote connections are not built
 
 ## 1. Context
 
@@ -33,8 +33,8 @@ nothing.
 | Serve | `myctx_mcp` | Always |
 
 - **One definition.** `roles.sql` holds the roles, extensions, database owner
-  and search path for every kind of installation. It is for a new database
-  only, pins its own `search_path` and calls nothing that `context` owns.
+  and search path for every kind of installation. Running it again corrects
+  them. It pins its own `search_path` and calls nothing that `context` owns.
 - **Real logins.** Owner commands require a session that logged in as
   `context`. They refuse the administrator, also after `SET ROLE`.
 - **Bootstrap logs in as the owner first.** If that works, it migrates and

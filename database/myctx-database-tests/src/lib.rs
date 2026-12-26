@@ -265,7 +265,7 @@ pub async fn begin_role_tx<'a>(
     Ok(tx)
 }
 
-const ROLES_SQL: &str = include_str!("../../../server/myctx/sql/roles.sql");
+const ROLES_SQL: &str = include_str!("../../sql/roles.sql");
 
 impl TestDatabase {
     // A restore needs a second database under the same cluster roles.

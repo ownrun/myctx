@@ -42,7 +42,7 @@ release_build:
   - .github/docker/**
   - database/sql/migrations/**
   - database/sql/rules/**
-  - server/myctx/sql/**
+  - database/sql/roles.sql
   - examples/compose.postgres.yaml
   - server/myctx/src/admin_cli/**
   - server/myctx-core/src/schema.rs

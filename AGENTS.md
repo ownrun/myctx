@@ -6,7 +6,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 
 - `domain/myctx-types/` - leaf domain value types, validated newtypes, blob primitives, and pure MIME/filename helpers.
 - `domain/myctx-wire/` - portable JSON request, response, and error wire contracts shared between the server and web console (no server or browser framework dependencies).
-- `server/myctx/` - unified `myctx` binary (`myctx --help`) and embedded role bootstrap (`sql/roles.sql`).
+- `server/myctx/` - unified `myctx` binary (`myctx --help`).
 - `server/myctx-api-tests/` - HTTP and MCP contract tests.
 - `server/myctx-test-support/` - service fixtures, clients and test doubles for API and administrative tests.
 - `server/myctx/tests/` - CLI, administrative operations and storage recovery tests.
@@ -16,6 +16,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `server/myctx-mcp/` - Streamable HTTP `/mcp` protocol and tool handlers (library only).
 - `server/myctx-{oauth,blobs,files,sources,store,http}/` - OAuth 2.1/OIDC broker, PQ-encrypted blob storage engine, file transfers and capability links, external source connectors, PostgreSQL RLS domain store, and HTTP routes embedding the Leptos WebAssembly Console (`webapp/myctx-web/dist/`).
 - `webapp/` - Leptos CSR WebAssembly frontend split into `myctx-text` (pure Markdown AST + diff), `myctx-web` (Trunk CSR binary using `domain/myctx-types` and `domain/myctx-wire`, with the `/api/*` client in `src/api/` and shared widgets in `src/ui/`), and `myctx-browser-tests` (pure-Rust Chrome DevTools Protocol browser E2E test suite).
+- `database/sql/roles.sql` - the roles, extensions and owner of a database. An administrator runs it, or `myctx db bootstrap` does.
 - `database/sql/rules/` - the current access rules by topic: functions, policies, triggers, views and grants. `myctx db migrate` loads them as DB owner `context`.
 - `database/sql/migrations/` - `sqlx` PostgreSQL 18 migrations for tables and data.
 - `database/sql/tables/` - the tables as they are now, for reading. A [test](database/myctx-database-tests/tests/upgrades.rs) compares them with the migrations.
@@ -59,7 +60,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 | CLI subcommands and flags | `myctx --help` | Show only commands a runbook executes; avoid subcommand catalogues |
 | MCP tools, schemas, and limits | `server/myctx-mcp/src/` and `server/myctx-config/src/` | Link schemas and config; never hardcode configurable limits in prose or tool strings |
 | Config defaults and env var names | `examples/config/config.toml` and `server/myctx-config/` | Link template instead of duplicating env blocks in prose |
-| PostgreSQL roles and SQL schemas | `server/myctx/sql/roles.sql`, `database/sql/tables/` and `database/sql/rules/` | Explain conceptual boundaries; avoid full role or table inventories |
+| PostgreSQL roles and SQL schemas | `database/sql/roles.sql`, `database/sql/tables/` and `database/sql/rules/` | Explain conceptual boundaries; avoid full role or table inventories |
 | Demo cast and seed records | `examples/demo/dex.yaml` and `examples/demo/stories.sql` | Reuse the cast across examples |
 | Verification commands | `.github/workflows/ci.yml` and the files it calls | Link to their jobs; do not copy the commands |
 

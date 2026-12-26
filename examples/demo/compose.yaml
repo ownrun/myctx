@@ -16,7 +16,7 @@ services:
       - ./home-policy.pdf:/demo/home-policy.pdf:ro
       - ./approval.sql:/demo/approval.sql:ro
       - ./seed.sql:/demo/seed.sql:ro
-      - ../../server/myctx/sql/roles.sql:/demo/roles.sql:ro
+      - ../../database/sql/roles.sql:/demo/roles.sql:ro
       - ../../database/sql/migrations:/demo/migrations:ro
       - ../../database/sql/rules:/demo/rules:ro
     healthcheck:

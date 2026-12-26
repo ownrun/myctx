@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `myctx db roles-sql` now prepares the whole database: roles, extensions and the owner. Running it again corrects the settings of the roles.
+- Only the database owner, the server and superusers can connect to the myctx database. If you use another login, for example for backups or monitoring, run `GRANT CONNECT ON DATABASE context TO` that login once.
+
 ## v0.1.10
 
 This release encrypts secret values in the database and moves the access rules into readable files. The upgrade needs a few extra steps and a short stop. Back up first.

@@ -127,14 +127,7 @@ async fn set_up(admin: &mut PgConnection, owner: &str, runtime: &str) -> Result<
     // Utility statements take no bind parameters. A verifier has no character that needs escaping.
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "ALTER ROLE context PASSWORD '{}';
-         ALTER ROLE myctx_mcp PASSWORD '{}';
-         ALTER ROLE context SET search_path = public;
-         CREATE EXTENSION pg_trgm SCHEMA public;
-         CREATE EXTENSION unaccent SCHEMA public;
-         -- Without superuser, only a member of the new owner can hand over the database.
-         GRANT context TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
-         ALTER DATABASE context OWNER TO context;
-         REVOKE context FROM CURRENT_USER;",
+         ALTER ROLE myctx_mcp PASSWORD '{}'",
         scram_verifier(owner)?,
         scram_verifier(runtime)?,
     )))

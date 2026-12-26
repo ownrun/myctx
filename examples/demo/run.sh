@@ -44,8 +44,7 @@ fi
 echo 'Preparing a temporary myctx database...'
 demo_sql -q -c 'CREATE DATABASE context'
 export PGDATABASE=context
-demo_sql -q -f server/myctx/sql/roles.sql
-demo_sql -q -c 'CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent; ALTER DATABASE context OWNER TO context;'
+demo_sql -q -f database/sql/roles.sql
 for migration in database/sql/migrations/*.up.sql; do
   PGOPTIONS='-c client_min_messages=warning' demo_sql -q -1 -U context -f "$migration"
 done

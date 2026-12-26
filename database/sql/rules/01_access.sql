@@ -1,9 +1,11 @@
 -- Who is asking and what they can reach. Every other rule builds on this file.
 
--- A temporary type can shadow a built-in one inside a function with owner rights and run its CHECK
--- as the owner. The server creates no temporary objects.
+-- Other logins of the PostgreSQL server have no business here. A temporary type can shadow a
+-- built-in one inside a function with owner rights and run its CHECK as the owner. The server
+-- creates no temporary objects.
 DO $$ BEGIN
-  EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO myctx_mcp', current_database());
 END $$;
 
 GRANT USAGE ON SCHEMA context TO myctx_user;

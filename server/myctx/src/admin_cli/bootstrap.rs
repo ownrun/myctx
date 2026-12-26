@@ -12,8 +12,8 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection as _, PgPool, Row};
 use uuid::Uuid;
 
-/// Static 4-role PostgreSQL 18 cluster bootstrap SQL (`server/myctx/sql/roles.sql`).
-pub const ROLES_SQL: &str = include_str!("../../sql/roles.sql");
+/// Roles, extensions and owner of the database.
+pub const ROLES_SQL: &str = include_str!("../../../../database/sql/roles.sql");
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
