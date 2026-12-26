@@ -4,17 +4,26 @@ on:
   pull_request:
     paths:
       - '.github/workflows/examples.yml'
+      - '.github/actions/setup-grype/**'
+      - '.github/docker/scan-providers.sh'
       # The demo Dockerfile copies the workspace members by name.
       - 'Cargo.toml'
-      - 'examples/compose.postgres.yaml'
-      - 'examples/demo/**'
-      - 'examples/integrations/pdf/**'
-      - 'examples/integrations/rauthy-external-as/**'
+      - 'examples/**'
       # The demos create their databases from these files.
-      - 'server/myctx/sql/**'
       - 'postgres/migrations/**'
+      - 'server/myctx/sql/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/examples.yml'
+      - '.github/actions/setup-grype/**'
+      - '.github/docker/scan-providers.sh'
+      - 'Cargo.toml'
+      - 'examples/**'
+      - 'postgres/migrations/**'
+      - 'server/myctx/sql/**'
   schedule:
-    # Weekly, because other server changes do not start these checks
+    # Weekly, for other server changes and new advisories
     - cron: "0 7 * * 1"
   workflow_dispatch:
 
@@ -77,13 +86,29 @@ jobs:
         with:
           persist-credentials: false
       - name: Render the page
-        run: bash examples/demo/preview/render.sh > "$RUNNER_TEMP/myctx-demo.html"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        run: |
+          mkdir site
+          bash examples/demo/preview/render.sh > site/index.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          name: myctx-demo
-          path: ${{ runner.temp }}/myctx-demo.html
-          if-no-files-found: error
-          retention-days: 3
+          path: site
+
+  publish-page:
+    name: Publish the offline page
+    needs: page
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   pdf:
     name: PDF service
@@ -106,3 +131,14 @@ jobs:
       - name: Show the logs
         if: failure()
         run: docker logs pdf
+
+  images:
+    name: Security scan of the demo images
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-grype
+      - name: Report known problems in the sign-in images
+        run: bash .github/docker/scan-providers.sh
