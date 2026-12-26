@@ -1,6 +1,6 @@
 # Lock in the database, and store files so that they need no lock
 
-**Proposed.** Most of the code already works like this. [Section 5](#5-what-changes) lists what does not.
+**Accepted.** Most of the code already works like this. [Section 5](#5-what-changes) lists what does not.
 
 ## 1. Context
 
