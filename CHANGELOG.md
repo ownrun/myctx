@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.1.10
+
+This release encrypts secret values in the database and moves the access rules into readable files. The upgrade needs a few extra steps and a short stop. Back up first.
 
 ### Upgrade from v0.1.9
 
