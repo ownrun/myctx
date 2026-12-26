@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::{AclRole, SearchMatch, SecretFileRef, SourceKind, SyncMode};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
-use myctx_types::{DocumentUuid, FileUuid, MAX_DOCUMENT_BODY_CHARS, SourceUuid};
+use myctx_types::{DocumentBody, DocumentUuid, FileUuid, SourceUuid};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -451,12 +451,15 @@ pub fn normalize_search_aliases(terms: &[String]) -> Result<Vec<String>, AppErro
     Ok(result)
 }
 
-/// Validate `get_document.body_offset` (`0..=MAX_DOCUMENT_BODY_CHARS`) and convert safely to PostgreSQL `INTEGER`.
+/// Validate `get_document.body_offset` (`0..=DocumentBody::MAX_CHARS`) and convert safely to PostgreSQL `INTEGER`.
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
-    if body_offset > MAX_DOCUMENT_BODY_CHARS as u32 {
+    if body_offset > DocumentBody::MAX_CHARS as u32 {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
-            format!("`body_offset` must be between 0 and {MAX_DOCUMENT_BODY_CHARS}."),
+            format!(
+                "`body_offset` must be between 0 and {}.",
+                DocumentBody::MAX_CHARS
+            ),
         ));
     }
     Ok(body_offset as i32)

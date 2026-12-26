@@ -169,6 +169,31 @@ fn tag_external_key_link_relation_description_and_reasons_cover_all_variants()
 }
 
 #[test]
+fn document_body_is_kept_as_written_up_to_its_limit() -> Result<(), ValidationError> {
+    [
+        String::new(),
+        "  ## Plan\n\n- Passports\t(2)\n".to_string(),
+        "\u{e9}".repeat(DocumentBody::MAX_CHARS),
+    ]
+    .into_iter()
+    .try_for_each(|text| {
+        assert_eq!(DocumentBody::try_new(text.clone())?.as_str(), text);
+        Ok::<_, ValidationError>(())
+    })?;
+    assert_eq!(
+        DocumentBody::try_new("\u{e9}".repeat(DocumentBody::MAX_CHARS + 1)),
+        Err(DocumentBodyError::TooLong {
+            max: DocumentBody::MAX_CHARS
+        })
+    );
+    assert_eq!(
+        DocumentBody::try_new("a\0b"),
+        Err(DocumentBodyError::NulByte)
+    );
+    Ok(())
+}
+
+#[test]
 fn document_title_and_optional_text_rules() -> Result<(), ValidationError> {
     let full = "界".repeat(DocumentTitle::MAX_CHARS);
     let raw = format!("  {full}a  ");

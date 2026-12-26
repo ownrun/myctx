@@ -7,7 +7,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::CircleAccess;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    CircleName, DocumentTitle, DocumentUuid, ExternalKey, SpaceName, UserId, Username,
+    CircleName, DocumentBody, DocumentTitle, DocumentUuid, ExternalKey, SpaceName, UserId, Username,
 };
 use serde_json::json;
 use sqlx::postgres::PgRow;
@@ -19,7 +19,7 @@ use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
 /// Fields a save may leave out. An omitted field keeps its stored value.
 #[derive(Debug)]
 pub struct DocumentFields {
-    pub body: Option<String>,
+    pub body: Option<DocumentBody>,
     pub tags: Option<Vec<String>>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
@@ -198,7 +198,7 @@ pub async fn update_document(
                 .bind(id.as_uuid())
                 .bind(expected_version)
                 .bind(title.as_ref().map(DocumentTitle::as_str))
-                .bind(body.as_deref())
+                .bind(body.as_ref().map(DocumentBody::as_str))
                 .bind(tags.as_deref())
                 .bind(starts_on.map(ToSqlx::to_sqlx))
                 .bind(ends_on.map(ToSqlx::to_sqlx))
@@ -382,7 +382,7 @@ pub async fn upsert_document(
                     .bind(id.as_uuid())
                     .bind(space.as_str())
                     .bind(title.as_str())
-                    .bind(&body)
+                    .bind(body.as_ref().map(DocumentBody::as_str))
                     .bind(&tags)
                     .bind(starts_on.map(ToSqlx::to_sqlx))
                     .bind(ends_on.map(ToSqlx::to_sqlx))
@@ -416,7 +416,7 @@ pub async fn upsert_document(
                 ))
                 .bind(space.as_str())
                 .bind(title.as_str())
-                .bind(&body)
+                .bind(body.as_ref().map(DocumentBody::as_str))
                 .bind(&tags)
                 .bind(starts_on.map(ToSqlx::to_sqlx))
                 .bind(ends_on.map(ToSqlx::to_sqlx))

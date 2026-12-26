@@ -5,7 +5,7 @@ use crate::auth::{
     StoredOidcIssuerError, UsernameError,
 };
 use crate::content::{
-    AuditReasonError, DocumentTitleError, ExternalKeyError, LinkRelationError,
+    AuditReasonError, DocumentBodyError, DocumentTitleError, ExternalKeyError, LinkRelationError,
     ShortDescriptionError, TagError,
 };
 use crate::ids::{
@@ -65,6 +65,8 @@ pub enum ValidationError {
     TooManyTags { max_count: usize },
     #[error(transparent)]
     DocumentTitle(#[from] DocumentTitleError),
+    #[error(transparent)]
+    DocumentBody(#[from] DocumentBodyError),
     #[error(transparent)]
     AgentName(#[from] AgentNameError),
     #[error(transparent)]

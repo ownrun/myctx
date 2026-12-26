@@ -5,9 +5,6 @@ use nutype::nutype;
 use crate::error::ValidationError;
 use crate::macros::{to_ascii_lowercase_string, truncate_single_line};
 
-/// Longest document text that a client can save.
-pub const MAX_DOCUMENT_BODY_CHARS: usize = 250_000;
-
 /// Most documents that one request can archive.
 pub const MAX_BULK_ARCHIVE_IDS: usize = 100;
 
@@ -53,6 +50,42 @@ impl DocumentTitle {
             Some(slice) => Self::try_new(slice),
             None => Err(DocumentTitleError::ControlCharacters),
         }
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DocumentBodyError {
+    #[error("`body` exceeds maximum length of {max} characters.")]
+    TooLong { max: usize },
+    #[error("`body` must not contain NUL bytes.")]
+    NulByte,
+}
+
+/// The text of a document, kept as written.
+#[nutype(
+    validate(with = DocumentBody::validate, error = DocumentBodyError),
+    derive(Debug, Clone, PartialEq, Eq, AsRef, TryFrom, Serialize, Deserialize)
+)]
+pub struct DocumentBody(String);
+
+impl DocumentBody {
+    /// Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
+    pub const MAX_CHARS: usize = 250_000;
+
+    fn validate(s: &str) -> Result<(), DocumentBodyError> {
+        if s.len() > Self::MAX_CHARS && s.chars().count() > Self::MAX_CHARS {
+            return Err(DocumentBodyError::TooLong {
+                max: Self::MAX_CHARS,
+            });
+        }
+        if s.contains('\0') {
+            return Err(DocumentBodyError::NulByte);
+        }
+        Ok(())
     }
 
     pub fn as_str(&self) -> &str {

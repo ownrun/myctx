@@ -1,7 +1,7 @@
 use myctx_store::secrets::SecretTarget;
 use myctx_types::{
-    AuditReason, DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation,
-    MAX_DOCUMENT_BODY_CHARS, SourceUuid, SpaceName, Tag, UploadFilename,
+    AuditReason, DocumentBody, DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation,
+    SourceUuid, SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
@@ -107,8 +107,8 @@ fn reason_and_external_key_validation() -> anyhow::Result<()> {
 
 #[rstest]
 #[case::zero(0, Ok(0))]
-#[case::max_allowed(MAX_DOCUMENT_BODY_CHARS as u32, Ok(MAX_DOCUMENT_BODY_CHARS as i32))]
-#[case::one_past_max(MAX_DOCUMENT_BODY_CHARS as u32 + 1, Err(ErrorCode::InvalidInput))]
+#[case::max_allowed(DocumentBody::MAX_CHARS as u32, Ok(DocumentBody::MAX_CHARS as i32))]
+#[case::one_past_max(DocumentBody::MAX_CHARS as u32 + 1, Err(ErrorCode::InvalidInput))]
 #[case::i32_overflow(i32::MAX as u32 + 1, Err(ErrorCode::InvalidInput))]
 #[case::u32_max(u32::MAX, Err(ErrorCode::InvalidInput))]
 fn validate_body_offset_cases(
