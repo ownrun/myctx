@@ -100,7 +100,8 @@ pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
     let id = json_str(&document, "id")?;
     let reveal = format!("/api/content/documents/{id}/secret/reveal");
     let first = json!({ "pin": "first-pin", "code": { "digits": [4, 2.5] } });
-    alice.put_secret(id, 0, first.clone()).await?;
+    let saved = alice.put_secret(id, 0, first.clone()).await?;
+    assert_eq!(saved["outcome"], "created");
 
     let ask = json!({ "id": id, "key": "code", "reason": "test" });
     let pending = env.tool_ok(&jwt, "get_secret", ask.clone()).await?;
@@ -111,9 +112,13 @@ pub async fn values_are_encrypted(env: &TestServer) -> Result<()> {
     alice.decide_secret(&pending, "always").await?;
 
     // Neither saving the same values nor changing another field ends the approval.
-    assert_eq!(alice.put_secret(id, 1, first.clone()).await?["version"], 1);
+    let saved = alice.put_secret(id, 1, first.clone()).await?;
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["outcome"], "unchanged");
     let second = json!({ "pin": "second-pin", "code": { "digits": [4, 2.5] } });
-    assert_eq!(alice.put_secret(id, 1, second.clone()).await?["version"], 2);
+    let saved = alice.put_secret(id, 1, second.clone()).await?;
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["outcome"], "updated");
     let read = env.tool_ok(&jwt, "get_secret", ask.clone()).await?;
     assert_eq!(read["value"], json!({ "digits": [4, 2.5] }));
 

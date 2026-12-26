@@ -467,6 +467,7 @@ async fn put_api_content_document_secret(
     Ok(no_cache_json(&PutSecretResponse {
         document_id: saved.document_id,
         version: saved.version,
+        outcome: saved.outcome,
         updated_by: saved.updated_by,
         updated_at: saved.updated_at,
     }))

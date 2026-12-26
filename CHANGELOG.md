@@ -26,6 +26,7 @@ The setting `server.allow_secrets` is gone. **Delete it from your configuration 
 - If the setting was off on your server, this is new: people can mark files as secret in the console. Assistants that can read a document see the names of its secret files and secret fields and can ask for them, but get nothing until the person approves. The server reads the text of secret files for search. A [local provider](docs/operations/search.md#optional-semantic-search) for semantic search also gets that text and the names.
 - `myctx serve` no longer stops if the key is missing. If the database holds secret fields, it logs a warning.
 - `/api/me` no longer returns `allow_secrets`.
+- After you save or restore secret fields, the console says if nothing changed. Before, it always said that it saved a version.
 
 ### Database setup
 
