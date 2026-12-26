@@ -7,11 +7,46 @@ pub(super) const MAX_SECRET_FIELDS: usize = 64;
 pub(super) const MAX_KEY_CHARS: usize = 128;
 pub(super) const SECRET_AUTOHIDE: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct OriginalSecretValue {
+    pub(super) formatted: String,
+    pub(super) raw: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct SecretFieldRow {
     pub(super) id: u64,
     pub(super) key: String,
     pub(super) value: String,
+    pub(super) original: Option<OriginalSecretValue>,
+}
+
+impl SecretFieldRow {
+    pub(super) fn blank(id: u64) -> Self {
+        Self {
+            id,
+            key: String::new(),
+            value: String::new(),
+            original: None,
+        }
+    }
+
+    pub(super) fn from_value(id: u64, key: String, raw: serde_json::Value) -> Self {
+        let formatted = format_secret_val(&raw);
+        Self {
+            id,
+            key,
+            value: formatted.clone(),
+            original: Some(OriginalSecretValue { formatted, raw }),
+        }
+    }
+
+    pub(super) fn to_json_value(&self) -> serde_json::Value {
+        match &self.original {
+            Some(orig) if orig.formatted == self.value => orig.raw.clone(),
+            _ => serde_json::Value::String(self.value.clone()),
+        }
+    }
 }
 
 pub(super) fn format_secret_val(val: &serde_json::Value) -> String {
@@ -39,24 +74,27 @@ pub(super) fn secret_data_to_rows(
     data: &serde_json::Value,
     next_id: &mut u64,
 ) -> Vec<SecretFieldRow> {
-    let mut rows: Vec<SecretFieldRow> = extract_secret_entries(data)
-        .into_iter()
-        .map(|(key, value)| {
+    let mut rows: Vec<SecretFieldRow> = match data {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| {
+                *next_id += 1;
+                SecretFieldRow::from_value(*next_id, key.clone(), value.clone())
+            })
+            .collect(),
+        serde_json::Value::Null => Vec::new(),
+        other => {
             *next_id += 1;
-            SecretFieldRow {
-                id: *next_id,
-                key,
-                value,
-            }
-        })
-        .collect();
+            vec![SecretFieldRow::from_value(
+                *next_id,
+                "value".to_string(),
+                other.clone(),
+            )]
+        }
+    };
     if rows.is_empty() {
         *next_id += 1;
-        rows.push(SecretFieldRow {
-            id: *next_id,
-            key: String::new(),
-            value: String::new(),
-        });
+        rows.push(SecretFieldRow::blank(*next_id));
     }
     rows
 }
@@ -88,7 +126,7 @@ pub(super) fn validate_secret_rows(
         if map.contains_key(k) {
             return Err(SecretFieldsError::DuplicateKey(k.to_owned()));
         }
-        map.insert(k.to_string(), serde_json::Value::String(row.value.clone()));
+        map.insert(k.to_string(), row.to_json_value());
         Ok(())
     })?;
     if map.is_empty() {
