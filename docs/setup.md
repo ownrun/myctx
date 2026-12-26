@@ -145,7 +145,7 @@ tag=$(git describe --tags --exact-match) &&
   echo "MYCTX_IMAGE=myctx:$tag" >> .env
 ```
 
-If the release lacks attestations, build locally from a reviewed checkout.
+To build locally instead, use a reviewed checkout.
 
 ```sh
 docker build -f Dockerfile -t myctx:local ../../.. &&

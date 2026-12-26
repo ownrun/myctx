@@ -13,7 +13,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: "weekly"
       day: "monday"
@@ -24,7 +24,7 @@ updates:
           - "*"
 
   - package-ecosystem: "docker"
-    directory: "/examples/integrations/docker"
+    directories: ["/examples/integrations/docker", "/examples/integrations/rauthy-external-as"]
     schedule:
       interval: "weekly"
     groups:
@@ -32,8 +32,9 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "docker-compose"
-    directory: "/examples"
+    directories: ["/examples", "/examples/demo"]
     schedule:
       interval: "weekly"
     allow:
       - dependency-name: "pgvector/pgvector"
+      - dependency-name: "dexidp/dex"

@@ -98,8 +98,6 @@ jobs:
       - uses: ./.github/actions/setup-grype
       - name: Scan both release archives
         run: bash .github/docker/scan.sh
-      - name: Ensure archive copy support
-        run: bash .github/docker/setup-skopeo.sh
       - name: Rehearse publishing both platforms to a disposable registry
         run: bash .github/docker/verify_registry.sh
       - name: Render demo and checksum the release

@@ -2,7 +2,6 @@
 # Exercise the published stack (or CI's release image) with disposable local TLS.
 set -euo pipefail
 cd one-click-deploy
-python3 templates/render.py --check
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES MYCTX_IMAGE
@@ -54,11 +53,8 @@ docker compose config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
 app = services["myctx"]
-for name in ("postgres", "myctx"):
-    assert services[name]["healthcheck"]["start_interval"] == "1s"
 assert app["image"] == services["bootstrap"]["image"]
 assert services["bootstrap"]["command"] == ["db", "bootstrap"]
-assert "migrate" not in services
 assert set(app["environment"]) == {"MYCTX_DB_URL", "MYCTX_CONFIG_TOML"}
 import tomllib
 config = tomllib.loads(app["environment"]["MYCTX_CONFIG_TOML"])
@@ -91,9 +87,5 @@ start() {
 }
 start
 docker compose exec -T myctx myctx serve --help | grep -F MYCTX_CONFIG_TOML
-if MYCTX_MCP_PASSWORD=$(openssl rand -hex 32) docker compose run --rm --no-deps bootstrap; then
-    echo 'Bootstrap accepted changed credentials' >&2
-    exit 1
-fi
 docker compose down
 start

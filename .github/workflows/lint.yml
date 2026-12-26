@@ -7,13 +7,6 @@ on:
 permissions:
   contents: read
 
-env:
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
-
 jobs:
   files:
     name: Docs, workflows and scripts
@@ -128,8 +121,4 @@ jobs:
         with:
           persist-credentials: false
       # The publisher sends the metadata to the public registry for validation.
-      - name: Prepare metadata locally for private repositories
-        if: github.event.repository.private
-        run: python3 .github/release.py metadata > /dev/null
       - uses: ./.github/actions/validate-mcp
-        if: ${{ !github.event.repository.private }}
