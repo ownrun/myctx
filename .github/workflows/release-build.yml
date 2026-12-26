@@ -74,10 +74,10 @@ jobs:
           gzip -n "$image"
       - name: Test the archive and extract the standalone download
         run: bash .github/release/smoke.sh "${{ matrix.arch }}" "$TAG"
-      - name: Upgrade and restore with the standalone download and the image
+      - name: Upgrade the last release with the Linux download
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/release/verify_upgrade.sh "myctx:$TAG"
+        run: bash .github/release/verify_upgrade.sh dist/myctx-linux-*
       - name: Verify production Compose installation, storage and restart
         run: bash .github/release/verify_compose.sh "myctx:$TAG"
       - name: Verify one-click bootstrap, TLS routing and restart
