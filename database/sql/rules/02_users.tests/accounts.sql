@@ -809,6 +809,22 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM mcp.web_sessions WHERE user_id = v_newbie_uid AND revoked_at IS NULL;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: revoke_my_sessions touched another user session'; END IF;
 
+  -- Administration commands report how many sessions were still valid, and end the others too.
+  INSERT INTO mcp.web_sessions (
+    token_hash, user_id, identity_issuer, identity_subject,
+    csrf_secret, authenticated_at, eligibility_checked_at, last_seen_at,
+    idle_expires_at, absolute_expires_at
+  )
+  VALUES (sha256('u7-ws-4'::bytea), v_newbie_uid, 'https://id.example.com', 'sub-newbie', sha256('c4'::bytea),
+    now() - interval '8 days', now() - interval '8 days', now() - interval '8 days',
+    now() - interval '1 day', now() + interval '20 days');
+  IF mcp.revoke_web_sessions(v_newbie_uid) <> 1 OR mcp.revoke_web_sessions(v_newbie_uid) <> 0 THEN
+    RAISE EXCEPTION 'FAIL: revoke_web_sessions miscounted';
+  END IF;
+  IF EXISTS (SELECT FROM mcp.web_sessions WHERE user_id = v_newbie_uid AND revoked_at IS NULL) THEN
+    RAISE EXCEPTION 'FAIL: revoke_web_sessions left a session';
+  END IF;
+
   -- Disable u7_newbie offline so we can test provision_oidc_user disabled guard
   UPDATE context.users SET enabled = FALSE WHERE id = v_newbie_uid;
   IF context.resolve_user_id('u7_newbie') IS NOT NULL THEN

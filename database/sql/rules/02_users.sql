@@ -1,44 +1,45 @@
 -- Accounts and sign-in. The server filters most of these tables itself: see docs/permissions.md.
 
+-- The new `tokens_valid_after`: later than now and than the old value.
+CREATE FUNCTION mcp.next_cutoff(p_old timestamp with time zone) RETURNS timestamp with time zone
+LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
+  SELECT date_trunc('second', GREATEST(now(), p_old)) + interval '1 second';
+$$;
+
+-- Ends the browser sessions of a person. Returns how many were still valid.
+CREATE FUNCTION mcp.revoke_web_sessions(p_user_id uuid) RETURNS bigint
+LANGUAGE sql SET search_path = pg_catalog AS $$
+  WITH revoked AS (
+    UPDATE mcp.web_sessions
+    SET revoked_at = now()
+    WHERE user_id = p_user_id AND revoked_at IS NULL
+    RETURNING idle_expires_at > now() AND absolute_expires_at > now() AS was_valid
+  )
+  SELECT count(*) FILTER (WHERE was_valid) FROM revoked;
+$$;
+
 CREATE FUNCTION context.revoke_my_sessions() RETURNS timestamp with time zone
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS $$
 DECLARE
-  v_uid        UUID := context._acting_enabled_user_id();
-  v_old_cutoff TIMESTAMPTZ;
-  v_cutoff     TIMESTAMPTZ;
-  v_next_sec   TIMESTAMPTZ;
+  v_uid    UUID := context._acting_enabled_user_id();
+  v_cutoff TIMESTAMPTZ;
 BEGIN
   IF v_uid IS NULL OR NOT context.has_scope('console:full') THEN
     RAISE EXCEPTION 'permission denied: console:full scope and active user required to revoke sessions'
       USING ERRCODE = '42501';
   END IF;
 
-  SELECT u.tokens_valid_after INTO v_old_cutoff
-  FROM context.users u
-  WHERE u.id = v_uid
-  FOR UPDATE;
+  UPDATE context.users
+  SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)
+  WHERE id = v_uid
+  RETURNING tokens_valid_after INTO v_cutoff;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'permission denied: user account % is not active', v_uid
       USING ERRCODE = '42501', DETAIL = 'user_disabled';
   END IF;
 
-  v_next_sec := date_trunc('second', now()) + interval '1 second';
-  IF v_old_cutoff IS NOT NULL AND v_old_cutoff >= v_next_sec THEN
-    v_cutoff := date_trunc('second', v_old_cutoff) + interval '1 second';
-  ELSE
-    v_cutoff := GREATEST(COALESCE(v_old_cutoff, to_timestamp(0)), v_next_sec);
-  END IF;
-
-  UPDATE context.users
-  SET tokens_valid_after = v_cutoff
-  WHERE id = v_uid;
-
-  UPDATE mcp.web_sessions
-  SET revoked_at = now()
-  WHERE user_id = v_uid
-    AND revoked_at IS NULL;
-
+  PERFORM mcp.revoke_web_sessions(v_uid);
   RETURN v_cutoff;
 END;
 $$;
@@ -51,7 +52,6 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, mcp AS 
 DECLARE
   v_issuer   TEXT := btrim(COALESCE(p_issuer, ''));
   v_subject  TEXT := COALESCE(p_subject, '');
-  v_next_sec TIMESTAMPTZ;
   v_cutoff   TIMESTAMPTZ;
 BEGIN
   IF v_subject <> btrim(v_subject) OR v_subject ~ '^[[:space:]]|[[:space:]]$' THEN
@@ -63,14 +63,8 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  v_next_sec := date_trunc('second', now()) + interval '1 second';
-
   UPDATE mcp.user_identities
-  SET tokens_valid_after = CASE
-    WHEN tokens_valid_after IS NOT NULL AND tokens_valid_after >= v_next_sec
-      THEN date_trunc('second', tokens_valid_after) + interval '1 second'
-    ELSE GREATEST(COALESCE(tokens_valid_after, to_timestamp(0)), v_next_sec)
-  END
+  SET tokens_valid_after = mcp.next_cutoff(tokens_valid_after)
   WHERE issuer = v_issuer
     AND subject = v_subject
   RETURNING tokens_valid_after INTO v_cutoff;
