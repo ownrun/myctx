@@ -97,14 +97,12 @@ This repository is public. [Keep personal data out of it](AGENTS.md#hard-rules),
 
 ### Use of AI
 
-You may use AI tools. The person who submits the work is responsible for it:
+AI tools and agents are welcome. They may write code and guides, and open issues and pull requests for you. You are responsible for everything submitted in your name:
 
-- Review all of it before you ask anyone else to. Explain it and answer review questions yourself.
-- Test it, and claim only checks that really ran.
-- Confirm that a bug or vulnerability is real before you report it.
+- Make sure it is correct and tested. Claim only checks that really ran.
+- Be ready to explain it and answer review questions.
+- Confirm that a bug or vulnerability is real before it is reported.
 - Submit only work you have the right to contribute under the [license](LICENSE).
-
-An agent may open an issue or pull request for you, but only after you have reviewed it. Maintainers may close submissions that nobody has reviewed.
 
 ## 4. Publish a release
 
