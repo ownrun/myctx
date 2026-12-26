@@ -175,11 +175,20 @@ impl StoredOidcIssuer {
     }
 }
 
-single_line_validator!(OidcSubject, OidcSubjectError, "OIDC subject");
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OidcSubjectError {
+    #[error("OIDC subject must not be empty")]
+    Empty,
+    #[error("OIDC subject exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("OIDC subject must not contain control characters")]
+    ControlCharacters,
+    #[error("OIDC subject must not have leading or trailing whitespace")]
+    SurroundingWhitespace,
+}
 
-/// Non-empty OIDC `sub` identifier (`1..=512` chars, trimmed, no control characters).
+/// Non-empty OIDC `sub` identifier (`1..=512` chars, exact match with no leading/trailing whitespace or control characters).
 #[nutype(
-    sanitize(trim),
     validate(with = OidcSubject::validate, error = OidcSubjectError),
     derive(
         Debug,
@@ -202,6 +211,26 @@ pub struct OidcSubject(String);
 
 impl OidcSubject {
     pub(super) const MAX_CHARS: usize = 512;
+
+    fn validate(s: &str) -> Result<(), OidcSubjectError> {
+        if s.is_empty() {
+            return Err(OidcSubjectError::Empty);
+        }
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(OidcSubjectError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(OidcSubjectError::ControlCharacters);
+        }
+        if s != s.trim() {
+            return Err(OidcSubjectError::SurroundingWhitespace);
+        }
+        Ok(())
+    }
 
     pub fn as_str(&self) -> &str {
         self.as_ref()

@@ -288,11 +288,20 @@ fn oidc_issuer_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error:
 
 #[test]
 fn oidc_subject_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error::Error>> {
-    let sub = OidcSubject::try_new("  sub-12345  ")?;
+    let sub = OidcSubject::try_new("sub-12345")?;
     assert_eq!(sub.as_str(), "sub-12345");
     assert_eq!(sub.to_string(), "sub-12345");
+    assert_eq!(OidcSubject::try_new("alice smith")?.as_str(), "alice smith");
 
-    assert_eq!(OidcSubject::try_new("  "), Err(OidcSubjectError::Empty));
+    assert_eq!(OidcSubject::try_new(""), Err(OidcSubjectError::Empty));
+    ["  ", " alice", "alice ", "  sub-12345  ", "\u{00A0}alice"]
+        .into_iter()
+        .for_each(|padded| {
+            assert_eq!(
+                OidcSubject::try_new(padded),
+                Err(OidcSubjectError::SurroundingWhitespace)
+            );
+        });
     assert_eq!(
         OidcSubject::try_new("s".repeat(OidcSubject::MAX_CHARS + 1)),
         Err(OidcSubjectError::TooLong {
@@ -304,11 +313,17 @@ fn oidc_subject_covers_all_variants_and_serde() -> Result<(), Box<dyn std::error
         OidcSubject::try_new("sub\n1"),
         Err(OidcSubjectError::ControlCharacters)
     );
+    assert_eq!(
+        OidcSubject::try_new("\tsub"),
+        Err(OidcSubjectError::ControlCharacters)
+    );
 
     let json = serde_json::to_string(&sub)?;
     let back: OidcSubject = serde_json::from_str(&json)?;
     assert_eq!(back, sub);
     assert!(serde_json::from_str::<OidcSubject>("\"\"").is_err());
+    assert!(serde_json::from_str::<OidcSubject>("\"alice \"").is_err());
+    assert!(serde_json::from_str::<OidcSubject>("\" alice\"").is_err());
     Ok(())
 }
 

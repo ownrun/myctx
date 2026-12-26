@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
@@ -20,7 +20,7 @@ use myctx_core::net::is_non_public_ip;
 use myctx_core::types::{AuthAuditAction, AuthUser};
 use myctx_types::{
     AllowedEmailError, AuthScope, DisplayName, DisplayNameError, EffectiveScopes,
-    InvalidScopeCombination, OidcEmail, Username, is_loopback_url,
+    InvalidScopeCombination, OidcEmail, OidcSubject, Username, is_loopback_url,
 };
 use reqwest::header;
 use secrecy::{ExposeSecret, SecretString};
@@ -41,6 +41,9 @@ pub const DISCOVERY_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 pub const JWKS_CACHE_TTL: StdDuration = StdDuration::from_secs(600);
 pub const JWKS_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 pub const JWT_CLOCK_SKEW: StdDuration = StdDuration::from_secs(30);
+/// Maximum allowed age of a Back-Channel Logout token's `iat` claim (OIDC BCL 1.0 Sec 2.4/2.6).
+/// Kept well within `BCL_JTI_RETENTION` (24h) so tokens without `exp` cannot replay after JTI pruning.
+pub const BCL_TOKEN_MAX_AGE: StdDuration = StdDuration::from_secs(300);
 
 /// Validated OIDC Discovery metadata (`/.well-known/openid-configuration`).
 #[derive(Debug, Clone, Deserialize)]
@@ -207,6 +210,7 @@ pub struct OidcIdTokenClaims {
 #[derive(Debug, Deserialize)]
 pub struct BackchannelLogoutClaims {
     pub jti: String,
+    pub iat: i64,
     #[serde(default)]
     pub sub: Option<String>,
     #[serde(default)]
@@ -321,12 +325,10 @@ pub async fn verify_access_token_detailed(
         .map_err(AccessTokenVerifyError::InvalidToken)?;
     let claims = data.claims;
 
-    let sub = claims.sub.trim();
-    if sub.is_empty() {
-        return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
-            "external AS access token sub must not be empty"
-        )));
-    }
+    let sub = OidcSubject::try_new(claims.sub)
+        .context("invalid external AS access token sub")
+        .map_err(AccessTokenVerifyError::InvalidToken)?;
+    let sub = sub.as_str();
     if !claims.aud.contains(&mcp_resource) {
         return Err(AccessTokenVerifyError::InvalidToken(anyhow::anyhow!(
             "external AS access token aud does not contain {mcp_resource}"
@@ -814,9 +816,7 @@ pub async fn verify_oidc_id_token(
         .context("invalid OIDC id_token")?;
     let claims = data.claims;
 
-    if claims.sub.trim().is_empty() {
-        return Err(anyhow::anyhow!("OIDC id_token sub must not be empty"));
-    }
+    let _ = OidcSubject::try_new(claims.sub.as_str()).context("invalid OIDC id_token sub")?;
 
     let client_id = provider.config.client_id.as_str();
     if !claims.aud.contains(client_id) {
@@ -897,6 +897,8 @@ pub async fn verify_backchannel_logout_token(
         .context("invalid OIDC logout_token")?;
     let claims = data.claims;
 
+    validate_logout_token_iat(claims.iat, Timestamp::now())?;
+
     if claims.nonce.is_some() {
         return Err(anyhow::anyhow!(
             "OIDC logout_token MUST NOT contain nonce claim"
@@ -915,7 +917,10 @@ pub async fn verify_backchannel_logout_token(
             "OIDC logout_token missing required backchannel-logout events entry"
         ));
     }
-    let has_sub = claims.sub.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if let Some(ref raw_sub) = claims.sub {
+        let _ = OidcSubject::try_new(raw_sub.as_str()).context("invalid OIDC logout_token sub")?;
+    }
+    let has_sub = claims.sub.is_some();
     let has_sid = claims.sid.as_deref().is_some_and(|s| !s.trim().is_empty());
     if !has_sub && !has_sid {
         return Err(anyhow::anyhow!("OIDC logout_token must include sub or sid"));
@@ -927,6 +932,25 @@ pub async fn verify_backchannel_logout_token(
     }
 
     Ok(claims)
+}
+
+fn validate_logout_token_iat(iat_secs: i64, now: Timestamp) -> Result<()> {
+    let iat = Timestamp::from_second(iat_secs)
+        .context("OIDC logout_token iat out of supported timestamp range")?;
+    let skew = SignedDuration::try_from(JWT_CLOCK_SKEW).unwrap_or(SignedDuration::ZERO);
+    let max_age = SignedDuration::try_from(BCL_TOKEN_MAX_AGE.saturating_add(JWT_CLOCK_SKEW))
+        .unwrap_or(SignedDuration::MAX);
+    if now.duration_since(iat) > max_age {
+        return Err(anyhow::anyhow!(
+            "OIDC logout_token iat is older than allowed maximum age"
+        ));
+    }
+    if iat.duration_since(now) > skew {
+        return Err(anyhow::anyhow!(
+            "OIDC logout_token iat is too far in the future"
+        ));
+    }
+    Ok(())
 }
 
 fn check_required_external_scopes(
@@ -1587,6 +1611,36 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
             derive(&format!("\n{long}"))?,
             DisplayName::try_truncated(&long)?.as_str()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn logout_token_iat_rejects_old_and_future_timestamps() -> Result<()> {
+        let now = Timestamp::from_second(1_800_000_000)?;
+        let max_age_secs = (BCL_TOKEN_MAX_AGE + JWT_CLOCK_SKEW).as_secs() as i64;
+        let skew_secs = JWT_CLOCK_SKEW.as_secs() as i64;
+
+        // Fresh, within max age + clock skew, and within future clock skew are accepted.
+        validate_logout_token_iat(now.as_second(), now)?;
+        validate_logout_token_iat(now.as_second() - BCL_TOKEN_MAX_AGE.as_secs() as i64, now)?;
+        validate_logout_token_iat(now.as_second() - max_age_secs, now)?;
+        validate_logout_token_iat(now.as_second() + skew_secs, now)?;
+
+        // Older than max_age + skew, a year old, past future skew, or out of range are rejected.
+        [
+            now.as_second() - max_age_secs - 1,
+            now.as_second() - 365 * 86_400,
+            now.as_second() + skew_secs + 1,
+            i64::MIN,
+            i64::MAX,
+        ]
+        .into_iter()
+        .for_each(|iat| {
+            assert!(
+                validate_logout_token_iat(iat, now).is_err(),
+                "expected logout_token iat {iat} to be rejected"
+            );
+        });
         Ok(())
     }
 }

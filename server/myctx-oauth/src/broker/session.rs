@@ -133,7 +133,7 @@ pub fn decode_identity_id(id: &str) -> Option<(String, String)> {
     let bytes = URL_SAFE_NO_PAD.decode(id.trim()).ok()?;
     let decoded = String::from_utf8(bytes).ok()?;
     let (issuer, subject) = decoded.split_once('|')?;
-    if issuer.trim().is_empty() || subject.trim().is_empty() {
+    if issuer.trim().is_empty() || OidcSubject::try_new(subject).is_err() {
         return None;
     }
     Some((issuer.to_string(), subject.to_string()))

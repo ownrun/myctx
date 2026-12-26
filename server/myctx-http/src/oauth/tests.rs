@@ -463,6 +463,40 @@ introspection_client_secret_env = "MYCTX_INTROSPECT_SECRET"
         "alice|https://pi.dev/oauth/client.json|cimd-pi.dev|context:read,context:write|jwt-1"
     );
 
+    // 1b. Leading or trailing whitespace in sub is rejected (never trimmed onto an existing user).
+    for padded_sub in ["rauthy-sub-alice ", " rauthy-sub-alice", "  "] {
+        let tok_padded = sign_jwt(
+            Algorithm::EdDSA,
+            "rauthy-ed-1",
+            Some("at+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": public_issuer,
+                "sub": padded_sub,
+                "aud": "http://localhost:8090/mcp",
+                "exp": now + 300,
+                "iat": now,
+                "jti": "jwt-padded",
+                "scope": "openid context:read",
+                "typ": "Bearer"
+            }),
+        )?;
+        let resp_padded = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok_padded}"))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(
+            resp_padded.status(),
+            StatusCode::UNAUTHORIZED,
+            "expected padded sub {padded_sub:?} to be rejected"
+        );
+    }
+
     // 2. ES256 with array aud & scp array succeeds.
     let tok_es = sign_jwt(
         Algorithm::ES256,
@@ -1678,7 +1712,86 @@ fresh_auth_ttl = "5m"
         }
     ));
 
-    // 5. Back-Channel Logout revokes session by sid/sub, advances identity tokens_valid_after, blocks JTI replay.
+    // 5. Back-Channel Logout refuses stale/future iat and padded sub, then revokes session by sid/sub, advances identity tokens_valid_after, blocks JTI replay.
+    let bcl_now = Timestamp::now().as_second();
+    for (bad_jti, bad_iat, bad_sub) in [
+        ("bcl-jti-old-year", bcl_now - 365 * 86_400, "sub-demo"),
+        ("bcl-jti-old-edge", bcl_now - 360, "sub-demo"),
+        ("bcl-jti-future", bcl_now + 60, "sub-demo"),
+        ("bcl-jti-padded-tail", bcl_now, "sub-demo "),
+        ("bcl-jti-padded-head", bcl_now, " sub-demo"),
+    ] {
+        let bad_bcl = sign_jwt(
+            Algorithm::EdDSA,
+            "web-ed-1",
+            Some("logout+jwt"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": issuer1, "sub": bad_sub, "aud": "lc-p1",
+                "iat": bad_iat, "jti": bad_jti,
+                "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
+            }),
+        )?;
+        let bad_body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("logout_token", &bad_bcl)
+            .finish();
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/oauth/backchannel-logout/rauthy")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(bad_body))?,
+            )
+            .await?;
+        assert_eq!(
+            bad_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected BCL token {bad_jti} (iat={bad_iat}, sub={bad_sub:?}) to be rejected"
+        );
+        // Existing session must remain valid after rejected logout notifications.
+        assert!(state.verify_web_session(&raw_session).await.is_ok());
+    }
+
+    // Browser callback ID token with leading or trailing whitespace in sub is rejected.
+    for padded_sub in ["sub-demo ", " sub-demo"] {
+        let (pad_url, pad_tx) = state.begin_web_login("/", false).await?;
+        let pad_pair = pad_tx.split(';').next().context("pad tx")?.to_string();
+        let pad_params: HashMap<_, _> = url::Url::parse(&pad_url)?
+            .query_pairs()
+            .into_owned()
+            .collect();
+        *next_id_token.lock().await = sign_jwt(
+            Algorithm::EdDSA,
+            "web-ed-1",
+            Some("JWT"),
+            &ed_enc,
+            &serde_json::json!({
+                "iss": issuer1, "sub": padded_sub, "aud": "lc-p1",
+                "exp": now + 300, "iat": now,
+                "nonce": pad_params.get("nonce").context("nonce")?,
+                "groups": ["myctx"]
+            }),
+        )?;
+        let pad_cb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/oauth/callback?code=c-pad&state={}",
+                        pad_params.get("state").context("state")?
+                    ))
+                    .header(header::COOKIE, &pad_pair)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert!(
+            lc_session_cookie(pad_cb.headers()).is_none(),
+            "expected padded id_token sub {padded_sub:?} to be rejected"
+        );
+    }
+
     let bcl_jwt = sign_jwt(
         Algorithm::EdDSA,
         "web-ed-1",
