@@ -13,8 +13,8 @@ use myctx_types::{RecordUuid, SpaceName, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentFileView, RecordRef};
 
-pub(crate) use self::engine::UploadController;
 use self::attach::{AttachExisting, DetachDialog};
+pub(crate) use self::engine::UploadController;
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
 pub(crate) use self::model::ReplaceTarget;

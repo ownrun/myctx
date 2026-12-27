@@ -1,7 +1,7 @@
 use myctx_types::{
     AgentId, CircleName, DocumentSortOrder, FileKind, LinkRelation, LinkRelationError,
-    OidcProviderId, OriginFilter, QuestionUuid, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SourceUuid,
-    SpaceName, Tag,
+    OidcProviderId, OriginFilter, QuestionUuid, RecordKind, RecordPrefix, RecordUuid, SourcePrefix,
+    SourceUuid, SpaceName, Tag,
 };
 use myctx_wire::auth::ConsoleFlashError;
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
@@ -289,12 +289,7 @@ pub enum FileShow {
 }
 
 impl FileShow {
-    pub const VARIANTS: [Self; 4] = [
-        Self::All,
-        Self::Unattached,
-        Self::Sensitive,
-        Self::Archived,
-    ];
+    pub const VARIANTS: [Self; 4] = [Self::All, Self::Unattached, Self::Sensitive, Self::Archived];
 
     pub const fn label(self) -> &'static str {
         match self {

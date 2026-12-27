@@ -62,7 +62,10 @@ struct Choice {
 enum Outcome {
     /// Somebody answered before, or the time of the question is over.
     Closed,
-    Answered { title: &'static str, lines: Vec<String> },
+    Answered {
+        title: &'static str,
+        lines: Vec<String>,
+    },
 }
 
 #[component]
@@ -125,7 +128,12 @@ fn QuestionForm(
             error.set(None);
             spawn_local(async move {
                 let answered = client
-                    .answer_question(question.id, &AnswerQuestionRequest { allow: allow.clone() })
+                    .answer_question(
+                        question.id,
+                        &AnswerQuestionRequest {
+                            allow: allow.clone(),
+                        },
+                    )
                     .await;
                 let next = match answered {
                     Ok(done) => Outcome::Answered {
@@ -168,7 +176,8 @@ fn QuestionForm(
     let form = StoredValue::new((choices, username));
     let why = StoredValue::new(question.why.filter(|why| !why.trim().is_empty()));
     let app = StoredValue::new((question.reported_name, question.client, question.issuer));
-    move || match outcome.get() {
+    move || {
+        match outcome.get() {
         Some(Outcome::Closed) => view! { <EmptyState title=CLOSED /> }.into_any(),
         Some(Outcome::Answered { title, lines }) => view! {
             <section class="question">
@@ -240,6 +249,7 @@ fn QuestionForm(
         }
         .into_any(),
     }
+    }
 }
 
 /// Moves the focus to an element that replaces the button the person pressed.
@@ -261,7 +271,12 @@ fn QuestionRecord(
     unidentified: bool,
     #[prop(into)] busy: Signal<bool>,
 ) -> impl IntoView {
-    let Choice { record, on, level, time } = choice;
+    let Choice {
+        record,
+        on,
+        level,
+        time,
+    } = choice;
     let id = record.id;
     let title_id = format!("record-{id}");
     let place = describe_record(&record, &me);
@@ -347,7 +362,9 @@ fn outcome_lines(
 ) -> Vec<String> {
     let tomorrow = format_day_time(js_sys::Date::now() + 86_400_000.0);
     if asked.is_empty() {
-        return vec![format!("{agent} cannot ask for this again until {tomorrow}.")];
+        return vec![format!(
+            "{agent} cannot ask for this again until {tomorrow}."
+        )];
     }
     choices
         .iter()
@@ -370,8 +387,6 @@ fn outcome_lines(
             };
             format!("{}: {said}", record.title)
         })
-        .chain(
-            (!allowed.is_empty()).then(|| "Go back to your assistant to continue.".to_string()),
-        )
+        .chain((!allowed.is_empty()).then(|| "Go back to your assistant to continue.".to_string()))
         .collect()
 }

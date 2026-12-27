@@ -13,7 +13,8 @@ use crate::routes::{
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
     AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
-    clean_browse_snippet, format_place, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
+    clean_browse_snippet, format_place, format_relative_past_ts, restore_focus_deferred,
+    trap_dialog_tab,
 };
 
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(180);
@@ -198,7 +199,10 @@ fn build_nav_targets(
     if let Some(ov) = overview {
         let circles: BTreeSet<&str> = ov.circles.iter().map(|c| c.circle.as_str()).collect();
         // As in the rail, a space of somebody else is not a place of its own.
-        let mine = ov.spaces.iter().filter(|sp| ov.allowed_spaces.contains(&sp.space));
+        let mine = ov
+            .spaces
+            .iter()
+            .filter(|sp| ov.allowed_spaces.contains(&sp.space));
         mine.for_each(|sp| {
             let kind_label = if circles.contains(sp.space.as_str()) {
                 "Circle"

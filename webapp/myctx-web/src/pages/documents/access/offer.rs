@@ -77,7 +77,10 @@ impl SharingOffer {
                     note: if found.can_stop {
                         String::new()
                     } else {
-                        format!("{0} is an owner, or sees it through a circle.", with.as_str())
+                        format!(
+                            "{0} is an owner, or sees it through a circle.",
+                            with.as_str()
+                        )
                     },
                     sensitive: found.file.sensitive,
                     disabled: !found.can_stop,
@@ -90,7 +93,11 @@ impl SharingOffer {
             body: format!(
                 "{} can still see {} of this document.",
                 with.as_str(),
-                if rows.len() == 1 { "a file".to_string() } else { format!("{} files", rows.len()) },
+                if rows.len() == 1 {
+                    "a file".to_string()
+                } else {
+                    format!("{} files", rows.len())
+                },
             ),
             stop: true,
             rows,
@@ -146,9 +153,11 @@ pub(crate) fn SharingOfferDialog(
     });
 
     let confirm = Callback::new(move |()| {
-        let (Some(asked), Some(client), Some(alive_tok)) =
-            (offer.get_untracked(), api_store.try_get_value(), alive.token())
-        else {
+        let (Some(asked), Some(client), Some(alive_tok)) = (
+            offer.get_untracked(),
+            api_store.try_get_value(),
+            alive.token(),
+        ) else {
             return;
         };
         let chosen = ticked.get_untracked();
@@ -209,7 +218,11 @@ pub(crate) fn SharingOfferDialog(
                 confirm_label: if asked.stop { "Stop sharing" } else { "Share" }.to_string(),
                 danger: asked.stop,
             };
-            let rows = asked.rows.into_iter().map(|(row, ..)| row).collect::<Vec<_>>();
+            let rows = asked
+                .rows
+                .into_iter()
+                .map(|(row, ..)| row)
+                .collect::<Vec<_>>();
             view! {
                 <ConfirmModal
                     spec=spec
@@ -337,7 +350,10 @@ mod tests {
     fn nothing_is_asked_without_a_file_or_a_person() -> anyhow::Result<()> {
         let bob = ShareTarget::Member(Username::try_new("bob")?);
         assert_eq!(SharingOffer::share_files(&bob, Vec::new()), None);
-        assert_eq!(SharingOffer::share_file(&file(1)?, CannotSee::default()), None);
+        assert_eq!(
+            SharingOffer::share_file(&file(1)?, CannotSee::default()),
+            None
+        );
         let unseen = UnsharedFileView {
             file: file(1)?,
             shared: false,

@@ -29,8 +29,11 @@ async fn setup_sign_out_routes(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
     page.route_json(
         "**/api/auth",
         auth_info_response(SessionUuid::parse(CURRENT_SESSION_ID)?)?,

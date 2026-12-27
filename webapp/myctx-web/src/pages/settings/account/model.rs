@@ -165,9 +165,8 @@ pub(super) fn format_activity_sentence(entry: &AuthAuditEntryView) -> String {
             Some(p) => format!("Provisioned account via {p}"),
             None => "Provisioned account".to_string(),
         },
-        action => {
-            format_agent_activity(action, &entry.details).unwrap_or_else(|| action.replace(['.', '_'], " "))
-        }
+        action => format_agent_activity(action, &entry.details)
+            .unwrap_or_else(|| action.replace(['.', '_'], " ")),
     }
 }
 
@@ -176,8 +175,13 @@ pub(super) fn format_activity_sentence(entry: &AuthAuditEntryView) -> String {
 fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<String> {
     let text = |key: &str| details.get(key).and_then(serde_json::Value::as_str);
     let agent = text("agent_name").unwrap_or("an assistant");
-    let record = text("title").map_or_else(|| "a record".to_string(), |title| format!("\"{title}\""));
-    let verb = if text("level") == Some("edit") { "edit" } else { "read" };
+    let record =
+        text("title").map_or_else(|| "a record".to_string(), |title| format!("\"{title}\""));
+    let verb = if text("level") == Some("edit") {
+        "edit"
+    } else {
+        "read"
+    };
     let sentence = match action {
         "approval.ask" | "secret.request" => format!("{agent} asked to {verb} {record}"),
         "approval.allow" | "secret.once" | "secret.always" => {
@@ -190,7 +194,10 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         "approval.ask_again" => format!("Let {agent} ask again for {record}"),
         "secret.read" => format!("{agent} read {record}"),
         "agent.access" => format!("Changed the access of {agent}"),
-        "agent.default" => match details.get("selected_only").and_then(serde_json::Value::as_bool) {
+        "agent.default" => match details
+            .get("selected_only")
+            .and_then(serde_json::Value::as_bool)
+        {
             Some(true) => "New assistants now start without access".to_string(),
             _ => "New assistants no longer start without access".to_string(),
         },

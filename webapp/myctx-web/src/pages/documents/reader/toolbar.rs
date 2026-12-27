@@ -126,7 +126,11 @@ pub(super) fn ReaderTopbarAndConfirm(
         let is_archived = doc.archived_at.is_some();
         let req = ContentDocumentMutationRequest {
             expected_revision: doc.revision,
-            also: also.get_untracked().into_iter().map(|file| file.id).collect(),
+            also: also
+                .get_untracked()
+                .into_iter()
+                .map(|file| file.id)
+                .collect(),
             reason,
         };
         set_lifecycle_busy.set(true);

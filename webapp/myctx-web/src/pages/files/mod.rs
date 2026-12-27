@@ -29,8 +29,7 @@ use crate::pages::documents::access::{SharingOffer, SharingOfferDialog};
 use crate::pages::documents::attachments::UploadController;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
-    AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget,
-    TimerSlot,
+    AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget, TimerSlot,
 };
 
 #[component]
@@ -197,7 +196,11 @@ pub fn FilesView(
         api_store,
         alive,
         None,
-        Signal::derive(move || attach_to.get().map(|document| (document.id, document.place))),
+        Signal::derive(move || {
+            attach_to
+                .get()
+                .map(|document| (document.id, document.place))
+        }),
         home,
         user_id,
         Signal::stored(true),
@@ -291,9 +294,7 @@ pub fn FilesView(
         }
     });
 
-    let has_any_filter = Signal::derive(move || {
-        filter.with(|now| !now.is_empty())
-    });
+    let has_any_filter = Signal::derive(move || filter.with(|now| !now.is_empty()));
 
     let clear_all_filters = Callback::new(move |()| {
         cancel_debounce();

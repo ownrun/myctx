@@ -25,8 +25,8 @@ use self::model::{
 };
 use self::table::DocumentTable;
 use self::toolbar::{
-    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar, ListRouteSignals,
-    build_toolbar_menus,
+    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
+    ListRouteSignals, build_toolbar_menus,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;

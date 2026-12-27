@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, circle_member_view, circle_summary, circle_view, content_file_view,
-    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
-    empty_overview, file_list_entry, future_expiry, signed_in_me, space_summary, trash_entry,
-    trash_response,
+    DEFAULT_TIMESTAMP, api_error, circle_member_view, circle_summary, circle_view,
+    content_file_view, document_summary, empty_circles_response, empty_documents_response,
+    empty_files_response, empty_overview, file_list_entry, future_expiry, signed_in_me,
+    space_summary, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, PageGuard, RouteAction, WasmTestEnv};
 use myctx_types::{AclRole, RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
@@ -46,9 +46,17 @@ async fn sign_in(page: &Page) -> Result<()> {
         space_summary("family", 2)?,
         space_summary("mom", 1)?,
     ];
-    overview.circles = vec![circle_summary("family", AclRole::Owner, false, "Home docs", 2, 2)?];
+    overview.circles = vec![circle_summary(
+        "family",
+        AclRole::Owner,
+        false,
+        "Home docs",
+        2,
+        2,
+    )?];
     overview.total_documents = 9;
-    page.route_json("**/api/content/overview*", overview).await?;
+    page.route_json("**/api/content/overview*", overview)
+        .await?;
     page.route_json(
         "**/api/content/prefixes*",
         PrefixesResponse {
@@ -65,7 +73,12 @@ async fn sign_in(page: &Page) -> Result<()> {
     .await?;
     let mut documents = empty_documents_response();
     documents.documents = vec![
-        summary("alice", "Travel/2026/Rome", "Hotel in Rome", RecordKind::Document)?,
+        summary(
+            "alice",
+            "Travel/2026/Rome",
+            "Hotel in Rome",
+            RecordKind::Document,
+        )?,
         summary("alice", "Travel/2025", "Packing list", RecordKind::Document)?,
         summary("mom", "Recipes", "Soup", RecordKind::Document)?,
     ];
@@ -91,23 +104,24 @@ async fn open(path: &str) -> Result<(Arc<WasmTestEnv>, PageGuard)> {
 }
 
 async fn address(page: &Page, expected: &'static str) -> Result<()> {
-    page.wait_for_url(move |url| url.as_str().ends_with(expected)).await?;
+    page.wait_for_url(move |url| url.as_str().ends_with(expected))
+        .await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn the_tree_of_prefixes_leads_through_a_space() -> Result<()> {
     let (_env, page) = open("/").await?;
-    let rail = |name: &str| {
-        page.locator(".rail-prefix-item")
-            .filter_has_text(name)
-    };
+    let rail = |name: &str| page.locator(".rail-prefix-item").filter_has_text(name);
     page.get_by_role("button", Some(NameMatch::contains("Expand alice")))
         .click()
         .await?;
     let travel = rail("Travel");
     travel.wait_for().await?;
-    assert_eq!(travel.get_attribute("aria-expanded").await?.as_deref(), Some("false"));
+    assert_eq!(
+        travel.get_attribute("aria-expanded").await?.as_deref(),
+        Some("false")
+    );
     assert_eq!(rail("2026").count().await?, 0);
 
     // The server gets the prefix, and what is below it opens.
@@ -118,10 +132,15 @@ async fn the_tree_of_prefixes_leads_through_a_space() -> Result<()> {
     travel.click().await?;
     request.await?;
     address(&page, "/?space=alice&prefix=Travel").await?;
-    assert_eq!(travel.get_attribute("aria-expanded").await?.as_deref(), Some("true"));
+    assert_eq!(
+        travel.get_attribute("aria-expanded").await?.as_deref(),
+        Some("true")
+    );
     rail("2026").click().await?;
     rail("Rome").click().await?;
-    page.get_by_text("Prefix: Travel/2026/Rome").wait_for().await?;
+    page.get_by_text("Prefix: Travel/2026/Rome")
+        .wait_for()
+        .await?;
     page.screenshots("documents-prefix").await?;
 
     // The same place for files, and the tree stays with files.
@@ -154,7 +173,9 @@ async fn on_a_phone_the_tree_is_in_the_drawer() -> Result<()> {
         .filter_has_text("Rome");
     rome.wait_for().await?;
     rome.click().await?;
-    page.get_by_text("Prefix: Travel/2026/Rome").wait_for().await?;
+    page.get_by_text("Prefix: Travel/2026/Rome")
+        .wait_for()
+        .await?;
     rome.wait_for_detached().await?;
     page.close().await
 }
@@ -170,7 +191,10 @@ async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
     let chip = page.get_by_text("Prefix: Travel/2026");
     chip.wait_for().await?;
 
-    let filter = page.get_by_role("button", Some(NameMatch::contains("Filter documents by keyword")));
+    let filter = page.get_by_role(
+        "button",
+        Some(NameMatch::contains("Filter documents by keyword")),
+    );
     filter.click().await?;
     let choice = |name: &str| page.get_by_role("menuitem", Some(NameMatch::exact(name)));
     choice("Home").click().await?;
@@ -180,9 +204,16 @@ async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
         .click()
         .await?;
     page.screenshots("space-menu").await?;
-    if page.get_by_role("menuitem", Some(NameMatch::regex("^family"))).count().await? == 0 {
+    if page
+        .get_by_role("menuitem", Some(NameMatch::regex("^family")))
+        .count()
+        .await?
+        == 0
+    {
         // The pictures of a phone replace the menu.
-        page.get_by_role("button", Some(NameMatch::contains("Switch space scope"))).click().await?;
+        page.get_by_role("button", Some(NameMatch::contains("Switch space scope")))
+            .click()
+            .await?;
     }
     page.get_by_role("menuitem", Some(NameMatch::regex("^family")))
         .click()
@@ -194,9 +225,12 @@ async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
     page.keyboard().press("Escape").await?;
 
     page.goto(&env.url("/?tab=files&prefix=Travel")).await?;
-    page.get_by_role("button", Some(NameMatch::contains("Filter files by type or prefix")))
-        .click()
-        .await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::contains("Filter files by type or prefix")),
+    )
+    .click()
+    .await?;
     choice("Receipts").click().await?;
     address(&page, "/?tab=files&prefix=Receipts").await?;
     page.get_by_role("link", Some(NameMatch::exact("Documents with this prefix")))
@@ -238,16 +272,24 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
         .await?;
 
     page.goto(&env.url("/?tab=trash")).await?;
-    let row = page.locator(".record-row").filter_has_text("old-passport-scan.pdf");
+    let row = page
+        .locator(".record-row")
+        .filter_has_text("old-passport-scan.pdf");
     row.get_by_text("Gone for good in 3d").wait_for().await?;
     row.get_by_text("alice / Travel/2025").wait_for().await?;
     page.screenshots("trash").await?;
 
     // Nothing is deleted before the person confirms it.
-    let delete = page.get_by_role("button", Some(NameMatch::exact("Delete old-passport-scan.pdf now")));
+    let delete = page.get_by_role(
+        "button",
+        Some(NameMatch::exact("Delete old-passport-scan.pdf now")),
+    );
     delete.click().await?;
     let dialog = page.get_by_role("dialog", None);
-    dialog.get_by_text("Nobody can open or restore it afterwards.").wait_for().await?;
+    dialog
+        .get_by_text("Nobody can open or restore it afterwards.")
+        .wait_for()
+        .await?;
     page.screenshots("trash-confirm").await?;
     dialog
         .get_by_role("button", Some(NameMatch::exact("Cancel")))
@@ -255,7 +297,8 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
         .await?;
     dialog.wait_for_detached().await?;
     assert!(deleted.lock().await.is_empty());
-    page.route_json("**/api/trash", trash_response(vec![old])).await?;
+    page.route_json("**/api/trash", trash_response(vec![old]))
+        .await?;
     delete.click().await?;
     dialog
         .get_by_role("button", Some(NameMatch::exact("Delete now")))
@@ -265,11 +308,17 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
     row.wait_for_detached().await?;
     assert_eq!(*deleted.lock().await, [json!({ "version_id": null })]);
 
-    page.route_json("**/api/trash", trash_response(Vec::new())).await?;
-    page.get_by_role("button", Some(NameMatch::exact("Restore Shopping list (version 3)")))
-        .click()
+    page.route_json("**/api/trash", trash_response(Vec::new()))
         .await?;
-    page.get_by_text("Restored. It is in the history again.").wait_for().await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::exact("Restore Shopping list (version 3)")),
+    )
+    .click()
+    .await?;
+    page.get_by_text("Restored. It is in the history again.")
+        .wait_for()
+        .await?;
     page.get_by_text("The trash is empty").wait_for().await?;
     assert_eq!(*restored.lock().await, [json!({ "version_id": version })]);
     page.close().await
@@ -303,7 +352,9 @@ async fn a_refused_restore_says_why_and_loads_the_trash_again() -> Result<()> {
     page.get_by_role("button", Some(NameMatch::exact("Restore Old list")))
         .click()
         .await?;
-    page.get_by_text("It is not in the trash any more.").wait_for().await?;
+    page.get_by_text("It is not in the trash any more.")
+        .wait_for()
+        .await?;
     page.get_by_text("The trash is empty").wait_for().await?;
     page.close().await
 }
@@ -324,7 +375,12 @@ async fn shared_with_me_loads_more_and_a_circle_leads_to_what_a_person_can_see()
         records: vec![summary("dad", "", "Garden plan", RecordKind::Document)?],
         next_offset: None,
     };
-    let mut mine = summary("alice", "Travel/2026/Rome", "Hotel in Rome", RecordKind::Document)?;
+    let mut mine = summary(
+        "alice",
+        "Travel/2026/Rome",
+        "Hotel in Rome",
+        RecordKind::Document,
+    )?;
     mine.sensitive = true;
     let with_bob = SharedRecordsResponse {
         records: vec![mine, summary("family", "", "Pets", RecordKind::Document)?],
@@ -363,7 +419,12 @@ async fn shared_with_me_loads_more_and_a_circle_leads_to_what_a_person_can_see()
     more.wait_for_detached().await?;
     assert_eq!(page.locator(".record-row").count().await?, 3);
     // Mom's records are hers, so nothing here leads to who can see them.
-    assert_eq!(page.get_by_role("link", Some(NameMatch::exact("Access"))).count().await?, 0);
+    assert_eq!(
+        page.get_by_role("link", Some(NameMatch::exact("Access")))
+            .count()
+            .await?,
+        0
+    );
 
     page.goto(&env.url("/?tab=circles&circle=family")).await?;
     let bob = page.get_by_role("link", Some(NameMatch::exact("What bob can see")));
@@ -379,7 +440,12 @@ async fn shared_with_me_loads_more_and_a_circle_leads_to_what_a_person_can_see()
     access.wait_for().await?;
     page.screenshots("person").await?;
     assert_eq!(access.count().await?, 1);
-    assert!(access.get_attribute("href").await?.is_some_and(|href| href.ends_with("&view=access")));
+    assert!(
+        access
+            .get_attribute("href")
+            .await?
+            .is_some_and(|href| href.ends_with("&view=access"))
+    );
     page.close().await
 }
 
@@ -402,13 +468,23 @@ async fn places_of_others_stay_out_of_the_rail_and_overdue_records_have_no_names
         .await?;
     page.screenshots("trash-overdue").await?;
     assert_eq!(page.locator(".record-row").count().await?, 0);
-    assert_eq!(page.get_by_role("button", Some(NameMatch::contains("Restore"))).count().await?, 0);
+    assert_eq!(
+        page.get_by_role("button", Some(NameMatch::contains("Restore")))
+            .count()
+            .await?,
+        0
+    );
 
     // Mom shared one record. Her space is no place of Alice, and "Shared with me" leads to it.
     page.get_by_role("button", Some(NameMatch::contains("Expand family")))
         .wait_for()
         .await?;
-    assert_eq!(page.get_by_role("button", Some(NameMatch::contains("Expand mom"))).count().await?, 0);
+    assert_eq!(
+        page.get_by_role("button", Some(NameMatch::contains("Expand mom")))
+            .count()
+            .await?,
+        0
+    );
     page.keyboard().press("Control+k").await?;
     let input = page.get_by_role("combobox", None);
     input.fill("spaces").await?;

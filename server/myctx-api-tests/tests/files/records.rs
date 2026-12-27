@@ -289,7 +289,9 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
         (&alice, "archived=1&sensitive=0", true),
         (&kid, "archived=1", false),
     ] {
-        let files = web.get_json(&format!("/api/content/files?{filter}")).await?;
+        let files = web
+            .get_json(&format!("/api/content/files?{filter}"))
+            .await?;
         assert_eq!(files.to_string().contains(id), listed, "{filter}");
     }
     Ok(())

@@ -16,8 +16,8 @@ use crate::pages::settings::SettingsView;
 use crate::pages::shared::SharedView;
 use crate::pages::trash::TrashView;
 use crate::routes::{
-    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FlashMessage,
-    HistoryMode, SettingsRoute,
+    CircleRouteTarget, ConsoleRoute, DocPanel, FeedStatusFilter, FlashMessage, HistoryMode,
+    SettingsRoute,
 };
 use crate::ui::EmptyState;
 

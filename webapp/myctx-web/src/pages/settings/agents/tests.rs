@@ -244,7 +244,10 @@ fn an_agent_without_a_name_of_its_own_is_called_by_its_host() -> anyhow::Result<
     assert_eq!(display_agent_name(&agent), "My Named Agent");
 
     let shown = [
-        ("HTTPS://WWW.Client.Example.com/meta.json", "client.example.com"),
+        (
+            "HTTPS://WWW.Client.Example.com/meta.json",
+            "client.example.com",
+        ),
         ("  http://www.example.com:8080/oauth  ", "example.com"),
         ("https://www.", "www."),
         ("dyn$abc", "dyn$abc"),

@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view,
-    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
-    empty_overview, file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_summary,
+    empty_circles_response, empty_documents_response, empty_files_response, empty_overview,
+    file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_types::{AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid};
+use myctx_types::{
+    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
+};
 use myctx_wire::OkResponse;
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
@@ -97,7 +99,9 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         });
     }
     let body = req.post_data_json().unwrap_or(Value::Null);
-    server.sent.push((format!("{} {action}", req.method), body.clone()));
+    server
+        .sent
+        .push((format!("{} {action}", req.method), body.clone()));
     if std::mem::take(&mut server.changed_by_others) {
         server.file.revision += 1;
         return Ok(RouteAction::json_status(
@@ -205,10 +209,18 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
     page.get_by_text("2027-01-31").wait_for().await?;
     page.screenshots("file-page").await?;
 
-    page.get_by_role("button", button("Edit details")).click().await?;
-    page.get_by_label(NameMatch::exact("Name")).fill("lease-2026.pdf").await?;
-    page.get_by_label(NameMatch::exact("Prefix")).fill("House/Lease").await?;
-    page.get_by_label(NameMatch::exact("Ends on")).fill("").await?;
+    page.get_by_role("button", button("Edit details"))
+        .click()
+        .await?;
+    page.get_by_label(NameMatch::exact("Name"))
+        .fill("lease-2026.pdf")
+        .await?;
+    page.get_by_label(NameMatch::exact("Prefix"))
+        .fill("House/Lease")
+        .await?;
+    page.get_by_label(NameMatch::exact("Ends on"))
+        .fill("")
+        .await?;
     page.screenshots("file-edit").await?;
     // Nothing of a sensitive file stays in the browser.
     let stored = page
@@ -221,7 +233,12 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
     page.get_by_text("Somebody changed this file in the meantime.")
         .wait_for()
         .await?;
-    assert_eq!(page.get_by_label(NameMatch::exact("Name")).input_value().await?, "lease-2026.pdf");
+    assert_eq!(
+        page.get_by_label(NameMatch::exact("Name"))
+            .input_value()
+            .await?,
+        "lease-2026.pdf"
+    );
     // The page has loaded the new state before the second try.
     page.wait_for_function(
         "() => ![...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Save' && b.disabled)",
@@ -244,7 +261,10 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
     };
     assert_eq!(
         sent,
-        [("PATCH ".to_string(), change(7)), ("PATCH ".to_string(), change(8))]
+        [
+            ("PATCH ".to_string(), change(7)),
+            ("PATCH ".to_string(), change(8))
+        ]
     );
     page.close().await
 }
@@ -261,7 +281,10 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
         async move {
             seen.lock().await.push(
-                req.url.split_once('?').map_or("", |(_, query)| query).to_string(),
+                req.url
+                    .split_once('?')
+                    .map_or("", |(_, query)| query)
+                    .to_string(),
             );
             let mut server = shared.lock().await;
             server.file.version += 1;
@@ -274,7 +297,9 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     })
     .await?;
 
-    page.get_by_role("button", button("Replace")).wait_for().await?;
+    page.get_by_role("button", button("Replace"))
+        .wait_for()
+        .await?;
     page.get_by_label("Choose the new contents")
         .set_input_files(&[FilePayload::new(
             "scan-0042.pdf",
@@ -285,9 +310,13 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     page.get_by_text("Replace lease.pdf with scan-0042.pdf?")
         .wait_for()
         .await?;
-    page.get_by_role("button", button("Replace file")).click().await?;
+    page.get_by_role("button", button("Replace file"))
+        .click()
+        .await?;
     page.get_by_text("Replaced lease.pdf.").wait_for().await?;
-    page.get_by_text(NameMatch::exact("Version 3")).wait_for().await?;
+    page.get_by_text(NameMatch::exact("Version 3"))
+        .wait_for()
+        .await?;
     // No place, because a new version stays where the file is.
     assert_eq!(
         *uploads.lock().await,
@@ -306,8 +335,12 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
         download.get_attribute("href").await?,
         Some(format!("/api/content/files/{id}?version=1"))
     );
-    page.get_by_role("button", button("Restore version 1")).click().await?;
-    page.get_by_text("Restored as a new version.").wait_for().await?;
+    page.get_by_role("button", button("Restore version 1"))
+        .click()
+        .await?;
+    page.get_by_text("Restored as a new version.")
+        .wait_for()
+        .await?;
     page.get_by_text(NameMatch::contains("Version 4 \u{00B7} lease.pdf"))
         .wait_for()
         .await?;
@@ -315,8 +348,12 @@ async fn replace_keeps_the_file_and_earlier_versions_can_come_back_or_go() -> Re
     page.get_by_text("A password that leaked must still be changed.")
         .wait_for()
         .await?;
-    page.get_by_role("button", button("Delete version")).click().await?;
-    page.get_by_text("Moved the version to the trash.").wait_for().await?;
+    page.get_by_role("button", button("Delete version"))
+        .click()
+        .await?;
+    page.get_by_text("Moved the version to the trash.")
+        .wait_for()
+        .await?;
     earlier.wait_for_detached().await?;
 
     let sent = server.lock().await.sent.clone();
@@ -340,41 +377,49 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
     let id = server.lock().await.file.id;
     let mut trip = empty_documents_response();
     trip.documents = vec![document_summary(document, "alice", "Summer trip")?];
-    page.route_json("**/api/content/{documents,search}*", trip).await?;
+    page.route_json("**/api/content/{documents,search}*", trip)
+        .await?;
     let links: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let (seen, shared) = (Arc::clone(&links), Arc::clone(&server));
-    page.route(format!("**/api/content/records/{document}/links"), move |req| {
-        let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
-        async move {
-            RouteAction::from_result(
-                async {
-                    seen.lock().await.push((req.method.clone(), req.post_data_json()?));
-                    let mut server = shared.lock().await;
-                    if req.method == "DELETE" {
-                        server.file.attached_to.clear();
-                        return Ok(RouteAction::json(DeleteDocumentLinkResponse { deleted: true }));
+    page.route(
+        format!("**/api/content/records/{document}/links"),
+        move |req| {
+            let (seen, shared) = (Arc::clone(&seen), Arc::clone(&shared));
+            async move {
+                RouteAction::from_result(
+                    async {
+                        seen.lock()
+                            .await
+                            .push((req.method.clone(), req.post_data_json()?));
+                        let mut server = shared.lock().await;
+                        if req.method == "DELETE" {
+                            server.file.attached_to.clear();
+                            return Ok(RouteAction::json(DeleteDocumentLinkResponse {
+                                deleted: true,
+                            }));
+                        }
+                        server.file.attached_to = vec![record_ref(document, "Summer trip")];
+                        Ok(RouteAction::json_status(
+                            201,
+                            ContentDocumentLinkMutationResponse {
+                                from_id: document,
+                                to_id: id,
+                                relation: LinkRelation::try_new("attachment")?,
+                                note: String::new(),
+                                created_by: "alice".to_string(),
+                                created_at: DEFAULT_TIMESTAMP,
+                                cannot_see: Some(CannotSee {
+                                    members: vec![Username::try_new("bob")?],
+                                    circles: vec![CircleName::try_new("family")?],
+                                }),
+                            },
+                        ))
                     }
-                    server.file.attached_to = vec![record_ref(document, "Summer trip")];
-                    Ok(RouteAction::json_status(
-                        201,
-                        ContentDocumentLinkMutationResponse {
-                            from_id: document,
-                            to_id: id,
-                            relation: LinkRelation::try_new("attachment")?,
-                            note: String::new(),
-                            created_by: "alice".to_string(),
-                            created_at: DEFAULT_TIMESTAMP,
-                            cannot_see: Some(CannotSee {
-                                members: vec![Username::try_new("bob")?],
-                                circles: vec![CircleName::try_new("family")?],
-                            }),
-                        },
-                    ))
-                }
-                .await,
-            )
-        }
-    })
+                    .await,
+                )
+            }
+        },
+    )
     .await?;
     let shares: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = Arc::clone(&shares);
@@ -398,14 +443,18 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
         .click()
         .await?;
     page.get_by_text("Share lease.pdf too?").wait_for().await?;
-    let share = page.get_by_role("dialog", None).get_by_role("button", button("Share"));
+    let share = page
+        .get_by_role("dialog", None)
+        .get_by_role("button", button("Share"));
     let bob = page.get_by_role("checkbox", Some(NameMatch::contains("bob")));
     page.screenshots("file-share-offer").await?;
     assert!(!bob.is_checked().await?);
     assert!(share.is_disabled().await?);
     bob.check().await?;
     share.click().await?;
-    page.get_by_text(NameMatch::exact("Shared.")).wait_for().await?;
+    page.get_by_text(NameMatch::exact("Shared."))
+        .wait_for()
+        .await?;
     let shared = shares.lock().await.clone();
     assert_eq!(shared.len(), 1);
     assert_eq!(shared[0]["ids"], json!([id]));
@@ -425,21 +474,49 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let server = open(&page, lease()?).await?;
-    page.get_by_role("button", button("Archive")).click().await?;
-    page.get_by_role("button", button("Restore")).wait_for().await?;
+    page.get_by_role("button", button("Archive"))
+        .click()
+        .await?;
+    page.get_by_role("button", button("Restore"))
+        .wait_for()
+        .await?;
     // An archived file does not change until it is back.
-    assert_eq!(page.get_by_role("button", button("Edit details")).count().await?, 0);
-    assert_eq!(page.get_by_role("button", button("Replace")).count().await?, 0);
-    page.get_by_role("button", button("Restore")).click().await?;
-    page.get_by_role("button", button("Edit details")).wait_for().await?;
+    assert_eq!(
+        page.get_by_role("button", button("Edit details"))
+            .count()
+            .await?,
+        0
+    );
+    assert_eq!(
+        page.get_by_role("button", button("Replace"))
+            .count()
+            .await?,
+        0
+    );
+    page.get_by_role("button", button("Restore"))
+        .click()
+        .await?;
+    page.get_by_role("button", button("Edit details"))
+        .wait_for()
+        .await?;
 
     page.get_by_role("button", button("Delete")).click().await?;
     let dialog = page.get_by_role("dialog", None);
     page.get_by_text("Delete lease.pdf?").wait_for().await?;
     page.screenshots("file-delete").await?;
-    dialog.get_by_role("button", button("Delete")).click().await?;
-    page.wait_for_url(|url| url.query() == Some("tab=files")).await?;
-    let sent: Vec<String> = server.lock().await.sent.iter().map(|(what, _)| what.clone()).collect();
+    dialog
+        .get_by_role("button", button("Delete"))
+        .click()
+        .await?;
+    page.wait_for_url(|url| url.query() == Some("tab=files"))
+        .await?;
+    let sent: Vec<String> = server
+        .lock()
+        .await
+        .sent
+        .iter()
+        .map(|(what, _)| what.clone())
+        .collect();
     assert_eq!(sent, ["POST /archive", "POST /restore", "POST /delete"]);
     page.close().await
 }

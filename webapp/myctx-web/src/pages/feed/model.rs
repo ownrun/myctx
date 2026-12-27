@@ -3,9 +3,9 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    LinkRelationError, PaperlessDocId, RecordPrefix, RecordPrefixError, RecordUuid, ShortDescription,
-    ShortDescriptionError, SourceUuid, SpaceName,
+    DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
+    LinkRelation, LinkRelationError, PaperlessDocId, RecordPrefix, RecordPrefixError, RecordUuid,
+    ShortDescription, ShortDescriptionError, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{

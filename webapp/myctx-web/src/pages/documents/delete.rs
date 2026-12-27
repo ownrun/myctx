@@ -36,14 +36,20 @@ pub(crate) fn DeleteRecordDialog(
     let busy = RwSignal::new(false);
     let also = RwSignal::new(Vec::<RecordRef>::new());
     let confirm = Callback::new(move |()| {
-        let (Some(record), Some(client), Some(alive_tok)) =
-            (deleting.get_untracked(), api_store.try_get_value(), alive.token())
-        else {
+        let (Some(record), Some(client), Some(alive_tok)) = (
+            deleting.get_untracked(),
+            api_store.try_get_value(),
+            alive.token(),
+        ) else {
             return;
         };
         let req = DeleteRecordRequest {
             expected_revision: record.revision,
-            also: also.get_untracked().into_iter().map(|file| file.id).collect(),
+            also: also
+                .get_untracked()
+                .into_iter()
+                .map(|file| file.id)
+                .collect(),
             reason: None,
         };
         busy.set(true);

@@ -1206,7 +1206,14 @@ mod tests {
             "Updated title and tags"
         );
         assert_eq!(
-            build_auto_edit_reason(None, "a", Some("b"), &no_tags, Some(&["home".to_string()]), &[]),
+            build_auto_edit_reason(
+                None,
+                "a",
+                Some("b"),
+                &no_tags,
+                Some(&["home".to_string()]),
+                &[]
+            ),
             "Updated body and tags"
         );
         assert_eq!(

@@ -188,7 +188,11 @@ pub fn AccessPanel(
         let req = MoveDocumentSpaceRequest {
             space: sp,
             confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-            also: also.get_untracked().into_iter().map(|file| file.id).collect(),
+            also: also
+                .get_untracked()
+                .into_iter()
+                .map(|file| file.id)
+                .collect(),
             reason: None,
         };
         set_busy.set(true);
@@ -242,7 +246,10 @@ pub fn AccessPanel(
         };
         let doc_now = doc.get_untracked();
         if sp == doc_now.space {
-            set_panel_error.set(Some(format!("This {} is already in that space.", doc_now.kind.as_str())));
+            set_panel_error.set(Some(format!(
+                "This {} is already in that space.",
+                doc_now.kind.as_str()
+            )));
             return;
         }
         let is_own_personal = current_user_store.with_value(|me| sp.as_str() == me.as_str());
@@ -258,7 +265,9 @@ pub fn AccessPanel(
         }
     };
 
-    let execute_add_member = move |member: Username, role: AclRole, confirm_share_sensitive: bool| {
+    let execute_add_member = move |member: Username,
+                                   role: AclRole,
+                                   confirm_share_sensitive: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -339,61 +348,62 @@ pub fn AccessPanel(
         }
     };
 
-    let execute_link_circle =
-        move |circle: CircleName, access: CircleAccess, confirm_share_sensitive: bool| {
-            let Some(client) = api_store.try_get_value() else {
+    let execute_link_circle = move |circle: CircleName,
+                                    access: CircleAccess,
+                                    confirm_share_sensitive: bool| {
+        let Some(client) = api_store.try_get_value() else {
+            return;
+        };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        let doc_now = doc.get_untracked();
+        let circle_retry = circle.clone();
+        let with = ShareTarget::Circle(circle.clone());
+        let req = LinkDocumentCircleRequest {
+            circle,
+            access: Some(access),
+            confirm_share_sensitive: confirm_share_sensitive.then_some(true),
+            reason: None,
+        };
+        set_busy.set(true);
+        spawn_local(async move {
+            let res = client.link_document_circle(doc_now.id, &req).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                crate::ui::report_browser_error(res, "change document access");
                 return;
-            };
-            let Some(alive_tok) = alive.token() else {
-                return;
-            };
-            let doc_now = doc.get_untracked();
-            let circle_retry = circle.clone();
-            let with = ShareTarget::Circle(circle.clone());
-            let req = LinkDocumentCircleRequest {
-                circle,
-                access: Some(access),
-                confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-                reason: None,
-            };
-            set_busy.set(true);
-            spawn_local(async move {
-                let res = client.link_document_circle(doc_now.id, &req).await;
-                if !alive_tok.load(Ordering::Acquire) {
-                    crate::ui::report_browser_error(res, "change document access");
-                    return;
+            }
+            let _ = set_busy.try_set(false);
+            let _ = set_pending_action.try_set(None);
+            match res {
+                Ok(shared) => {
+                    offer.set(SharingOffer::share_files(&with, shared.files_not_shared));
+                    let _ = set_circle_name.try_set(String::new());
+                    let _ = set_circle_access.try_set(CircleAccess::Write);
+                    let _ = on_flash.try_run(FlashMessage::ok("Circle linked."));
+                    let _ = on_reload_doc.try_run(());
                 }
-                let _ = set_busy.try_set(false);
-                let _ = set_pending_action.try_set(None);
-                match res {
-                    Ok(shared) => {
-                        offer.set(SharingOffer::share_files(&with, shared.files_not_shared));
-                        let _ = set_circle_name.try_set(String::new());
-                        let _ = set_circle_access.try_set(CircleAccess::Write);
-                        let _ = on_flash.try_run(FlashMessage::ok("Circle linked."));
-                        let _ = on_reload_doc.try_run(());
-                    }
-                    Err(err) => {
-                        let out_of_date = err.is_out_of_date();
-                        if err.requires_auth_redirect() {
-                            let _ = on_auth_err.try_run(err);
-                        } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
-                            let _ = set_pending_action.try_set(Some(
-                                PendingAccessAction::ConfirmLinkCircle {
-                                    circle: circle_retry,
-                                    access,
-                                },
-                            ));
-                        } else {
-                            let _ = on_flash.try_run(FlashMessage::err(err.message));
-                            if out_of_date {
-                                let _ = on_reload_doc.try_run(());
-                            }
+                Err(err) => {
+                    let out_of_date = err.is_out_of_date();
+                    if err.requires_auth_redirect() {
+                        let _ = on_auth_err.try_run(err);
+                    } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
+                        let _ = set_pending_action.try_set(Some(
+                            PendingAccessAction::ConfirmLinkCircle {
+                                circle: circle_retry,
+                                access,
+                            },
+                        ));
+                    } else {
+                        let _ = on_flash.try_run(FlashMessage::err(err.message));
+                        if out_of_date {
+                            let _ = on_reload_doc.try_run(());
                         }
                     }
                 }
-            });
-        };
+            }
+        });
+    };
 
     let link_circle = move |ev: ev::SubmitEvent| {
         ev.prevent_default();

@@ -26,10 +26,7 @@ where
     Fut: Future<Output = Result<()>>,
 {
     let wait_resp = page.watch_response(|url, _| {
-        matches!(
-            url.path(),
-            "/api/content/documents" | "/api/content/search"
-        )
+        matches!(url.path(), "/api/content/documents" | "/api/content/search")
     });
     action().await?;
     drop(wait_resp.await?);
@@ -52,38 +49,42 @@ async fn setup_owned_and_readonly_documents(
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
-    page.route("**/api/content/{documents,search}*", move |req| async move {
-        let sort = req
-            .query_param("sort")
-            .as_deref()
-            .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
-            .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
+    page.route(
+        "**/api/content/{documents,search}*",
+        move |req| async move {
+            let sort = req
+                .query_param("sort")
+                .as_deref()
+                .and_then(myctx_wire::content::DocumentSortOrder::parse_case_insensitive)
+                .unwrap_or(myctx_wire::content::DocumentSortOrder::Updated);
 
-        let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
-            return RouteAction::Abort;
-        };
-        owned.snippet = "Coverage overview text".to_string();
-        owned.tags = vec!["home".to_string(), "insurance".to_string()];
-        owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
-        owned.days_left = Some(11);
-        owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-        owned.my_access = myctx_types::AclRole::Owner;
+            let Ok(mut owned) = document_summary(owned_id, "alice", "Owned Policy") else {
+                return RouteAction::Abort;
+            };
+            owned.snippet = "Coverage overview text".to_string();
+            owned.tags = vec!["home".to_string(), "insurance".to_string()];
+            owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
+            owned.days_left = Some(11);
+            owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+            owned.my_access = myctx_types::AclRole::Owner;
 
-        let Ok(mut read_only) = document_summary(read_only_id, "family", "Shared Read-Only Note")
-        else {
-            return RouteAction::Abort;
-        };
-        read_only.snippet = "Read only notes".to_string();
-        read_only.tags = vec!["home".to_string()];
-        read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
-        read_only.my_access = myctx_types::AclRole::Read;
+            let Ok(mut read_only) =
+                document_summary(read_only_id, "family", "Shared Read-Only Note")
+            else {
+                return RouteAction::Abort;
+            };
+            read_only.snippet = "Read only notes".to_string();
+            read_only.tags = vec!["home".to_string()];
+            read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
+            read_only.my_access = myctx_types::AclRole::Read;
 
-        let mut resp = empty_documents_response();
-        resp.sort = sort;
-        resp.documents = vec![owned, read_only];
-        resp.related_tags = vec![tag_summary("home", 2), tag_summary("insurance", 1)];
-        RouteAction::json(resp)
-    })
+            let mut resp = empty_documents_response();
+            resp.sort = sort;
+            resp.documents = vec![owned, read_only];
+            resp.related_tags = vec![tag_summary("home", 2), tag_summary("insurance", 1)];
+            RouteAction::json(resp)
+        },
+    )
     .await
 }
 
@@ -607,8 +608,11 @@ async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<(
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Connect an MCP client."))

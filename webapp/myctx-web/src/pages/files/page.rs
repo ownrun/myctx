@@ -237,7 +237,11 @@ fn FileDetails(
         file.on_auth_err,
     );
     // The next try needs the revision that somebody else made.
-    let failed = Memo::new(move |_| upload.upload_state.with(|state| state.phase == UploadPhase::Error));
+    let failed = Memo::new(move |_| {
+        upload
+            .upload_state
+            .with(|state| state.phase == UploadPhase::Error)
+    });
     Effect::new(move || {
         if failed.get() {
             file.reload.run(());
@@ -270,7 +274,9 @@ fn FileDetails(
             .unwrap_or_default();
         let link = format!("{origin}{}", ConsoleRoute::file(id).to_href());
         link_copy.copy(&link, move || {
-            let _ = file.on_flash.try_run(FlashMessage::err("Could not copy the link."));
+            let _ = file
+                .on_flash
+                .try_run(FlashMessage::err("Could not copy the link."));
         });
     });
     let archive = move |_| {
@@ -304,7 +310,9 @@ fn FileDetails(
         );
     });
     let shown = Memo::new(move |_| {
-        record.with(|record| record.contents.clone()).filter(|contents| contents.downloadable)
+        record
+            .with(|record| record.contents.clone())
+            .filter(|contents| contents.downloadable)
     });
 
     view! {
@@ -483,15 +491,17 @@ fn Properties(file: FilePage) -> impl IntoView {
             .into_iter()
             .filter(|(_, value)| !value.is_empty())
             .collect();
-            (!rows.is_empty()).then(|| view! {
-                <dl class="file-properties">
-                    {rows.into_iter().map(|(name, value)| view! {
-                        <div>
-                            <dt>{name}</dt>
-                            <dd>{value}</dd>
-                        </div>
-                    }).collect_view()}
-                </dl>
+            (!rows.is_empty()).then(|| {
+                view! {
+                    <dl class="file-properties">
+                        {rows.into_iter().map(|(name, value)| view! {
+                            <div>
+                                <dt>{name}</dt>
+                                <dd>{value}</dd>
+                            </div>
+                        }).collect_view()}
+                    </dl>
+                }
             })
         })
     }

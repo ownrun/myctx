@@ -61,7 +61,10 @@ pub(super) fn describe_record(record: &QuestionRecordView, me: &Username) -> Str
         None => format!("{kind} in {place}"),
         Some((last, [])) => format!("{kind} in {place}. Shared with {last}"),
         Some((last, rest)) => {
-            format!("{kind} in {place}. Shared with {} and {last}", rest.join(", "))
+            format!(
+                "{kind} in {place}. Shared with {} and {last}",
+                rest.join(", ")
+            )
         }
     }
 }

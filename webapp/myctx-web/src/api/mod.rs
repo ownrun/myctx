@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleName, OidcProviderId, QuestionUuid, RecordKind,
-    RecordPrefix, RecordUuid, SessionUuid, SourceUuid, SpaceName, UploadFilename,
-    UploadUuid, Username,
+    RecordPrefix, RecordUuid, SessionUuid, SourceUuid, SpaceName, UploadFilename, UploadUuid,
+    Username,
 };
 use myctx_wire::agents::{
     AgentApprovalsQuery, AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsQuery,
@@ -590,10 +590,7 @@ impl ConsoleApi {
         Ok(full)
     }
 
-    pub fn document_relations(
-        &self,
-        id: RecordUuid,
-    ) -> ApiCall<ContentDocumentRelationsResponse> {
+    pub fn document_relations(&self, id: RecordUuid) -> ApiCall<ContentDocumentRelationsResponse> {
         self.call(ApiRequest::get(format!(
             "/api/content/records/{id}/relations"
         )))
@@ -648,9 +645,7 @@ impl ConsoleApi {
         req: &OptionalReasonRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(member.as_str());
-        self.call(
-            ApiRequest::delete(format!("/api/content/records/{id}/members/{seg}")).json(req),
-        )
+        self.call(ApiRequest::delete(format!("/api/content/records/{id}/members/{seg}")).json(req))
     }
 
     pub fn link_document_circle(
@@ -678,9 +673,7 @@ impl ConsoleApi {
         req: &OptionalReasonRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(circle.as_str());
-        self.call(
-            ApiRequest::delete(format!("/api/content/records/{id}/circles/{seg}")).json(req),
-        )
+        self.call(ApiRequest::delete(format!("/api/content/records/{id}/circles/{seg}")).json(req))
     }
 
     pub fn files(&self, query: &FilesQuery) -> ApiCall<FilesResponse> {
@@ -1781,8 +1774,7 @@ mod tests {
         let mutation = api.archive_circle(&family, None);
         assert_eq!(mutation.effective_timeout(), Some(Duration::from_secs(50)));
 
-        let file_call =
-            api.multipart_abort(UploadUuid::from_non_nil(uuid::Uuid::from_u128(2))?);
+        let file_call = api.multipart_abort(UploadUuid::from_non_nil(uuid::Uuid::from_u128(2))?);
         assert_eq!(
             file_call.effective_timeout(),
             Some(Duration::from_secs(300))

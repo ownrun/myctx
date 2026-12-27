@@ -107,7 +107,11 @@ pub fn RecordPicker(
             .collect::<Vec<_>>()
     });
     let (listbox_label, loading_label, empty_label) = match kind {
-        RecordKind::Document => ("Matching documents", "Searching documents...", "No matching documents."),
+        RecordKind::Document => (
+            "Matching documents",
+            "Searching documents...",
+            "No matching documents.",
+        ),
         RecordKind::File => ("Matching files", "Searching files...", "No matching files."),
     };
     view! {
@@ -146,10 +150,21 @@ async fn candidates(
         ..DocumentsQuery::default()
     };
     let page = match (words.is_empty(), kind) {
-        (false, _) => api.search(&DocumentsQuery { q: Some(words), ..query }).await?,
+        (false, _) => {
+            api.search(&DocumentsQuery {
+                q: Some(words),
+                ..query
+            })
+            .await?
+        }
         (true, RecordKind::Document) => {
             let sort = Some(DocumentSortOrder::Updated);
-            api.documents(&DocumentsQuery { kind: None, sort, ..query }).await?
+            api.documents(&DocumentsQuery {
+                kind: None,
+                sort,
+                ..query
+            })
+            .await?
         }
         (true, RecordKind::File) => {
             let newest = FilesQuery {

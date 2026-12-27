@@ -94,7 +94,10 @@ async fn prefix_and_dates_are_saved_when_the_person_leaves_the_fields() -> Resul
     page.locator(".reader-mode-toggle").click().await?;
     let prefix = page.get_by_label(NameMatch::exact("Prefix"));
     assert_eq!(prefix.input_value().await?, "house/insurance");
-    assert_eq!(page.get_by_label("Starts on").input_value().await?, "2026-01-01");
+    assert_eq!(
+        page.get_by_label("Starts on").input_value().await?,
+        "2026-01-01"
+    );
     page.screenshots("reader-edit").await?;
     prefix.fill("House/Insurance 2027").await?;
     let ends_on = page.get_by_label("Ends on");
@@ -108,9 +111,20 @@ async fn prefix_and_dates_are_saved_when_the_person_leaves_the_fields() -> Resul
 
     let sent = sent.lock().await.clone();
     let last = sent.last().cloned().unwrap_or_default();
-    assert!(sent.iter().any(|body| body["prefix"] == "House/Insurance 2027"), "{sent:?}");
-    assert!(sent.iter().any(|body| body.get("ends_on") == Some(&Value::Null)), "{sent:?}");
-    assert!(sent.iter().all(|body| body.get("starts_on").is_none()), "{sent:?}");
+    assert!(
+        sent.iter()
+            .any(|body| body["prefix"] == "House/Insurance 2027"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|body| body.get("ends_on") == Some(&Value::Null)),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter().all(|body| body.get("starts_on").is_none()),
+        "{sent:?}"
+    );
     // The reason goes to the change log, which must not repeat anything of a sensitive document.
     assert_eq!(last["reason"], "Edited in the console");
     page.close().await
@@ -124,8 +138,11 @@ async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
     open_document(&env, &page, &doc, "reader").await?;
     page.route_json("**/api/content/documents*", empty_documents_response())
         .await?;
-    page.route_json(format!("**/api/content/records/{DOC}/attached"), attached()?)
-        .await?;
+    page.route_json(
+        format!("**/api/content/records/{DOC}/attached"),
+        attached()?,
+    )
+    .await?;
     let deleted = page
         .record_json(
             format!("**/api/content/records/{DOC}/delete"),
@@ -168,8 +185,11 @@ async fn archiving_offers_the_files() -> Result<()> {
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_document(&env, &page, &doc, "reader").await?;
-    page.route_json(format!("**/api/content/records/{DOC}/attached"), attached()?)
-        .await?;
+    page.route_json(
+        format!("**/api/content/records/{DOC}/attached"),
+        attached()?,
+    )
+    .await?;
     let archived = page
         .record_json(
             format!("**/api/content/records/{DOC}/archive"),
@@ -202,7 +222,9 @@ async fn a_writer_cannot_delete_and_gets_no_rights_on_files_of_others() -> Resul
     let mut doc = insurance()?;
     doc.my_access = AclRole::Write;
     doc.files.retain(|file| file.filename == "policy.pdf");
-    doc.files.iter_mut().for_each(|file| file.my_access = AclRole::Read);
+    doc.files
+        .iter_mut()
+        .for_each(|file| file.my_access = AclRole::Read);
     open_document(&env, &page, &doc, "files").await?;
     let row = page.locator(".files-row");
     row.get_by_role("link", Some(NameMatch::exact("Details of policy.pdf")))
@@ -211,7 +233,12 @@ async fn a_writer_cannot_delete_and_gets_no_rights_on_files_of_others() -> Resul
     row.get_by_role("button", Some(NameMatch::exact("Detach policy.pdf")))
         .wait_for()
         .await?;
-    for absent in ["Delete document", "Archive document", "Replace policy.pdf", "Mark as sensitive"] {
+    for absent in [
+        "Delete document",
+        "Archive document",
+        "Replace policy.pdf",
+        "Mark as sensitive",
+    ] {
         assert_eq!(button(&page, absent).count().await?, 0, "{absent}");
     }
     page.close().await
@@ -223,7 +250,9 @@ async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
     let page = env.new_page().await?;
     let doc = insurance()?;
     open_document(&env, &page, &doc, "reader").await?;
-    page.get_by_text("The policy and the codes.").wait_for().await?;
+    page.get_by_text("The policy and the codes.")
+        .wait_for()
+        .await?;
     page.route(format!("**/api/content/records/{DOC}*"), |_| async {
         RouteAction::json_status(404, api_error("Document not found."))
     })
@@ -233,10 +262,15 @@ async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
         .fill("The policy and a new sentence.")
         .await?;
     page.get_by_text("Document not found.").wait_for().await?;
-    assert_eq!(page.get_by_label("Document Markdown body").count().await?, 0);
+    assert_eq!(
+        page.get_by_label("Document Markdown body").count().await?,
+        0
+    );
     let html = page.locator("body").inner_text().await?;
     assert!(!html.contains("policy"), "{html}");
-    let stored = page.eval_json("JSON.stringify({...sessionStorage})").await?;
+    let stored = page
+        .eval_json("JSON.stringify({...sessionStorage})")
+        .await?;
     assert!(!stored.to_string().contains("sentence"), "{stored}");
     page.close().await
 }
@@ -284,8 +318,11 @@ async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
             body_chars: 10,
             contents: None,
         });
-        page.route_json(format!("**/api/content/records/{DOC}/versions/{number}*"), detail)
-            .await?;
+        page.route_json(
+            format!("**/api/content/records/{DOC}/versions/{number}*"),
+            detail,
+        )
+        .await?;
     }
     page.route_json(
         format!("**/api/content/records/{DOC}/versions"),
@@ -332,9 +369,13 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
         .await?;
-    page.get_by_text("Version 1 is in the trash.").wait_for().await?;
+    page.get_by_text("Version 1 is in the trash.")
+        .wait_for()
+        .await?;
     rail.get_by_text("v1").wait_for_detached().await?;
-    page.get_by_text(VERSION_TEXTS[0]).wait_for_detached().await?;
+    page.get_by_text(VERSION_TEXTS[0])
+        .wait_for_detached()
+        .await?;
     assert_eq!(deleted.lock().await[0]["expected_revision"], 7);
 
     let restored = page
@@ -354,8 +395,11 @@ async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
     doc.body = VERSION_TEXTS[1].to_string();
     doc.version = 4;
     doc.revision = 8;
-    page.route_json(format!("**/api/content/records/{DOC}?include_archived=*"), &doc)
-        .await?;
+    page.route_json(
+        format!("**/api/content/records/{DOC}?include_archived=*"),
+        &doc,
+    )
+    .await?;
     page.get_by_role("dialog", None)
         .get_by_role("button", Some(NameMatch::exact("Restore")))
         .click()
@@ -411,7 +455,11 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         )
         .await?;
     let shared = page
-        .record_json("**/api/content/records/access", "POST", OkResponse { ok: true })
+        .record_json(
+            "**/api/content/records/access",
+            "POST",
+            OkResponse { ok: true },
+        )
         .await?;
 
     button(&page, "Attach existing file").click().await?;
@@ -424,7 +472,10 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
     found.get_by_text("codes.pdf").click().await?;
 
     let offer = page.get_by_role("dialog", Some(NameMatch::exact("Share codes.pdf too?")));
-    offer.get_by_text("not this sensitive file").wait_for().await?;
+    offer
+        .get_by_text("not this sensitive file")
+        .wait_for()
+        .await?;
     assert_eq!(offer.locator("input:checked").count().await?, 0);
     page.screenshots("files-offer").await?;
     offer.get_by_label("family").check().await?;
@@ -433,12 +484,18 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
         .click()
         .await?;
     offer.wait_for_detached().await?;
-    assert_eq!(linked.lock().await[0], json!({
-        "to_id": CODES, "relation": "attachment", "note": null, "reason": null
-    }));
+    assert_eq!(
+        linked.lock().await[0],
+        json!({
+            "to_id": CODES, "relation": "attachment", "note": null, "reason": null
+        })
+    );
     let sent = shared.lock().await.clone();
     assert_eq!(sent.len(), 1);
-    assert_eq!((&sent[0]["circle"], &sent[0]["access"]), (&json!("family"), &json!("read")));
+    assert_eq!(
+        (&sent[0]["circle"], &sent[0]["access"]),
+        (&json!("family"), &json!("read"))
+    );
     assert_eq!(sent[0]["ids"], json!([files()?[1].id]));
 
     serve_document(&page, &doc).await?;
@@ -467,7 +524,8 @@ async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_file_for_a_sensitive_document_starts_sensitive_and_is_offered_to_its_readers() -> Result<()> {
+async fn a_file_for_a_sensitive_document_starts_sensitive_and_is_offered_to_its_readers()
+-> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let mut doc = insurance()?;
@@ -516,7 +574,10 @@ async fn a_file_for_a_sensitive_document_starts_sensitive_and_is_offered_to_its_
     button(&page, "Upload sensitive file").click().await?;
     let offer = page.get_by_role("dialog", Some(NameMatch::exact("Share keys.txt too?")));
     offer.get_by_label("bob").wait_for().await?;
-    offer.get_by_text("not this sensitive file").wait_for().await?;
+    offer
+        .get_by_text("not this sensitive file")
+        .wait_for()
+        .await?;
     assert_eq!(*uploads.lock().await, [Some("true".to_string())]);
     page.close().await
 }
@@ -540,7 +601,11 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
         .await?;
-    page.get_by_text("This document was changed.").wait_for().await?;
-    page.get_by_text("Somebody else changed this.").wait_for().await?;
+    page.get_by_text("This document was changed.")
+        .wait_for()
+        .await?;
+    page.get_by_text("Somebody else changed this.")
+        .wait_for()
+        .await?;
     page.close().await
 }

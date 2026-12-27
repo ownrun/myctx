@@ -268,11 +268,7 @@ pub(super) async fn poll_status_until_idle(
         if !run.is_current() || run.abort_reason().is_some() {
             return LeasePollOutcome::Aborted;
         }
-        match client
-            .multipart_status(upload_id)
-            .signal(&run.signal)
-            .await
-        {
+        match client.multipart_status(upload_id).signal(&run.signal).await {
             Ok(st) => {
                 if !run.is_current() || run.abort_reason().is_some() {
                     return LeasePollOutcome::Aborted;

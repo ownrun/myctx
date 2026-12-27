@@ -2,10 +2,9 @@
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
-    approvals_response, content_file_view,
-    document_detail, document_summary, empty_documents_response, empty_overview,
-    empty_relations_response, file_detail, open_question, question_view, record_ref,
-    sensitive_document, signed_in_me, trash_entry, trash_response,
+    approvals_response, content_file_view, document_detail, document_summary,
+    empty_documents_response, empty_overview, empty_relations_response, file_detail, open_question,
+    question_view, record_ref, sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
@@ -169,8 +168,11 @@ async fn the_agents_page_leads_to_questions_and_approvals() -> Result<()> {
     .await?;
     page.route_json("**/api/questions", vec![open_question(&question)])
         .await?;
-    page.route_json(format!("**/api/questions/{}", question.id), question.clone())
-        .await?;
+    page.route_json(
+        format!("**/api/questions/{}", question.id),
+        question.clone(),
+    )
+    .await?;
     page.route(format!("**/api/questions/{closed}"), |_| async {
         RouteAction::json_status(404, api_error("Not found"))
     })
@@ -181,17 +183,23 @@ async fn the_agents_page_leads_to_questions_and_approvals() -> Result<()> {
         .first()
         .click()
         .await?;
-    page.get_by_role("heading", Some(NameMatch::contains("Research Bot asks for 3 records")))
-        .wait_for()
-        .await?;
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("Research Bot asks for 3 records")),
+    )
+    .wait_for()
+    .await?;
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
     page.get_by_role("link", Some(NameMatch::contains("is allowed to open (1)")))
         .click()
         .await?;
-    page.get_by_role("heading", Some(NameMatch::contains("What Research Bot is allowed to open")))
-        .wait_for()
-        .await?;
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("What Research Bot is allowed to open")),
+    )
+    .wait_for()
+    .await?;
     page.get_by_role("link", Some(NameMatch::contains("Alarm code")))
         .wait_for()
         .await?;
@@ -263,6 +271,9 @@ async fn old_links_to_secrets_lead_on_and_the_browser_keeps_no_draft_of_them() -
         )
         .await?
         .to_string();
-    assert!(!stored.contains("4321") && !stored.contains("9876"), "{stored}");
+    assert!(
+        !stored.contains("4321") && !stored.contains("9876"),
+        "{stored}"
+    );
     page.close().await
 }

@@ -121,7 +121,10 @@ fn agent_row(agent: RecordAgentView, on_navigate: Callback<ConsoleRoute>) -> imp
         (false, _) => "You let it open this kind of record".to_string(),
         (true, None) => "You allowed it until you end it".to_string(),
         (true, Some(ends_at)) => {
-            format!("You allowed it, ends {}", format_relative_future_ts(ends_at))
+            format!(
+                "You allowed it, ends {}",
+                format_relative_future_ts(ends_at)
+            )
         }
     };
     let route = ConsoleRoute::Settings(if agent.approved {

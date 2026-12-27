@@ -204,28 +204,31 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route("**/api/content/{documents,search}*", move |req| async move {
-        let q = req.query_param("q");
-        if q.as_deref().is_none_or(str::is_empty) {
-            return RouteAction::json(empty_documents_response());
-        }
-        let Ok(mut file) = document_summary(file_id, "alice", "policy-2026.pdf") else {
-            return RouteAction::Abort;
-        };
-        file.kind = RecordKind::File;
-        file.score = Some(0.95);
-        file.match_type = Some("semantic".to_string());
-        file.page = PageNumber::try_new(2).ok();
-        file.excerpt = Some("Deductible schedule".to_string());
-        RouteAction::json(ContentDocumentsResponse {
-            mode: ListingMode::Search,
-            sort: myctx_wire::content::DocumentSortOrder::Relevance,
-            documents: vec![file],
-            related_tags: Vec::new(),
-            has_more: false,
-            next_offset: None,
-        })
-    })
+    page.route(
+        "**/api/content/{documents,search}*",
+        move |req| async move {
+            let q = req.query_param("q");
+            if q.as_deref().is_none_or(str::is_empty) {
+                return RouteAction::json(empty_documents_response());
+            }
+            let Ok(mut file) = document_summary(file_id, "alice", "policy-2026.pdf") else {
+                return RouteAction::Abort;
+            };
+            file.kind = RecordKind::File;
+            file.score = Some(0.95);
+            file.match_type = Some("semantic".to_string());
+            file.page = PageNumber::try_new(2).ok();
+            file.excerpt = Some("Deductible schedule".to_string());
+            RouteAction::json(ContentDocumentsResponse {
+                mode: ListingMode::Search,
+                sort: myctx_wire::content::DocumentSortOrder::Relevance,
+                documents: vec![file],
+                related_tags: Vec::new(),
+                has_more: false,
+                next_offset: None,
+            })
+        },
+    )
     .await?;
 
     let mut policy_file = content_file_view(file_id, "policy-2026.pdf", "application/pdf");
@@ -273,9 +276,12 @@ async fn command_palette_invalidates_stale_results_on_query_extension_and_opens_
     );
 
     // A found file opens its page.
-    page.get_by_role("button", Some(NameMatch::regex(r"policy-2026\.pdf . p\. 2")))
-        .click()
-        .await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::regex(r"policy-2026\.pdf . p\. 2")),
+    )
+    .click()
+    .await?;
     page.get_by_role("heading", Some(NameMatch::contains("policy-2026.pdf")))
         .wait_for()
         .await?;
@@ -676,7 +682,8 @@ async fn command_palette_mouse_hover_does_not_scroll_or_jump_selection() -> Resu
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", overview)
         .await?;
-    page.route_json("**/api/content/{documents,search}*", browse).await?;
+    page.route_json("**/api/content/{documents,search}*", browse)
+        .await?;
 
     page.goto(&env.url("/")).await?;
     page.get_by_text(NameMatch::exact("Household Note 5"))

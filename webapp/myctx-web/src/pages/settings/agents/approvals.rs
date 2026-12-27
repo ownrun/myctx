@@ -9,8 +9,7 @@ use crate::api::{ApiCall, ApiClientError, ConsoleApi};
 use crate::components::{Loaded, RouteLink};
 use crate::routes::{ConsoleRoute, SettingsRoute};
 use crate::ui::{
-    AliveGuard, FlashError, format_day_time_ts, format_relative_past_ts, format_ts_iso,
-    try_focus,
+    AliveGuard, FlashError, format_day_time_ts, format_relative_past_ts, format_ts_iso, try_focus,
 };
 
 /// How many approvals the page of an agent shows.
@@ -80,8 +79,13 @@ pub(super) fn AgentApprovals(
             format!("{read} \u{00B7} {place}")
         };
         let (level, ends) = if denied {
-            let asked = format!("Asked to {}", level_words(kind, approval.level).to_lowercase());
-            let ends = approval.ends_at.map(|at| format!("Can ask again {}", format_day_time_ts(at)));
+            let asked = format!(
+                "Asked to {}",
+                level_words(kind, approval.level).to_lowercase()
+            );
+            let ends = approval
+                .ends_at
+                .map(|at| format!("Can ask again {}", format_day_time_ts(at)));
             (asked, ends.unwrap_or_default())
         } else {
             let ends = approval.ends_at.map_or_else(

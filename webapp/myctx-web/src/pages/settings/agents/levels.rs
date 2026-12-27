@@ -53,10 +53,9 @@ pub(super) fn AgentLevels(
         if saving.get_untracked() {
             return;
         }
-        let (Some(alive), Some(client)) = (
-            alive.token(),
-            store.try_with_value(|(api, _)| api.clone()),
-        ) else {
+        let (Some(alive), Some(client)) =
+            (alive.token(), store.try_with_value(|(api, _)| api.clone()))
+        else {
             return;
         };
         set_saving.set(true);
@@ -113,9 +112,10 @@ pub(super) fn AgentLevels(
         }
         match allowed_level(kind, level, &active_agent_scopes(&agent, now)) {
             None => Some("Its sign-in does not allow this.".to_string()),
-            Some(most) if most < level => {
-                Some(format!("Its sign-in allows only: {}.", record_level_label(most)))
-            }
+            Some(most) if most < level => Some(format!(
+                "Its sign-in allows only: {}.",
+                record_level_label(most)
+            )),
             Some(_) => None,
         }
     };

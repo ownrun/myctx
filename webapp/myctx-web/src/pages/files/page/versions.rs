@@ -103,21 +103,30 @@ fn VersionRow(
     let may_change = Memo::new(move |_| file.can_change());
     let is_owner = Memo::new(move |_| file.record.with(|record| record.my_access.is_owner()));
     let contents = version.contents;
-    let downloadable = contents.as_ref().is_some_and(|contents| contents.downloadable);
-    let size = contents.as_ref().and_then(|contents| contents.size_bytes).map(format_bytes);
+    let downloadable = contents
+        .as_ref()
+        .is_some_and(|contents| contents.downloadable);
+    let size = contents
+        .as_ref()
+        .and_then(|contents| contents.size_bytes)
+        .map(format_bytes);
     // The contents of the file as they were in this version.
-    let shown = contents.filter(|c| c.downloadable && c.preview_kind.is_some()).and_then(|then| {
-        file.record.with_untracked(|record| record.contents.clone()).map(|now| {
-            let mut contents = now;
-            contents.version = number;
-            contents.version_id = version.version_id;
-            contents.filename.clone_from(&version.title);
-            contents.mime_type = then.mime_type;
-            contents.size_bytes = then.size_bytes;
-            contents.preview_kind = then.preview_kind;
-            PreviewTarget::new(contents)
-        })
-    });
+    let shown = contents
+        .filter(|c| c.downloadable && c.preview_kind.is_some())
+        .and_then(|then| {
+            file.record
+                .with_untracked(|record| record.contents.clone())
+                .map(|now| {
+                    let mut contents = now;
+                    contents.version = number;
+                    contents.version_id = version.version_id;
+                    contents.filename.clone_from(&version.title);
+                    contents.mime_type = then.mime_type;
+                    contents.size_bytes = then.size_bytes;
+                    contents.preview_kind = then.preview_kind;
+                    PreviewTarget::new(contents)
+                })
+        });
     let shown = StoredValue::new(shown);
 
     view! {

@@ -8,8 +8,8 @@ use crate::components::{Loaded, PageFrame};
 use crate::routes::FlashMessage;
 use crate::ui::{
     ConfirmDialogSpec, ConfirmModal, EmptyState, Icon, IconName, IconSize, MascotScene,
-    format_person, format_place, format_relative_future_ts, format_relative_past_ts, format_short_date_ts,
-    format_ts_iso,
+    format_person, format_place, format_relative_future_ts, format_relative_past_ts,
+    format_short_date_ts, format_ts_iso,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

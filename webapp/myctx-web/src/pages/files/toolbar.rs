@@ -74,13 +74,20 @@ impl FilesToolbarState {
             Signal::derive(move || filter.with(|f| !f.kind.is_all() || f.prefix.is_some()));
         let known = use_context::<KnownPrefixes>();
         let type_menu_options = Signal::derive(move || {
-            let FilesFilter { kind: cur, space, prefix, .. } = filter.get();
+            let FilesFilter {
+                kind: cur,
+                space,
+                prefix,
+                ..
+            } = filter.get();
             let prefixes = prefix_menu_options(known, space.as_ref(), prefix.as_ref());
             FileKindFilter::all_options()
                 .map(|k| {
                     let val = k.query_value().unwrap_or_default().to_string();
                     let label = if k.is_all() { "All types" } else { k.label() };
-                    DropdownOption::new(val, label).checked(cur == k).group("Type")
+                    DropdownOption::new(val, label)
+                        .checked(cur == k)
+                        .group("Type")
                 })
                 .chain(prefixes)
                 .collect::<Vec<_>>()
@@ -88,8 +95,14 @@ impl FilesToolbarState {
         let on_select_type = Callback::new(move |val: String| {
             let now = filter.get_untracked();
             let _ = on_filter.try_run(match val.strip_prefix("prefix:") {
-                Some(prefix) => FilesFilter { prefix: parse_prefix(prefix), ..now },
-                None => FilesFilter { kind: FileKindFilter::from_query(Some(&val)), ..now },
+                Some(prefix) => FilesFilter {
+                    prefix: parse_prefix(prefix),
+                    ..now
+                },
+                None => FilesFilter {
+                    kind: FileKindFilter::from_query(Some(&val)),
+                    ..now
+                },
             });
         });
 
@@ -349,19 +362,31 @@ pub(super) fn FilesActiveChips(
         let now = filter.get();
         [
             now.space.as_ref().map(|space| {
-                let rest = FilesFilter { space: None, ..now.clone() };
+                let rest = FilesFilter {
+                    space: None,
+                    ..now.clone()
+                };
                 (format!("Space: {}", space.as_str()), rest)
             }),
             now.prefix.as_ref().map(|prefix| {
-                let rest = FilesFilter { prefix: None, ..now.clone() };
+                let rest = FilesFilter {
+                    prefix: None,
+                    ..now.clone()
+                };
                 (format!("Prefix: {}", prefix.as_str()), rest)
             }),
             (now.show != FileShow::All).then(|| {
-                let rest = FilesFilter { show: FileShow::All, ..now.clone() };
+                let rest = FilesFilter {
+                    show: FileShow::All,
+                    ..now.clone()
+                };
                 (now.show.label().to_string(), rest)
             }),
             (!now.kind.is_all()).then(|| {
-                let rest = FilesFilter { kind: FileKindFilter::ALL, ..now.clone() };
+                let rest = FilesFilter {
+                    kind: FileKindFilter::ALL,
+                    ..now.clone()
+                };
                 (now.kind.label().to_string(), rest)
             }),
         ]

@@ -73,10 +73,16 @@ pub(super) fn DetailsForm(
 ) -> impl IntoView {
     let before = StoredValue::new(file.record.with_untracked(Details::of));
     let now = before.get_value();
-    let (name, description, tags) =
-        (RwSignal::new(now.name), RwSignal::new(now.description), RwSignal::new(now.tags));
-    let (prefix, starts_on, ends_on) =
-        (RwSignal::new(now.prefix), RwSignal::new(now.starts_on), RwSignal::new(now.ends_on));
+    let (name, description, tags) = (
+        RwSignal::new(now.name),
+        RwSignal::new(now.description),
+        RwSignal::new(now.tags),
+    );
+    let (prefix, starts_on, ends_on) = (
+        RwSignal::new(now.prefix),
+        RwSignal::new(now.starts_on),
+        RwSignal::new(now.ends_on),
+    );
     let problem = RwSignal::new(Option::<String>::None);
     let known_prefixes = use_context::<KnownPrefixes>();
     let typed = Memo::new(move |_| Details {
@@ -100,19 +106,26 @@ pub(super) fn DetailsForm(
             let _ = on_close.try_run(());
             return;
         }
-        let (id, revision) = file.record.with_untracked(|record| (record.id, record.revision));
+        let (id, revision) = file
+            .record
+            .with_untracked(|record| (record.id, record.revision));
         match typed.with_untracked(|typed| before.with_value(|old| typed.changes(old, revision))) {
             Err(err) => problem.set(Some(err.to_string())),
             Ok(req) => {
                 problem.set(None);
-                file.run(move |api| api.patch_document(id, &req), "Saved.", move |updated| {
-                    let moved = updated.prefix != file.record.with_untracked(|r| r.prefix.clone());
-                    file.record.set(updated);
-                    if let Some(known) = known_prefixes.filter(|_| moved) {
-                        known.reload.run(());
-                    }
-                    let _ = on_close.try_run(());
-                });
+                file.run(
+                    move |api| api.patch_document(id, &req),
+                    "Saved.",
+                    move |updated| {
+                        let moved =
+                            updated.prefix != file.record.with_untracked(|r| r.prefix.clone());
+                        file.record.set(updated);
+                        if let Some(known) = known_prefixes.filter(|_| moved) {
+                            known.reload.run(());
+                        }
+                        let _ = on_close.try_run(());
+                    },
+                );
             }
         }
     };
@@ -216,12 +229,18 @@ mod tests {
         };
         let changes = typed.changes(&before, 3)?;
         assert_eq!(changes.title, None);
-        assert_eq!(changes.tags, Some(vec!["home".to_string(), "signed".to_string()]));
+        assert_eq!(
+            changes.tags,
+            Some(vec!["home".to_string(), "signed".to_string()])
+        );
         assert_eq!(changes.prefix, Some(RecordPrefix::default()));
         assert_eq!(date_text(changes.starts_on.flatten()), "2026-02-01");
         assert_eq!(changes.ends_on, Some(None));
 
-        let unnamed = Details { name: " ".into(), ..before.clone() };
+        let unnamed = Details {
+            name: " ".into(),
+            ..before.clone()
+        };
         assert!(unnamed.changes(&before, 3).is_err());
         Ok(())
     }

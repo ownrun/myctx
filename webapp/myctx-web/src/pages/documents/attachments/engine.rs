@@ -4,14 +4,13 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{
-    RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId,
-};
+use myctx_types::{RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::UploadedFileView;
 
 use super::model::{
-    ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason, UploadUiState,
+    ActiveFileMeta, ActiveUploadKind, PendingChoiceMeta, ReplaceTarget, UploadAbortReason,
+    UploadUiState,
 };
 use super::run_tracker::{
     LeasePollOutcome, RunTrackerInner, abort_run, defer_init_action, poll_status_until_idle,
@@ -19,8 +18,8 @@ use super::run_tracker::{
 };
 use crate::api::upload::{
     AttachmentUploadMode, COMPLETION_ABORT_CONFLICT_WARNING, MAX_PART_RETRIES, PendingInitAction,
-    SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession, UploadPhase, UploadTarget,
-    can_upload_attachment, classify_status_failure, compute_retry_delay,
+    SINGLE_SHOT_CANCEL_WARNING, StatusFailureAction, StoredMultipartSession, UploadPhase,
+    UploadTarget, can_upload_attachment, classify_status_failure, compute_retry_delay,
     is_completion_abort_conflict, is_lease_retry_code, is_retryable_http_status,
     is_terminal_upload_http_status, list_stored_sessions_for_record, load_stored_sessions,
     remove_stored_session, resolve_attachment_upload_mode, resolve_resumable_session,
@@ -166,15 +165,15 @@ impl UploadController {
     }
 
     pub(crate) fn can_upload(self) -> bool {
-        self.uploads_store.try_get_value().is_some_and(|u| {
-            can_upload_attachment(self.can_write.get(), Some(&u))
-        })
+        self.uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_attachment(self.can_write.get(), Some(&u)))
     }
 
     pub(crate) fn can_upload_untracked(self) -> bool {
-        self.uploads_store.try_get_value().is_some_and(|u| {
-            can_upload_attachment(self.can_write.get_untracked(), Some(&u))
-        })
+        self.uploads_store
+            .try_get_value()
+            .is_some_and(|u| can_upload_attachment(self.can_write.get_untracked(), Some(&u)))
     }
 
     pub(crate) fn refresh_saved_sessions(self) {
@@ -264,7 +263,8 @@ impl UploadController {
         }
 
         self.pending_file_handle.set_value(Some(file));
-        self.set_choice_sensitive.set(self.sensitive_by_default.get_untracked());
+        self.set_choice_sensitive
+            .set(self.sensitive_by_default.get_untracked());
         self.set_choice_description.set(String::new());
         self.place.reset(
             self.document
@@ -552,7 +552,8 @@ impl UploadController {
                         let saved = s.saved_sessions.clone();
                         *s = UploadUiState::idle(saved);
                     });
-                    let _ = on_flash.try_run(FlashMessage::ok(done_message(&meta.target, &completed)));
+                    let _ =
+                        on_flash.try_run(FlashMessage::ok(done_message(&meta.target, &completed)));
                     let _ = uploaded.try_set(Some(completed));
                     let _ = on_reload_doc.try_run(());
                 }
@@ -738,9 +739,7 @@ impl UploadController {
                             self.refresh_saved_sessions();
                         } else {
                             if run.take_deferred_init_action() == PendingInitAction::Cancel {
-                                let abort_res = client
-                                    .multipart_abort(existing.upload_id)
-                                    .await;
+                                let abort_res = client.multipart_abort(existing.upload_id).await;
                                 if !alive_tok.load(Ordering::Acquire) {
                                     run.finish();
                                     return;
@@ -749,10 +748,8 @@ impl UploadController {
                                     Ok(()) => {
                                         remove_stored_session(existing.upload_id);
                                         let _ = active_file_handle.try_set_value(None);
-                                        let saved = list_stored_sessions_for_record(
-                                            current_uid,
-                                            page,
-                                        );
+                                        let saved =
+                                            list_stored_sessions_for_record(current_uid, page);
                                         let _ =
                                             set_upload_state.try_set(UploadUiState::idle(saved));
                                         run.finish();
@@ -803,8 +800,7 @@ impl UploadController {
                     PendingInitAction::Cancel => {
                         if let Some(sess) = session.take() {
                             remove_stored_session(sess.upload_id);
-                            let abort_res =
-                                client.multipart_abort(sess.upload_id).await;
+                            let abort_res = client.multipart_abort(sess.upload_id).await;
                             if !alive_tok.load(Ordering::Acquire) {
                                 run.finish();
                                 return;
@@ -883,9 +879,7 @@ impl UploadController {
                                 || deferred == PendingInitAction::Cancel
                             {
                                 run.finish();
-                                let abort_res = client
-                                    .multipart_abort(init_resp.upload_id)
-                                    .await;
+                                let abort_res = client.multipart_abort(init_resp.upload_id).await;
                                 if !alive_tok.load(Ordering::Acquire) {
                                     return;
                                 }
@@ -901,8 +895,7 @@ impl UploadController {
                                 }
                                 if deferred == PendingInitAction::Cancel {
                                     let _ = active_file_handle.try_set_value(None);
-                                    let saved =
-                                        list_stored_sessions_for_record(current_uid, page);
+                                    let saved = list_stored_sessions_for_record(current_uid, page);
                                     let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 }
                                 return;
@@ -957,8 +950,7 @@ impl UploadController {
                                     && deferred == PendingInitAction::Cancel
                                 {
                                     let _ = active_file_handle.try_set_value(None);
-                                    let saved =
-                                        list_stored_sessions_for_record(current_uid, page);
+                                    let saved = list_stored_sessions_for_record(current_uid, page);
                                     let _ = set_upload_state.try_set(UploadUiState::idle(saved));
                                 }
                                 run.finish();

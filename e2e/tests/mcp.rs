@@ -113,23 +113,19 @@ async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
     let id = save(&alice, "Route", "See the attached map.").await?;
     let contents = "Turn left at the lighthouse.";
     let file = upload(&alice, &id, "map.txt", contents).await?;
-    let share = |id: &Value| {
-        json!({"id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"})
-    };
+    let share = |id: &Value| json!({"id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"});
 
-    let shared = alice
-        .call("manage_document_access", share(&id))
-        .await?;
+    let shared = alice.call("manage_document_access", share(&id)).await?;
     assert_eq!(shared["files_not_shared"]["files"][0]["id"], file);
     let seen = bob.call("get_document", json!({"id": id})).await?;
     assert_eq!(seen["files"], json!([]));
     assert!(!seen.to_string().contains("map.txt"), "{seen}");
-    let refusal = bob.call_refused("get_file", json!({"file_id": file})).await?;
+    let refusal = bob
+        .call_refused("get_file", json!({"file_id": file}))
+        .await?;
     assert_eq!(refusal, "NOT_FOUND");
 
-    alice
-        .call("manage_document_access", share(&file))
-        .await?;
+    alice.call("manage_document_access", share(&file)).await?;
     assert_eq!(download(&bob, &file).await?, contents);
     Ok(())
 }

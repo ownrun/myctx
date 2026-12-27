@@ -173,7 +173,10 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     exact_button(&alice, "Delete document").click().await?;
     let delete = alice.get_by_role("dialog", None);
     delete
-        .get_by_text(NameMatch::contains(format!("Shared with: {}", env.bob_role)))
+        .get_by_text(NameMatch::contains(format!(
+            "Shared with: {}",
+            env.bob_role
+        )))
         .wait_for()
         .await?;
     delete.get_by_label(FILENAME).check().await?;
@@ -193,7 +196,10 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
         .await?;
     bob_web.get_status(&path, StatusCode::NOT_FOUND).await?;
     bob_web
-        .get_status(&format!("/api/content/records/{file}"), StatusCode::NOT_FOUND)
+        .get_status(
+            &format!("/api/content/records/{file}"),
+            StatusCode::NOT_FOUND,
+        )
         .await?;
 
     alice.close().await?;
@@ -283,8 +289,12 @@ async fn an_assistant_reads_only_the_record_that_alice_allows() -> Result<()> {
 async fn ask_for_two_and_allow_one(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let space = env.alice_space.as_str();
-    let passport = env.add_document(env.alice_id, space, "Passport", true).await?;
-    let login = env.add_document(env.alice_id, space, "Bank login", true).await?;
+    let passport = env
+        .add_document(env.alice_id, space, "Passport", true)
+        .await?;
+    let login = env
+        .add_document(env.alice_id, space, "Bank login", true)
+        .await?;
     let ask = json!({"read_ids": [passport, login], "reason": "To fill in a form."});
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
 
@@ -311,9 +321,15 @@ async fn ask_for_two_and_allow_one(env: &TestServer) -> Result<()> {
     // Alice ends it on the page of the assistant, and the record is closed again.
     alice.goto(&env.url("/?tab=agents")).await?;
     alice.locator(".agents td a").first().click().await?;
-    alice.get_by_text("Can ask again tomorrow").wait_for().await?;
     alice
-        .get_by_role("button", Some(NameMatch::contains("End access to Passport")))
+        .get_by_text("Can ask again tomorrow")
+        .wait_for()
+        .await?;
+    alice
+        .get_by_role(
+            "button",
+            Some(NameMatch::contains("End access to Passport")),
+        )
         .click()
         .await?;
     alice
@@ -333,7 +349,11 @@ async fn alice_keeps_a_file_on_its_own_and_its_history() -> Result<()> {
 async fn file_on_its_own(env: &TestServer) -> Result<()> {
     let page = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
     let text = |name: &str, text: &str| {
-        [FilePayload::new(name, "text/plain", text.as_bytes().to_vec())]
+        [FilePayload::new(
+            name,
+            "text/plain",
+            text.as_bytes().to_vec(),
+        )]
     };
     page.goto(&format!("{}/?tab=files", env.base_url)).await?;
     exact_button(&page, "Upload").click().await?;
@@ -416,8 +436,10 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
         let note = json!({"title": title, "body": "Text.", "prefix": prefix, "reason": "test"});
         env.tool_ok(&jwt, "save_document", note)
     };
-    let (packing, clinic) =
-        tokio::try_join!(save("Packing list", "Travel/2026"), save("Clinic visit", "Health"))?;
+    let (packing, clinic) = tokio::try_join!(
+        save("Packing list", "Travel/2026"),
+        save("Clinic visit", "Health")
+    )?;
     let share = json!({
         "ids": [json_str(&packing, "id")?], "member": env.bob_role, "role": "read",
     });
@@ -431,20 +453,28 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     let link = |page: &Page, name: &str| page.get_by_role("link", Some(NameMatch::exact(name)));
     link(&bob, "Packing list").wait_for().await?;
     assert_eq!(bob.locator(".record-row").count().await?, 1);
-    bob.get_by_text(format!("{} / Travel/2026", env.alice_space)).wait_for().await?;
+    bob.get_by_text(format!("{} / Travel/2026", env.alice_space))
+        .wait_for()
+        .await?;
     // The space of Alice is not a place of his, and the filter knows only the prefix of the one document.
     exact_button(&bob, "All documents").click().await?;
-    bob.get_by_role("button", Some(NameMatch::contains("Filter documents by keyword")))
-        .click()
-        .await?;
+    bob.get_by_role(
+        "button",
+        Some(NameMatch::contains("Filter documents by keyword")),
+    )
+    .click()
+    .await?;
     let prefix = |name: &str| bob.get_by_role("menuitem", Some(NameMatch::exact(name)));
     prefix("Travel/2026").click().await?;
     bob.get_by_text("Prefix: Travel/2026").wait_for().await?;
     assert!(!bob.locator("body").inner_text().await?.contains("Health"));
     assert_eq!(
-        bob.get_by_role("button", Some(NameMatch::contains(format!("Expand {}", env.alice_space))))
-            .count()
-            .await?,
+        bob.get_by_role(
+            "button",
+            Some(NameMatch::contains(format!("Expand {}", env.alice_space)))
+        )
+        .count()
+        .await?,
         0
     );
 
@@ -459,7 +489,10 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     bob.get_by_text("The trash is empty").wait_for().await?;
     let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
     alice
-        .goto(&format!("{}/?tab=shared&with={}", env.base_url, env.bob_role))
+        .goto(&format!(
+            "{}/?tab=shared&with={}",
+            env.base_url, env.bob_role
+        ))
         .await?;
     link(&alice, "Packing list").wait_for().await?;
     assert_eq!(alice.locator(".record-row").count().await?, 1);
@@ -476,7 +509,9 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
         .post_json(&format!("{clinic_path}/delete"), delete, StatusCode::OK)
         .await?;
     alice.reload().await?;
-    exact_button(&alice, "Delete Clinic visit now").click().await?;
+    exact_button(&alice, "Delete Clinic visit now")
+        .click()
+        .await?;
     exact_button(&alice, "Delete now").click().await?;
     alice.get_by_text("Deleted for good.").wait_for().await?;
     alice.get_by_text("The trash is empty").wait_for().await?;

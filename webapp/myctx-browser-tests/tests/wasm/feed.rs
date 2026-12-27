@@ -584,11 +584,15 @@ async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out(
     let prefix = page.get_by_label("Prefix");
     // The prefixes in use are suggested.
     assert_eq!(
-        page.locator("datalist option[value='Health/Dentist']").count().await?,
+        page.locator("datalist option[value='Health/Dentist']")
+            .count()
+            .await?,
         1
     );
     prefix.fill(" Health // Dentist/").await?;
-    page.get_by_text("Import to alice / Health/Dentist").wait_for().await?;
+    page.get_by_text("Import to alice / Health/Dentist")
+        .wait_for()
+        .await?;
     page.screenshots("feed-import").await?;
     page.locator(".split-btn-main").click().await?;
     page.get_by_text("2 attachments left out, because you cannot add files there")

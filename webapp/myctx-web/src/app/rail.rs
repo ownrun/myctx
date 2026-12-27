@@ -8,9 +8,7 @@ use myctx_wire::sources::SourceKindWire;
 use super::state::{AppState, SignedInSession};
 use crate::api::ConsoleApi;
 use crate::components::{KnownPrefixes, PrefixNode, holds_prefix, same_prefix};
-use crate::routes::{
-    ConsoleRoute, FeedStatusFilter, FlashKind, SettingsRoute, SettingsTab,
-};
+use crate::routes::{ConsoleRoute, FeedStatusFilter, FlashKind, SettingsRoute, SettingsTab};
 use crate::ui::{Icon, IconName, IconSize, consume_spa_click};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -92,9 +90,19 @@ pub(super) fn PrimaryRail(
     };
     // A link with a prefix opens the tree at this place.
     Effect::new(move || {
-        if let ConsoleRoute::Documents { space: Some(space), prefix: Some(_), .. }
-        | ConsoleRoute::Files { space: Some(space), prefix: Some(_), .. } = state.route.get()
-            && !state.expanded_spaces.with_untracked(|set| set.contains(&space))
+        if let ConsoleRoute::Documents {
+            space: Some(space),
+            prefix: Some(_),
+            ..
+        }
+        | ConsoleRoute::Files {
+            space: Some(space),
+            prefix: Some(_),
+            ..
+        } = state.route.get()
+            && !state
+                .expanded_spaces
+                .with_untracked(|set| set.contains(&space))
         {
             toggle_space_expand.run(space);
         }
@@ -596,12 +604,16 @@ fn PrefixTree(state: AppState, space: SpaceName) -> impl IntoView {
     let known = use_context::<KnownPrefixes>();
     let space = StoredValue::new(space);
     let active = Memo::new(move |_| match state.route.get() {
-        ConsoleRoute::Documents { space: Some(at), prefix, .. }
-        | ConsoleRoute::Files { space: Some(at), prefix, .. }
-            if at == space.get_value() =>
-        {
-            prefix
+        ConsoleRoute::Documents {
+            space: Some(at),
+            prefix,
+            ..
         }
+        | ConsoleRoute::Files {
+            space: Some(at),
+            prefix,
+            ..
+        } if at == space.get_value() => prefix,
         _ => None,
     });
     let nodes = Memo::new(move |_| {

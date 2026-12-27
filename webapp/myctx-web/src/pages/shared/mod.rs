@@ -83,7 +83,8 @@ fn SharedRows(
                     let _ = rows.try_update(|all| {
                         // A change in between can move a record to the next page.
                         let more = page.records.into_iter();
-                        let new: Vec<_> = more.filter(|r| all.iter().all(|a| a.id != r.id)).collect();
+                        let new: Vec<_> =
+                            more.filter(|r| all.iter().all(|a| a.id != r.id)).collect();
                         all.extend(new);
                     });
                     let _ = next.try_set(page.next_offset);

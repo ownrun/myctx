@@ -32,11 +32,7 @@ pub(super) fn load_local_draft(user_id: UserId, id: RecordUuid) -> Option<LocalD
     LocalDraftBackup::from_json_str(&raw)
 }
 
-pub(super) fn save_local_draft(
-    user_id: UserId,
-    id: RecordUuid,
-    backup: &LocalDraftBackup,
-) -> bool {
+pub(super) fn save_local_draft(user_id: UserId, id: RecordUuid, backup: &LocalDraftBackup) -> bool {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
         return false;
     };

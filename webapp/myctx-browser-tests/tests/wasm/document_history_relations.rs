@@ -89,10 +89,7 @@ async fn history_panel_shows_metadata_diff_and_drops_stale_cmp_on_snapshot() -> 
         changed_by: "alice".to_string(),
         actor_app: None,
         change_reason: Some("Updated body".to_string()),
-        changed_fields: vec![
-            "body".to_string(),
-            "tags".to_string(),
-        ],
+        changed_fields: vec!["body".to_string(), "tags".to_string()],
         title: "Boiler Guide".to_string(),
         body: "Line one\nLine two updated\n".to_string(),
         body_total_chars: 26,

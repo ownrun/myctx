@@ -17,8 +17,8 @@ use super::model::{
     CustomImportInput, DEFAULT_PREVIEW_BODY_CHARS, FeedItemKey, FeedToast, FeedUndoEntry,
     apply_thread_import_result, build_custom_import_fields, chain_count,
     default_attachment_selection, dismiss_hit_on_server, email_preview_key, hit_doc_id, hit_key,
-    is_email_chain, left_out_note, member_preview_key, next_triage_candidate, paperless_preview_key,
-    recompute_thread_aggregate, resolve_cached_external_key,
+    is_email_chain, left_out_note, member_preview_key, next_triage_candidate,
+    paperless_preview_key, recompute_thread_aggregate, resolve_cached_external_key,
 };
 use super::state::FeedState;
 use crate::api::ApiClientError;

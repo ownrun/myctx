@@ -427,84 +427,83 @@ pub fn CirclesView(
             });
         };
 
-    let execute_remove_member =
-        move |typed_circle: CircleName, typed_member: Username, is_self: bool| {
-            let Some(client) = api_store.try_get_value() else {
-                return;
-            };
-            let Some(alive_tok) = alive.token() else {
-                return;
-            };
-            let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
-                return;
-            };
-            let Some(epoch) = try_lock_circle(&typed_circle) else {
-                return;
-            };
-            set_member_error.set(None);
-            spawn_local(async move {
-                let res = client
-                    .remove_circle_member(&typed_circle, &typed_member, None)
-                    .await;
-                let is_alive = alive_tok.load(Ordering::Acquire);
-                if is_alive {
-                    let _ = set_confirm_modal.try_set(None);
-                }
-                let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
-                match res {
-                    Ok(resp) => {
-                        let mut should_apply = false;
-                        let _ = coordinator.state.try_update(|m| {
-                            should_apply = m.finish_success(&typed_circle, epoch);
-                        });
-                        if should_apply {
-                            if is_self {
-                                coordinator.apply_circle_removal(&typed_circle);
-                            } else if let Some(updated) = resp.circle {
-                                coordinator.apply_circle_update(updated);
-                            } else {
-                                coordinator.apply_circle_removal(&typed_circle);
-                            }
-                        }
-                        let _ = on_mutated.try_run(());
-                        coordinator.notify_changed();
-                        if is_self {
-                            if same_selection {
-                                let _ = on_unsaved.try_run(false);
-                                navigate_target(None);
-                            }
-                            let detached = detached_note(
-                                resp.detached_document_count,
-                                resp.detached_file_count,
-                            );
-                            let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                "Left circle \"{typed_circle}\"{detached}."
-                            )));
-                        } else {
-                            let _ = on_flash.try_run(FlashMessage::ok(format!(
-                                "Removed {typed_member} from \"{typed_circle}\"."
-                            )));
-                        }
-                    }
-                    Err(err) => {
-                        let label = if is_self {
-                            format!("Leaving circle \"{typed_circle}\"")
-                        } else {
-                            format!("Removing {typed_member} from \"{typed_circle}\"")
-                        };
-                        handle_mutation_error(
-                            &typed_circle,
-                            epoch,
-                            err,
-                            is_alive,
-                            same_selection,
-                            set_member_error,
-                            &label,
-                        );
-                    }
-                }
-            });
+    let execute_remove_member = move |typed_circle: CircleName,
+                                      typed_member: Username,
+                                      is_self: bool| {
+        let Some(client) = api_store.try_get_value() else {
+            return;
         };
+        let Some(alive_tok) = alive.token() else {
+            return;
+        };
+        let Some((sel_gen, sel_arc)) = selection_gen.current_token() else {
+            return;
+        };
+        let Some(epoch) = try_lock_circle(&typed_circle) else {
+            return;
+        };
+        set_member_error.set(None);
+        spawn_local(async move {
+            let res = client
+                .remove_circle_member(&typed_circle, &typed_member, None)
+                .await;
+            let is_alive = alive_tok.load(Ordering::Acquire);
+            if is_alive {
+                let _ = set_confirm_modal.try_set(None);
+            }
+            let same_selection = is_alive && sel_arc.load(Ordering::Acquire) == sel_gen;
+            match res {
+                Ok(resp) => {
+                    let mut should_apply = false;
+                    let _ = coordinator.state.try_update(|m| {
+                        should_apply = m.finish_success(&typed_circle, epoch);
+                    });
+                    if should_apply {
+                        if is_self {
+                            coordinator.apply_circle_removal(&typed_circle);
+                        } else if let Some(updated) = resp.circle {
+                            coordinator.apply_circle_update(updated);
+                        } else {
+                            coordinator.apply_circle_removal(&typed_circle);
+                        }
+                    }
+                    let _ = on_mutated.try_run(());
+                    coordinator.notify_changed();
+                    if is_self {
+                        if same_selection {
+                            let _ = on_unsaved.try_run(false);
+                            navigate_target(None);
+                        }
+                        let detached =
+                            detached_note(resp.detached_document_count, resp.detached_file_count);
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
+                            "Left circle \"{typed_circle}\"{detached}."
+                        )));
+                    } else {
+                        let _ = on_flash.try_run(FlashMessage::ok(format!(
+                            "Removed {typed_member} from \"{typed_circle}\"."
+                        )));
+                    }
+                }
+                Err(err) => {
+                    let label = if is_self {
+                        format!("Leaving circle \"{typed_circle}\"")
+                    } else {
+                        format!("Removing {typed_member} from \"{typed_circle}\"")
+                    };
+                    handle_mutation_error(
+                        &typed_circle,
+                        epoch,
+                        err,
+                        is_alive,
+                        same_selection,
+                        set_member_error,
+                        &label,
+                    );
+                }
+            }
+        });
+    };
 
     let execute_archive_toggle =
         move |typed_circle: CircleName, archive: bool, confirm_share_sensitive: bool| {
@@ -560,7 +559,9 @@ pub fn CirclesView(
                             format!("Restored circle \"{typed_circle}\".")
                         }));
                     }
-                    Err(err) if err.requires_sensitive_share_confirm() && !confirm_share_sensitive => {
+                    Err(err)
+                        if err.requires_sensitive_share_confirm() && !confirm_share_sensitive =>
+                    {
                         ask_about_sensitive(
                         epoch,
                         same_selection,

@@ -81,64 +81,67 @@ async fn delayed_attachment_upload_guards_panel_switches_until_upload_persists_a
 
     let uploaded_file_route = Arc::clone(&saved_file);
     let upload_started_route = Arc::clone(&upload_started);
-    page.route(format!("**/api/content/{{records/{doc_id},files}}*"), move |req| {
-        let uploaded_file_route = Arc::clone(&uploaded_file_route);
-        let upload_started_route = Arc::clone(&upload_started_route);
-        let mut upload_gate_rx = upload_gate_rx.clone();
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            let path = parsed.path();
-            if path == "/api/content/files" {
-                if req.method == "POST" {
-                    if !req.has_csrf("fixture") {
-                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                    }
-                    upload_started_route.notify_one();
-                    drop(upload_gate_rx.wait_for(|&released| released).await);
-                    let mut file_meta =
-                        content_file_view(file_id, "delayed-note.txt", "text/plain");
-                    file_meta.size_bytes = Some(12);
-                    file_meta.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
-                    file_meta.created_at =
-                        myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-                    *uploaded_file_route.lock().await = Some(file_meta);
-                    return RouteAction::from_result((|| -> Result<RouteAction> {
-                        Ok(RouteAction::json_status(
-                            201,
-                            uploaded_file(
-                                file_id,
-                                Some(doc_id),
-                                "delayed-note.txt",
-                                "text/plain",
-                                12,
-                            )?,
-                        ))
-                    })());
-                }
-                return RouteAction::method_not_allowed(&req.method);
-            }
-            if path == format!("/api/content/records/{doc_id}") {
-                let current_files: Vec<ContentFileView> = uploaded_file_route
-                    .lock()
-                    .await
-                    .clone()
-                    .into_iter()
-                    .collect();
-                let Ok(mut doc) =
-                    document_detail(doc_id, "alice", "Delayed Upload Doc", "Body text")
-                else {
-                    return RouteAction::Abort;
+    page.route(
+        format!("**/api/content/{{records/{doc_id},files}}*"),
+        move |req| {
+            let uploaded_file_route = Arc::clone(&uploaded_file_route);
+            let upload_started_route = Arc::clone(&upload_started_route);
+            let mut upload_gate_rx = upload_gate_rx.clone();
+            async move {
+                let Ok(parsed) = req.parsed_url() else {
+                    return RouteAction::Continue;
                 };
-                doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-                doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
-                doc.files = current_files;
-                return RouteAction::json(doc);
+                let path = parsed.path();
+                if path == "/api/content/files" {
+                    if req.method == "POST" {
+                        if !req.has_csrf("fixture") {
+                            return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                        }
+                        upload_started_route.notify_one();
+                        drop(upload_gate_rx.wait_for(|&released| released).await);
+                        let mut file_meta =
+                            content_file_view(file_id, "delayed-note.txt", "text/plain");
+                        file_meta.size_bytes = Some(12);
+                        file_meta.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+                        file_meta.created_at =
+                            myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                        *uploaded_file_route.lock().await = Some(file_meta);
+                        return RouteAction::from_result((|| -> Result<RouteAction> {
+                            Ok(RouteAction::json_status(
+                                201,
+                                uploaded_file(
+                                    file_id,
+                                    Some(doc_id),
+                                    "delayed-note.txt",
+                                    "text/plain",
+                                    12,
+                                )?,
+                            ))
+                        })());
+                    }
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                if path == format!("/api/content/records/{doc_id}") {
+                    let current_files: Vec<ContentFileView> = uploaded_file_route
+                        .lock()
+                        .await
+                        .clone()
+                        .into_iter()
+                        .collect();
+                    let Ok(mut doc) =
+                        document_detail(doc_id, "alice", "Delayed Upload Doc", "Body text")
+                    else {
+                        return RouteAction::Abort;
+                    };
+                    doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                    doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
+                    doc.files = current_files;
+                    return RouteAction::json(doc);
+                }
+                RouteAction::Continue
             }
-            RouteAction::Continue
-        }
-    })
+        },
+    )
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
@@ -411,112 +414,112 @@ async fn attachments_panel_multipart_upload_retries_409_completion_in_progress()
     let files_doc_route = Arc::clone(&files);
     let complete_attempts_route = Arc::clone(&complete_attempts);
     let primary_store = StoreName::parse_strict("primary")?;
-    page.route(format!("**/api/content/{{records/{doc_id},files}}*"), move |req| {
-        let files_doc_route = Arc::clone(&files_doc_route);
-        let complete_attempts_route = Arc::clone(&complete_attempts_route);
-        let primary_store = primary_store.clone();
-        async move {
-            let Ok(parsed) = req.parsed_url() else {
-                return RouteAction::Continue;
-            };
-            let path = parsed.path();
-            if path == format!("/api/content/records/{doc_id}/relations") {
-                let mut relations = empty_relations_response(doc_id);
-                let Ok(owner) = owner_member("alice") else {
-                    return RouteAction::Abort;
+    page.route(
+        format!("**/api/content/{{records/{doc_id},files}}*"),
+        move |req| {
+            let files_doc_route = Arc::clone(&files_doc_route);
+            let complete_attempts_route = Arc::clone(&complete_attempts_route);
+            let primary_store = primary_store.clone();
+            async move {
+                let Ok(parsed) = req.parsed_url() else {
+                    return RouteAction::Continue;
                 };
-                relations.access.members = vec![owner];
-                return RouteAction::json(relations);
+                let path = parsed.path();
+                if path == format!("/api/content/records/{doc_id}/relations") {
+                    let mut relations = empty_relations_response(doc_id);
+                    let Ok(owner) = owner_member("alice") else {
+                        return RouteAction::Abort;
+                    };
+                    relations.access.members = vec![owner];
+                    return RouteAction::json(relations);
+                }
+                if path == format!("/api/content/records/{doc_id}") {
+                    let current_files = files_doc_route.lock().await.clone();
+                    return RouteAction::from_result(
+                        receipts_doc(doc_id, current_files).map(RouteAction::json),
+                    );
+                }
+                if path == "/api/content/files/multipart/init" {
+                    if req.method != "POST" {
+                        return RouteAction::method_not_allowed(&req.method);
+                    }
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
+                    return RouteAction::json(MultipartInitResponse {
+                        upload_id,
+                        version_id: VersionUuid::now_v7(),
+                        document_id: Some(doc_id),
+                        store_name: primary_store,
+                        filename: "chunked.txt".to_string(),
+                        total_size_bytes: 10,
+                        part_size_bytes: 6,
+                        total_parts: 2,
+                        chunks_per_part: 1,
+                        next_part_number: 1,
+                        expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+                    });
+                }
+                if path.starts_with(&format!("/api/content/files/multipart/{upload_id}/parts/")) {
+                    if req.method != "PUT" {
+                        return RouteAction::method_not_allowed(&req.method);
+                    }
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
+                    let part = path
+                        .rsplit('/')
+                        .next()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(1);
+                    return RouteAction::json(MultipartPartResponse {
+                        upload_id,
+                        part_number: part,
+                        next_part_number: part + 1,
+                        total_parts: 2,
+                        plaintext_bytes: if part == 1 { 6 } else { 4 },
+                        ciphertext_bytes: if part == 1 { 6 } else { 4 },
+                        uploaded_bytes: if part == 1 { 6 } else { 10 },
+                        total_size_bytes: 10,
+                        complete_ready: part == 2,
+                        resolved_mime_type: None,
+                    });
+                }
+                if path == format!("/api/content/files/multipart/{upload_id}/complete") {
+                    if req.method != "POST" {
+                        return RouteAction::method_not_allowed(&req.method);
+                    }
+                    if !req.has_csrf("fixture") {
+                        return RouteAction::json_status(403, api_error("Missing CSRF token"));
+                    }
+                    let attempt = complete_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
+                    if attempt == 1 {
+                        return RouteAction::json_status(
+                            409,
+                            api_error_with_code("Finalizing", "COMPLETION_IN_PROGRESS"),
+                        )
+                        .with_header("Retry-After", "0");
+                    }
+                    let mut added =
+                        content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
+                    added.size_bytes = Some(10);
+                    added.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
+                    added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
+                    files_doc_route.lock().await.push(added);
+                    return RouteAction::from_result((|| -> Result<RouteAction> {
+                        Ok(RouteAction::json(uploaded_file(
+                            uploaded_file_id,
+                            Some(doc_id),
+                            "chunked.txt",
+                            "text/plain",
+                            10,
+                        )?))
+                    })());
+                }
+                RouteAction::Continue
             }
-            if path == format!("/api/content/records/{doc_id}") {
-                let current_files = files_doc_route.lock().await.clone();
-                return RouteAction::from_result(
-                    receipts_doc(doc_id, current_files).map(RouteAction::json),
-                );
-            }
-            if path == "/api/content/files/multipart/init" {
-                if req.method != "POST" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                return RouteAction::json(MultipartInitResponse {
-                    upload_id,
-                    version_id: VersionUuid::now_v7(),
-                    document_id: Some(doc_id),
-                    store_name: primary_store,
-                    filename: "chunked.txt".to_string(),
-                    total_size_bytes: 10,
-                    part_size_bytes: 6,
-                    total_parts: 2,
-                    chunks_per_part: 1,
-                    next_part_number: 1,
-                    expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
-                });
-            }
-            if path.starts_with(&format!(
-                "/api/content/files/multipart/{upload_id}/parts/"
-            )) {
-                if req.method != "PUT" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                let part = path
-                    .rsplit('/')
-                    .next()
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(1);
-                return RouteAction::json(MultipartPartResponse {
-                    upload_id,
-                    part_number: part,
-                    next_part_number: part + 1,
-                    total_parts: 2,
-                    plaintext_bytes: if part == 1 { 6 } else { 4 },
-                    ciphertext_bytes: if part == 1 { 6 } else { 4 },
-                    uploaded_bytes: if part == 1 { 6 } else { 10 },
-                    total_size_bytes: 10,
-                    complete_ready: part == 2,
-                    resolved_mime_type: None,
-                });
-            }
-            if path
-                == format!("/api/content/files/multipart/{upload_id}/complete")
-            {
-                if req.method != "POST" {
-                    return RouteAction::method_not_allowed(&req.method);
-                }
-                if !req.has_csrf("fixture") {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                let attempt = complete_attempts_route.fetch_add(1, Ordering::AcqRel) + 1;
-                if attempt == 1 {
-                    return RouteAction::json_status(
-                        409,
-                        api_error_with_code("Finalizing", "COMPLETION_IN_PROGRESS"),
-                    )
-                    .with_header("Retry-After", "0");
-                }
-                let mut added = content_file_view(uploaded_file_id, "chunked.txt", "text/plain");
-                added.size_bytes = Some(10);
-                added.preview_kind = Some(myctx_wire::content::PreviewKind::Text);
-                added.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 23, 0, 0, 0);
-                files_doc_route.lock().await.push(added);
-                return RouteAction::from_result((|| -> Result<RouteAction> {
-                    Ok(RouteAction::json(uploaded_file(
-                        uploaded_file_id,
-                        Some(doc_id),
-                        "chunked.txt",
-                        "text/plain",
-                        10,
-                    )?))
-                })());
-            }
-            RouteAction::Continue
-        }
-    })
+        },
+    )
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
@@ -584,12 +587,9 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
         .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
-    page.get_by_role(
-        "heading",
-        Some(NameMatch::contains("Shared household")),
-    )
-    .wait_for()
-    .await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Shared household")))
+        .wait_for()
+        .await?;
 
     // Attachments gallery preview steps from 1/2 -> 2/2 with ArrowRight.
     page.get_by_role("button", Some(NameMatch::exact("Attached files")))

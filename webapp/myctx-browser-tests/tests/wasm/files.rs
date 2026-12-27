@@ -8,7 +8,9 @@ use myctx_browser_tests::fixtures::{
     signed_in_me_builder, space_summary, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
-use myctx_types::{AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, VersionUuid};
+use myctx_types::{
+    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, VersionUuid,
+};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
     ContentOverviewResponse, FileListEntry, FilesResponse, MultipartInitRequest,
@@ -200,8 +202,11 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
 
     let files_fail_once = Arc::new(AtomicBool::new(true));
     let file_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
@@ -375,7 +380,11 @@ async fn choose_file(page: &Page, name: &str, text: &str) -> Result<()> {
         .click()
         .await?;
     page.get_by_label("Choose a file to upload")
-        .set_input_files(&[FilePayload::new(name, "text/plain", text.as_bytes().to_vec())])
+        .set_input_files(&[FilePayload::new(
+            name,
+            "text/plain",
+            text.as_bytes().to_vec(),
+        )])
         .await
 }
 
@@ -400,7 +409,8 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
                 return RouteAction::json(empty_files_response());
             }
             let attached = req.query_param("attach_to").map(|_| document);
-            let answer = uploaded_file(RecordUuid::now_v7(), attached, "lease.txt", "text/plain", 5);
+            let answer =
+                uploaded_file(RecordUuid::now_v7(), attached, "lease.txt", "text/plain", 5);
             posts.lock().await.push(req);
             RouteAction::from_result(answer.map(|file| RouteAction::json_status(201, file)))
         }
@@ -474,9 +484,7 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
         .lock()
         .await
         .iter()
-        .map(|req| {
-            ["space", "prefix", "attach_to", "sensitive"].map(|key| req.query_param(key))
-        })
+        .map(|req| ["space", "prefix", "attach_to", "sensitive"].map(|key| req.query_param(key)))
         .collect();
     let place = |values: [Option<&str>; 4]| values.map(|value| value.map(str::to_owned));
     assert_eq!(
@@ -496,8 +504,11 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
     let page = env.new_page().await?;
     let upload_id = UploadUuid::now_v7();
     sign_in(&page, true).await?;
-    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
-        .await?;
+    page.route_json(
+        "**/api/content/{documents,search}*",
+        empty_documents_response(),
+    )
+    .await?;
     let started: Arc<Mutex<Vec<MultipartInitRequest>>> = Arc::default();
     let starts = Arc::clone(&started);
     page.route("**/api/content/files*", move |req| {
@@ -509,24 +520,30 @@ async fn a_large_file_goes_up_in_parts_and_old_unfinished_uploads_are_gone() -> 
                 };
                 let filename = init.filename.to_string();
                 starts.lock().await.push(init);
-                return RouteAction::from_result(StoreName::parse_strict("primary").map(|store_name| {
-                    RouteAction::json_status(
-                        201,
-                        MultipartInitResponse {
-                            upload_id,
-                            version_id: VersionUuid::now_v7(),
-                            document_id: None,
-                            store_name,
-                            filename,
-                            total_size_bytes: 10,
-                            part_size_bytes: 6,
-                            total_parts: 2,
-                            chunks_per_part: 1,
-                            next_part_number: 1,
-                            expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
-                        },
-                    )
-                }).map_err(Into::into));
+                return RouteAction::from_result(
+                    StoreName::parse_strict("primary")
+                        .map(|store_name| {
+                            RouteAction::json_status(
+                                201,
+                                MultipartInitResponse {
+                                    upload_id,
+                                    version_id: VersionUuid::now_v7(),
+                                    document_id: None,
+                                    store_name,
+                                    filename,
+                                    total_size_bytes: 10,
+                                    part_size_bytes: 6,
+                                    total_parts: 2,
+                                    chunks_per_part: 1,
+                                    next_part_number: 1,
+                                    expires_at: myctx_browser_tests::fixtures::utc_ts(
+                                        2099, 1, 1, 0, 0, 0,
+                                    ),
+                                },
+                            )
+                        })
+                        .map_err(Into::into),
+                );
             }
             if req.url.contains("/parts/") {
                 let last = req.url.ends_with("/2");
@@ -633,9 +650,12 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
         ("Sensitive", "passport.pdf"),
         ("Archived", "old-lease.pdf"),
     ] {
-        page.get_by_role("button", Some(NameMatch::contains("Choose which files to show")))
-            .click()
-            .await?;
+        page.get_by_role(
+            "button",
+            Some(NameMatch::contains("Choose which files to show")),
+        )
+        .click()
+        .await?;
         page.get_by_role("menuitem", Some(NameMatch::exact(label)))
             .click()
             .await?;

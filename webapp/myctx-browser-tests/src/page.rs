@@ -493,8 +493,11 @@ impl Page {
                 .cdp_send("Page.captureScreenshot", json!({ "format": "png" }))
                 .await?;
             let data = shot["data"].as_str().context("screenshot has no data")?;
-            tokio::fs::write(directory.join(format!("{name}-{look}.png")), BASE64.decode(data)?)
-                .await?;
+            tokio::fs::write(
+                directory.join(format!("{name}-{look}.png")),
+                BASE64.decode(data)?,
+            )
+            .await?;
         }
         self.set_viewport_size(1440, 960).await?;
         self.emulate_color_scheme("light").await

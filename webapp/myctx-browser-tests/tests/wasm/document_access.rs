@@ -57,12 +57,9 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
     .await?;
 
     page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
-    page.get_by_role(
-        "heading",
-        Some(NameMatch::contains("Shared household")),
-    )
-    .wait_for()
-    .await?;
+    page.get_by_role("heading", Some(NameMatch::contains("Shared household")))
+        .wait_for()
+        .await?;
 
     // Access panel merges circle-inherited member `lee` and shows Home circle badge + ConfirmModal on unlink.
     page.get_by_role("button", Some(NameMatch::exact("Access and sharing")))
@@ -180,8 +177,11 @@ pub async fn open_document(
 pub async fn serve_document(page: &Page, doc: &ContentDocumentDetailResponse) -> Result<()> {
     let path = format!("**/api/content/records/{}", doc.id);
     page.route_json(format!("{path}*"), doc).await?;
-    page.route_json(format!("{path}/relations*"), empty_relations_response(doc.id))
-        .await?;
+    page.route_json(
+        format!("{path}/relations*"),
+        empty_relations_response(doc.id),
+    )
+    .await?;
     page.route_json(
         format!("{path}/agents"),
         vec![RecordAgentView {
@@ -211,9 +211,12 @@ fn shared_with(
 }
 
 async fn add_bob(page: &Page) -> Result<()> {
-    page.get_by_role("button", Some(NameMatch::exact("Select person to share with")))
-        .click()
-        .await?;
+    page.get_by_role(
+        "button",
+        Some(NameMatch::exact("Select person to share with")),
+    )
+    .click()
+    .await?;
     page.get_by_role("option", Some(NameMatch::contains("bob")))
         .click()
         .await?;
@@ -387,7 +390,11 @@ async fn a_document_becomes_sensitive_and_shows_who_opened_it() -> Result<()> {
     page.route_json(
         format!("**/api/content/records/{DOC}/reads"),
         vec![
-            read("alice", RecordReader::Agent(AgentName::try_new("Claude")?), Some(1))?,
+            read(
+                "alice",
+                RecordReader::Agent(AgentName::try_new("Claude")?),
+                Some(1),
+            )?,
             read("dad", RecordReader::Console, Some(1))?,
             read("dad", RecordReader::UnidentifiedApp, None)?,
         ],
@@ -437,12 +444,21 @@ async fn a_person_who_is_not_an_owner_learns_nothing_more() -> Result<()> {
     // The server leaves out the files that he cannot see.
     doc.files.clear();
     open_access(&env, &page, &doc).await?;
-    page.get_by_text("Assistants see its title").wait_for().await?;
+    page.get_by_text("Assistants see its title")
+        .wait_for()
+        .await?;
 
     let panel = page.locator(".access-panel").inner_text().await?;
-    ["Who opened it", "Mark as", "prefix", "policy.pdf", "codes.pdf", "Add"]
-        .into_iter()
-        .for_each(|hidden| assert!(!panel.contains(hidden), "{hidden} in {panel}"));
+    [
+        "Who opened it",
+        "Mark as",
+        "prefix",
+        "policy.pdf",
+        "codes.pdf",
+        "Add",
+    ]
+    .into_iter()
+    .for_each(|hidden| assert!(!panel.contains(hidden), "{hidden} in {panel}"));
     page.close().await
 }
 

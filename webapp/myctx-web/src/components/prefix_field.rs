@@ -20,9 +20,8 @@ pub struct KnownPrefixes {
 impl KnownPrefixes {
     /// The tree of one space. Without a space, of all of them.
     pub fn tree(self, space: Option<&SpaceName>) -> Vec<PrefixNode> {
-        self.list.with(|list| {
-            prefix_tree(list.iter().filter(|p| space.is_none_or(|s| *s == p.space)))
-        })
+        self.list
+            .with(|list| prefix_tree(list.iter().filter(|p| space.is_none_or(|s| *s == p.space))))
     }
 }
 
@@ -117,8 +116,7 @@ pub fn PrefixField(
     let id = format!("prefix-{}", NEXT_FIELD_ID.fetch_add(1, Ordering::Relaxed));
     let (list_id, note_id) = (format!("{id}-list"), format!("{id}-note"));
     let known = use_context::<KnownPrefixes>();
-    let problem =
-        Memo::new(move |_| value.with(|v| RecordPrefix::try_new(v.as_str()).err()));
+    let problem = Memo::new(move |_| value.with(|v| RecordPrefix::try_new(v.as_str()).err()));
     view! {
         <div class="field">
             <label for=id.clone()>"Prefix"</label>
@@ -168,13 +166,16 @@ mod tests {
                 file_count,
             })
         };
-        let tree = prefix_tree([
-            summary("House", 0, 1)?,
-            summary("House plans", 1, 0)?,
-            summary("Travel/2026/Rome", 1, 2)?,
-            summary("travel", 1, 0)?,
-            summary("House/Boiler", 2, 0)?,
-        ].iter());
+        let tree = prefix_tree(
+            [
+                summary("House", 0, 1)?,
+                summary("House plans", 1, 0)?,
+                summary("Travel/2026/Rome", 1, 2)?,
+                summary("travel", 1, 0)?,
+                summary("House/Boiler", 2, 0)?,
+            ]
+            .iter(),
+        );
         let shown: Vec<_> = tree
             .iter()
             .map(|n| (n.prefix.as_str(), n.has_children, n.documents, n.files))

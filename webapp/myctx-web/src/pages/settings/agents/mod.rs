@@ -1644,5 +1644,6 @@ pub fn AgentsSettingsView(
 }
 
 fn visible_docs_is_empty_note(has_more: bool, is_empty: bool) -> impl IntoView {
-    (!has_more && is_empty).then(|| view! { <EmptyState title="No matching documents or files." /> })
+    (!has_more && is_empty)
+        .then(|| view! { <EmptyState title="No matching documents or files." /> })
 }

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, api_error, approvals_response, empty_overview, future_expiry, signed_in_me, signed_in_me_builder,
-    utc_ts,
+    AGENT_1, AGENT_2, api_error, approvals_response, empty_overview, future_expiry, signed_in_me,
+    signed_in_me_builder, utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid};
@@ -66,11 +66,8 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     let put_checks = Arc::new(Mutex::new(Vec::<(String, bool, Option<i64>, i64)>::new()));
     let force_browse_mismatch = Arc::new(AtomicBool::new(false));
 
-    page.route_json(
-        "**/api/agents/inactive",
-        Vec::<InactiveAgentView>::new(),
-    )
-    .await?;
+    page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
 
     let agent_list = Arc::clone(&agent);
     page.route("**/api/agents", move |_| {
@@ -119,7 +116,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                         role: myctx_types::AclRole::Owner,
                         archived: false,
                         sensitive: false,
-                            circles: Vec::new(),
+                        circles: Vec::new(),
                     });
                 }
                 let rev = agent_detail.lock().await.revision;
@@ -196,11 +193,8 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     let (release_stalled_browse, stalled_browse_rx) = watch::channel(false);
     let (release_delayed_refresh, delayed_refresh_rx) = watch::channel(false);
 
-    page.route_json(
-        "**/api/agents/inactive",
-        Vec::<InactiveAgentView>::new(),
-    )
-    .await?;
+    page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
 
     let agents_get_count_route = Arc::clone(&agents_get_count);
     page.route("**/api/agents", move |_| {
@@ -511,11 +505,8 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connec
         },
     )
     .await?;
-    page.route_json(
-        "**/api/agents/inactive",
-        Vec::<InactiveAgentView>::new(),
-    )
-    .await?;
+    page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
 
     page.route_json("**/api/agents/*/approvals*", approvals_response(Vec::new()))
         .await?;
@@ -529,8 +520,15 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connec
         .wait_for()
         .await?;
     let text = levels.inner_text().await?;
-    assert_eq!(text.matches("Its sign-in allows only: Read.").count(), 1, "{text}");
-    assert!(text.contains("Only find. It always asks for more"), "{text}");
+    assert_eq!(
+        text.matches("Its sign-in allows only: Read.").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("Only find. It always asks for more"),
+        "{text}"
+    );
 
     page.close().await
 }
@@ -545,11 +543,8 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
         .await?;
     page.route_json("**/api/agents", Vec::<AgentView>::new())
         .await?;
-    page.route_json(
-        "**/api/agents/inactive",
-        Vec::<InactiveAgentView>::new(),
-    )
-    .await?;
+    page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
     let saved = Arc::new(AtomicBool::new(false));
     let saved_route = Arc::clone(&saved);
     page.route("**/api/agent-defaults", move |req| {

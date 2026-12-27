@@ -43,7 +43,11 @@ async fn serve_question(
         let (seen, open) = (Arc::clone(&seen), open.clone());
         async move {
             let answered = !seen.lock().await.is_empty();
-            RouteAction::json(if answered { Vec::<OpenQuestionView>::new() } else { open })
+            RouteAction::json(if answered {
+                Vec::<OpenQuestionView>::new()
+            } else {
+                open
+            })
         }
     })
     .await?;
@@ -102,16 +106,41 @@ async fn a_question_for_three_records_is_answered_for_each_of_them() -> Result<(
 
     page.goto(&env.url(&format!("/?question={}", question.id)))
         .await?;
-    page.get_by_role("heading", Some(NameMatch::contains("Research Bot asks for 3 records")))
+    page.get_by_role(
+        "heading",
+        Some(NameMatch::contains("Research Bot asks for 3 records")),
+    )
+    .wait_for()
+    .await?;
+    page.locator("[aria-label='1 open questions']")
         .wait_for()
         .await?;
-    page.locator("[aria-label='1 open questions']").wait_for().await?;
     let row = |title: &str| page.locator(".question-record").filter_has_text(title);
     // What it asked for, and one day, are chosen already. Both levels are there for every record.
-    assert!(row("policy.pdf").get_by_label("Read and replace").is_checked().await?);
-    assert!(row("policy.pdf").get_by_label("One day").is_checked().await?);
-    assert!(row("Alarm code").get_by_label("Only read").is_checked().await?);
-    assert!(!row("Alarm code").get_by_label("Read and edit").is_disabled().await?);
+    assert!(
+        row("policy.pdf")
+            .get_by_label("Read and replace")
+            .is_checked()
+            .await?
+    );
+    assert!(
+        row("policy.pdf")
+            .get_by_label("One day")
+            .is_checked()
+            .await?
+    );
+    assert!(
+        row("Alarm code")
+            .get_by_label("Only read")
+            .is_checked()
+            .await?
+    );
+    assert!(
+        !row("Alarm code")
+            .get_by_label("Read and edit")
+            .is_disabled()
+            .await?
+    );
     row("Alarm code")
         .get_by_text("Sensitive document in alice. Shared with bob")
         .wait_for()
@@ -119,14 +148,30 @@ async fn a_question_for_three_records_is_answered_for_each_of_them() -> Result<(
     button(&page, "Allow all 3").wait_for().await?;
 
     // One click takes a record out, and the keyboard changes a time.
-    row("Home insurance").locator("input[type=checkbox]").click().await?;
-    row("Home insurance").get_by_text("Not allowed").wait_for().await?;
+    row("Home insurance")
+        .locator("input[type=checkbox]")
+        .click()
+        .await?;
+    row("Home insurance")
+        .get_by_text("Not allowed")
+        .wait_for()
+        .await?;
     row("policy.pdf").get_by_label("Only read").check().await?;
-    row("Alarm code").get_by_label("One day").press("ArrowRight").await?;
-    assert!(row("Alarm code").get_by_label("Until I end it").is_checked().await?);
+    row("Alarm code")
+        .get_by_label("One day")
+        .press("ArrowRight")
+        .await?;
+    assert!(
+        row("Alarm code")
+            .get_by_label("Until I end it")
+            .is_checked()
+            .await?
+    );
     button(&page, "Allow 2 of 3").click().await?;
 
-    page.get_by_text("Alarm code: read until you end it").wait_for().await?;
+    page.get_by_text("Alarm code: read until you end it")
+        .wait_for()
+        .await?;
     page.get_by_text(NameMatch::contains("policy.pdf: read until tomorrow,"))
         .wait_for()
         .await?;
@@ -150,8 +195,13 @@ async fn a_question_for_three_records_is_answered_for_each_of_them() -> Result<(
             ],
         }]
     );
-    page.locator("[aria-label='1 open questions']").wait_for_detached().await?;
-    assert_eq!(page.eval_json("document.activeElement.textContent").await?, "Allowed");
+    page.locator("[aria-label='1 open questions']")
+        .wait_for_detached()
+        .await?;
+    assert_eq!(
+        page.eval_json("document.activeElement.textContent").await?,
+        "Allowed"
+    );
     page.close().await
 }
 
@@ -174,7 +224,12 @@ async fn a_question_for_one_record_offers_only_what_has_an_effect() -> Result<()
     page.get_by_role("heading", Some(NameMatch::contains("asks for 1 record")))
         .wait_for()
         .await?;
-    assert_eq!(page.locator(".question input[type=checkbox]").count().await?, 0);
+    assert_eq!(
+        page.locator(".question input[type=checkbox]")
+            .count()
+            .await?,
+        0
+    );
     assert!(page.get_by_label("Only read").is_checked().await?);
     assert!(page.get_by_label("Read and edit").is_disabled().await?);
     assert!(page.get_by_label("10 minutes").is_checked().await?);
@@ -182,10 +237,15 @@ async fn a_question_for_one_record_offers_only_what_has_an_effect() -> Result<()
     assert!(page.get_by_label("Until I end it").is_disabled().await?);
 
     button(&page, "Deny").click().await?;
-    page.get_by_text(NameMatch::contains("cannot ask for this again until tomorrow,"))
-        .wait_for()
-        .await?;
-    assert_eq!(*answers.lock().await, vec![AnswerQuestionRequest { allow: Vec::new() }]);
+    page.get_by_text(NameMatch::contains(
+        "cannot ask for this again until tomorrow,",
+    ))
+    .wait_for()
+    .await?;
+    assert_eq!(
+        *answers.lock().await,
+        vec![AnswerQuestionRequest { allow: Vec::new() }]
+    );
     page.close().await
 }
 
@@ -207,12 +267,22 @@ async fn a_question_shows_no_links_of_the_assistant_and_nothing_after_another_ta
     let why = page.locator(".question-why");
     why.wait_for().await?;
     assert!(why.inner_text().await?.contains(words));
-    assert_eq!(page.locator(".question-why b, .question-why a").count().await?, 0);
+    assert_eq!(
+        page.locator(".question-why b, .question-why a")
+            .count()
+            .await?,
+        0
+    );
 
     button(&page, "Allow all 3").click().await?;
-    page.get_by_text("This question is no longer open.").wait_for().await?;
+    page.get_by_text("This question is no longer open.")
+        .wait_for()
+        .await?;
     let text = page.locator("body").inner_text().await?;
-    assert!(!text.contains("Alarm code") && !text.contains("Research Bot"), "{text}");
+    assert!(
+        !text.contains("Alarm code") && !text.contains("Research Bot"),
+        "{text}"
+    );
     page.close().await
 }
 
@@ -227,7 +297,9 @@ async fn a_record_that_went_away_is_not_called_allowed() -> Result<()> {
     page.goto(&env.url(&format!("/?question={}", question.id)))
         .await?;
     button(&page, "Allow all 3").click().await?;
-    page.get_by_text("Alarm code: no longer available").wait_for().await?;
+    page.get_by_text("Alarm code: no longer available")
+        .wait_for()
+        .await?;
     page.get_by_text(NameMatch::contains("Home insurance: read until tomorrow,"))
         .wait_for()
         .await?;
@@ -284,25 +356,32 @@ async fn serve_agent(
     // Every change of approvals and denials, with the lists that it leaves.
     let decided = Arc::new(Mutex::new(decided));
     let log = Arc::clone(&changes);
-    page.route(format!("**/api/agents/{AGENT_1}/{{approvals,denials}}*"), move |req| {
-        let (decided, log) = (Arc::clone(&decided), Arc::clone(&log));
-        async move {
-            let mut decided = decided.lock().await;
-            if req.method == "GET" {
-                let mut shown = decided.clone();
-                if req.query_param("limit").is_some() {
-                    shown.approvals.truncate(3);
+    page.route(
+        format!("**/api/agents/{AGENT_1}/{{approvals,denials}}*"),
+        move |req| {
+            let (decided, log) = (Arc::clone(&decided), Arc::clone(&log));
+            async move {
+                let mut decided = decided.lock().await;
+                if req.method == "GET" {
+                    let mut shown = decided.clone();
+                    if req.query_param("limit").is_some() {
+                        shown.approvals.truncate(3);
+                    }
+                    return RouteAction::json(shown);
                 }
-                return RouteAction::json(shown);
+                let path = req.url.split('/').skip(6).collect::<Vec<_>>().join("/");
+                decided.approvals.retain(|row| {
+                    path != "approvals" && !path.ends_with(&row.record_id.to_string())
+                });
+                decided
+                    .denied
+                    .retain(|row| !path.ends_with(&row.record_id.to_string()));
+                decided.total = i64::try_from(decided.approvals.len()).unwrap_or(0);
+                log.lock().await.push(path);
+                RouteAction::json(EndedApprovalsResponse { ended: 1 })
             }
-            let path = req.url.split('/').skip(6).collect::<Vec<_>>().join("/");
-            decided.approvals.retain(|row| path != "approvals" && !path.ends_with(&row.record_id.to_string()));
-            decided.denied.retain(|row| !path.ends_with(&row.record_id.to_string()));
-            decided.total = i64::try_from(decided.approvals.len()).unwrap_or(0);
-            log.lock().await.push(path);
-            RouteAction::json(EndedApprovalsResponse { ended: 1 })
-        }
-    })
+        },
+    )
     .await?;
     Ok((agent, changes))
 }
@@ -318,7 +397,9 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
     page.get_by_text("Nothing. It asks when it needs a record.")
         .wait_for()
         .await?;
-    let files = page.locator(".agent-levels fieldset").filter_has_text("Ordinary files");
+    let files = page
+        .locator(".agent-levels fieldset")
+        .filter_has_text("Ordinary files");
     assert!(files.get_by_label("Read").is_checked().await?);
     files.get_by_label("Read").press("ArrowLeft").await?;
     page.get_by_text("Access updated.").wait_for().await?;
@@ -335,7 +416,10 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
         .await?;
     assert!(files.get_by_label("Edit").is_checked().await?);
     let saved = agent.lock().await.clone();
-    assert_eq!((saved.documents, saved.files), (RecordLevel::Edit, RecordLevel::Edit));
+    assert_eq!(
+        (saved.documents, saved.files),
+        (RecordLevel::Edit, RecordLevel::Edit)
+    );
 
     // Somebody else changed it meanwhile, so the page shows what is true.
     {
@@ -343,7 +427,9 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
         agent.revision += 1;
         agent.documents = RecordLevel::Find;
     }
-    let documents = page.locator(".agent-levels fieldset").filter_has_text("Ordinary documents");
+    let documents = page
+        .locator(".agent-levels fieldset")
+        .filter_has_text("Ordinary documents");
     documents.get_by_label("Read").click().await?;
     page.get_by_text("Access changed.").wait_for().await?;
     assert_eq!(agent.lock().await.documents, RecordLevel::Find);
@@ -381,14 +467,24 @@ async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()
         .await?;
     let every = page.get_by_role(
         "link",
-        Some(NameMatch::exact("Everything Research Bot is allowed to open (4)")),
+        Some(NameMatch::exact(
+            "Everything Research Bot is allowed to open (4)",
+        )),
     );
     every.wait_for().await?;
     let recent = page.locator(".approvals").inner_text().await?;
-    assert!(recent.contains("Read and edit") && recent.contains("Read and replace"), "{recent}");
-    assert!(recent.contains("Never read") && !recent.contains("Tax number"), "{recent}");
+    assert!(
+        recent.contains("Read and edit") && recent.contains("Read and replace"),
+        "{recent}"
+    );
+    assert!(
+        recent.contains("Never read") && !recent.contains("Tax number"),
+        "{recent}"
+    );
 
-    button(&page, "Let it ask again for School login").click().await?;
+    button(&page, "Let it ask again for School login")
+        .click()
+        .await?;
     page.get_by_text("School login").wait_for_detached().await?;
     button(&page, "End access to Alarm code").click().await?;
     page.get_by_text("Alarm code").wait_for_detached().await?;
@@ -413,6 +509,8 @@ async fn approvals_end_and_a_denied_record_can_be_asked_for_again() -> Result<()
     page.get_by_role("link", Some(NameMatch::contains("Back to Research Bot")))
         .click()
         .await?;
-    page.get_by_text("What it may do without asking").wait_for().await?;
+    page.get_by_text("What it may do without asking")
+        .wait_for()
+        .await?;
     page.close().await
 }

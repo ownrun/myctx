@@ -652,12 +652,17 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     assert_eq!(ordinary["documents"][0]["id"], json!(public));
     // The person finds the file in the console by its meaning too, but not in a list of documents.
     let console = async |path: &str| -> Result<Value> {
-        let found = alice.get_json(&format!("/api/content/{path}q=expenses")).await?;
+        let found = alice
+            .get_json(&format!("/api/content/{path}q=expenses"))
+            .await?;
         Ok(found["documents"].clone())
     };
     let found = console("search?").await?;
     assert_eq!(found[0]["match_type"], "semantic");
-    assert_eq!((&found[0]["id"], &found[0]["kind"]), (&json!(public), &json!("file")));
+    assert_eq!(
+        (&found[0]["id"], &found[0]["kind"]),
+        (&json!(public), &json!("file"))
+    );
     assert_eq!(console("search?kind=file&").await?, found);
     assert_eq!(console("search?kind=document&").await?, json!([]));
     assert_eq!(console("documents?").await?, json!([]));

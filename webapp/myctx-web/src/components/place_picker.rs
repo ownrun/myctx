@@ -2,7 +2,9 @@ use leptos::prelude::*;
 use myctx_types::{RecordPrefix, RecordPrefixError, SpaceName};
 
 use super::prefix_field::PrefixField;
-use crate::ui::{DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, IconName, format_place};
+use crate::ui::{
+    DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, IconName, format_place,
+};
 
 /// Where a record is: its space and prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +57,9 @@ impl PlaceChoice {
     pub fn chosen(self) -> Result<Place, RecordPrefixError> {
         Ok(Place {
             space: self.space.get(),
-            prefix: self.prefix.with(|prefix| RecordPrefix::try_new(prefix.as_str()))?,
+            prefix: self
+                .prefix
+                .with(|prefix| RecordPrefix::try_new(prefix.as_str()))?,
         })
     }
 }
@@ -83,7 +87,11 @@ pub fn PlacePicker(
                 let mine = space == home;
                 DropdownOption::new(space.as_str(), space.as_str())
                     .detail(if mine { "Personal" } else { "Circle" })
-                    .icon(if mine { IconName::User } else { IconName::Users })
+                    .icon(if mine {
+                        IconName::User
+                    } else {
+                        IconName::Users
+                    })
                     .checked(space == current)
             })
             .collect::<Vec<_>>()

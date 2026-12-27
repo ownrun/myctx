@@ -679,12 +679,7 @@ pub fn shared_household_doc(
     f2.preview_kind = Some(PreviewKind::Text);
     f2.created_at = Timestamp::constant(1_797_760_860, 0);
 
-    let mut doc = document_detail(
-        doc_id,
-        "family",
-        "Shared household",
-        "Household notes",
-    )?;
+    let mut doc = document_detail(doc_id, "family", "Shared household", "Household notes")?;
     doc.version = 2;
     doc.revision = 2;
     doc.created_at = Timestamp::constant(1_797_674_400, 0);

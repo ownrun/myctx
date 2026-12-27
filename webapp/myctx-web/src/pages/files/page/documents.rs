@@ -36,7 +36,10 @@ pub(super) fn DocumentsSection(file: FilePage) -> impl IntoView {
             "Attached.",
             move |link| {
                 picking.set(false);
-                offer.set(link.cannot_see.and_then(|others| SharingOffer::share_file(&this, others)));
+                offer.set(
+                    link.cannot_see
+                        .and_then(|others| SharingOffer::share_file(&this, others)),
+                );
                 file.reload.run(());
             },
         );
