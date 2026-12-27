@@ -834,7 +834,7 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
 | Description of a sensitive file, all versions | Encrypted |
 | What is made from a sensitive text or file: words for the search, previews, the text of pages, vectors | Not kept |
 | Title, prefix, tags, dates and file name of every record | Readable, because they are how a record is found |
-| Reason of a change and note on a link | Readable. They can hold something private, so the console says it where they are written |
+| Reason of a change and note on a link | Readable. They can hold something private, so the console [will say it](#three-things) where they are written |
 | Texts of ordinary records | Readable |
 | Logins of connected services | Encrypted, with the [same key](#keys) |
 
@@ -851,13 +851,13 @@ The rule: **PostgreSQL never gets a readable text of a sensitive record.**
 - **The same text of the same record always looks the same when it is encrypted**, because the nonce is made from the
   text with a secret key. So PostgreSQL sees whether a save changed the text, without knowing it, and a bad random
   number cannot break the encryption. The price: someone with a copy of the database sees that a record has its old
-  text again, but not what it says. The quota counts the length of the readable text.
+  text again, but not what it says. They also see how long each text is. The quota counts this length.
 - **No model gets a sensitive text, also not one on the same server.** A vector says what a text is about, so it would
   have to be encrypted too, and then PostgreSQL could not search it.
 - Making a record sensitive or ordinary changes all its versions in one transaction. An owner may not see the
   versions from before they got access. So a function of its own gives the server all of them, only for this,
   and the server never shows them. Text that came with an import is gone after that, also if the record
-  becomes ordinary again. The console says so before.
+  becomes ordinary again. The console [will say so](#three-things) before.
 - **The upgrade never gives PostgreSQL a readable field.** Today it does: the server decrypts the fields, and
   the migration puts them together in SQL. This moves into the server, which sends only encrypted texts.
 - A server without the keys has no sensitive records and no connected sources. The upgrade stops if there are secret
@@ -917,10 +917,12 @@ flowchart LR
   [page](#make-the-recovery-key) will require it before the first record can be sensitive.
 - Someone with an encrypted file store can use the same two keys.
 - **The server proves that it sealed the database key.** Beside the sealed key is a proof that only the server key can
-  make, and the server refuses a sealed key without it. So nobody who can write to the database can put in a key that
-  they know. Everything stays in one row, and no setting has to match it. File stores keep the commitments in their
-  settings, as today. With only the recovery key there is nothing to check the proof with, so after a lost server key
-  the person has to trust the backup that they restore.
+  make, and the server refuses a sealed key without it. So nobody who can write to the database can put in a key of
+  their own. The proof does not say that a sealed key is the newest one. **So a new database key always comes with a new
+  server key.** Otherwise someone could put back the old, leaked one, and the server would accept it. Everything stays
+  in one row, and no setting has to match it. File stores keep the commitments in their settings, as today. With only
+  the recovery key there is nothing to check the proof with, so after a lost server key the person has to trust the
+  backup that they restore.
 - The sealed database key lists inside for whom it is sealed. Otherwise nobody can see from outside whether the recovery
   key can open it. File stores get the same later.
 - **Texts and logins share one key.** A password and a passport number need the same protection, and the same
@@ -937,11 +939,12 @@ flowchart LR
 | Server key lost | Make a new one and seal the data keys again with the recovery key: `myctx db key reseal --recovery-key-file` | Readable |
 | Recovery key lost | Make a new one, seal the data keys again and make a new backup | Readable. Older backups can be opened only with the server key of their time |
 | Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
-| One of them leaked | Replace it, make new data keys and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Delete old backups and change the passwords | Readable. Copies that were already taken stay open |
+| One of them leaked | Replace it. Make new data keys, always with a new server key, and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Delete old backups and change the passwords | Readable. Copies that were already taken stay open. In the first version, later ones too |
 
 - **The first version cannot make a new database key.** After a leak, the person seals it for a new server or recovery
-  key, changes the passwords and deletes the old backups. Whoever copied the old key can still open what was encrypted
-  with it.
+  key, changes the passwords and deletes the old backups. **That does not lock a thief out.** The database key stays
+  the same, so whoever opened it once, with a stolen key and a copy of the database, can open every copy, also a later
+  one with the changed passwords in it. The guide must say so.
 - The server is stopped while data is encrypted again. The old data key is removed only after every version and
   login was opened with the new one, and after a new backup.
 - A backup from before a leak brings the leaked data keys back. After restoring one, they are replaced again.
@@ -1024,10 +1027,15 @@ who opens the backup can read everything in it.
 Copies from before a record became sensitive still hold its text in readable form. So do the log of PostgreSQL
 and unused space in its files, until they are written over. **A password that leaked must still be changed.**
 
+<a name="three-things"></a>
+
 ### 8.4 Three things that must come with it
 
 A lost note is worse than a readable one. **Encryption is not released without all three.** A command to test the
-recovery key and the notes in the guide are there. The two hints in the console and the test on an empty server are not.
+recovery key, the notes in the guide and the hints in the console of 2 and 3 are there. The
+[test on an empty server](https://github.com/ownrun/myctx/issues/377) is not. Two smaller hints in the console are also
+missing: that reasons and notes on links stay readable, and that making a record sensitive deletes text that came with
+an import.
 
 1. **The recovery is tested, not assumed.** A database key cannot be made without a recovery key, and `myctx db key show`
    lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. It cannot
@@ -1078,6 +1086,7 @@ server can then encrypt the texts again with new keys. Old backups would still o
 - The web part cannot get a data key from the key keeper, and too many requests are refused.
 - With the key keeper and without the server key, myctx starts, ordinary texts work, and nothing sensitive is saved.
   After `myctx keys unlock` everything works. Without the key keeper, myctx does not start.
-- A sealed database key without the right proof is refused, and a files key that does not match its commitment.
+- A sealed database key without the right proof is refused, also the one from before a new database key. So is a files
+  key that does not match its commitment.
 - After a lost server key, a new one opens everything. After a leak, the old data keys open nothing new.
 - Making a record sensitive and ordinary again keeps every version of its text.
