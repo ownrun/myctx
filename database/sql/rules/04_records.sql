@@ -296,9 +296,9 @@ BEGIN
   -- trg_record_circles_after_delete_space_sync already changed the circles.
   IF pg_trigger_depth() > 1 THEN RETURN NULL; END IF;
   DELETE FROM context.record_circles WHERE record_id = NEW.id AND circle = OLD.space;
-  -- The trigger on record_circles adds the owners.
+  -- The trigger on record_circles adds the owners, and refuses a circle that somebody has just archived.
   INSERT INTO context.record_circles (record_id, circle, access)
-  SELECT NEW.id, c.name, 'write' FROM context.circles c WHERE c.name = NEW.space AND c.archived_at IS NULL
+  SELECT NEW.id, c.name, 'write' FROM context.circles c WHERE c.name = NEW.space
   ON CONFLICT (record_id, circle) DO NOTHING;
   RETURN NULL;
 END;

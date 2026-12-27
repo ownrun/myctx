@@ -717,6 +717,62 @@ async fn two_uploads_do_not_deadlock_on_the_quota() -> Result<()> {
     .await
 }
 
+// The policies let a move that waited see the circle as it was before the wait.
+#[tokio::test]
+async fn a_document_cannot_move_to_a_circle_that_was_just_archived() -> Result<()> {
+    const MOVE: &str = "UPDATE context.records SET space = 'trip' WHERE title = 'Plan'";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("INSERT INTO context.circles (name) VALUES ('trip')")
+            .await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Plan')")
+            .await?;
+        tx.commit().await?;
+
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        save.execute("SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New') FROM context.records")
+            .await?;
+        let mut archive = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        archive
+            .execute("UPDATE context.circles SET archived_at = now() WHERE name = 'trip'")
+            .await?;
+        let mut moved = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (saved, result) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    archive.commit().await?;
+                    save.commit().await
+                },
+                moved.execute(MOVE)
+            )
+        })
+        .await
+        .context("the move never waited")?;
+        saved?;
+        let error = result.err().context("moved to an archived circle")?;
+        anyhow::ensure!(
+            error.as_database_error().and_then(|e| e.code()).as_deref() == Some("23514"),
+            "unexpected refusal: {error}"
+        );
+        moved.rollback().await?;
+
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("UPDATE context.circles SET archived_at = NULL WHERE name = 'trip'")
+            .await?;
+        assert_eq!(tx.execute(MOVE).await?.rows_affected(), 1);
+        tx.commit().await?;
+        let shared: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_circles")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(shared, 1);
+        Ok(())
+    })
+    .await
+}
+
 // Ben leaves the circle while Ana saves a document of the circle, or uploads to one.
 #[tokio::test]
 async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> Result<()> {
