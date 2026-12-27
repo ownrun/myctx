@@ -12,47 +12,53 @@ document. This does not fit how people use files:
 | --- | --- |
 | A file cannot be shared or moved alone | Mom keeps all scans of the house in one document. She wants to give Harvey only the lease |
 | Using a file twice needs a copy | The scan of a passport belongs to "Dad's passport" and to "Visa application" |
-| A field is always secret | The country of a passport is not secret, so it ends up in the text |
+| There is no place to sort things into | A document with hundreds of scans is used as a folder |
 | Protection covers a part, not the whole | The passport number is locked, and the scan beside it shows it |
 | Nothing can be deleted | A password saved in the wrong document stays in the history |
 | A file cannot be renamed | It needs a new upload |
 
 ## 2. Decision
 
-| Thing | What it is | Stands alone |
-| --- | --- | --- |
-| **Document** | What people write: title, text, tags, dates and fields | Yes |
-| **File** | What they received or scanned: name, description, contents | Yes |
-| **Field** | A detail of a document, such as `number` or `country` | No |
+**Documents and files are two kinds of the same thing, an item.** One base table holds what they
+share, and each kind adds its own part:
 
-Documents and files are both **items**. Each item has its own space, people, circles, archive and
-mark, under one set of rules. For example:
+| Every item has | Only a document | Only a file |
+| --- | --- | --- |
+| Place: a space and a folder | Title, text, tags, dates | Name, description |
+| People and circles it is shared with | Versions of the text | Versions of the contents |
+| Mark, archive and trash | Attached files | Documents it is attached to |
+
+For example:
 
 ```mermaid
 flowchart TB
-    accTitle: Documents, files and fields
-    accDescr: The document Dad's passport contains a plain field and a marked field. Two scans are attached to it. The front scan is also attached to the document Visa application. The file lease.pdf is attached to nothing.
-    subgraph P["Document: Dad's passport"]
-        direction LR
-        P1["Field<br>country<br>(plain)"]
-        P2["Field<br>number<br>(marked)"]
+    accTitle: Folders, documents, files and attachments
+    accDescr: Mom's space has the folders Travel and House. Travel holds the document Dad's passport, the document Visa application and the file scan-front.pdf. The file is attached to both documents. House holds the file lease.pdf, which is attached to nothing.
+    subgraph S["Space: Mom"]
+        subgraph T["Folder: Travel"]
+            P["Document:<br>Dad's passport"]
+            V["Document:<br>Visa application"]
+            F(["File:<br>scan-front.pdf"])
+        end
+        subgraph H["Folder: House"]
+            L(["File:<br>lease.pdf<br>(on no document)"])
+        end
     end
-    V["Document:<br>Visa application"]
-    B(["File:<br>scan-back.pdf"])
-    F(["File:<br>scan-front.pdf"])
-    L(["File:<br>lease.pdf<br>(on no document)"])
-    P ---|attached| B
     P ---|attached| F
     V ---|attached| F
     classDef document fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef file fill:#dcfce7,stroke:#15803d,color:#111827
-    classDef field fill:#fef9c3,stroke:#a16207,color:#111827
+    classDef folder fill:#f3f4f6,stroke:#6b7280,color:#111827
+    classDef space fill:#ffffff,stroke:#6b7280,color:#111827
     class P,V document
-    class B,F,L file
-    class P1,P2 field
+    class F,L file
+    class T,H folder
+    class S space
+    linkStyle default stroke:#15803d
 ```
 
-Documents are blue, files are green. The yellow fields are inside their document and cannot leave it.
+Documents are blue, files are green. A folder says where an item is. An attachment says what belongs
+together, also across folders.
 
 ### 2.1 Attaching gives no access
 
@@ -83,7 +89,8 @@ Sharing is offered, and never done or preselected:
 | Share a document that has files | "It has 3 files that Bob cannot see. Share them too?" |
 | Stop sharing a document | "Bob can still see 3 of its files. Stop sharing them too?" |
 
-- A new file is private to the person who uploads it.
+- A new file goes to the place that the person picks, and to their own space if they pick none.
+  Something placed in the space of a circle is shared with this circle, as today.
 - Only an owner of a file can share it. The count in a question covers only files that the person
   who is asked can share.
 - MCP tools say who cannot see the file. Sharing it is a separate call that the person asks for.
@@ -93,14 +100,14 @@ Sharing is offered, and never done or preselected:
 
 ### 2.2 Versions and names
 
-A document, a file and a field each have their own versions. A version never changes. A new one is
+Documents, files and secret fields each have their own versions. A version never changes. A new one is
 added, and the one before it stays in the history.
 
 | | Makes a new version | Makes none |
 | --- | --- | --- |
-| **Document** | Saving another title, text, tag or date | Sharing, attaching, marking, archiving or moving it. Today the last two make one |
-| **File** | An explicit Replace, or restoring an earlier version | Renaming, a new description, sharing, attaching or marking it |
-| **Field** | Saving another value | Saving the same value again |
+| **Document** | Saving another title, text, tag or date | Sharing, attaching, marking, archiving or moving it. Today archiving and moving to another space make one |
+| **File** | An explicit Replace, or restoring an earlier version | Renaming, a new description, sharing, attaching, moving or marking it |
+| **Secret field** | Saving another value | Saving the same value again |
 
 For example, Mom replaces a lease with the signed one, and later goes back to the first:
 
@@ -132,16 +139,19 @@ flowchart LR
 
 ### 2.3 "Secret" becomes a mark for assistants
 
-A document, a file or a field can be marked. An assistant sees its title or name, and must ask
-before it reads the content. Each read is recorded. People with access see it in the console.
+A document or a file can be marked. An assistant sees its title or name, and must ask before it
+reads the content. Each read is recorded. People with access see it in the console.
 
-- Each mark stands for itself. Marking a document covers its text and fields, and offers to mark
-  its files.
+- Each mark stands for itself. Marking a document covers its text, and offers to mark its files.
 - Marked content is not in the search results or previews of assistants. It is not sent to another
   service for search by meaning.
 - **The mark is not encryption.** It does not protect against someone with a copy of the database.
-- Values of marked fields stay encrypted, because passwords are kept there. Plain fields are not
-  encrypted. Files are encrypted by their store, as in [decision 0003](0003-blob-encryption.md).
+  Files are encrypted by their store, as in [decision 0003](0003-blob-encryption.md).
+
+**Secret fields stay as they are, and nothing is added to them.** A field locks and encrypts one
+value, such as a password, while the text around it stays open. An assistant asks for that value
+only. Nobody has to use fields: details go in the text, the expiry goes in the end date, and a whole
+document can be marked. In the tables a field belongs to an item, so it is not tied to documents.
 
 ### 2.4 Archive and delete
 
@@ -191,19 +201,36 @@ The console says what deleting cannot do: backups keep a copy until they expire,
 assistants may have copied it, and an import can bring it back. **A password that leaked must still
 be changed.**
 
-### 2.5 Tables
+### 2.5 Folders
+
+- **An item is in one folder, or at the top of its space.** Folders can be inside folders.
+- **A folder gives no access.** It sorts the items of one space. Everybody who can write in the space
+  can create, rename and move its folders.
+- Someone who got a single item from another space finds it under "Shared with me". They do not see
+  the folder or its name.
+- "Share everything in this folder" is offered as one action on the items that are in it now. It
+  does not cover what is added later. For that, put the folder in the space of a circle.
+- Moving an item to another folder changes only its place. Moving it to another space changes who
+  can see it, and stays a separate action for owners.
+- Only an empty folder can be deleted.
+- Tags stay. An item has one folder and many tags.
+- Search can be limited to a folder, and results show the path, such as `Travel/2026`.
+
+### 2.6 Tables
 
 The picture shows the important columns, not all of them.
 
 ```mermaid
 erDiagram
-    accTitle: Tables for items, fields, versions and contents
-    accDescr: An item is a document or a file and holds access, mark, archive and trash. Documents have fields and earlier versions. Attachments join documents and files. Files have versions that point to stored contents. Fields have versions that hold a value.
+    accTitle: Tables for items, folders, versions and contents
+    accDescr: An item is a document or a file and holds place, access, mark, archive and trash. It can be in a folder, and a folder can be in a folder. Documents have earlier versions. Attachments join documents and files. Files have versions that point to stored contents. An item can have secret fields, and their versions hold an encrypted value.
     items ||--o{ item_members : "shared with"
     items ||--o{ item_circles : "shared with"
     items ||--o| documents : "is a"
     items ||--o| files : "is a"
-    documents ||--o{ fields : contains
+    folders |o--o{ items : "place of"
+    folders |o--o{ folders : "is in"
+    items ||--o{ fields : "secret values"
     documents ||--o{ attachments : has
     files ||--o{ attachments : "is on"
     documents ||--o{ document_versions : "earlier texts"
@@ -214,9 +241,16 @@ erDiagram
         uuid id PK
         text kind "document or file"
         text space
+        uuid folder_id FK "empty means top"
         boolean ask_first "the mark"
         timestamp archived_at
         timestamp deleted_at "in the trash since"
+    }
+    folders {
+        uuid id PK
+        text space
+        uuid parent_id FK "empty means top"
+        text name
     }
     item_members {
         uuid item_id FK
@@ -251,9 +285,8 @@ erDiagram
     }
     fields {
         uuid id PK
-        uuid document_id FK
+        uuid item_id FK
         text name
-        boolean ask_first "the mark"
         timestamp archived_at
         timestamp deleted_at
     }
@@ -277,7 +310,7 @@ erDiagram
         uuid id PK "exact version"
         uuid field_id FK
         integer revision "1, 2, 3"
-        text value "encrypted if marked"
+        text value "always encrypted"
         timestamp replaced_at "empty means current"
         timestamp deleted_at
     }
@@ -289,7 +322,8 @@ erDiagram
 
 | Column | Why it matters |
 | --- | --- |
-| `items.id` | Sharing, the mark, archive and trash point to it. They apply to all versions |
+| `items.id` | Sharing, place, the mark, archive and trash belong to it. They apply to all versions |
+| `items.folder_id` | The place. The folder must be in the same space, and the database checks it. Renaming a folder changes one row |
 | `file_versions.id`, `field_versions.id` | One exact version. An approval of an assistant points to it, so it ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
@@ -300,7 +334,7 @@ Compared with today:
 
 | Table | Change |
 | --- | --- |
-| `items`, `attachments` | New |
+| `items`, `folders`, `attachments` | New |
 | `item_members`, `item_circles` | The sharing tables of documents, now also for files |
 | `documents` | Space and archive move to `items`. The current text stays here, so search reads one table |
 | `document_versions` | New. Earlier texts are in the change log today |
@@ -321,7 +355,7 @@ Each step is its own pull request:
    document, with the same dates. Nobody gains or loses access. The limits of assistants are copied
    too.
 4. Files without a document, attaching and sharing one file, in the console and in MCP tools.
-5. Plain fields, as text.
+5. Folders.
 6. Document versions in their own table, then the mark for a whole document.
 
 ## 4. Alternatives
@@ -330,6 +364,17 @@ Each step is its own pull request:
   file still cannot be on two documents, and a folder of scans becomes many empty documents.
 - **Attaching gives access.** Less to click, but adding a file to a shared document would show it
   to people nobody thought of, and access would depend on every document it is on.
+- **Separate tables for documents and files, without a base table.** Sharing, place, the mark,
+  archive and trash would exist twice, and the two would grow apart.
+- **A path as text on each item, such as `Travel/2026`.** Needs no table. But renaming a folder
+  changes every item in it, a folder cannot be empty, and things are found by a name instead of an
+  ID ([decision 0014](0014-ids-not-names.md)).
+- **Folders that give access.** Familiar from cloud drives, but moving an item would silently change
+  who sees it. [Decision 0001](0001-access-model.md) rejected this too. A circle does it openly.
+- **Fields that are not secret.** The text, the end date and tags already hold such details. They can
+  be added later with one column.
+- **No fields at all.** A whole document would be locked to protect one number, an assistant would
+  get all of it, and encrypting its text would have to be built.
 - **Make every field its own encrypted document.** Its context would be in another document, and
   each search would need an exception for it.
 - **Use a password manager for secrets.** An assistant works when nobody is there to unlock it.
@@ -358,5 +403,3 @@ Each step is its own pull request:
 - How do the Docker installations run `myctx gc` every day?
 - Until document versions have their own table, earlier texts are only in the change log. Can step 2
   delete a whole document but not one of its earlier versions?
-- A version never changes. When a plain field gets the mark, its earlier values are not encrypted.
-  Are they encrypted in place, as an exception, or are all values encrypted from the start?
