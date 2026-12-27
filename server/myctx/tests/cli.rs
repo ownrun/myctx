@@ -87,6 +87,34 @@ fn healthcheck_ignores_the_proxy_environment() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_crash_cannot_dump_the_memory() -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?.to_string();
+    let (sender, connected) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(listener.accept()));
+    let dir = TestTempDir::new("cli-core-dump")?;
+    // The command waits for an answer that never comes, so it is still running below.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_myctx"))
+        .current_dir(dir.path())
+        .args(["healthcheck", "--addr", &addr])
+        .spawn()?;
+    let connection = connected.recv_timeout(std::time::Duration::from_secs(30));
+    let process = format!("/proc/{}", child.id());
+    let user = fs::metadata(&process);
+    let memory = fs::metadata(format!("{process}/mem"));
+    child.kill()?;
+    child.wait()?;
+    let _open = connection??;
+    // Linux gives the files of a process that it must not dump to root.
+    assert_ne!(user?.uid(), 0, "run this test as an ordinary user");
+    assert_eq!(memory?.uid(), 0);
+    Ok(())
+}
+
 #[test]
 fn backup_manifest_needs_a_configuration_file() -> Result<()> {
     let dir = TestTempDir::new("cli-manifest")?;
