@@ -2,6 +2,7 @@
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
+\ir ../../helpers/blob.sql
 INSERT INTO context.users (username) VALUES ('s_alice'), ('s_bob'), ('s_carol');
 DO $$
 DECLARE
@@ -67,6 +68,17 @@ BEGIN
   PERFORM set_config('myctx.agent_id', repeat('a', 64), true), set_config('myctx.scopes', 'context:read,vault:read,vault:write', true);
   IF NOT context.has_contents(alice_doc, sha) THEN
     RAISE EXCEPTION 'an import would add an archived sensitive file again';
+  END IF;
+  -- The same for contents that were replaced, and for a file in the trash.
+  PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);
+  bob_file := pg_temp.file(alice_doc, 'draft.pdf', 'application/pdf', pg_temp.blob('draft'));
+  PERFORM pg_temp.replace_file(bob_file, 'application/pdf', pg_temp.blob('final'));
+  IF NOT context.has_contents(alice_doc, pg_temp.blob('draft')) THEN
+    RAISE EXCEPTION 'an import would add replaced contents again';
+  END IF;
+  PERFORM context.move_to_trash(bob_file, 2, 30);
+  IF NOT context.has_contents(alice_doc, pg_temp.blob('final')) THEN
+    RAISE EXCEPTION 'an import would bring back a deleted file';
   END IF;
   PERFORM set_config('myctx.scopes', 'vault:read', true);
   IF context.has_contents(alice_doc, sha) THEN RAISE EXCEPTION 'a reader checked for contents'; END IF;

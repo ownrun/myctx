@@ -35,16 +35,15 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.add_blob(text, bigint, text) TO myctx_user;
 
--- Whether a document already has a file with these contents. An import must also see sensitive files, even
--- archived ones and ones in the trash. Otherwise it would add their contents again as an ordinary file. It
--- does not tell of a file that the person cannot see.
+-- Whether these contents were attached to a document before. An import must also see files that are sensitive,
+-- archived, replaced or in the trash. Otherwise each new message of a thread would bring them back as they were.
+-- It does not tell of a file that the person cannot see.
 CREATE FUNCTION context.has_contents(p_document uuid, p_sha256 text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('vault:write') AND context.my_record_access(p_document) >= 2 AND EXISTS (
     SELECT FROM context.record_links l JOIN context.records r ON r.id = l.to_id
     JOIN context.record_versions v ON v.record_id = r.id
     WHERE l.from_id = p_document AND l.relation = 'attachment' AND v.checksum = p_sha256
-      AND (r.sensitive OR r.archived_at IS NULL AND r.deleted_at IS NULL AND v.replaced_at IS NULL)
       AND context._account_record_access(r.id, context._acting_enabled_user_id()) >= 1
   );
 $$;

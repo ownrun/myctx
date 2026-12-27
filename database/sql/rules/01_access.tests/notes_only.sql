@@ -57,7 +57,8 @@ INSERT INTO open VALUES
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.
   ('context.assert_upload_publishable(uuid,text)'), ('context.lock_embedding_claim(uuid,uuid,text)'),
-  ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.name_agent(text)'),
+  ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.mail_is_known(text)'),
+  ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'), ('context.revoke_my_sessions()'),
   ('context.spend_file_link(uuid,uuid)');
@@ -122,6 +123,7 @@ BEGIN
     ('context.restore_version(uuid,integer,uuid,text)',
       format('SELECT context.restore_version(%L, 2, %L)', secret, (SELECT id FROM context.record_versions WHERE record_id = secret AND version = 1))),
     ('context.set_sensitive(uuid,integer,boolean)', format('SELECT context.set_sensitive(%L, 2, false)', secret)),
+    ('context.may_add(text,text,boolean)', 'SELECT context.may_add(''file'', ''n_mom'', false)'),
     ('context.check_may_add(text,text,boolean)', 'SELECT ''may add'' FROM context.check_may_add(''file'', ''n_mom'', false)'),
     ('context.may_read(uuid)', format('SELECT context.may_read(%L)', file)),
     ('context.may_change(uuid)', format('SELECT context.may_change(%L)', file)),

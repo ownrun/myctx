@@ -8,7 +8,7 @@ DECLARE
   other uuid := context.resolve_user_id('src_other');
   disabled uuid := context.resolve_user_id('src_disabled');
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
-  mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text;
+  mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text; doc uuid;
 BEGIN
   INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
     VALUES (disabled,disabled::text,'Mail','imap','{}','x','012345678901') RETURNING id INTO hidden;
@@ -86,6 +86,16 @@ BEGIN
   ASSERT has_table_privilege('ingest.audit_log','INSERT')
     AND NOT has_table_privilege('ingest.audit_log','SELECT, UPDATE, DELETE'), 'log';
 
+  -- A mail stays known in the trash, also after its last day, but only to who has it.
+  ASSERT NOT context.mail_is_known(key), 'known before the import';
+  doc := context.add_record('document','src_owner','Trip',p_key => key);
+  ASSERT context.mail_is_known(key), 'not known after the import';
+  PERFORM context.move_to_trash(doc,1,0);
+  ASSERT context.mail_is_known(key), 'the sync brings back what was deleted';
+  PERFORM set_config('myctx.user_id',other::text,true);
+  ASSERT NOT context.mail_is_known(key), 'told someone else';
+  PERFORM set_config('myctx.user_id',owner::text,true);
+
   -- An assistant needs the scope, and loses it when limited to selected documents.
   PERFORM set_config('myctx.scopes','context:read',true);
   SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
@@ -117,6 +127,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','sources:read,sources:write',true);
   UPDATE ingest.sources SET name = 'Again';
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 1, 'sources:write';
+  ASSERT NOT context.mail_is_known(key), 'an assistant asked about the trash';
 
   RESET ROLE;
   UPDATE context.agents SET selected_only = true WHERE user_id = owner AND agent_id = aid;

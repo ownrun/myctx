@@ -91,6 +91,7 @@ INSERT INTO allowed VALUES
   ('context.lock_embedding_page(uuid,uuid,integer,integer)'),
   ('context.lock_page_version()'),
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'),
+  ('context.mail_is_known(text)'),
   ('context.may_edit(uuid)'),
   ('context.may_see_trash(uuid)'),
   ('context.my_grant(uuid)'),

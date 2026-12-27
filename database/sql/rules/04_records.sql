@@ -372,27 +372,34 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   WHERE record_id = p_id AND replaced_at IS NULL RETURNING version
 $$;
 
+-- Whether the caller may add a record to a space. An import leaves out attachments that it may not add.
+CREATE FUNCTION context.may_add(p_kind text, p_space text, p_attached boolean) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(
+    context.my_level(p_kind) >= 3
+    -- An assistant limited to a selection can only add files to a document in it.
+    AND (p_attached OR context.agent_allows_circle(NULL::text))
+    AND (p_space = context.acting_user() OR context.my_circle_access(p_space) >= 2 AND context.agent_allows_circle(p_space)),
+    false)
+$$;
+
 -- Refuse a record that the caller may not add to a space. An upload also asks this before it stores any bytes.
 CREATE FUNCTION context.check_may_add(p_kind text, p_space text, p_attached boolean) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  -- An assistant limited to a selection can only add files to a document in it.
-  IF context.is_assistant() AND (
+  IF context.may_add(p_kind, p_space, p_attached) THEN
+    RETURN;
+  ELSIF context.is_assistant() AND (
     context.my_level(p_kind) < 3 OR NOT p_attached AND NOT context.agent_allows_circle(NULL::text)
   ) THEN
     RAISE EXCEPTION 'permission denied: this assistant cannot add a %', p_kind
       USING ERRCODE = '42501', DETAIL = 'assistant_cannot_add';
   END IF;
-  IF NOT coalesce(
-    context.my_level(p_kind) >= 3
-    AND (p_space = context.acting_user() OR context.my_circle_access(p_space) >= 2 AND context.agent_allows_circle(p_space)),
-    false)
-  THEN
-    RAISE EXCEPTION 'permission denied: cannot add a % in this space', p_kind USING ERRCODE = '42501';
-  END IF;
+  RAISE EXCEPTION 'permission denied: cannot add a % in this space', p_kind USING ERRCODE = '42501';
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.check_may_add(text, text, boolean) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.may_add(text, text, boolean), context.check_may_add(text, text, boolean)
+TO myctx_user;
 
 -- Add a document or a file. A file has contents that add_blob recorded, a link to another system or both.
 -- p_version is the ID of the first version, which an upload reserves before. p_attach_to is the document that
