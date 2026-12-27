@@ -17,6 +17,9 @@ BEGIN
   IF coalesce(p_days < 0, true) THEN
     RAISE EXCEPTION 'The number of days in the trash cannot be %', p_days USING ERRCODE = '22023';
   END IF;
+  -- An upload spends its link before it locks the record, so take the links first here too.
+  PERFORM FROM mcp.file_links WHERE target_id = p_id
+    OR target_id IN (SELECT v.id FROM context.record_versions v WHERE v.record_id = p_id) FOR UPDATE;
   SELECT r.revision INTO current_revision FROM context.records r WHERE r.id = p_id FOR NO KEY UPDATE;
   IF NOT FOUND OR NOT context.is_console() OR context.my_record_access(p_id) < 3 THEN
     RAISE EXCEPTION 'Only an owner in the console can delete' USING ERRCODE = '42501';
@@ -160,16 +163,13 @@ DECLARE
   vers uuid[];
   gone uuid[];
 BEGIN
-  -- One kind at a time. Files and documents have counters of their own, and an upload that also saves a
-  -- document can take them in any order.
   locked := ARRAY(
     WITH due AS (
       SELECT id FROM context.records WHERE purge_at <= clock_timestamp()
       UNION
       SELECT record_id FROM context.record_versions WHERE purge_at <= clock_timestamp()
     )
-    SELECT r.id FROM context.records r
-    WHERE r.id IN (SELECT id FROM due) AND r.kind = (SELECT min(x.kind) FROM context.records x JOIN due USING (id))
+    SELECT r.id FROM context.records r WHERE r.id IN (SELECT id FROM due)
     ORDER BY r.id LIMIT p_limit FOR UPDATE OF r);
   -- Look again: someone may have restored one while this waited for the lock.
   recs := ARRAY(SELECT id FROM context.records WHERE id = ANY(locked) AND purge_at <= clock_timestamp());

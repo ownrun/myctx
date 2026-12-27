@@ -773,6 +773,69 @@ async fn a_document_cannot_move_to_a_circle_that_was_just_archived() -> Result<(
     .await
 }
 
+// An upload spends its link and then changes the document. Whoever deletes the document has to wait for both.
+#[tokio::test]
+async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Garage')")
+            .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO mcp.file_links (digest, kind, payload, owner_id, target_id, issued_at, expires_at, attempt, lease_until)
+                 SELECT sha256('a'), 'upload', '{}', created_by, id, now(), now() + interval '1 hour',
+                   '00000000-0000-4000-8000-000000000001', now() + interval '1 minute' FROM context.records",
+            )
+            .await?;
+
+        let mut upload = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let spent: bool = sqlx::query_scalar(
+            "SELECT context.spend_file_link(id, '00000000-0000-4000-8000-000000000001', NULL) FROM context.records",
+        )
+        .fetch_one(&mut *upload)
+        .await?;
+        assert!(spent);
+        let mut trash = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (uploaded, deleted) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    upload
+                        .execute(
+                            "SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf',
+                                 p_uri => 'https://files.example/1', p_attach_to => id) FROM context.records",
+                        )
+                        .await?;
+                    upload.commit().await
+                },
+                async {
+                    trash
+                        .execute(
+                            "SELECT context.move_to_trash(id, revision, 30) FROM context.records WHERE title = 'Garage'",
+                        )
+                        .await?;
+                    trash.commit().await
+                }
+            )
+        })
+        .await
+        .context("deleting never waited for the upload")?;
+        uploaded?;
+        deleted?;
+        let (files, links): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM context.record_links), (SELECT count(*) FROM mcp.file_links)",
+        )
+        .fetch_one(&db.admin)
+        .await?;
+        assert_eq!((files, links), (1, 0));
+        Ok(())
+    })
+    .await
+}
+
 // Ben leaves the circle while Ana saves a document of the circle, or uploads to one.
 #[tokio::test]
 async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> Result<()> {

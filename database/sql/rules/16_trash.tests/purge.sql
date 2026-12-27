@@ -106,7 +106,7 @@ BEGIN
   END LOOP;
   PERFORM set_config('myctx.user_id', '', true), set_config('myctx.scopes', '', true);
   SET LOCAL ROLE context;
-  -- One kind at a time, and no more than asked for.
+  -- No more than asked for.
   SELECT string_agg(p::text, ' ' ORDER BY n) INTO got FROM generate_series(1, 4) n, LATERAL (SELECT * FROM context.purge_trash(1 + n * 0)) p;
   ASSERT got = '(0,1) (1,0) (1,0) (0,0)', 'each run removed ' || got;
   ASSERT (SELECT (records, versions) = (0, 0) FROM context.purge_trash()), 'nothing is left to do';
