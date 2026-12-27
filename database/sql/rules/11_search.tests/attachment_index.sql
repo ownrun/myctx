@@ -37,7 +37,7 @@ BEGIN
   RESET ROLE;
   -- Simulate a settled index after ingestion, independent of autovacuum.
   PERFORM gin_clean_pending_list('vault.file_pages_terms'::regclass);
-  ANALYZE vault.file_pages, vault.file_versions, vault.entries, context.documents;
+  ANALYZE vault.file_pages, vault.file_versions, vault.file_terms, vault.entries, context.documents;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   SELECT pg_stat_get_xact_numscans('vault.file_pages_terms'::regclass) INTO scans;
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
@@ -156,7 +156,7 @@ BEGIN
     FROM pg_temp.files f;
   RESET ROLE;
   PERFORM gin_clean_pending_list('vault.file_pages_terms'::regclass);
-  ANALYZE vault.file_pages, vault.file_versions, vault.entries, context.documents;
+  ANALYZE vault.file_pages, vault.file_versions, vault.file_terms, vault.entries, context.documents;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   scans := pg_stat_get_xact_numscans('vault.file_pages_terms'::regclass);
   loaded := pg_stat_get_xact_numscans(text_index);
