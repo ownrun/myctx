@@ -32,7 +32,7 @@ LANGUAGE sql SECURITY DEFINER AS $$
 $$;
 CREATE FUNCTION pg_temp.ask(p_read uuid[], p_edit uuid[] DEFAULT '{}', p_why text DEFAULT 'To help') RETURNS text
 LANGUAGE sql AS $$
-  SELECT string_agg(pg_temp.titled(record_id) || ' ' || status, ', ' ORDER BY pg_temp.titled(record_id))
+  SELECT string_agg(pg_temp.titled(record_id) || ' ' || status, ', ' ORDER BY pg_temp.titled(record_id) COLLATE "C")
   FROM context.ask_access(p_read, p_edit, p_why)
 $$;
 

@@ -355,7 +355,10 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<CreateApprovalLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::create_approval_link(&self.deps, auth, input)).await
+        Self::dispatch(&parts, |auth| {
+            tools::create_approval_link(&self.deps, auth, input)
+        })
+        .await
     }
 
     #[tool(
@@ -833,20 +836,18 @@ mod tests {
             .description
             .as_deref()
             .context("create_approval_link guidance")?;
-        [
-            "approval_url",
-            "Never poll",
-            "denied",
-            "rate_limited",
-        ]
-        .into_iter()
-        .for_each(|term| {
-            assert!(
-                guidance.contains(term),
-                "create_approval_link guidance missing {term}"
-            );
-        });
-        let create_approval_link_ann = create_approval_link.annotations.as_ref().context("annotations")?;
+        ["approval_url", "Never poll", "denied", "rate_limited"]
+            .into_iter()
+            .for_each(|term| {
+                assert!(
+                    guidance.contains(term),
+                    "create_approval_link guidance missing {term}"
+                );
+            });
+        let create_approval_link_ann = create_approval_link
+            .annotations
+            .as_ref()
+            .context("annotations")?;
         assert_eq!(create_approval_link_ann.idempotent_hint, Some(true));
 
         let upload_file_ann = by_name("upload_file")?

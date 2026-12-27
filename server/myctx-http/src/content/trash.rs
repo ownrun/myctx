@@ -80,9 +80,9 @@ async fn delete_record(
     let purge_at = state
         .pools
         .with_user_tx(&ctx, move |tx| {
-            Box::pin(async move {
-                trash::delete(tx, id, req.expected_revision, days, &req.also).await
-            })
+            Box::pin(
+                async move { trash::delete(tx, id, req.expected_revision, days, &req.also).await },
+            )
         })
         .await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
@@ -102,7 +102,13 @@ async fn delete_version(
     let purge_at = state
         .pools
         .with_user_tx(&ctx, move |tx| {
-            Box::pin(trash::delete_version(tx, id, req.expected_revision, days, version))
+            Box::pin(trash::delete_version(
+                tx,
+                id,
+                req.expected_revision,
+                days,
+                version,
+            ))
         })
         .await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))

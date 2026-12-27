@@ -561,11 +561,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     assert_eq!(found["needs_approval"], true);
     assert!(found.get("mime_type").is_none() && found.get("size_bytes").is_none());
     let visible = srv
-        .call_tool(
-            &jit_vault,
-            "search_files",
-            json!({"query":"passport"}),
-        )
+        .call_tool(&jit_vault, "search_files", json!({"query":"passport"}))
         .await?;
     assert_eq!(visible["payload"]["files"][0]["file_id"], file_id);
 

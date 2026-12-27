@@ -50,19 +50,20 @@ pub(super) async fn download(
         } else if file.size_bytes().is_some_and(|sz| sz > max_bytes as u64) {
             skipped_reason = Some("exceeds_inline_image_limit");
         } else {
-            let bytes_opt = match find_contents(&deps.pools, &deps.blobs, ctx, file.version_id).await? {
-                Some(contents) => {
-                    let bytes = contents.read_all(max_bytes as u64).await?;
-                    if bytes.is_none() {
-                        skipped_reason = Some("exceeds_inline_image_limit");
+            let bytes_opt =
+                match find_contents(&deps.pools, &deps.blobs, ctx, file.version_id).await? {
+                    Some(contents) => {
+                        let bytes = contents.read_all(max_bytes as u64).await?;
+                        if bytes.is_none() {
+                            skipped_reason = Some("exceeds_inline_image_limit");
+                        }
+                        bytes
                     }
-                    bytes
-                }
-                None => {
-                    skipped_reason = Some("external_uri_only");
-                    None
-                }
-            };
+                    None => {
+                        skipped_reason = Some("external_uri_only");
+                        None
+                    }
+                };
 
             if let Some(bytes) = bytes_opt {
                 let encoded = BASE64_STANDARD.encode(&bytes);

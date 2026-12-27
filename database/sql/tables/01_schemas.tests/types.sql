@@ -84,7 +84,7 @@ BEGIN
   ('auth_transaction_purpose', ARRAY['login', 'invite', 'link', 'reauth'], ARRAY['', 'Login', 'logout']),
   ('embedding_model_state', ARRAY['indexing', 'active', 'standby', 'retired'], ARRAY['', 'Active', 'purged']),
   ('quota_resource', ARRAY['documents', 'content_bytes', 'file_bytes', 'embedding_bytes'], ARRAY['', 'Documents', 'bytes']),
-  ('file_link_kind', ARRAY['download', 'secret', 'upload'], ARRAY['', 'Upload', 'draft']),
+  ('file_link_kind', ARRAY['download', 'upload'], ARRAY['', 'Upload', 'secret']),
   ('upload_outcome', ARRAY['published', 'multipart', 'exhausted'], ARRAY['', 'Published', 'open']),
   (
     'token_hash', ARRAY['\x' || repeat('00', 32)],

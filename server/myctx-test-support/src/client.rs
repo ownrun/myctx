@@ -40,16 +40,14 @@ impl<'a> WebClient<'a> {
         let id = Self::approval_id_from_url(json_str(asked, "approval_url")?)?;
         let path = format!("/api/questions/{id}");
         let question = self.get_json(&path).await?;
-        let allow: Vec<_> = time
-            .iter()
-            .flat_map(|time| {
-                question["records"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(move |row| json!({ "id": row["id"], "level": row["asked"], "time": time }))
-            })
-            .collect();
+        let allow: Vec<_> =
+            time.iter()
+                .flat_map(|time| {
+                    question["records"].as_array().into_iter().flatten().map(
+                        move |row| json!({ "id": row["id"], "level": row["asked"], "time": time }),
+                    )
+                })
+                .collect();
         self.post_json(&path, json!({ "allow": allow }), StatusCode::OK)
             .await
     }

@@ -275,7 +275,10 @@ impl FileSearch {
             .map(|s| {
                 s.split_once(',')
                     .and_then(|(ts, id)| {
-                        Some((ts.parse::<Timestamp>().ok()?, id.parse::<RecordUuid>().ok()?))
+                        Some((
+                            ts.parse::<Timestamp>().ok()?,
+                            id.parse::<RecordUuid>().ok()?,
+                        ))
                     })
                     .ok_or(FileSearchError::Cursor)
             })
@@ -304,7 +307,11 @@ pub async fn browse_files(
 ) -> Result<FilePage, AppError> {
     check_access_once(tx).await?;
     let (updated_at, id) = search.before.unzip();
-    let query = search.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let query = search
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
     let mut rows = sqlx::query(concat!(
         "WITH hits AS MATERIALIZED (
             -- shortcut: the 1000 matches changed last, page them in the function when somebody has more.
@@ -354,7 +361,13 @@ pub async fn browse_files(
     let matches: Vec<(uuid::Uuid, i32, i32)> = rows
         .iter()
         .filter(|row| !row.get::<bool, _>("sensitive"))
-        .filter_map(|row| Some((row.get("id"), row.get::<Option<_>, _>("extractor")?, row.get::<Option<_>, _>("page")?)))
+        .filter_map(|row| {
+            Some((
+                row.get("id"),
+                row.get::<Option<_>, _>("extractor")?,
+                row.get::<Option<_>, _>("page")?,
+            ))
+        })
         .collect();
     let mut excerpts: HashMap<uuid::Uuid, Option<String>> = if matches.is_empty() {
         HashMap::new()

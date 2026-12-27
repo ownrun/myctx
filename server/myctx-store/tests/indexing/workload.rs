@@ -4,11 +4,13 @@ use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_database_tests::{enroll_embeddings, store_blob};
 use myctx_store::documents::{
-    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts, load_search_previews,
-    query_lexical_in_tx, relations,
+    DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
+    load_search_previews, query_lexical_in_tx, relations,
 };
 use myctx_store::files::{FileFilter, FileSearch, browse_files};
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber, RecordUuid};
+use myctx_types::{
+    EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber, RecordUuid,
+};
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;
@@ -370,15 +372,20 @@ async fn checks(conn: &mut sqlx::PgConnection) -> Result<(i64, i64)> {
 // All titles match. One batch ranks every record. Point policies still check the winners on a generic plan.
 async fn keyword_search(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
-    tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan")
-        .await?;
+    tx.execute(
+        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan",
+    )
+    .await?;
     let before = checks(&mut tx).await?;
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
     let query = relevance("review", 10);
     let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
     assert_eq!(hits.len(), query.sql_limit as usize);
-    assert!(hits.iter().all(|hit| hit.snippet.is_none() && hit.my_access.is_some()));
+    assert!(
+        hits.iter()
+            .all(|hit| hit.snippet.is_none() && hit.my_access.is_some())
+    );
     let calls = "SELECT coalesce(pg_stat_get_xact_function_calls(
          'context.search_headline(text,tsquery,regconfig[])'::regprocedure),0),
          coalesce(pg_stat_get_xact_function_calls('context.search_norm(text)'::regprocedure),0)";
@@ -417,8 +424,10 @@ async fn keyword_search(env: &StoreFixture) -> Result<()> {
 // Both pages of every file match. Only the files that are shown read a page again.
 async fn page_search(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
-    tx.execute("RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan")
-        .await?;
+    tx.execute(
+        "RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL plan_cache_mode=force_generic_plan",
+    )
+    .await?;
     let excerpts = "SELECT coalesce(pg_stat_get_xact_function_calls(
         'context.page_excerpt(text,text,tsvector[])'::regprocedure),0)";
     let before = checks(&mut tx).await?;
@@ -427,16 +436,29 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
     let mut query = relevance("zircon", 2);
     query.sort = DocumentSortOrder::Title;
     let mut hits = query_lexical_in_tx(&mut tx, &query).await?;
-    let pages: Vec<_> = hits.iter().map(|hit| (hit.title.as_str(), hit.page)).collect();
+    let pages: Vec<_> = hits
+        .iter()
+        .map(|hit| (hit.title.as_str(), hit.page))
+        .collect();
     let first = PageNumber::try_new(1).ok();
     assert_eq!(pages, [("Scan 1.pdf", first), ("Scan 10.pdf", first)]);
-    assert_eq!(sqlx::query_scalar::<_, i64>(excerpts).fetch_one(&mut *tx).await?, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(excerpts)
+            .fetch_one(&mut *tx)
+            .await?,
+        0
+    );
 
     // A new extraction keeps the revision. Do not show other text as the match.
     let mut stale = hits.clone();
     load_search_previews(&mut tx, &mut hits[..1], query.query.as_deref()).await?;
     assert_eq!(hits[0].excerpt.as_deref(), Some("zircon page 1"));
-    assert_eq!(sqlx::query_scalar::<_, i64>(excerpts).fetch_one(&mut *tx).await?, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(excerpts)
+            .fetch_one(&mut *tx)
+            .await?,
+        1
+    );
     tx.execute("RESET ROLE; UPDATE context.record_pages SET body='different text'; SET LOCAL ROLE myctx_user")
         .await?;
     load_search_previews(&mut tx, &mut stale, query.query.as_deref()).await?;
@@ -444,7 +466,11 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
     tx.execute("RESET ROLE").await?;
     let after = checks(&mut tx).await?;
     assert_eq!(after.1 - before.1, 1, "one batch for all pages");
-    assert!(after.0 - before.0 <= 30, "{} checks of single records", after.0 - before.0);
+    assert!(
+        after.0 - before.0 <= 30,
+        "{} checks of single records",
+        after.0 - before.0
+    );
     tx.rollback().await?;
     Ok(())
 }
@@ -469,11 +495,20 @@ async fn files_list(env: &StoreFixture) -> Result<()> {
     assert_eq!(browse_files(&mut tx, search(None)?).await?.files.len(), 20);
     let found = browse_files(&mut tx, search(Some("zircon"))?).await?;
     assert_eq!(found.files.len(), 20);
-    assert!(found.files.iter().all(|hit| hit.excerpt.as_deref() == Some("zircon page 1")));
+    assert!(
+        found
+            .files
+            .iter()
+            .all(|hit| hit.excerpt.as_deref() == Some("zircon page 1"))
+    );
     tx.execute("RESET ROLE").await?;
     let after = checks(&mut tx).await?;
     // Only the excerpts of the 20 files that are shown check a record on its own.
-    assert!(after.0 - before.0 <= 120, "{} checks of single records", after.0 - before.0);
+    assert!(
+        after.0 - before.0 <= 120,
+        "{} checks of single records",
+        after.0 - before.0
+    );
     assert!(after.1 - before.1 <= 8, "{} batches", after.1 - before.1);
     tx.commit().await?;
     let mode: Option<String> =
@@ -495,7 +530,10 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
     .fetch_all(&mut *tx)
     .await?;
     let id: RecordUuid = ids[0].try_into()?;
-    sqlx::query("SELECT context.set_record_key($1,'needle')").bind(ids[0]).execute(&mut *tx).await?;
+    sqlx::query("SELECT context.set_record_key($1,'needle')")
+        .bind(ids[0])
+        .execute(&mut *tx)
+        .await?;
     tx.execute("RESET ROLE; ANALYZE context.record_links; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user")
         .await?;
     let before = checks(&mut tx).await?;
@@ -507,12 +545,23 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
     .await?;
     assert_eq!(by_key, ids[0]);
     let found = checks(&mut tx).await?;
-    assert!(found.0 - before.0 < 10, "{} checks for one key", found.0 - before.0);
-    assert_eq!(load_file_counts(&mut tx, &[id]).await?[&id], ids.len() as i64);
+    assert!(
+        found.0 - before.0 < 10,
+        "{} checks for one key",
+        found.0 - before.0
+    );
+    assert_eq!(
+        load_file_counts(&mut tx, &[id]).await?[&id],
+        ids.len() as i64
+    );
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
     assert!(relations::load(&mut tx, id).await?.is_some());
     let after = checks(&mut tx).await?;
-    assert!(after.0 - found.0 < 50, "{} checks for one document", after.0 - found.0);
+    assert!(
+        after.0 - found.0 < 50,
+        "{} checks for one document",
+        after.0 - found.0
+    );
     tx.rollback().await?;
     Ok(())
 }
@@ -530,7 +579,8 @@ async fn rank(
     let mut tx = env.begin_vault_tx().await?;
     // Bulk seed synthetic vectors as administrator. Match the first chunk of one file and the last chunk of a
     // document. The vectors of the previous model must never be scored.
-    tx.execute("RESET ROLE; SET LOCAL track_functions='none'").await?;
+    tx.execute("RESET ROLE; SET LOCAL track_functions='none'")
+        .await?;
     sqlx::query(
         "INSERT INTO context.record_chunks
             (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
@@ -546,8 +596,10 @@ async fn rank(
     .bind(chunks)
     .execute(&mut *tx)
     .await?;
-    tx.execute("ANALYZE context.record_chunks; SET LOCAL track_functions='all'; SET LOCAL work_mem='4MB'")
-        .await?;
+    tx.execute(
+        "ANALYZE context.record_chunks; SET LOCAL track_functions='all'; SET LOCAL work_mem='4MB'",
+    )
+    .await?;
     let before = checks(&mut tx).await?;
     let spaces = "SELECT coalesce(pg_stat_get_xact_function_calls('context.embedding_access(text)'::regprocedure),0)";
     let asked: i64 = sqlx::query_scalar(spaces).fetch_one(&mut *tx).await?;
@@ -556,23 +608,27 @@ async fn rank(
     let initial: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
     tx.execute("SET LOCAL ROLE myctx_user; SET LOCAL myctx.scopes='context:read,vault:read'")
         .await?;
-    sqlx::query(include_str!("../../../myctx-store/src/embeddings/scope.sql"))
-        .bind(MODEL)
-        .bind(false)
-        .bind(true) // resolve the model during readiness
-        .bind(space)
-        .bind(None::<&str>)
-        .bind(None::<&str>)
-        .bind(tag.map(|tag| vec![tag]))
-        .bind(false)
-        .execute(&mut *tx)
-        .await?;
-    let ready: bool = sqlx::query_scalar(include_str!("../../../myctx-store/src/embeddings/ready.sql"))
-        .bind(MODEL)
-        .bind(FILE_EXTRACTOR_VERSION)
-        .bind(IMPORTED_OCR_VERSION)
-        .fetch_one(&mut *tx)
-        .await?;
+    sqlx::query(include_str!(
+        "../../../myctx-store/src/embeddings/scope.sql"
+    ))
+    .bind(MODEL)
+    .bind(false)
+    .bind(true) // resolve the model during readiness
+    .bind(space)
+    .bind(None::<&str>)
+    .bind(None::<&str>)
+    .bind(tag.map(|tag| vec![tag]))
+    .bind(false)
+    .execute(&mut *tx)
+    .await?;
+    let ready: bool = sqlx::query_scalar(include_str!(
+        "../../../myctx-store/src/embeddings/ready.sql"
+    ))
+    .bind(MODEL)
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(IMPORTED_OCR_VERSION)
+    .fetch_one(&mut *tx)
+    .await?;
     assert!(ready);
 
     let started = std::time::Instant::now();
@@ -580,24 +636,47 @@ async fn rank(
     let elapsed = started.elapsed();
     if tag.is_none() {
         assert_eq!(hits.as_array().map(Vec::len), Some(2));
-        assert_eq!((&hits[0]["title"], &hits[0]["page"]), (&"Scan 1.pdf".into(), &1.into()));
-        assert_eq!((&hits[1]["title"], &hits[1]["page"]), (&"Review 2".into(), &Value::Null));
+        assert_eq!(
+            (&hits[0]["title"], &hits[0]["page"]),
+            (&"Scan 1.pdf".into(), &1.into())
+        );
+        assert_eq!(
+            (&hits[1]["title"], &hits[1]["page"]),
+            (&"Review 2".into(), &Value::Null)
+        );
         assert_eq!(hits[1]["my_access_level"], 3);
     }
     tx.execute("RESET ROLE").await?;
     let after = checks(&mut tx).await?;
     let scored: i64 = sqlx::query_scalar(distances).fetch_one(&mut *tx).await?;
-    let visible = if tag.is_some() { chunks } else { 2 * DOCUMENTS * chunks };
-    assert_eq!(scored - initial, i64::from(visible), "score each visible passage exactly once");
+    let visible = if tag.is_some() {
+        chunks
+    } else {
+        2 * DOCUMENTS * chunks
+    };
+    assert_eq!(
+        scored - initial,
+        i64::from(visible),
+        "score each visible passage exactly once"
+    );
     eprintln!(
         "Space={space:?}, tag={tag:?}, chunks={chunks}, {} batches, {} single checks, {elapsed:?}",
         after.1 - before.1,
         after.0 - before.0
     );
-    let asked = sqlx::query_scalar::<_, i64>(spaces).fetch_one(&mut *tx).await? - asked;
-    assert!(asked <= 8, "asked {asked} times whether one space is indexed");
+    let asked = sqlx::query_scalar::<_, i64>(spaces)
+        .fetch_one(&mut *tx)
+        .await?
+        - asked;
+    assert!(
+        asked <= 8,
+        "asked {asked} times whether one space is indexed"
+    );
     // Only the role of each hit is looked up on its own.
-    assert_eq!(after.0 - before.0, hits.as_array().map_or(0, Vec::len) as i64);
+    assert_eq!(
+        after.0 - before.0,
+        hits.as_array().map_or(0, Vec::len) as i64
+    );
     assert!(after.1 - before.1 <= 4, "{} batches", after.1 - before.1);
 
     // A prepared statement on a generic plan keeps the query vector as a parameter. Every record matches now,
@@ -605,11 +684,14 @@ async fn rank(
     if tag.is_none() && space.is_none() && chunks > 1 {
         let casts = "SELECT coalesce(pg_stat_get_xact_function_calls(
             'public.array_to_vector(real[],integer,boolean)'::regprocedure),0)";
-        tx.execute("SET LOCAL plan_cache_mode=force_generic_plan").await?;
+        tx.execute("SET LOCAL plan_cache_mode=force_generic_plan")
+            .await?;
         let mut counts = Vec::new();
         for limit in [1, SEARCH_CANDIDATES] {
-            let (cast, start): (i64, _) =
-                (sqlx::query_scalar(casts).fetch_one(&mut *tx).await?, checks(&mut tx).await?);
+            let (cast, start): (i64, _) = (
+                sqlx::query_scalar(casts).fetch_one(&mut *tx).await?,
+                checks(&mut tx).await?,
+            );
             tx.execute("SET LOCAL ROLE myctx_user").await?;
             let rows = ranked(&mut tx, &[0.0, 1.0, 0.0], limit).await?;
             assert_eq!(rows.as_array().map(Vec::len), Some(limit as usize));
@@ -617,7 +699,11 @@ async fn rank(
             let end = checks(&mut tx).await?;
             let total: i64 = sqlx::query_scalar(casts).fetch_one(&mut *tx).await?;
             assert_eq!(total - cast, 1, "convert the query once on a cached plan");
-            assert_eq!(end.0 - start.0, i64::from(limit), "checks of single records");
+            assert_eq!(
+                end.0 - start.0,
+                i64::from(limit),
+                "checks of single records"
+            );
             counts.push(end.1 - start.1);
         }
         assert_eq!(counts[0], counts[1], "the batches grew with the window");

@@ -5,8 +5,8 @@ use http::{StatusCode, header};
 use myctx_core::db::TxContext;
 use myctx_sources::store::{get_user_source, list_sources_to_sync};
 use myctx_test_support::fixtures::{
-    TestServer, assert_no_store_headers, extract_location_url,
-    extract_query_params, extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
+    TestServer, assert_no_store_headers, extract_location_url, extract_query_params,
+    extract_set_cookie_pair, header_str, json_arr, json_str, json_uuid,
 };
 use myctx_types::EffectiveScopes;
 use reqwest::Method;

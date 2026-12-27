@@ -14,7 +14,7 @@ for a whole record, with a level and a time.
 ## 1. Context
 
 Before this change, enabling [secrets](../sharing.md#vault-access-and-attachments) let an existing PDF reader call
-[`get_secret`](../../server/myctx-mcp/src/tools/secrets.rs) for the entire secret on a readable record.
+`get_secret` for the entire secret on a readable record.
 Separate records can distinguish people. They cannot separate two agents acting for the same person.
 
 ## 2. Decision

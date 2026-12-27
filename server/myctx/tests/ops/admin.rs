@@ -5,10 +5,10 @@ use myctx::admin_cli::auth::{
 };
 use myctx::admin_cli::database::connect;
 use myctx::admin_cli::users::{
-    MergePersonalDocumentsPolicy, OrphansReport, OwnershipTransferCircleArgs, OwnershipTransferDocumentArgs,
-    UsersAddArgs, UsersMergeArgs, UsersUpdateArgs, add_user, disable_user, enable_user, list_users,
-    merge_users, ownership_inspect, ownership_orphans, ownership_transfer_circle,
-    ownership_transfer_document, update_user,
+    MergePersonalDocumentsPolicy, OrphansReport, OwnershipTransferCircleArgs,
+    OwnershipTransferDocumentArgs, UsersAddArgs, UsersMergeArgs, UsersUpdateArgs, add_user,
+    disable_user, enable_user, list_users, merge_users, ownership_inspect, ownership_orphans,
+    ownership_transfer_circle, ownership_transfer_document, update_user,
 };
 use myctx_core::db::TxContext;
 use myctx_database_tests::begin_role_tx;
@@ -176,16 +176,48 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
 
     let import_key = "email:0123456789abcdef0123456789abcdef:1";
-    let src_document_id = add(&mut tx, src_uid, "document", "dave_old", "Src Note", Some(import_key)).await?;
+    let src_document_id = add(
+        &mut tx,
+        src_uid,
+        "document",
+        "dave_old",
+        "Src Note",
+        Some(import_key),
+    )
+    .await?;
     let src_file_id = add(&mut tx, src_uid, "file", "dave_old", "scan.pdf", None).await?;
     let src_deleted_id = add(&mut tx, src_uid, "file", "dave_old", "deleted.pdf", None).await?;
     sqlx::query("SELECT context.move_to_trash($1, 1, 30)")
         .bind(src_deleted_id)
         .execute(&mut *tx)
         .await?;
-    let shared_document_id = add(&mut tx, src_uid, "document", "shared_circle", "Circle Doc", None).await?;
-    let shared_file_id = add(&mut tx, src_uid, "file", "shared_circle", "circle.pdf", None).await?;
-    let deleted_circle_id = add(&mut tx, src_uid, "document", "shared_circle", "Deleted", None).await?;
+    let shared_document_id = add(
+        &mut tx,
+        src_uid,
+        "document",
+        "shared_circle",
+        "Circle Doc",
+        None,
+    )
+    .await?;
+    let shared_file_id = add(
+        &mut tx,
+        src_uid,
+        "file",
+        "shared_circle",
+        "circle.pdf",
+        None,
+    )
+    .await?;
+    let deleted_circle_id = add(
+        &mut tx,
+        src_uid,
+        "document",
+        "shared_circle",
+        "Deleted",
+        None,
+    )
+    .await?;
     sqlx::query("SELECT context.move_to_trash($1, 1, 30)")
         .bind(deleted_circle_id)
         .execute(&mut *tx)
@@ -199,7 +231,15 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .execute(&mut *tx)
     .await?;
 
-    let dst_dup_id = add(&mut tx, dst_uid, "document", "dave", "Dst Dup", Some(import_key)).await?;
+    let dst_dup_id = add(
+        &mut tx,
+        dst_uid,
+        "document",
+        "dave",
+        "Dst Dup",
+        Some(import_key),
+    )
+    .await?;
     // Both use the key `plan` in their own space, and only `dave_old` uses `taxes`.
     let seed_keys = |document: Uuid, user: UserId, space: &'static str, key: &'static str| {
         sqlx::query(
@@ -365,7 +405,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .map(|i| i.id)
         .collect();
     assert_eq!(personal, [src_file_id]);
-    let shared: Vec<_> = inspected.owned_shared_documents.iter().map(|i| i.id).collect();
+    let shared: Vec<_> = inspected
+        .owned_shared_documents
+        .iter()
+        .map(|i| i.id)
+        .collect();
     assert_eq!(shared.len(), 2);
     assert!(shared.contains(&shared_document_id) && shared.contains(&shared_file_id));
 
@@ -530,11 +574,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     // An assistant of `dave_old` may read a file. The approval must not outlive the account.
     let mut tx = ctx_pool.begin().await?;
     let approved = "a".repeat(64);
-    sqlx::query("INSERT INTO context.agents (user_id, agent_id, default_name) VALUES ($1, $2, 'Helper')")
-        .bind(src_uid.as_uuid())
-        .bind(&approved)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO context.agents (user_id, agent_id, default_name) VALUES ($1, $2, 'Helper')",
+    )
+    .bind(src_uid.as_uuid())
+    .bind(&approved)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at) VALUES ($1, $2, $3, 'read', 'read', now())",
     )
@@ -670,13 +716,20 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .bind(src_deleted_id)
         .execute(&mut *tx)
         .await?;
-    let access = "SELECT array_agg(context.my_record_access(id)::integer) FROM unnest($1::uuid[]) id";
+    let access =
+        "SELECT array_agg(context.my_record_access(id)::integer) FROM unnest($1::uuid[]) id";
     let files = [src_file_id, src_deleted_id];
-    let levels: Vec<i32> = sqlx::query_scalar(access).bind(files).fetch_one(&mut *tx).await?;
+    let levels: Vec<i32> = sqlx::query_scalar(access)
+        .bind(files)
+        .fetch_one(&mut *tx)
+        .await?;
     assert_eq!(levels, [3, 3]);
     tx.commit().await?;
     let mut tx = begin_role_tx(&env.ephemeral_admin_pool, "myctx_user", src_uid).await?;
-    let levels: Vec<i32> = sqlx::query_scalar(access).bind(files).fetch_one(&mut *tx).await?;
+    let levels: Vec<i32> = sqlx::query_scalar(access)
+        .bind(files)
+        .fetch_one(&mut *tx)
+        .await?;
     assert_eq!(levels, [0, 0]);
     tx.rollback().await?;
     let keys: Vec<(String, Uuid, Uuid)> = sqlx::query_as(

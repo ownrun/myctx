@@ -13,9 +13,7 @@ use myctx_store::documents::{
     self as documents_domain, DocumentDetailRecord, DocumentLookup, GetDocumentParams, RecordText,
 };
 use myctx_store::{MemberOrder, VersionedMutationError, compute_body_pagination};
-use myctx_types::{
-    AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag,
-};
+use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, RecordUuid, Tag};
 use serde::{Deserialize, Deserializer};
 
 use super::dto::{
@@ -121,7 +119,9 @@ async fn get_api_content_document(
     );
     let opened = state
         .pools
-        .with_user_tx(&tx_ctx, move |tx| Box::pin(documents_domain::open_document(tx, detail)))
+        .with_user_tx(&tx_ctx, move |tx| {
+            Box::pin(documents_domain::open_document(tx, detail))
+        })
         .await;
     let raw = match opened {
         Ok(document) => document,

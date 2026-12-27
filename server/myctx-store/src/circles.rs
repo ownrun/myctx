@@ -869,8 +869,7 @@ pub async fn remove_circle_member(
                     ));
                 }
 
-                let detached =
-                    count_detached_for_departure(tx, &circle, target_user_id).await?;
+                let detached = count_detached_for_departure(tx, &circle, target_user_id).await?;
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members WHERE circle = $1 AND user_id = $2",
                 )
@@ -934,8 +933,7 @@ pub async fn leave_circle(
                             })?;
                 }
 
-                let detached =
-                    count_detached_for_departure(tx, &circle, caller_user_id).await?;
+                let detached = count_detached_for_departure(tx, &circle, caller_user_id).await?;
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members
                      WHERE circle = $1 AND user_id = context.acting_user_id()",
@@ -981,10 +979,7 @@ async fn fetch_document_access_meta(
     .await
     .map_err(AppError::from_sqlx)?
     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
-    Ok((
-        row.opt_timestamp("archived_at"),
-        row.get("my_access"),
-    ))
+    Ok((row.opt_timestamp("archived_at"), row.get("my_access")))
 }
 
 pub(crate) async fn require_document_owner(
@@ -1015,10 +1010,10 @@ async fn finish_document_acl(
         "SELECT context.my_record_access_name($1::uuid) AS my_access,
                 (SELECT revision FROM context.records WHERE id = $1) AS revision",
     )
-        .bind(document_id.as_uuid())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
+    .bind(document_id.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
     let my_access: Option<AclRole> = row.opt_validated("my_access")?;
     if my_access.is_none() {
         return Ok(DocumentAclResult {
@@ -1147,8 +1142,7 @@ pub async fn add_document_member(
             Box::pin(async move {
                 let id = params.document_id;
                 let sensitive = add_member(tx, &params).await?;
-                let files_not_shared =
-                    files_not_shared(tx, id, Some(&params.member), None).await?;
+                let files_not_shared = files_not_shared(tx, id, Some(&params.member), None).await?;
                 let acl = finish_document_acl(tx, id, params.member_order, sensitive).await?;
                 Ok(DocumentAclResult {
                     files_not_shared,
@@ -1327,7 +1321,10 @@ pub(crate) async fn link_circle(
     if circle_row.opt_timestamp("archived_at").is_some() {
         return Err(AppError::tool(
             params.archived_circle_code,
-            format!("Cannot link document to archived circle `{}`.", params.circle),
+            format!(
+                "Cannot link document to archived circle `{}`.",
+                params.circle
+            ),
         ));
     }
     if circle_row.get::<i16, _>("circle_access") < 2 {
@@ -1379,8 +1376,7 @@ pub async fn link_document_circle(
             Box::pin(async move {
                 let id = params.document_id;
                 let sensitive = link_circle(tx, &params).await?;
-                let files_not_shared =
-                    files_not_shared(tx, id, None, Some(&params.circle)).await?;
+                let files_not_shared = files_not_shared(tx, id, None, Some(&params.circle)).await?;
                 let acl = finish_document_acl(tx, id, params.member_order, sensitive).await?;
                 Ok(DocumentAclResult {
                     files_not_shared,
@@ -1457,12 +1453,11 @@ pub(crate) async fn unlink_circle(
         ));
     }
 
-    let circle_access: i16 =
-        sqlx::query_scalar("SELECT context.my_circle_access($1)")
-            .bind(circle.as_str())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
+    let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
+        .bind(circle.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
     let owner_err = || {
         AppError::tool(
             ErrorCode::OwnerAccessRequired,
@@ -1545,10 +1540,7 @@ async fn move_record(
             "Only a document owner can move a document to another space.",
         ));
     }
-    if preflight
-        .opt_timestamp("archived_at")
-        .is_some()
-    {
+    if preflight.opt_timestamp("archived_at").is_some() {
         return Err(AppError::tool(
             ErrorCode::DocumentArchived,
             "Archived documents cannot be moved; restore the document first.",
@@ -1624,94 +1616,91 @@ async fn move_record(
 
     let sensitive = is_sensitive(tx, document_id).await?;
 
-    let (to_space, title, revision, updated_at, audit_redaction) =
-        if is_move {
-            let skip_confirm = params
-                .skip_confirm_space
-                .as_ref()
-                .is_some_and(|sp| sp == &params.target_space);
-            if sensitive && !skip_confirm && !params.confirm_share_sensitive
-            {
-                // Plain SELECT (not FOR SHARE) so write-only circle members still see active circles via rls_circles_select.
-                let target_is_active_circle: bool = sqlx::query_scalar(
+    let (to_space, title, revision, updated_at, audit_redaction) = if is_move {
+        let skip_confirm = params
+            .skip_confirm_space
+            .as_ref()
+            .is_some_and(|sp| sp == &params.target_space);
+        if sensitive && !skip_confirm && !params.confirm_share_sensitive {
+            // Plain SELECT (not FOR SHARE) so write-only circle members still see active circles via rls_circles_select.
+            let target_is_active_circle: bool = sqlx::query_scalar(
                     "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1 AND archived_at IS NULL)",
                 )
                 .bind(params.target_space.as_str())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-                let msg = if target_is_active_circle {
-                    format!(
-                        "It is sensitive. Moving it from `{from_space}` to circle `{}` lets the members of `{}` read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
-                        params.target_space, params.target_space
-                    )
-                } else {
-                    format!(
-                        "It is sensitive. Moving it from `{from_space}` to `{}` changes who can read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
-                        params.target_space
-                    )
-                };
-                return Err(sensitive_confirm_err(
-                    msg,
-                    json!({
-                        "id": document_id,
-                        "document_id": document_id,
-                        "from_space": from_space,
-                        "to_space": params.target_space,
-                        "space": params.target_space,
-                        "sensitive": true,
-                    }),
-                ));
-            }
+            let msg = if target_is_active_circle {
+                format!(
+                    "It is sensitive. Moving it from `{from_space}` to circle `{}` lets the members of `{}` read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
+                    params.target_space, params.target_space
+                )
+            } else {
+                format!(
+                    "It is sensitive. Moving it from `{from_space}` to `{}` changes who can read it. Confirm with the user and retry with `confirm_share_sensitive: true`.",
+                    params.target_space
+                )
+            };
+            return Err(sensitive_confirm_err(
+                msg,
+                json!({
+                    "id": document_id,
+                    "document_id": document_id,
+                    "from_space": from_space,
+                    "to_space": params.target_space,
+                    "space": params.target_space,
+                    "sensitive": true,
+                }),
+            ));
+        }
 
-            let moved = sqlx::query(
-                "UPDATE context.records SET space = $2
+        let moved = sqlx::query(
+            "UPDATE context.records SET space = $2
                  WHERE id = $1::uuid
                    AND ($3::integer IS NULL OR revision = $3::integer)
                    AND archived_at IS NULL
                  RETURNING space, title, revision, updated_at",
-            )
-            .bind(document_id.as_uuid())
-            .bind(params.target_space.as_str())
-            .bind(expected_revision)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
+        )
+        .bind(document_id.as_uuid())
+        .bind(params.target_space.as_str())
+        .bind(expected_revision)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
 
-            let to_space: SpaceName = moved.validated("space")?;
-            let redaction = if params.include_move_summary {
-                let to_is_circle: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1)",
-                )
-                .bind(to_space.as_str())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                Some(if to_is_circle {
-                    "old_data_redacted"
-                } else {
-                    "new_data_redacted"
-                })
+        let to_space: SpaceName = moved.validated("space")?;
+        let redaction = if params.include_move_summary {
+            let to_is_circle: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1)")
+                    .bind(to_space.as_str())
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+            Some(if to_is_circle {
+                "old_data_redacted"
             } else {
-                None
-            };
-
-            (
-                to_space,
-                moved.get("title"),
-                moved.get("revision"),
-                moved.timestamp("updated_at"),
-                redaction,
-            )
+                "new_data_redacted"
+            })
         } else {
-            (
-                from_space.clone(),
-                title,
-                current_revision,
-                current_updated_at,
-                params.include_move_summary.then_some("none"),
-            )
+            None
         };
+
+        (
+            to_space,
+            moved.get("title"),
+            moved.get("revision"),
+            moved.timestamp("updated_at"),
+            redaction,
+        )
+    } else {
+        (
+            from_space.clone(),
+            title,
+            current_revision,
+            current_updated_at,
+            params.include_move_summary.then_some("none"),
+        )
+    };
 
     Ok(MoveDocumentSpaceResult {
         document_id,
@@ -1740,8 +1729,7 @@ pub async fn move_document_space(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let id = params.document_id;
-                let records =
-                    with_attached(tx, id, params.expected_revision, &params.also).await?;
+                let records = with_attached(tx, id, params.expected_revision, &params.also).await?;
                 // The first move locks the circle before the records.
                 let (mut moved, mut changed) = (None, false);
                 for (record, revision) in records {
@@ -1758,8 +1746,7 @@ pub async fn move_document_space(
                     && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
                     && document_circle_exists(tx, id, &circle).await?
                 {
-                    moved.files_not_shared =
-                        files_not_shared(tx, id, None, Some(&circle)).await?;
+                    moved.files_not_shared = files_not_shared(tx, id, None, Some(&circle)).await?;
                 }
                 if params.include_acl {
                     let acl =

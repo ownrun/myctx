@@ -39,9 +39,7 @@ async fn add_file(
 async fn share(alice: &WebClient<'_>, id: RecordUuid, person: &str, role: &str) -> Result<()> {
     let path = format!("/api/content/records/{id}/members");
     let body = json!({ "member": person, "role": role, "confirm_share_sensitive": true });
-    alice
-        .post_status(&path, body, StatusCode::CREATED)
-        .await?;
+    alice.post_status(&path, body, StatusCode::CREATED).await?;
     Ok(())
 }
 
@@ -70,7 +68,11 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
         .await?;
     let file = add_file(env, "lease.pdf", "application/pdf", false).await?;
     for (id, other_rights, missing) in [
-        (document, "context:read vault:read vault:write", "context:write"),
+        (
+            document,
+            "context:read vault:read vault:write",
+            "context:write",
+        ),
         (file, "context:read context:write vault:read", "vault:write"),
     ] {
         let save = async |jwt: &str, revision: i32, code: &str| {
@@ -92,36 +94,52 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
 
         let saved = env.tool_ok(&bob, "save_document", new_title(id, 1)).await?;
         assert_eq!(saved["title"], "New name");
-        assert_eq!((&saved["revision"], &saved["outcome"]), (&json!(2), &json!("updated")));
+        assert_eq!(
+            (&saved["revision"], &saved["outcome"]),
+            (&json!(2), &json!("updated"))
+        );
         // A new name is a new version of a document, but not of a file.
         assert_eq!(saved["version"], if id == document { 2 } else { 1 });
         let same = env.tool_ok(&bob, "save_document", new_title(id, 2)).await?;
-        assert_eq!((&same["revision"], &same["outcome"]), (&json!(2), &json!("unchanged")));
+        assert_eq!(
+            (&same["revision"], &same["outcome"]),
+            (&json!(2), &json!("unchanged"))
+        );
     }
 
     // A file does not need the right to write documents.
-    let files_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read vault:read vault:write")?;
+    let files_only =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read vault:read vault:write")?;
     let described = json!({
         "id": file, "expected_revision": 2, "body": "Signed by both", "prefix": "House", "tags": ["Flat"],
         "ends_on": "2028-06-15", "reason": "test"
     });
-    let saved = env
-        .tool_ok(&files_only, "save_document", described)
-        .await?;
-    assert_eq!((&saved["prefix"], &saved["tags"]), (&json!("House"), &json!(["flat"])));
+    let saved = env.tool_ok(&files_only, "save_document", described).await?;
+    assert_eq!(
+        (&saved["prefix"], &saved["tags"]),
+        (&json!("House"), &json!(["flat"]))
+    );
     let create = json!({ "title": "New", "reason": "test" });
-    env.tool_err(&files_only, "save_document", create.clone(), "INSUFFICIENT_SCOPE")
-        .await?;
+    env.tool_err(
+        &files_only,
+        "save_document",
+        create.clone(),
+        "INSUFFICIENT_SCOPE",
+    )
+    .await?;
     // A name of a file can be longer than a title, and only a document has a key.
-    let long = json!({ "id": file, "expected_revision": 3, "title": "n".repeat(1024), "reason": "test" });
-    env.tool_ok(&files_only, "save_document", long.clone()).await?;
+    let long =
+        json!({ "id": file, "expected_revision": 3, "title": "n".repeat(1024), "reason": "test" });
+    env.tool_ok(&files_only, "save_document", long.clone())
+        .await?;
     let alice_jwt = env.alice_jwt()?;
     let mut too_long = long;
     too_long["id"] = json!(document);
     too_long["expected_revision"] = json!(2);
     env.tool_err(&alice_jwt, "save_document", too_long, "INVALID_INPUT")
         .await?;
-    let key = json!({ "id": file, "expected_revision": 4, "external_key": "lease", "reason": "test" });
+    let key =
+        json!({ "id": file, "expected_revision": 4, "external_key": "lease", "reason": "test" });
     env.tool_err(&alice_jwt, "save_document", key, "INVALID_INPUT")
         .await?;
     let cleared = json!({
@@ -137,16 +155,29 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
         let mut save = new_title(id, revision);
         save["title"] = json!("Newer name");
         let refused = env
-            .tool_err(&alice_jwt, "save_document", save.clone(), "APPROVAL_REQUIRED")
+            .tool_err(
+                &alice_jwt,
+                "save_document",
+                save.clone(),
+                "APPROVAL_REQUIRED",
+            )
             .await?;
-        assert_eq!(refused["error"]["details"], json!({ "ids": [id], "level": "edit" }));
+        assert_eq!(
+            refused["error"]["details"],
+            json!({ "ids": [id], "level": "edit" })
+        );
         let ask = json!({ "edit_ids": [id], "reason": "rename it" });
         let asked = env.tool_ok(&alice_jwt, "create_approval_link", ask).await?;
         alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
         env.tool_ok(&alice_jwt, "save_document", save).await?;
     }
     let refused = env
-        .tool_err(&alice_jwt, "save_document", create.clone(), "WRITE_ACCESS_DENIED")
+        .tool_err(
+            &alice_jwt,
+            "save_document",
+            create.clone(),
+            "WRITE_ACCESS_DENIED",
+        )
         .await?;
     assert!(json_str(&refused["error"], "message")?.contains("console"));
     set_levels(&alice, "edit", "find").await?;
@@ -172,32 +203,50 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
         alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
         Ok(())
     };
-    let save = |id: RecordUuid, revision: i32| {
-        json!({ "id": id, "expected_revision": revision, "body": "new", "reason": "test" })
-    };
+    let save = |id: RecordUuid, revision: i32| json!({ "id": id, "expected_revision": revision, "body": "new", "reason": "test" });
 
     // The key does not get around it either, and does not make a second document.
     env.tool_err(&jwt, "save_document", keyed.clone(), "APPROVAL_REQUIRED")
         .await?;
     for (id, revision) in [(document, 2), (file, 1)] {
-        env.tool_err(&jwt, "save_document", new_title(id, revision), "APPROVAL_REQUIRED")
-            .await?;
+        env.tool_err(
+            &jwt,
+            "save_document",
+            new_title(id, revision),
+            "APPROVAL_REQUIRED",
+        )
+        .await?;
     }
     ask("read_ids").await?;
     for (id, revision) in [(document, 2), (file, 1)] {
-        env.tool_err(&jwt, "save_document", save(id, revision), "APPROVAL_REQUIRED")
-            .await?;
+        env.tool_err(
+            &jwt,
+            "save_document",
+            save(id, revision),
+            "APPROVAL_REQUIRED",
+        )
+        .await?;
     }
     ask("edit_ids").await?;
     for (id, revision) in [(document, 2), (file, 1)] {
-        env.tool_err(&jwt, "save_document", save(id, revision + 7), "VERSION_CONFLICT")
-            .await?;
+        env.tool_err(
+            &jwt,
+            "save_document",
+            save(id, revision + 7),
+            "VERSION_CONFLICT",
+        )
+        .await?;
         let mut aliases = save(id, revision);
         aliases["search_aliases"] = json!(["money"]);
         env.tool_err(&jwt, "save_document", aliases, "INVALID_INPUT")
             .await?;
-        let saved = env.tool_ok(&jwt, "save_document", save(id, revision)).await?;
-        assert_eq!((&saved["revision"], &saved["changed"]), (&json!(revision + 1), &json!(true)));
+        let saved = env
+            .tool_ok(&jwt, "save_document", save(id, revision))
+            .await?;
+        assert_eq!(
+            (&saved["revision"], &saved["changed"]),
+            (&json!(revision + 1), &json!(true))
+        );
         assert!(!saved.to_string().contains("new"), "{saved}");
         let shown = alice
             .get_json(&format!("/api/content/records/{id}"))
@@ -216,11 +265,21 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
     )?;
     let (bob, bob_jwt) = (env.bob_web().await?, env.bob_jwt()?);
     for (id, revision) in [(document, 4), (file, 2)] {
-        env.tool_err(&other, "save_document", save(id, revision), "APPROVAL_REQUIRED")
-            .await?;
+        env.tool_err(
+            &other,
+            "save_document",
+            save(id, revision),
+            "APPROVAL_REQUIRED",
+        )
+        .await?;
         share(&alice, id, &env.bob_role, "write").await?;
-        env.tool_err(&bob_jwt, "save_document", save(id, revision), "APPROVAL_REQUIRED")
-            .await?;
+        env.tool_err(
+            &bob_jwt,
+            "save_document",
+            save(id, revision),
+            "APPROVAL_REQUIRED",
+        )
+        .await?;
         let saved = bob
             .req_json(
                 Method::PATCH,
@@ -355,7 +414,14 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         .await?;
     share(&alice, document, &env.bob_role, "read").await?;
     share(&alice, file, &env.bob_role, "read").await?;
-    verify_console_edits(env, &alice, &bob, document.into_uuid(), archived.into_uuid()).await?;
+    verify_console_edits(
+        env,
+        &alice,
+        &bob,
+        document.into_uuid(),
+        archived.into_uuid(),
+    )
+    .await?;
 
     // A name, description, prefix, tag or date changes the file, and makes no version.
     let path = format!("/api/content/records/{file}");
@@ -364,15 +430,29 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         "tags": ["Passport"], "ends_on": "2028-06-15T00:00:00Z"
     });
     let refused = bob
-        .req_json(Method::PATCH, &path, Some(edit.clone()), StatusCode::FORBIDDEN)
+        .req_json(
+            Method::PATCH,
+            &path,
+            Some(edit.clone()),
+            StatusCode::FORBIDDEN,
+        )
         .await?;
     assert_eq!(refused["code"], "write_access_denied");
     let saved = alice
         .req_json(Method::PATCH, &path, Some(edit), StatusCode::OK)
         .await?;
-    assert_eq!((&saved["revision"], &saved["version"]), (&json!(2), &json!(1)));
-    assert_eq!((&saved["title"], &saved["body"]), (&json!("front.png"), &json!("Front side")));
-    assert_eq!((&saved["prefix"], &saved["tags"]), (&json!("Travel/2026"), &json!(["passport"])));
+    assert_eq!(
+        (&saved["revision"], &saved["version"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(
+        (&saved["title"], &saved["body"]),
+        (&json!("front.png"), &json!("Front side"))
+    );
+    assert_eq!(
+        (&saved["prefix"], &saved["tags"]),
+        (&json!("Travel/2026"), &json!(["passport"]))
+    );
     let cleared = alice
         .req_json(
             Method::PATCH,
@@ -382,7 +462,10 @@ pub async fn console_edits(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert!(cleared["ends_on"].is_null(), "{cleared}");
-    assert_eq!((&cleared["prefix"], &cleared["title"]), (&json!(""), &json!("front.png")));
+    assert_eq!(
+        (&cleared["prefix"], &cleared["title"]),
+        (&json!(""), &json!("front.png"))
+    );
     let history = alice.get_json(&format!("{path}/versions")).await?;
     assert_eq!(json_arr(&history, "versions")?.len(), 1);
     assert_eq!(bob.get_json(&path).await?["title"], "front.png");
@@ -496,11 +579,9 @@ pub async fn versions(env: &TestServer) -> Result<()> {
     assert_eq!(bob_v3["version"], 3);
     assert!(json_str(&bob_v3, "body")?.contains("Version 3 post-share revision"));
 
-
     // Going back adds a version. Bob can go back only to what he can see.
-    let restore = |version: i32| {
-        format!("/api/content/records/{ver_document_id}/versions/{version}/restore")
-    };
+    let restore =
+        |version: i32| format!("/api/content/records/{ver_document_id}/versions/{version}/restore");
     let at = |revision: i32| json!({ "expected_revision": revision });
     bob.post_status(&restore(1), at(3), StatusCode::NOT_FOUND)
         .await?;
@@ -511,9 +592,15 @@ pub async fn versions(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(stale["code"], "version_conflict");
     let restored = bob.post_json(&restore(2), at(3), StatusCode::OK).await?;
-    assert_eq!((&restored["revision"], &restored["changed"]), (&json!(4), &json!(true)));
+    assert_eq!(
+        (&restored["revision"], &restored["changed"]),
+        (&json!(4), &json!(true))
+    );
     let same = bob.post_json(&restore(2), at(4), StatusCode::OK).await?;
-    assert_eq!((&same["revision"], &same["changed"]), (&json!(4), &json!(false)));
+    assert_eq!(
+        (&same["revision"], &same["changed"]),
+        (&json!(4), &json!(false))
+    );
     alice.post_json(&restore(1), at(4), StatusCode::OK).await?;
     let path = format!("/api/content/records/{ver_document_id}");
     let shown = alice.get_json(&path).await?;
@@ -526,12 +613,17 @@ pub async fn versions(env: &TestServer) -> Result<()> {
     let moved = env
         .add_document(env.alice_id, &env.alice_space, "Moved once", false)
         .await?;
-    sqlx::query("UPDATE context.record_versions SET version = 3, created_at = now() WHERE record_id = $1")
-        .bind(moved.as_uuid())
-        .execute(&env.ephemeral_admin_pool)
-        .await?;
+    sqlx::query(
+        "UPDATE context.record_versions SET version = 3, created_at = now() WHERE record_id = $1",
+    )
+    .bind(moved.as_uuid())
+    .execute(&env.ephemeral_admin_pool)
+    .await?;
     let path = format!("/api/content/records/{moved}/versions");
-    assert_eq!(alice.get_json(&path).await?["hidden_earlier_versions"], false);
+    assert_eq!(
+        alice.get_json(&path).await?["hidden_earlier_versions"],
+        false
+    );
 
     // Each opened version of a sensitive record is logged.
     let path = format!("/api/content/records/{ver_document_id}");
@@ -587,8 +679,14 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
         .await?;
     alice.post_json(&restore, at(3), StatusCode::OK).await?;
     let shown = bob.get_json(&path).await?;
-    assert_eq!((&shown["title"], &shown["body"]), (&json!("flat.png"), &json!("The flat")));
-    assert_eq!((&shown["version"], &shown["revision"]), (&json!(3), &json!(4)));
+    assert_eq!(
+        (&shown["title"], &shown["body"]),
+        (&json!("flat.png"), &json!("The flat"))
+    );
+    assert_eq!(
+        (&shown["version"], &shown["revision"]),
+        (&json!(3), &json!(4))
+    );
     assert_eq!(shown["contents"]["mime_type"], "image/png");
     assert_eq!(content(&bob, 3, StatusCode::OK).await?, "lease.png");
     Ok(())

@@ -12,7 +12,8 @@ use super::cli::cli_with;
 use super::worker::{add_file, config, while_running};
 
 /// The samples that PostgreSQL keeps of the columns, for its plans.
-const SAMPLED: &str = "SELECT coalesce(string_agg(tablename || '.' || attname, ' ' ORDER BY tablename, attname), '')
+const SAMPLED: &str =
+    "SELECT coalesce(string_agg(tablename || '.' || attname, ' ' ORDER BY tablename, attname), '')
     FROM pg_stats WHERE schemaname IN ('context', 'mcp')
     AND concat_ws(' ', most_common_vals, histogram_bounds, most_common_elems) LIKE '%zqgone%'";
 

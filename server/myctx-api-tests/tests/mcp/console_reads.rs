@@ -13,7 +13,8 @@ use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_files::FilesState;
 use myctx_test_support::fixtures::{
-    NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str, json_uuid,
+    NewFile, TestServer, WebClient, assert_no_store_headers, header_str, json_arr, json_str,
+    json_uuid,
 };
 use myctx_types::RecordUuid;
 use serde_json::{Value, json};
@@ -170,14 +171,25 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     .await?;
 
     let inline_pdf_bytes: &'static [u8] = b"%PDF-1.4\n%Legacy inline preview bytes\n%%EOF\n";
-    let inline = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
+    let inline =
+        myctx_database_tests::store_blob(&env.ephemeral_admin_pool, inline_pdf_bytes).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     let mut attached = Vec::with_capacity(2);
     for (name, checksum, uri) in [
         ("family-dossier.pdf", Some(inline), None),
         ("dossier-archive.pdf", None, Some("paperless:doc/999")),
     ] {
-        attached.push(attach(&mut tx, fam_document_id, name, "application/pdf", checksum, uri).await?);
+        attached.push(
+            attach(
+                &mut tx,
+                fam_document_id,
+                name,
+                "application/pdf",
+                checksum,
+                uri,
+            )
+            .await?,
+        );
     }
     tx.commit().await?;
     let (inline_file_id, paperless_file_id) = (attached[0], attached[1]);
@@ -208,8 +220,12 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
         sensitive: false,
         attach_to: Some(email_document_id),
     };
-    env.add_file(env.alice_id, permission, b"%PDF-1.4\n%Permission slip\n%%EOF\n")
-        .await?;
+    env.add_file(
+        env.alice_id,
+        permission,
+        b"%PDF-1.4\n%Permission slip\n%%EOF\n",
+    )
+    .await?;
 
     let arch_saved = env
         .tool_ok(
@@ -840,20 +856,22 @@ async fn verify_preview_files_and_inline(
                 b"<!DOCTYPE html><html><script>alert(1)</script></html>".as_slice(),
             ),
             ("photo.png", "image/png", png_bytes),
-            (
-                "notes.txt",
-                "text/plain",
-                big_text_bytes.as_slice(),
-            ),
-            (
-                "binary.txt",
-                "text/plain",
-                b"hello\x00world".as_slice(),
-            ),
+            ("notes.txt", "text/plain", big_text_bytes.as_slice()),
+            ("binary.txt", "text/plain", b"hello\x00world".as_slice()),
         ] {
             let checksum =
                 myctx_database_tests::store_blob(&env.ephemeral_admin_pool, data).await?;
-            seeded.push(attach(&mut tx, fx.fam_document_id, fname, mime, Some(checksum), None).await?);
+            seeded.push(
+                attach(
+                    &mut tx,
+                    fx.fam_document_id,
+                    fname,
+                    mime,
+                    Some(checksum),
+                    None,
+                )
+                .await?,
+            );
         }
         tx.commit().await?;
     }
@@ -1157,7 +1175,11 @@ async fn verify_preview_facets_versions_and_relations(
         // Alice does it herself, because an assistant needs an approval to change a sensitive document.
         let link = json!({ "to_id": to_id, "relation": relation, "note": note });
         alice
-            .post_json(&format!("/api/content/records/{from_id}/links"), link, StatusCode::OK)
+            .post_json(
+                &format!("/api/content/records/{from_id}/links"),
+                link,
+                StatusCode::OK,
+            )
             .await?;
     }
 
@@ -1174,7 +1196,9 @@ async fn verify_preview_facets_versions_and_relations(
     assert!(
         json_arr(&rel["access"], "members")?
             .iter()
-            .any(|m| m["member"] == env.bob_role && m["role"] == "read" && m["added_at"].is_string())
+            .any(|m| m["member"] == env.bob_role
+                && m["role"] == "read"
+                && m["added_at"].is_string())
     );
     assert!(
         json_arr(&rel["access"], "circles")?
@@ -1211,9 +1235,7 @@ async fn verify_preview_facets_versions_and_relations(
     // Alice's key relates the two documents for her. Bob does not see it.
     assert!(!rel_txt.contains("shared-roadmap-key"), "{rel_txt}");
     let alice_rel = alice
-        .get_json(&format!(
-            "/api/content/records/{ver_document_id}/relations"
-        ))
+        .get_json(&format!("/api/content/records/{ver_document_id}/relations"))
         .await?;
     let predecessor = json_arr(&alice_rel, "related")?
         .iter()

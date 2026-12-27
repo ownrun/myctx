@@ -52,7 +52,9 @@ pub async fn validate_all_referenced_encrypted_stores(
         sqlx::query_scalar("SELECT uri FROM context.blobs WHERE starts_with(uri, 'store:')")
             .fetch_all(pool)
             .await
-            .context("verify-blobs --all-stores failed querying store:* uri rows in context.blobs")?;
+            .context(
+                "verify-blobs --all-stores failed querying store:* uri rows in context.blobs",
+            )?;
 
     validate_referenced_store_uris(files, &all_store_uris)
 }

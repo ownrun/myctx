@@ -95,7 +95,12 @@ pub async fn create_upload_link(
     let document_id = place.attach_to();
     let (space, prefix) = match &place {
         UploadPlace::New { space, prefix, .. } => (
-            Some(space.as_ref().map_or(auth.db_role.as_str(), SpaceName::as_str).to_owned()),
+            Some(
+                space
+                    .as_ref()
+                    .map_or(auth.db_role.as_str(), SpaceName::as_str)
+                    .to_owned(),
+            ),
             Some(prefix.clone()),
         ),
         UploadPlace::Replace { .. } => (None, None),

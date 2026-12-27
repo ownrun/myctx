@@ -123,7 +123,10 @@ pub async fn post_upload_file(
 
     let escaped_name = escape_html(&result.filename);
     let escaped_mime = escape_html(&result.mime_type);
-    let saved_as = match (reservation.cap().place.replaced_version(), result.document_id) {
+    let saved_as = match (
+        reservation.cap().place.replaced_version(),
+        result.document_id,
+    ) {
         (Some(_), _) => "Saved as a new version of the file.",
         (None, Some(_)) => "Attached to the document.",
         (None, None) => "Saved in myctx.",
@@ -290,10 +293,7 @@ async fn upload_from_link(
     input: LinkBody,
 ) -> Result<UploadedFileResult, AppError> {
     let ctx = state.preflight_upload_link(reservation.cap()).await?;
-    let budget = state
-        .pools
-        .upload_budget(&ctx, UploadTarget::File)
-        .await?;
+    let budget = state.pools.upload_budget(&ctx, UploadTarget::File).await?;
     let maximum = state.config.files.max_blob_bytes;
     let limit = budget.file_limit(maximum);
     let (file, default_reason) = match input {

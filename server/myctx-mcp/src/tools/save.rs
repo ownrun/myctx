@@ -42,11 +42,7 @@ pub async fn save_document(
             .take()
             .map(ExternalKey::try_new)
             .transpose()?,
-        prefix: input
-            .prefix
-            .take()
-            .map(RecordPrefix::try_new)
-            .transpose()?,
+        prefix: input.prefix.take().map(RecordPrefix::try_new).transpose()?,
         tags: match input.tags.as_deref() {
             None => None,
             Some(raw) => Some(Tag::normalize_document_tags(raw)?),

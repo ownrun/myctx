@@ -488,8 +488,13 @@ pub async fn circles_and_acls(
     .await?;
 
     assert_eq!(json_arr(&bob_read_document, "files")?.len(), 0);
-    env.tool_err(bob_jwt, "get_file", json!({ "file_id": acl_file_id }), "NOT_FOUND")
-        .await?;
+    env.tool_err(
+        bob_jwt,
+        "get_file",
+        json!({ "file_id": acl_file_id }),
+        "NOT_FOUND",
+    )
+    .await?;
     let file_shared = env
         .tool_ok(
             alice_jwt,
@@ -503,7 +508,10 @@ pub async fn circles_and_acls(
             }),
         )
         .await?;
-    assert!(file_shared.get("files_not_shared").is_none(), "{file_shared}");
+    assert!(
+        file_shared.get("files_not_shared").is_none(),
+        "{file_shared}"
+    );
     let bob_dl_resp = env.download_raw(bob_jwt, acl_file_uuid).await?;
     assert_eq!(bob_dl_resp.status(), StatusCode::OK);
     assert_eq!(bob_dl_resp.bytes().await?.as_ref(), acl_pdf_bytes);

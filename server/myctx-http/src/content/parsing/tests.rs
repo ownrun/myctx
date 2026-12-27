@@ -435,9 +435,8 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
     assert_eq!(ver.body_offset, None);
     assert_eq!(ver.max_body_chars, Some(2000));
 
-    let Query(dl) = Query::<FileDownloadQuery>::try_from_uri(&uri(
-        "/api/content/files/x?version=&inline=1",
-    )?)?;
+    let Query(dl) =
+        Query::<FileDownloadQuery>::try_from_uri(&uri("/api/content/files/x?version=&inline=1")?)?;
     assert_eq!(dl.version, None);
     assert_eq!(dl.inline, Some(true));
     assert!(

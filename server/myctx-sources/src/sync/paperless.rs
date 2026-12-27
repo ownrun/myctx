@@ -206,9 +206,7 @@ impl SourceSyncEngine {
                 })
             }
             ImportPreflight::ReadyToCreate { can_add_files }
-            | ImportPreflight::ReadyToUpdate {
-                can_add_files, ..
-            } => {
+            | ImportPreflight::ReadyToUpdate { can_add_files, .. } => {
                 let (pdf, filename) = if can_add_files && effective_save_pdf {
                     let downloaded = self
                         .paperless

@@ -69,8 +69,7 @@ async fn circle_with_secret_asks_before_opening(
         )
         .await?;
     let id = json_str(&document, "id")?;
-    bob.set_sensitive(id, true)
-        .await?;
+    bob.set_sensitive(id, true).await?;
     bob.post_status(
         &format!("/api/content/records/{id}/circles"),
         json!({ "circle": circle, "access": "read", "confirm_share_sensitive": true }),
@@ -102,10 +101,7 @@ async fn circle_with_secret_asks_before_opening(
         )
         .await?;
     alice
-        .get_status(
-            &format!("/api/content/records/{id}"),
-            StatusCode::NOT_FOUND,
-        )
+        .get_status(&format!("/api/content/records/{id}"), StatusCode::NOT_FOUND)
         .await?;
     alice
         .expect_err(Method::POST, &restore, None, StatusCode::CONFLICT, ASK_WEB)
@@ -132,8 +128,10 @@ async fn circle_with_secret_asks_before_opening(
         )
         .await?;
     let call = |action: &str| json!({ "action": action, "circle": circle, "reason": "test" });
-    env.tool_ok(alice_jwt, "manage_circle", call("archive")).await?;
-    env.tool_ok(alice_jwt, "manage_circle", call("restore")).await?;
+    env.tool_ok(alice_jwt, "manage_circle", call("archive"))
+        .await?;
+    env.tool_ok(alice_jwt, "manage_circle", call("restore"))
+        .await?;
     alice
         .delete_json(&format!("{members}/{}", env.kid_role), None, StatusCode::OK)
         .await?;
@@ -517,9 +515,7 @@ async fn run_flow_15b_document_access(
         .await?;
     let sec_document_id = json_str(&sec_document, "id")?.to_string();
 
-    alice
-        .set_sensitive(&sec_document_id, true)
-        .await?;
+    alice.set_sensitive(&sec_document_id, true).await?;
     let detail = alice
         .get_json(&format!("/api/content/records/{sec_document_id}"))
         .await?;

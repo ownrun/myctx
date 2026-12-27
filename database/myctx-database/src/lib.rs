@@ -228,7 +228,9 @@ async fn read_fields(conn: &mut PgConnection, open_field: &OpenField<'_>) -> Res
                 value: value.parse()?,
             };
             let text = open_field(&field).with_context(|| {
-                format!("cannot read a secret field of the document {document}. Nothing was changed")
+                format!(
+                    "cannot read a secret field of the document {document}. Nothing was changed"
+                )
             })?;
             Ok((id, text))
         })

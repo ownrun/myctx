@@ -79,7 +79,7 @@ CREATE DOMAIN context.embedding_model_state AS text CHECK (value IN ('indexing',
 CREATE DOMAIN context.quota_resource AS text CHECK (
   value IN ('documents', 'content_bytes', 'file_bytes', 'embedding_bytes')
 );
-CREATE DOMAIN context.file_link_kind AS text CHECK (value IN ('download', 'secret', 'upload'));
+CREATE DOMAIN context.file_link_kind AS text CHECK (value IN ('download', 'upload'));
 CREATE DOMAIN context.upload_outcome AS text CHECK (value IN ('published', 'multipart', 'exhausted'));
 
 -- SHA-256 of a random token. The database never holds the token.

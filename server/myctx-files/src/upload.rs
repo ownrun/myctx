@@ -214,12 +214,13 @@ async fn current_file(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> Result<CurrentFile, AppError> {
-    let row = sqlx::query("SELECT record_id, version_id, revision FROM context.file_to_replace($1)")
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?
-        .ok_or_else(unavailable)?;
+    let row =
+        sqlx::query("SELECT record_id, version_id, revision FROM context.file_to_replace($1)")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .ok_or_else(unavailable)?;
     Ok(CurrentFile {
         id: row.entity_uuid("record_id")?,
         version: row.entity_uuid("version_id")?,
@@ -418,22 +419,25 @@ async fn publish_upload(
         }
         UploadPlace::Replace { version: replaced } => {
             let current = file_to_replace(tx, replaced).await?;
-            let name: String = sqlx::query_scalar("SELECT title FROM context.records WHERE id = $1")
-                .bind(current.id.as_uuid())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
+            let name: String =
+                sqlx::query_scalar("SELECT title FROM context.records WHERE id = $1")
+                    .bind(current.id.as_uuid())
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
             let name = UploadFilename::for_contents(&name, &mime_type)?;
-            sqlx::query("SELECT context.replace_file($1, $2, $3, $4, p_title => $5, p_version => $6)")
-                .bind(current.id.as_uuid())
-                .bind(current.revision)
-                .bind(&mime_type)
-                .bind(staged.sha256_hex.as_str())
-                .bind(name.as_str())
-                .bind(version.as_uuid())
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
+            sqlx::query(
+                "SELECT context.replace_file($1, $2, $3, $4, p_title => $5, p_version => $6)",
+            )
+            .bind(current.id.as_uuid())
+            .bind(current.revision)
+            .bind(&mime_type)
+            .bind(staged.sha256_hex.as_str())
+            .bind(name.as_str())
+            .bind(version.as_uuid())
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
         }
     }
     uploaded_file(

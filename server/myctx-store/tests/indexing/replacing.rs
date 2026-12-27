@@ -11,7 +11,8 @@ use super::StoreFixture;
 
 const TRASH: &str = "SELECT context.move_to_trash($1, $2, 30)";
 const PROTECT: &str = "SELECT context.set_sensitive($1, $2, true)";
-const REPLACE: &str = "SELECT context.replace_file($1, $2, 'application/pdf', NULL, 'paperless:doc/1')";
+const REPLACE: &str =
+    "SELECT context.replace_file($1, $2, 'application/pdf', NULL, 'paperless:doc/1')";
 
 /// Run one statement about a file that the caller saw at this revision.
 async fn act(
@@ -69,12 +70,17 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
             .with_context(|| format!("{second} changed what nobody has seen"))?;
         let code = error.as_database_error().and_then(|e| e.code());
         let expected = if first == TRASH { "42501" } else { "23514" };
-        assert_eq!(code.as_deref(), Some(expected), "{first}, {second}: {error}");
+        assert_eq!(
+            code.as_deref(),
+            Some(expected),
+            "{first}, {second}: {error}"
+        );
     }
 
     // The text of the old contents comes too late.
     let file = env.add_file("text.pdf", &[]).await?;
-    let version = "SELECT id FROM context.record_versions WHERE record_id = $1 AND replaced_at IS NULL";
+    let version =
+        "SELECT id FROM context.record_versions WHERE record_id = $1 AND replaced_at IS NULL";
     let old: Uuid = sqlx::query_scalar(version).bind(file).fetch_one(db).await?;
     let mut saving = env.begin_vault_tx().await?;
     act(&mut saving, REPLACE, file, 1).await?;
@@ -92,10 +98,11 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     );
     committed?;
     reading.commit().await?;
-    let pages: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_pages WHERE record_id = $1")
-        .bind(file)
-        .fetch_one(db)
-        .await?;
+    let pages: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM context.record_pages WHERE record_id = $1")
+            .bind(file)
+            .fetch_one(db)
+            .await?;
     assert_eq!(pages, 0, "the text of replaced contents was saved");
 
     // The worker locks the record and then its job, like a save. In another order, the two could wait for each other.

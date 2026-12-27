@@ -199,7 +199,9 @@ impl UploadFilename {
         let renamed = match default_extension_for_mime(mime) {
             ".bin" => None,
             _ if is_binary && required_extension(name, mime).is_empty() => None,
-            ending if is_binary => Some((stem(BINARY).or_else(|| stem(TEXT)).unwrap_or(name), ending)),
+            ending if is_binary => {
+                Some((stem(BINARY).or_else(|| stem(TEXT)).unwrap_or(name), ending))
+            }
             ending => stem(BINARY).map(|stem| (stem, ending)),
         };
         Self::try_new(renamed.map_or_else(

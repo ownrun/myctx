@@ -9,10 +9,13 @@ use myctx_config::{Config, EmbeddingBackend, EmbeddingMode, RuntimeSecrets};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_database_tests::enroll_embeddings;
 use myctx_store::documents::{
-    DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews, query_search_documents,
+    DocumentListRow, DocumentSortOrder, SearchDocumentsQuery, load_search_previews,
+    query_search_documents,
 };
 use myctx_store::embeddings::model_identity;
-use myctx_types::{AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber};
+use myctx_types::{
+    AgentId, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
+};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sqlx::Executor as _;
@@ -216,7 +219,14 @@ async fn seed_files(env: &StoreFixture, model: &str) -> Result<[Uuid; 4]> {
     chunk(env, model, report, (read, 1), [0.0, 0.0, 1.0, 2.0]).await?;
     chunk(env, model, report, (read, 2), [0.0, 0.0, 0.0, 1.0]).await?;
     chunk(env, model, secret, (read, 1), [0.0, 0.0, 1.0, 4.0]).await?;
-    chunk(env, model, scan, (IMPORTED_OCR_VERSION, 7), [0.0, 0.0, 1.0, 3.0]).await?;
+    chunk(
+        env,
+        model,
+        scan,
+        (IMPORTED_OCR_VERSION, 7),
+        [0.0, 0.0, 1.0, 3.0],
+    )
+    .await?;
     chunk(env, model, name, (0, 0), [0.0, 0.0, 1.0, 1.0]).await?;
     Ok([report, secret, scan, name])
 }
@@ -227,29 +237,41 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
     with_search(async |env, config, _, model, _| {
         let files @ [report, _, scan, name] = seed_files(env, model).await?;
         let ctx = console_context(env);
-        let search =
-            |text: &str| query_search_documents(&env.pools, &ctx, config, search_query(text, 9), 0..9);
-        let ids = |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
+        let search = |text: &str| {
+            query_search_documents(&env.pools, &ctx, config, search_query(text, 9), 0..9)
+        };
+        let ids =
+            |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
         let page = |number| PageNumber::try_new(number).ok();
 
         // The person finds the sensitive file too, but opens it to read it, so that its log says so. The closest
         // page of a file counts.
         let hits = search("nebula").await?;
         assert_eq!(ids(&hits), files);
-        assert_eq!((hits[0].page, hits[0].excerpt.as_deref()), (page(2), Some("other ")));
+        assert_eq!(
+            (hits[0].page, hits[0].excerpt.as_deref()),
+            (page(2), Some("other "))
+        );
         assert_eq!((hits[1].page, hits[1].excerpt.as_deref()), (page(1), None));
-        assert_eq!((hits[2].page, hits[2].excerpt.as_deref()), (None, Some("import")));
+        assert_eq!(
+            (hits[2].page, hits[2].excerpt.as_deref()),
+            (None, Some("import"))
+        );
         assert_eq!((hits[3].page, hits[3].excerpt.as_deref()), (None, None));
 
         // The page with the word counts before a page that is only similar.
         let hits = search("zircon").await?;
         assert_eq!(ids(&hits), files);
-        assert_eq!((hits[0].page, hits[0].excerpt.as_deref()), (page(1), Some("zircon page 1")));
+        assert_eq!(
+            (hits[0].page, hits[0].excerpt.as_deref()),
+            (page(1), Some("zircon page 1"))
+        );
 
         // An assistant has to ask for the text of a sensitive file, so similarity does not reveal it.
         let (_, reader) = assistant(env).await?;
         let mut hits =
-            query_search_documents(&env.pools, &reader, config, search_query("nebula", 9), 0..0).await?;
+            query_search_documents(&env.pools, &reader, config, search_query("nebula", 9), 0..0)
+                .await?;
         assert_eq!(ids(&hits), [report, scan, name]);
 
         // The passage is read later than the vector. A change in between leaves it out.
@@ -276,7 +298,10 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
             .iter()
             .map(|hit| (hit.excerpt.as_deref(), hit.snippet.as_deref()))
             .collect();
-        assert_eq!(excerpts, [(Some("other "), None), (None, None), (None, None)]);
+        assert_eq!(
+            excerpts,
+            [(Some("other "), None), (None, None), (None, None)]
+        );
         Ok(())
     })
     .await

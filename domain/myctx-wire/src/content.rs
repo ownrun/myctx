@@ -6,8 +6,8 @@ pub use myctx_types::{
 };
 use myctx_types::{
     AgentId, AgentName, AuditReason, CircleAccess, CircleName, DocumentBody, LinkRelation,
-    PageNumber, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SourcePrefix, SpaceName,
-    StoreName, UploadFilename, UploadUuid, Username, VersionUuid,
+    PageNumber, RecordPrefix, RecordTitle, RecordUuid, Sha256Hex, ShortDescription, SourcePrefix,
+    SpaceName, StoreName, UploadFilename, UploadUuid, Username, VersionUuid,
 };
 use serde::{Deserialize, Serialize};
 

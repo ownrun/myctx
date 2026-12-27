@@ -323,8 +323,7 @@ async fn restore_record_version(
     let default_reason = format!("Restored version {version}");
     let ctx = state.write_tx(
         session.user_id,
-        req.reason
-            .map_or(default_reason, AuditReason::into_inner),
+        req.reason.map_or(default_reason, AuditReason::into_inner),
     );
     let revision = state
         .pools

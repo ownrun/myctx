@@ -97,7 +97,11 @@ mod tests {
         assert!(cipher.open(other, "router_pin", &pin.parse()?).is_err());
         assert!(cipher.open(document, "code", &pin.parse()?).is_err());
         let wrong_key = SecretCipher::new(&[8; 32]);
-        assert!(wrong_key.open(document, "router_pin", &pin.parse()?).is_err());
+        assert!(
+            wrong_key
+                .open(document, "router_pin", &pin.parse()?)
+                .is_err()
+        );
         // Also with a forged key ID.
         let forged = pin.replace(&cipher.key_id, &wrong_key.key_id);
         assert!(
@@ -105,11 +109,19 @@ mod tests {
                 .open(document, "router_pin", &forged.parse()?)
                 .is_err()
         );
-        ["v1:9b3738f3e41c42d4:AA", "v1:9b3738f3e41c42d4:A", "v1:no-second-colon-here"]
-            .iter()
-            .try_for_each(|damaged| {
-                assert!(cipher.open(document, "router_pin", &damaged.parse()?).is_err());
-                Ok(())
-            })
+        [
+            "v1:9b3738f3e41c42d4:AA",
+            "v1:9b3738f3e41c42d4:A",
+            "v1:no-second-colon-here",
+        ]
+        .iter()
+        .try_for_each(|damaged| {
+            assert!(
+                cipher
+                    .open(document, "router_pin", &damaged.parse()?)
+                    .is_err()
+            );
+            Ok(())
+        })
     }
 }

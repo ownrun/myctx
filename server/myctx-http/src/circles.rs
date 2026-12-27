@@ -13,9 +13,7 @@ use myctx_store::circles::{
     self as circles_domain, AddDocumentMemberParams, CircleDetail, CircleDetailOptions,
     DocumentAclResult, LinkDocumentCircleParams, MoveDocumentSpaceParams,
 };
-use myctx_types::{
-    AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username,
-};
+use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleEnvelope, CircleMemberView, CircleView,
     CirclesListQuery, CirclesListResponse, CreateCircleRequest, DocumentAclMutationResponse,

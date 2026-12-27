@@ -50,12 +50,7 @@ const MODES: &[(&str, &[Case])] = &[
             (Console, "files?q=log", 15, ""),
             (Console, "files?q=boarding", 30, ""),
             (Console, "documents", 30, ""),
-            (
-                Console,
-                "records/FIRST/relations",
-                12,
-                "",
-            ),
+            (Console, "records/FIRST/relations", 12, ""),
             (Console, "files?q=moonquartz", 1, ""),
             (Console, "overview", 7, ""),
             (Shared, "moonquartz", 1, "page"),

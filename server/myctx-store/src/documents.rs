@@ -35,7 +35,9 @@ use crate::{
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum SearchPreview {
-    Headline { terms: String },
+    Headline {
+        terms: String,
+    },
     Title,
     Browse,
     Passage {
@@ -263,7 +265,12 @@ impl DocumentDetailRecord {
             version: approved.version,
             latest_version: is_current.then_some(approved.version),
             body_total_chars: approved.body.chars().count() as i32,
-            body: approved.body.chars().skip(page.start).take(page.len()).collect(),
+            body: approved
+                .body
+                .chars()
+                .skip(page.start)
+                .take(page.len())
+                .collect(),
             change: by_number.then_some(RecordChange {
                 changed_at: approved.changed_at,
                 changed_by: approved.changed_by,
@@ -499,9 +506,7 @@ pub async fn query_lexical_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     q: &SearchDocumentsQuery,
 ) -> Result<Vec<DocumentListRow>, AppError> {
-    lexical_with_timing(tx, q)
-        .await
-        .map(|(rows, _)| rows)
+    lexical_with_timing(tx, q).await.map(|(rows, _)| rows)
 }
 
 async fn lexical_with_timing(
@@ -914,10 +919,7 @@ pub async fn get_document_detail_in_tx(
 
     let kind: RecordKind = row.validated("kind")?;
     let (files, file) = match kind {
-        RecordKind::Document => (
-            load_document_files(tx, document_id).await?,
-            None,
-        ),
+        RecordKind::Document => (load_document_files(tx, document_id).await?, None),
         RecordKind::File => (Vec::new(), load_file(tx, document_id.into(), None).await?),
     };
 

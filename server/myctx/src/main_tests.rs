@@ -18,7 +18,15 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "--secrets-key-file",
             "/run/secrets/secrets_key",
         ],
-        vec!["myctx", "db", "bootstrap", "--host", "db", "--secrets-key-file", "/run/secrets/secrets_key"],
+        vec![
+            "myctx",
+            "db",
+            "bootstrap",
+            "--host",
+            "db",
+            "--secrets-key-file",
+            "/run/secrets/secrets_key",
+        ],
         vec![
             "myctx",
             "status",
@@ -728,7 +736,14 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--all-gens",
         ],
         vec!["myctx", "gc", "--daily", "--dry-run"],
-        vec!["myctx", "gc", "--daily", "--grace-hours", "0", "--allow-short-grace"],
+        vec![
+            "myctx",
+            "gc",
+            "--daily",
+            "--grace-hours",
+            "0",
+            "--allow-short-grace",
+        ],
         // gc-blobs rejects --store + --all-stores together
         vec!["myctx", "gc-blobs", "--store", "myb2", "--all-stores"],
         // verify-blobs requires exactly one of --store or --all-stores

@@ -5,9 +5,7 @@ use std::sync::Arc;
 use myctx_blobs::{BlobRangeStream, BlobStore};
 use myctx_core::db::{DbPools, TxContext, TxMode};
 use myctx_core::error::AppError;
-use myctx_types::{
-    BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid,
-};
+use myctx_types::{BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 /// The contents of one file, wherever they are.

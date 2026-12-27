@@ -20,7 +20,9 @@ use myctx_files::FilesState;
 use myctx_oauth::db::{NewWebSession, create_web_session};
 use myctx_oauth::{OAuthState, generate_random_token};
 use myctx_sources::{SourceCipher, SourceSyncEngine};
-use myctx_types::{BlobPutResult, EmbeddingProfile, RecordUuid, StoreId, StoreName, TokenHash, UserId};
+use myctx_types::{
+    BlobPutResult, EmbeddingProfile, RecordUuid, StoreId, StoreName, TokenHash, UserId,
+};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Response};
 use secrecy::SecretString;

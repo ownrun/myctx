@@ -7,8 +7,7 @@ use clap::Args;
 use myctx_config::{load_old_secrets_key, normalize_database_url};
 use myctx_core::owner::assert_owner;
 use myctx_database::{
-    MIGRATOR, SecretField, applied_migrations, check_access, check_version,
-    up_migrations,
+    MIGRATOR, SecretField, applied_migrations, check_access, check_version, up_migrations,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};

@@ -5,8 +5,8 @@ use myctx_core::error::AppError;
 use myctx_database_tests::isolated;
 use myctx_files::{FileLinks, MintUploadRequest, UploadPlace};
 use myctx_types::{
-    AuditReason, AuthScope, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription,
-    UserId, VersionUuid,
+    AuditReason, AuthScope, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription, UserId,
+    VersionUuid,
 };
 use sqlx::PgPool;
 

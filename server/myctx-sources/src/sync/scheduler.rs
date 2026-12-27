@@ -9,12 +9,11 @@ use myctx_types::{
     AuthScope, EffectiveScopes, ExternalKey, ImapFolder, RecordUuid, SourceUuid, SpaceName, UserId,
     Username,
 };
-use tokio::sync::watch;
 use sqlx::types::Uuid;
+use tokio::sync::watch;
 
 use super::import::{
-    StagedAttachment, insert_staged_attachments_in_tx, may_add_files,
-    stage_attachments_for_import,
+    StagedAttachment, insert_staged_attachments_in_tx, may_add_files, stage_attachments_for_import,
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};

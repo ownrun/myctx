@@ -25,12 +25,12 @@ pub async fn manage_document(
 ) -> Result<CallToolResult, AppError> {
     let moving = input.action == ManageDocumentAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
-    let write = if auth.scopes.has(AuthScope::VaultWrite) && !auth.scopes.has(AuthScope::ContextWrite)
-    {
-        AuthScope::VaultWrite
-    } else {
-        AuthScope::ContextWrite
-    };
+    let write =
+        if auth.scopes.has(AuthScope::VaultWrite) && !auth.scopes.has(AuthScope::ContextWrite) {
+            AuthScope::VaultWrite
+        } else {
+            AuthScope::ContextWrite
+        };
     let scopes = [AuthScope::ContextRead, write, AuthScope::SharingWrite];
     require_scopes(auth, if moving { &scopes } else { &scopes[..2] })?;
     reject_if(
@@ -117,13 +117,18 @@ pub async fn manage_document(
     }
 
     let archive = input.action == ManageDocumentAction::Archive;
-    let res = set_document_archived(&deps.pools, &ctx, id, expected_revision, archive, Vec::new())
-        .await
-        .map_err(|e| {
-            e.into_app_error(
-                "Call `get_document(include_archived=true)` to reload before retrying.",
-            )
-        })?;
+    let res = set_document_archived(
+        &deps.pools,
+        &ctx,
+        id,
+        expected_revision,
+        archive,
+        Vec::new(),
+    )
+    .await
+    .map_err(|e| {
+        e.into_app_error("Call `get_document(include_archived=true)` to reload before retrying.")
+    })?;
     json_success(&ArchiveDocumentOutput {
         id: res.id,
         space: res.space.into_inner(),

@@ -46,7 +46,12 @@ fn alice_with(env: &TestServer, client: &str, scopes: &str) -> Result<String> {
         .sign_client_token(&env.url("/mcp"), "rauthy-sub-alice", scopes, client)
 }
 
-async fn ask(env: &TestServer, jwt: &str, read: &[RecordUuid], edit: &[RecordUuid]) -> Result<Value> {
+async fn ask(
+    env: &TestServer,
+    jwt: &str,
+    read: &[RecordUuid],
+    edit: &[RecordUuid],
+) -> Result<Value> {
     let args = json!({ "read_ids": read, "edit_ids": edit, "reason": "test" });
     env.tool_ok(jwt, "create_approval_link", args).await
 }
@@ -120,9 +125,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(no_token.status(), StatusCode::FORBIDDEN);
 
-    let answered = alice
-        .answer(&asked, Some(ApprovalTime::UntilEnded))
-        .await?;
+    let answered = alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
     assert_eq!(json_arr(&answered, "allowed")?.len(), 3);
     let asked = env
         .tool_ok(&jwt, "create_approval_link", args.clone())
@@ -178,14 +181,19 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
             .find(|row| row["action"] == action && row["details"]["record_id"] == json!(id))
             .with_context(|| format!("no {action} in {entries}"))
     };
-    ["approval.ask", "approval.allow", "approval.end", "approval.deny"]
-        .into_iter()
-        .try_for_each(|action| {
-            let details = &entry(action, records.document)?["details"];
-            assert_eq!(details["title"], "Bank login");
-            assert_eq!(details["agent_name"], agent["name"]);
-            anyhow::Ok(())
-        })?;
+    [
+        "approval.ask",
+        "approval.allow",
+        "approval.end",
+        "approval.deny",
+    ]
+    .into_iter()
+    .try_for_each(|action| {
+        let details = &entry(action, records.document)?["details"];
+        assert_eq!(details["title"], "Bank login");
+        assert_eq!(details["agent_name"], agent["name"]);
+        anyhow::Ok(())
+    })?;
     entry("approval.ask_again", records.alone)?;
     let theirs = bob.get_json("/api/auth/activity").await?;
     assert!(!theirs.to_string().contains("approval."));
@@ -197,7 +205,11 @@ pub async fn an_answer_for_each_record(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
     let records = sensitive_records(env).await?;
-    let Records { document, attached, alone } = records;
+    let Records {
+        document,
+        attached,
+        alone,
+    } = records;
     let asked = ask(env, &jwt, &[document, alone], &[attached]).await?;
     let path = question_path(&asked)?;
     // Asking for a part of it again is the same question.
@@ -218,7 +230,9 @@ pub async fn an_answer_for_each_record(env: &TestServer) -> Result<()> {
         { "id": document, "level": "edit", "time": "until_ended" },
         { "id": attached, "level": "read", "time": "ten_minutes" },
     ]});
-    let answered = alice.post_json(&path, allow.clone(), StatusCode::OK).await?;
+    let answered = alice
+        .post_json(&path, allow.clone(), StatusCode::OK)
+        .await?;
     assert_eq!(json_arr(&answered, "allowed")?.len(), 2);
     // It is answered once.
     alice.get_status(&path, StatusCode::NOT_FOUND).await?;
@@ -251,7 +265,9 @@ pub async fn an_answer_for_each_record(env: &TestServer) -> Result<()> {
 /// Nobody can tell unidentified apps apart. So an approval holds ten minutes, and only for the token that asked.
 pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
-    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let Records {
+        document, alone, ..
+    } = sensitive_records(env).await?;
     let (first, second) = (
         alice_with(env, "", FULL_MCP_SCOPES)?,
         alice_with(env, "", FULL_MCP_SCOPES)?,
@@ -261,7 +277,8 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let question = alice.get_json(&path).await?;
     assert_eq!(question["unidentified"], true);
     assert_eq!(question["agent_name"], "Unidentified app");
-    let allow = |time: &str| json!({ "allow": [{ "id": document, "level": "read", "time": time }] });
+    let allow =
+        |time: &str| json!({ "allow": [{ "id": document, "level": "read", "time": time }] });
     for time in ["one_day", "until_ended"] {
         alice
             .post_status(&path, allow(time), StatusCode::BAD_REQUEST)
@@ -296,7 +313,9 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
 /// Two apps with an approval for the same record are ended one by one. Its page shows who can open it.
 pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
-    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let Records {
+        document, alone, ..
+    } = sensitive_records(env).await?;
     let plain = env
         .add_document(env.alice_id, &env.alice_space, "Boiler manual", false)
         .await?;
@@ -445,9 +464,14 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         Ok([!note.0, !file.0])
     };
     assert_eq!(can().await?, ["edit", "edit"]);
-    for (revision, levels) in [["find", "read"], ["find", "edit"], ["read", "find"], ["edit", "find"]]
-        .into_iter()
-        .enumerate()
+    for (revision, levels) in [
+        ["find", "read"],
+        ["find", "edit"],
+        ["read", "find"],
+        ["edit", "find"],
+    ]
+    .into_iter()
+    .enumerate()
     {
         set(revision.try_into()?, levels[0], levels[1]).await?;
         assert_eq!(can().await?, levels);
@@ -459,9 +483,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     // The question still holds the document from when it was needed.
     let asked = ask(env, &jwt, &[document, file], &[]).await?;
     assert_eq!(status(&asked, document)?, "approved");
-    alice
-        .answer(&asked, Some(ApprovalTime::UntilEnded))
-        .await?;
+    alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
     let approvals = format!("{path}/approvals");
     assert_eq!(alice.get_json(&approvals).await?["total"], 2);
     alice.set_sensitive(&file.to_string(), true).await?;
@@ -476,12 +498,30 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
 
 /// The sign-in limits what an assistant can ask for, for each kind of record. One question holds 20 records.
 pub async fn asking_needs_a_scope(env: &TestServer) -> Result<()> {
-    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let Records {
+        document, alone, ..
+    } = sensitive_records(env).await?;
     let expected = [
-        ("context:read", ["pending", "not_allowed"], ["not_allowed"; 2]),
-        ("context:read vault:read", ["pending"; 2], ["not_allowed"; 2]),
-        ("context:read vault:read vault:write", ["pending"; 2], ["not_allowed", "pending"]),
-        ("context:read context:write", ["pending", "not_allowed"], ["pending", "not_allowed"]),
+        (
+            "context:read",
+            ["pending", "not_allowed"],
+            ["not_allowed"; 2],
+        ),
+        (
+            "context:read vault:read",
+            ["pending"; 2],
+            ["not_allowed"; 2],
+        ),
+        (
+            "context:read vault:read vault:write",
+            ["pending"; 2],
+            ["not_allowed", "pending"],
+        ),
+        (
+            "context:read context:write",
+            ["pending", "not_allowed"],
+            ["pending", "not_allowed"],
+        ),
     ];
     for (scopes, read, edit) in expected {
         let jwt = alice_with(env, &scopes.replace([' ', ':'], "-"), scopes)?;
@@ -515,7 +555,9 @@ pub async fn asking_needs_a_scope(env: &TestServer) -> Result<()> {
 pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
     let bob_jwt = env.bob_jwt()?;
-    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let Records {
+        document, alone, ..
+    } = sensitive_records(env).await?;
     let asked = ask(env, &bob_jwt, &[document, alone, RecordUuid::now_v7()], &[]).await?;
     assert!(asked.get("approval_url").is_none(), "{asked}");
     json_arr(&asked, "records")?.iter().for_each(|row| {
@@ -539,7 +581,10 @@ pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
     let question = bob.get_json(&question_path(&asked)?).await?;
     assert_eq!(question["records"][0]["most"], "read");
     let access = &question["records"][0]["access"];
-    assert!(access.to_string().contains(env.alice_role.as_str()), "{access}");
+    assert!(
+        access.to_string().contains(env.alice_role.as_str()),
+        "{access}"
+    );
     bob.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     let approvals = format!(
         "/api/agents/{}/approvals",
@@ -574,9 +619,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let records = sensitive_records(env).await?;
     let document = json!({ "id": records.document });
     let file = json!({ "file_id": records.alone });
-    let withheld = env
-        .tool_ok(&jwt, "get_document", document.clone())
-        .await?;
+    let withheld = env.tool_ok(&jwt, "get_document", document.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert_eq!(withheld["title"], "Bank login");
     for key in ["body", "body_total_chars", "version"] {
@@ -589,12 +632,8 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     }
     let ask = json!({ "read_ids": [records.document, records.alone], "reason": "test" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
-    alice
-        .answer(&asked, Some(ApprovalTime::OneDay))
-        .await?;
-    let opened = env
-        .tool_ok(&jwt, "get_document", document.clone())
-        .await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    let opened = env.tool_ok(&jwt, "get_document", document.clone()).await?;
     assert_eq!(opened["needs_approval"], false);
     assert_eq!(opened["body"], "Bank login");
     let mut page = document.clone();
@@ -681,7 +720,10 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     alice.put_status(&path, one, StatusCode::OK).await?;
     env.tool_err(&jwt, "get_file", open.clone(), "NOT_FOUND")
         .await?;
-    assert_eq!(alice.get_json(&path).await?["records"][0]["id"], json!(document));
+    assert_eq!(
+        alice.get_json(&path).await?["records"][0]["id"],
+        json!(document)
+    );
     assert_eq!(search().await?[0]["id"], json!(document));
     env.tool_err(
         &jwt,

@@ -76,7 +76,12 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         tags: &["car", "insurance"],
         prefix: "House",
         days_left: Some(10),
-        ..Seed::new(RecordKind::Document, &env.alice_space, "Car insurance", "Renew it in time.")
+        ..Seed::new(
+            RecordKind::Document,
+            &env.alice_space,
+            "Car insurance",
+            "Renew it in time.",
+        )
     };
     let id = add(env, env.alice_id, contract).await?;
     let lists = async || -> Result<Vec<Value>> {
@@ -90,7 +95,11 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             overview["tags"].clone(),
         ];
         for key in ["spaces", "prefixes", "circles"] {
-            seen.extend(json_arr(&overview, key)?.iter().map(|row| row["document_count"].clone()));
+            seen.extend(
+                json_arr(&overview, key)?
+                    .iter()
+                    .map(|row| row["document_count"].clone()),
+            );
         }
         for query in [
             "",
@@ -130,7 +139,11 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
     assert_eq!(before[0], 1);
     assert_eq!(before[1], 1);
     for title in ["Car policy.pdf", "Car invoice.pdf", "Car photo.pdf"] {
-        let file = Seed { kind: RecordKind::File, title, ..contract };
+        let file = Seed {
+            kind: RecordKind::File,
+            title,
+            ..contract
+        };
         add(env, env.alice_id, file).await?;
     }
     for (before, after) in before.iter().zip(lists().await?) {
@@ -158,7 +171,12 @@ pub async fn prefixes_filter_lists(env: &TestServer) -> Result<()> {
     ] {
         for kind in [RecordKind::Document, RecordKind::File] {
             let tags = &[tag];
-            let seed = Seed { tags, prefix, days_left: Some(5), ..Seed::new(kind, &env.alice_space, title, "") };
+            let seed = Seed {
+                tags,
+                prefix,
+                days_left: Some(5),
+                ..Seed::new(kind, &env.alice_space, title, "")
+            };
             add(env, env.alice_id, seed).await?;
         }
     }
@@ -174,7 +192,10 @@ pub async fn prefixes_filter_lists(env: &TestServer) -> Result<()> {
     assert_eq!(json_arr(&files, "files")?.len(), 2);
     let overview = alice.get_json("/api/content/overview?prefix=house").await?;
     assert_eq!(overview["expiring_soon_count"], 2);
-    let tags: Vec<_> = json_arr(&overview, "tags")?.iter().map(|row| &row["tag"]).collect();
+    let tags: Vec<_> = json_arr(&overview, "tags")?
+        .iter()
+        .map(|row| &row["tag"])
+        .collect();
     assert_eq!(tags, ["contract", "manual"]);
 
     let prefixes = format!("/api/content/prefixes?space={}", env.alice_space);
@@ -186,7 +207,11 @@ pub async fn prefixes_filter_lists(env: &TestServer) -> Result<()> {
         .collect();
     assert_eq!(
         listed,
-        [json!(["House", 1, 1]), json!(["House/Heating", 1, 1]), json!(["Houses", 1, 1])]
+        [
+            json!(["House", 1, 1]),
+            json!(["House/Heating", 1, 1]),
+            json!(["Houses", 1, 1])
+        ]
     );
     // Somebody else does not learn the names of prefixes.
     assert_eq!(bob.get_json(&prefixes).await?["prefixes"], json!([]));
@@ -211,8 +236,22 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
         alice.put_status(&path, limits, StatusCode::OK).await
     };
     let tools = [
-        (RecordKind::Document, "search_documents", "documents", "id", "get_document", "id"),
-        (RecordKind::File, "search_files", "files", "file_id", "get_file", "file_id"),
+        (
+            RecordKind::Document,
+            "search_documents",
+            "documents",
+            "id",
+            "get_document",
+            "id",
+        ),
+        (
+            RecordKind::File,
+            "search_files",
+            "files",
+            "file_id",
+            "get_file",
+            "file_id",
+        ),
     ];
     let web_list = |kind| match kind {
         RecordKind::Document => ("/api/content/documents", "documents"),
@@ -223,12 +262,19 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             let title = format!("Wombat {} {sensitive}", kind.as_str());
             let word = format!("quokka{}{sensitive}", kind.as_str());
             let text = format!("The code is {word}.");
-            let seed = Seed { sensitive, ..Seed::new(kind, &env.alice_space, &title, &text) };
+            let seed = Seed {
+                sensitive,
+                ..Seed::new(kind, &env.alice_space, &title, &text)
+            };
             let id = add(env, env.alice_id, seed).await?;
             let hits = async |jwt: &str, query: &str| -> Result<Vec<Value>> {
                 let found = env.tool_ok(jwt, search, json!({ "query": query })).await?;
                 let found = json_arr(&found, list)?;
-                Ok(found.iter().filter(|hit| hit[key] == json!(id)).cloned().collect())
+                Ok(found
+                    .iter()
+                    .filter(|hit| hit[key] == json!(id))
+                    .cloned()
+                    .collect())
             };
             let open = async |jwt: &str| env.tool_ok(jwt, get, json!({ arg: id })).await;
             let case = format!("{title}, by its text");
@@ -239,14 +285,22 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             assert_eq!(named[0]["needs_approval"], sensitive, "{title}");
             assert_eq!(named[0]["sensitive"], sensitive, "{title}");
             // Only a text that it may read finds the record, and shows in the results.
-            assert_eq!(hits(&jwt, &word).await?.len(), usize::from(!sensitive), "{case}");
+            assert_eq!(
+                hits(&jwt, &word).await?.len(),
+                usize::from(!sensitive),
+                "{case}"
+            );
             assert_eq!(named[0].to_string().contains(&word), !sensitive, "{case}");
             let opened = open(&jwt).await?;
             assert!(opened["title"].is_string() || opened["filename"].is_string());
             assert_eq!(opened["needs_approval"], sensitive, "{title}");
             assert_eq!(opened.to_string().contains(&word), !sensitive, "{case}");
             if kind == RecordKind::Document {
-                assert_eq!(opened.get("body_total_chars").is_some(), !sensitive, "{title}");
+                assert_eq!(
+                    opened.get("body_total_chars").is_some(),
+                    !sensitive,
+                    "{title}"
+                );
             }
 
             // The person finds it by its text, and sees the text of a sensitive one only after opening it.
@@ -261,14 +315,23 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             let record = format!("/api/content/records/{id}");
             assert_eq!(alice.get_json(&record).await?["body"], text);
             let reads = alice.get_json(&format!("{record}/reads")).await?;
-            assert_eq!(reads.as_array().map(Vec::len), Some(usize::from(sensitive)), "{reads}");
+            assert_eq!(
+                reads.as_array().map(Vec::len),
+                Some(usize::from(sensitive)),
+                "{reads}"
+            );
 
             // Nobody else learns of it.
             assert!(hits(&bob_jwt, &title).await?.is_empty(), "{title}");
-            env.tool_err(&bob_jwt, get, json!({ arg: id }), "NOT_FOUND").await?;
+            env.tool_err(&bob_jwt, get, json!({ arg: id }), "NOT_FOUND")
+                .await?;
             let found = bob.get_json(&format!("{page}?q={word}")).await?;
             assert_eq!(found[rows], json!([]), "{case}");
-            for path in [record.clone(), format!("{record}/relations"), format!("{record}/versions/1")] {
+            for path in [
+                record.clone(),
+                format!("{record}/relations"),
+                format!("{record}/versions/1"),
+            ] {
                 bob.get_status(&path, StatusCode::NOT_FOUND).await?;
             }
         }
@@ -301,11 +364,21 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
 /// A sign-in for files only learns nothing about documents, and one for documents only gets names of files.
 pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
-    let document = Seed::new(RecordKind::Document, &env.alice_space, "Tax return", "Numbat income");
+    let document = Seed::new(
+        RecordKind::Document,
+        &env.alice_space,
+        "Tax return",
+        "Numbat income",
+    );
     let document = add(env, env.alice_id, document).await?;
     let file = Seed {
         attach_to: Some(document),
-        ..Seed::new(RecordKind::File, &env.alice_space, "payslip.pdf", "Bilby salary")
+        ..Seed::new(
+            RecordKind::File,
+            &env.alice_space,
+            "payslip.pdf",
+            "Bilby salary",
+        )
     };
     let file = add(env, env.alice_id, file).await?;
     // The server asks for `context:read` at sign-in unless it is configured otherwise.
@@ -314,7 +387,10 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     let opened = load_file(&mut tx, file.into(), None)
         .await?
         .context("the file")?;
-    assert_eq!(opened.contents.context("contents")?.description, "Bilby salary");
+    assert_eq!(
+        opened.contents.context("contents")?.description,
+        "Bilby salary"
+    );
     assert!(opened.attached_to.is_empty());
     for (query, expected) in [("bilby", 1), ("Tax return", 0), ("Numbat", 0)] {
         let search = FileSearch::new(Some(query.into()), FileFilter::default(), None, 10)?;
@@ -375,11 +451,13 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
         .bind(&env.alice_space)
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO context.record_links (from_id, to_id, relation) VALUES ($1, $2, 'part_of')")
-        .bind(document.as_uuid())
-        .bind(index)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO context.record_links (from_id, to_id, relation) VALUES ($1, $2, 'part_of')",
+    )
+    .bind(document.as_uuid())
+    .bind(index)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
 
     let detail = alice
@@ -390,9 +468,16 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
         .get_json(&format!("/api/content/records/{document}/relations"))
         .await?;
     let links = json_arr(&relations, "links")?;
-    assert_eq!(links.len(), 1, "attached files are not in the list of links");
+    assert_eq!(
+        links.len(),
+        1,
+        "attached files are not in the list of links"
+    );
     assert_eq!(links[0]["document"]["id"], index.to_string());
-    for filter in ["q=manyhits&kind=text".to_owned(), format!("document={document}")] {
+    for filter in [
+        "q=manyhits&kind=text".to_owned(),
+        format!("document={document}"),
+    ] {
         let mut names = std::collections::HashSet::new();
         let mut before = String::new();
         for expected in [50, 50, 20] {
@@ -403,8 +488,7 @@ pub async fn many_files(env: &TestServer) -> Result<()> {
             assert_eq!(files.len(), expected, "{filter}");
             names.extend(files.iter().map(|file| file["filename"].to_string()));
             let cursor = page["next_cursor"].as_str().unwrap_or_default();
-            let cursor: String =
-                url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
+            let cursor: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
             before = format!("&before={cursor}");
         }
         assert_eq!(names.len(), 120, "{filter}");
@@ -422,10 +506,12 @@ pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     tx.execute("SET LOCAL ROLE myctx_user").await?;
-    sqlx::query("SELECT context.add_record('document', $1, 'Note ' || n) FROM generate_series(1, 300) n")
-        .bind(&env.alice_space)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "SELECT context.add_record('document', $1, 'Note ' || n) FROM generate_series(1, 300) n",
+    )
+    .bind(&env.alice_space)
+    .execute(&mut *tx)
+    .await?;
     tx.execute("RESET ROLE; SET LOCAL track_functions = 'all'; SET LOCAL ROLE myctx_user")
         .await?;
     let calls = "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_xact_user_functions
@@ -449,7 +535,11 @@ pub async fn lists_read_one_page(env: &TestServer) -> Result<()> {
     assert_eq!(rows.len(), 10);
     let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
     // Each of the four once or twice for a row that is shown.
-    assert!((1..=100).contains(&(after - before)), "{} calls", after - before);
+    assert!(
+        (1..=100).contains(&(after - before)),
+        "{} calls",
+        after - before
+    );
     Ok(())
 }
 
@@ -468,7 +558,10 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
         attach_to: Some(document.into_uuid()),
     };
     let file = env.add_file(env.alice_id, file, b"%PDF-1.4\n").await?;
-    let long = format!("longproof {}sectionproof of the longproof", "filler ".repeat(4000));
+    let long = format!(
+        "longproof {}sectionproof of the longproof",
+        "filler ".repeat(4000)
+    );
     for (page, text) in [(2, "A rare verificationphrase here"), (3, &long)] {
         sqlx::query(
             "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
@@ -484,12 +577,18 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     let search = async |query: &str| -> Result<[Value; 2]> {
         let args = json!({ "query": query, "kind": "pdf" });
         Ok([
-            alice.get_json(&format!("/api/content/files?q={query}")).await?,
+            alice
+                .get_json(&format!("/api/content/files?q={query}"))
+                .await?,
             env.tool_ok(&jwt, "search_files", args).await?,
         ])
     };
     for (query, page, excerpt) in [
-        ("verificationphrase RARE", 2, "A rare verificationphrase here"),
+        (
+            "verificationphrase RARE",
+            2,
+            "A rare verificationphrase here",
+        ),
         // Not the first word of a long page.
         ("longproof sectionproof", 3, "sectionproof of the longproof"),
     ] {
@@ -499,10 +598,14 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
             assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
             assert!(hit.get("external_uri").is_none_or(Value::is_null), "{hit}");
         }
-        let hidden = bob.get_json(&format!("/api/content/files?q={query}")).await?;
+        let hidden = bob
+            .get_json(&format!("/api/content/files?q={query}"))
+            .await?;
         assert_eq!(hidden["files"], json!([]));
         // The document of the file does not have the words.
-        let documents = alice.get_json(&format!("/api/content/documents?q={query}")).await?;
+        let documents = alice
+            .get_json(&format!("/api/content/documents?q={query}"))
+            .await?;
         assert_eq!(documents["documents"], json!([]));
     }
 
@@ -517,7 +620,10 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     let args = json!({ "query": "solo-proof.pdf" });
     let by_name = env.tool_ok(&jwt, "search_files", args).await?;
     let hit = &by_name["files"][0];
-    assert_eq!((&hit["file_id"], &hit["needs_approval"]), (&json!(file), &json!(true)));
+    assert_eq!(
+        (&hit["file_id"], &hit["needs_approval"]),
+        (&json!(file), &json!(true))
+    );
     assert!(hit.get("excerpt").is_none(), "{hit}");
     Ok(())
 }
@@ -528,19 +634,33 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let list = |rows: &'static str, search, key, get, arg| (rows, search, key, get, arg);
     for (kind, (rows, search, key, get, arg)) in [
-        (RecordKind::Document, list("documents", "search_documents", "id", "get_document", "id")),
-        (RecordKind::File, list("files", "search_files", "file_id", "get_file", "file_id")),
+        (
+            RecordKind::Document,
+            list("documents", "search_documents", "id", "get_document", "id"),
+        ),
+        (
+            RecordKind::File,
+            list("files", "search_files", "file_id", "get_file", "file_id"),
+        ),
     ] {
         let title = format!("Numbat {}", kind.as_str());
         let tags = &["numbat"];
-        let seed = Seed { tags, prefix: "Numbats", ..Seed::new(kind, &env.alice_space, &title, "Text") };
+        let seed = Seed {
+            tags,
+            prefix: "Numbats",
+            ..Seed::new(kind, &env.alice_space, &title, "Text")
+        };
         let id = add(env, env.alice_id, seed).await?;
         let record = format!("/api/content/records/{id}");
         // By the list, by a search and by an assistant.
         let found = async || -> Result<[bool; 3]> {
             let listed = alice.get_json(&format!("/api/content/{rows}")).await?;
-            let searched = alice.get_json(&format!("/api/content/{rows}?q=numbat")).await?;
-            let assistant = env.tool_ok(&jwt, search, json!({ "query": "numbat" })).await?;
+            let searched = alice
+                .get_json(&format!("/api/content/{rows}?q=numbat"))
+                .await?;
+            let assistant = env
+                .tool_ok(&jwt, search, json!({ "query": "numbat" }))
+                .await?;
             Ok([
                 has(json_arr(&listed, rows)?, "id", id),
                 has(json_arr(&searched, rows)?, "id", id),
@@ -550,10 +670,14 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         assert_eq!(found().await?, [true; 3], "{title}");
 
         let change = json!({ "expected_revision": 1 });
-        alice.post_json(&format!("{record}/archive"), change, StatusCode::OK).await?;
+        alice
+            .post_json(&format!("{record}/archive"), change, StatusCode::OK)
+            .await?;
         assert_eq!(found().await?, [false; 3], "{title}");
         alice.get_status(&record, StatusCode::NOT_FOUND).await?;
-        let shown = alice.get_json(&format!("{record}?include_archived=true")).await?;
+        let shown = alice
+            .get_json(&format!("{record}?include_archived=true"))
+            .await?;
         assert!(shown["archived_at"].is_string(), "{shown}");
         // Whoever has the ID can still open it. A document has to be asked for as archived.
         let mut open = json!({ arg: id });
@@ -564,27 +688,47 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
         // Somebody who gets access later does not learn of a file that was already in the archive.
         let mut tx = env.begin_user_tx(env.alice_id).await?;
-        sqlx::query("INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')")
-            .bind(id.as_uuid())
-            .bind(env.bob_id.as_uuid())
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')",
+        )
+        .bind(id.as_uuid())
+        .bind(env.bob_id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
-        let expected = if kind == RecordKind::Document { StatusCode::OK } else { StatusCode::NOT_FOUND };
-        bob.get_status(&format!("{record}?include_archived=true"), expected).await?;
+        let expected = if kind == RecordKind::Document {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        bob.get_status(&format!("{record}?include_archived=true"), expected)
+            .await?;
 
         let change = json!({ "expected_revision": shown["revision"] });
-        alice.post_json(&format!("{record}/delete"), change, StatusCode::OK).await?;
+        alice
+            .post_json(&format!("{record}/delete"), change, StatusCode::OK)
+            .await?;
         assert_eq!(found().await?, [false; 3], "{title}");
         env.tool_err(&jwt, get, open, "NOT_FOUND").await?;
-        for path in [format!("{record}?include_archived=true"), format!("{record}/versions"), format!("{record}/relations")] {
+        for path in [
+            format!("{record}?include_archived=true"),
+            format!("{record}/versions"),
+            format!("{record}/relations"),
+        ] {
             alice.get_status(&path, StatusCode::NOT_FOUND).await?;
         }
     }
-    let documents = alice.get_json("/api/content/documents?include_archived=true").await?;
+    let documents = alice
+        .get_json("/api/content/documents?include_archived=true")
+        .await?;
     assert_eq!(documents["documents"], json!([]));
     let overview = alice.get_json("/api/content/overview").await?;
-    for count in ["total_documents", "total_files", "archived_count", "archived_file_count"] {
+    for count in [
+        "total_documents",
+        "total_files",
+        "archived_count",
+        "archived_file_count",
+    ] {
         assert_eq!(overview[count], 0, "{count}");
     }
     for list in ["tags", "prefixes"] {

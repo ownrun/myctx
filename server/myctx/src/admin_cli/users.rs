@@ -854,21 +854,20 @@ async fn load_merge_membership_plan(
     dst: &ResolvedUser,
     personal_documents_policy: MergePersonalDocumentsPolicy,
 ) -> Result<MergeMembershipPlan> {
-    let personal_documents_affected: i64 = if personal_documents_policy
-        == MergePersonalDocumentsPolicy::Move
-    {
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records WHERE space = $1")
-            .bind(&src.username)
-            .fetch_one(&mut **tx)
-            .await?
-    } else {
-        sqlx::query_scalar(
+    let personal_documents_affected: i64 =
+        if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
+            sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records WHERE space = $1")
+                .bind(&src.username)
+                .fetch_one(&mut **tx)
+                .await?
+        } else {
+            sqlx::query_scalar(
             "SELECT COUNT(*)::bigint FROM context.records WHERE space = $1 AND archived_at IS NULL",
         )
         .bind(&src.username)
         .fetch_one(&mut **tx)
         .await?
-    };
+        };
 
     let src_circles: Vec<SrcCircleMembership> = sqlx::query(
         "SELECT circle, role, joined_at
@@ -944,12 +943,7 @@ async fn load_merge_membership_plan(
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
-    .map(|r| {
-        (
-            r.get("record_id"),
-            (r.get("role"), r.timestamp("added_at")),
-        )
-    })
+    .map(|r| (r.get("record_id"), (r.get("role"), r.timestamp("added_at"))))
     .collect();
 
     let mut document_role_upgrades = Vec::new();

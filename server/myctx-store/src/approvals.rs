@@ -6,9 +6,9 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, QuestionUuid, RecordKind, RecordLevel,
-    RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username,
-    VersionUuid,
+    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, QuestionUuid, RecordKind,
+    RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
+    StoredOidcIssuer, Username, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::types::Json;
@@ -107,36 +107,37 @@ pub async fn read_approved(
     id: RecordOrVersionUuid,
     version: Option<i32>,
 ) -> Result<Option<ApprovedRecord>, AppError> {
-    let approved: Option<ApprovedRecord> = sqlx::query("SELECT * FROM context.read_approved($1, $2)")
-        .bind(id.as_uuid())
-        .bind(version)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?
-        .map(|row| {
-            Ok::<_, AppError>(ApprovedRecord {
-                record_id: row.entity_uuid("record_id")?,
-                version_id: row.entity_uuid("version_id")?,
-                version: row.get("version"),
-                title: row.get("title"),
-                body: row.get("body"),
-                tags: row.get("tags"),
-                starts_on: row.opt_timestamp("starts_on"),
-                ends_on: row.opt_timestamp("ends_on"),
-                mime_type: row.get("mime_type"),
-                external_uri: row.get("external_uri"),
-                size_bytes: row.get("size_bytes"),
-                checksum: row.opt_validated("checksum")?,
-                uri: row.get("uri"),
-                data: row.get("data"),
-                changed_at: row.timestamp("changed_at"),
-                changed_by: row.get("changed_by"),
-                actor_app: row.get("actor_app"),
-                change_reason: row.get("change_reason"),
-                replaced_at: row.opt_timestamp("replaced_at"),
+    let approved: Option<ApprovedRecord> =
+        sqlx::query("SELECT * FROM context.read_approved($1, $2)")
+            .bind(id.as_uuid())
+            .bind(version)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?
+            .map(|row| {
+                Ok::<_, AppError>(ApprovedRecord {
+                    record_id: row.entity_uuid("record_id")?,
+                    version_id: row.entity_uuid("version_id")?,
+                    version: row.get("version"),
+                    title: row.get("title"),
+                    body: row.get("body"),
+                    tags: row.get("tags"),
+                    starts_on: row.opt_timestamp("starts_on"),
+                    ends_on: row.opt_timestamp("ends_on"),
+                    mime_type: row.get("mime_type"),
+                    external_uri: row.get("external_uri"),
+                    size_bytes: row.get("size_bytes"),
+                    checksum: row.opt_validated("checksum")?,
+                    uri: row.get("uri"),
+                    data: row.get("data"),
+                    changed_at: row.timestamp("changed_at"),
+                    changed_by: row.get("changed_by"),
+                    actor_app: row.get("actor_app"),
+                    change_reason: row.get("change_reason"),
+                    replaced_at: row.opt_timestamp("replaced_at"),
+                })
             })
-        })
-        .transpose()?;
+            .transpose()?;
     if approved.is_none() && version.is_some() {
         let has_approval: bool = sqlx::query_scalar("SELECT context.my_grant($1) IS NOT NULL")
             .bind(id.as_uuid())
@@ -144,7 +145,10 @@ pub async fn read_approved(
             .await
             .map_err(AppError::from_sqlx)?;
         if has_approval {
-            return Err(AppError::tool(ErrorCode::NotFound, "Requested version not found."));
+            return Err(AppError::tool(
+                ErrorCode::NotFound,
+                "Requested version not found.",
+            ));
         }
     }
     Ok(approved)
@@ -385,7 +389,10 @@ pub async fn approvals(
             .take(shown)
             .map(map)
             .collect::<Result<_, AppError>>()?,
-        denied: denied.into_iter().map(map).collect::<Result<_, AppError>>()?,
+        denied: denied
+            .into_iter()
+            .map(map)
+            .collect::<Result<_, AppError>>()?,
     })
 }
 

@@ -110,9 +110,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
             bob.post_status(forbidden, json!({}), StatusCode::NOT_FOUND)
                 .await?;
         }
-        alice
-            .post_json(&restore, json!({}), StatusCode::OK)
-            .await?;
+        alice.post_json(&restore, json!({}), StatusCode::OK).await?;
         assert_eq!(trash(&alice).await?.len(), 0);
         env.tool_ok(&bob_jwt, tool, open).await?;
         // It is no longer there.
@@ -125,7 +123,11 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         // After "delete now", it only waits for the purge, and the console counts it without its title.
         let revision = alice.get_json(&path).await?["revision"].clone();
         alice
-            .post_json(&delete, json!({ "expected_revision": revision }), StatusCode::OK)
+            .post_json(
+                &delete,
+                json!({ "expected_revision": revision }),
+                StatusCode::OK,
+            )
             .await?;
         alice
             .post_json(&delete_now, json!({}), StatusCode::OK)
@@ -158,16 +160,18 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(trash(&alice).await?.len(), 0);
     alice.post_json(&delete, with(plan), StatusCode::OK).await?;
     assert_eq!(trash(&alice).await?.len(), 2);
-    alice
-        .get_status(&path(plan), StatusCode::NOT_FOUND)
-        .await?;
+    alice.get_status(&path(plan), StatusCode::NOT_FOUND).await?;
     // The other file stays, and does not tell where it was.
     let kept = alice.get_json(&path(deed)).await?;
     assert!(!kept.to_string().contains("House"), "{kept}");
 
     for id in [document, plan] {
         alice
-            .post_json(&format!("/api/trash/{id}/restore"), json!({}), StatusCode::OK)
+            .post_json(
+                &format!("/api/trash/{id}/restore"),
+                json!({}),
+                StatusCode::OK,
+            )
             .await?;
     }
     let restored = alice.get_json(&path(document)).await?;

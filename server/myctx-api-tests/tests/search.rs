@@ -103,7 +103,10 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         let hits = env
             .tool_ok(&jwt, "search_documents", json!({"query":query}))
             .await?;
-        let found: Vec<_> = json_arr(&hits, "documents")?.iter().map(|hit| &hit["id"]).collect();
+        let found: Vec<_> = json_arr(&hits, "documents")?
+            .iter()
+            .map(|hit| &hit["id"])
+            .collect();
         assert_eq!(found, expected, "{query}");
     }
     env.check_indexing_wakeups(false, false)?;
@@ -509,12 +512,11 @@ async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result
             .is_none()
     );
     // Expire the claims without waiting for the production timeout.
-    let expired = sqlx::query(
-        "UPDATE context.embedding_work SET ready_at='-infinity' WHERE lease=ANY($1)",
-    )
-    .bind(tickets)
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
+    let expired =
+        sqlx::query("UPDATE context.embedding_work SET ready_at='-infinity' WHERE lease=ANY($1)")
+            .bind(tickets)
+            .execute(&env.ephemeral_admin_pool)
+            .await?;
     assert_eq!(expired.rows_affected(), 4);
 
     let (_shutdown, stop) = watch::channel(false);
@@ -738,7 +740,11 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     assert!(cutoff("green", 0.0).await.is_err());
     cutoff("green", 1.5).await?;
     let wide = unrelated().await?;
-    assert!(json_arr(&wide, "documents")?.iter().any(|hit| hit["id"] == doc.to_string()));
+    assert!(
+        json_arr(&wide, "documents")?
+            .iter()
+            .any(|hit| hit["id"] == doc.to_string())
+    );
     take_inputs(inputs).await;
     let retire = async || {
         manage(ModelAction::Retire {

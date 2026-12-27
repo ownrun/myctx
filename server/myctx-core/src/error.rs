@@ -196,8 +196,7 @@ pub enum AppError {
 }
 
 /// Two people saved the same thing, and this one was second.
-const REPLACED: &str =
-    "It was changed or removed in the meantime. Reload it and try again.";
+const REPLACED: &str = "It was changed or removed in the meantime. Reload it and try again.";
 
 impl AppError {
     pub fn tool(code: ErrorCode, message: impl Into<String>) -> Self {

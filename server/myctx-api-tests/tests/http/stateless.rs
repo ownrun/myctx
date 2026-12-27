@@ -474,10 +474,12 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             .state,
         UploadState::Consumed
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_links WHERE from_id=$1 AND relation='attachment'")
-        .bind(doc_id)
-        .fetch_one(&env.ephemeral_admin_pool)
-        .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM context.record_links WHERE from_id=$1 AND relation='attachment'",
+    )
+    .bind(doc_id)
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
     assert_eq!(count, 1);
     let id: Uuid = sqlx::query_scalar("SELECT v.id FROM context.record_versions v JOIN context.record_links l ON l.to_id=v.record_id WHERE l.from_id=$1")
         .bind(doc_id)
@@ -516,7 +518,10 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
             "Slow upload",
         ))
         .await?;
-    assert_eq!(published.document_id.context("document")?.into_uuid(), doc_id);
+    assert_eq!(
+        published.document_id.context("document")?.into_uuid(),
+        doc_id
+    );
     assert!(issuer.reserve_upload(late_token).await.is_err());
 
     let retry = new_link().await?;

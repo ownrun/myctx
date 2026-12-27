@@ -206,8 +206,7 @@ pub async fn load(
 
     // Priority 2a: Outgoing UUID references extracted from target body (PK lookup).
     if related.len() < MAX_RELATED_DOCUMENTS {
-        let outgoing_uuids =
-            extract_body_uuids(
+        let outgoing_uuids = extract_body_uuids(
             target_body.as_deref().unwrap_or_default(),
             document_id,
             MAX_REFERENCE_LIMIT as usize,

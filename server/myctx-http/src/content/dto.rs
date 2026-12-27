@@ -315,7 +315,9 @@ pub fn cannot_see_view(row: files::CannotSee) -> CannotSee {
     }
 }
 
-pub fn trash_view((entries, overdue): (Vec<trash::TrashEntry>, trash::OverdueTrash)) -> TrashResponse {
+pub fn trash_view(
+    (entries, overdue): (Vec<trash::TrashEntry>, trash::OverdueTrash),
+) -> TrashResponse {
     TrashResponse {
         entries: entries
             .into_iter()

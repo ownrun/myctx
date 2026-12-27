@@ -154,7 +154,9 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
             move |Json(body): Json<Value>| async move {
                 let text = body["input"][0].as_str().unwrap_or_default().to_owned();
                 if let Some(title) = text.lines().next().filter(|t| t.starts_with("Late")) {
-                    set_sensitive(&db, alice, title).await.map_err(|error| error.to_string())?;
+                    set_sensitive(&db, alice, title)
+                        .await
+                        .map_err(|error| error.to_string())?;
                 }
                 sent.lock().await.push(text);
                 Ok::<_, String>(Json(json!({"data":[{"index":0,"embedding":[1,0,0]}]})))
@@ -162,7 +164,11 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
         }),
     );
     let (_shutdown, stop) = watch::channel(false);
-    let worker = run_indexer([("default".parse()?, backend)].into(), env.pools.clone(), stop);
+    let worker = run_indexer(
+        [("default".parse()?, backend)].into(),
+        env.pools.clone(),
+        stop,
+    );
     let finished = async {
         // The queue is empty before the worker starts too, but then nothing is indexed yet.
         while !sqlx::query_scalar::<_, bool>(
@@ -208,7 +214,11 @@ pub async fn sensitive_records(env: &StoreFixture, local: bool) -> Result<()> {
     };
     assert_eq!(indexed, expected);
     let sent = sent.lock().await;
-    assert_eq!(sent.iter().any(|text| text.contains("hidden") || text.contains("iary")), local);
+    assert_eq!(
+        sent.iter()
+            .any(|text| text.contains("hidden") || text.contains("iary")),
+        local
+    );
     assert_eq!(sent.iter().any(|text| text.contains("late page")), local);
     Ok(())
 }

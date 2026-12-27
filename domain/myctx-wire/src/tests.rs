@@ -17,8 +17,8 @@ use crate::circles::{
     MoveDocumentSpaceRequest, SetCircleAccessRequest,
 };
 use crate::content::{
-    AgentNameRequest, CreateDocumentLinkRequest, FileStorageKind, MultipartInitRequest, RecordReadView,
-    UpdateContentDocumentRequest, UploadedFileView,
+    AgentNameRequest, CreateDocumentLinkRequest, FileStorageKind, MultipartInitRequest,
+    RecordReadView, UpdateContentDocumentRequest, UploadedFileView,
 };
 use crate::sources::{EmailImportStatusWire, ImapTlsModeWire, SourcePayload, SyncModeWire};
 use crate::{ApiErrorBody, ApiErrorEnvelope, DeletedResponse, OkResponse};
@@ -823,8 +823,8 @@ fn multipart_responses_validate_store_name_and_computed_sha256() -> TestResult {
 
 #[test]
 fn wire_timestamps_and_dates_roundtrip_and_reject_invalid_values() -> TestResult {
-    use crate::sources::{EmailFeedPayload, EmailSearchPayload};
     use crate::Date;
+    use crate::sources::{EmailFeedPayload, EmailSearchPayload};
 
     let search: EmailSearchPayload = serde_json::from_value(serde_json::json!({
         "since": "2026-05-01",

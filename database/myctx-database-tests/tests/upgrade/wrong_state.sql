@@ -17,7 +17,7 @@ WHERE a.changed_fields && ARRAY(SELECT name FROM test.fields) AND table_name <> 
 UNION ALL SELECT format('approval of %s for %s: %s', g.name, test.name(record_id), level) FROM context.record_grants
 JOIN test.agents g USING (agent_id) WHERE (g.name, test.name(record_id), level) NOT IN (('dad-home', 'front-sharp.pdf', 'read'), ('mom-selected', 'front-sharp.pdf', 'read'))
 UNION ALL SELECT 'the sign-in log has ' || count(*) || ' ended approvals' FROM mcp.auth_audit_log
-WHERE action = 'secret.invalidate' AND occurred_at > (SELECT at FROM test.upgrade) 
+WHERE action = 'secret.invalidate' AND occurred_at > (SELECT at FROM test.upgrade)
 HAVING count(*) <> (SELECT count(*) FROM test.approvals WHERE id NOT IN (SELECT id FROM context.record_grants))
 UNION ALL SELECT 'no title words: ' || title FROM context.records r WHERE NOT EXISTS (SELECT FROM context.record_titles t WHERE t.record_id = r.id)
 UNION ALL SELECT 'no work for the vectors of ' || title FROM context.records r WHERE sensitive AND archived_at IS NULL AND tags <> '{no-embed}'

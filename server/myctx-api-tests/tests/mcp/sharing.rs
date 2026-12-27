@@ -54,11 +54,18 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         let revision = async || anyhow::Ok(record(&alice, id).await?["revision"].clone());
         let shared = json!({ "member": env.bob_role, "role": "write" });
         alice
-            .post_status(&format!("{}/members", path(id)), shared, StatusCode::CREATED)
+            .post_status(
+                &format!("{}/members", path(id)),
+                shared,
+                StatusCode::CREATED,
+            )
             .await?;
 
         // A writer owns nothing, and the right for the other kind does not count.
-        let scopes = format!("context:read vault:read sharing:write {}", write_scope(other));
+        let scopes = format!(
+            "context:read vault:read sharing:write {}",
+            write_scope(other)
+        );
         let wrong_kind = env.mint_jwt_with_scopes("rauthy-sub-alice", &scopes)?;
         for (tool, args) in owner_calls(env, id, &json!(1)) {
             env.tool_err(&bob_jwt, tool, args.clone(), "OWNER_ACCESS_REQUIRED")
@@ -99,7 +106,11 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
             // The move adds the link to the circle by itself.
             if args["action"] == "move_space" {
                 alice
-                    .delete_json(&format!("{}/circles/family", path(id)), None, StatusCode::OK)
+                    .delete_json(
+                        &format!("{}/circles/family", path(id)),
+                        None,
+                        StatusCode::OK,
+                    )
                     .await?;
             }
             env.tool_ok(&alice_jwt, tool, args).await?;
@@ -336,11 +347,7 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     .await?;
 
     let archived = alice
-        .post_json(
-            &format!("{}/archive", path(document)),
-            also,
-            StatusCode::OK,
-        )
+        .post_json(&format!("{}/archive", path(document)), also, StatusCode::OK)
         .await?;
     assert!(get(title).await?["archived_at"].is_string());
     assert!(get(photo).await?["archived_at"].is_null());
@@ -376,7 +383,11 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
         let role = if id == document { "write" } else { "read" };
         let shared = json!({ "member": env.bob_role, "role": role });
         alice
-            .post_status(&format!("{}/members", path(id)), shared, StatusCode::CREATED)
+            .post_status(
+                &format!("{}/members", path(id)),
+                shared,
+                StatusCode::CREATED,
+            )
             .await?;
     }
     let call = |action: &str, file: RecordUuid| {
@@ -392,12 +403,15 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     env.tool_ok(&bob_jwt, LINKS, call("link", bill)).await?;
     env.tool_ok(&bob_jwt, LINKS, call("unlink", bill)).await?;
     // Attaching gives nobody access, and the answer to an owner says who misses the file.
-    let attached = env
-        .tool_ok(&alice_jwt, LINKS, call("link", hidden))
-        .await?;
+    let attached = env.tool_ok(&alice_jwt, LINKS, call("link", hidden)).await?;
     assert_eq!(attached["cannot_see"]["members"], json!([env.bob_role]));
-    env.tool_err(&bob_jwt, "get_file", json!({ "file_id": hidden }), "NOT_FOUND")
-        .await?;
+    env.tool_err(
+        &bob_jwt,
+        "get_file",
+        json!({ "file_id": hidden }),
+        "NOT_FOUND",
+    )
+    .await?;
 
     let no_files =
         env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write vault:read")?;

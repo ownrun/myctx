@@ -626,7 +626,14 @@ ALTER TABLE mcp.blob_uploads RENAME COLUMN sensitive TO is_secret;
 ALTER TABLE mcp.blob_uploads ALTER COLUMN document_id SET NOT NULL, DROP COLUMN space, DROP COLUMN prefix;
 DELETE FROM mcp.file_links
 WHERE kind = 'upload';
-ALTER TABLE mcp.file_links DROP CONSTRAINT file_links_target, ALTER COLUMN target_id SET NOT NULL;
+ALTER TABLE mcp.file_links
+DROP CONSTRAINT file_links_target,
+ALTER COLUMN target_id SET NOT NULL,
+ADD COLUMN activation bytea,
+ADD CONSTRAINT file_links_check1 CHECK (kind = 'download' AND octet_length(activation) = 32 OR activation IS null);
+ALTER DOMAIN context.file_link_kind DROP CONSTRAINT file_link_kind_check;
+ALTER DOMAIN context.file_link_kind
+ADD CONSTRAINT file_link_kind_check CHECK (value IN ('download', 'secret', 'upload'));
 ALTER TABLE context.audit_log
 DROP COLUMN version_id,
 DROP CONSTRAINT audit_log_record,

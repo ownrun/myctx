@@ -118,15 +118,8 @@ impl SourceSyncEngine {
             &tags,
         )?;
 
-        let preflight = preflight_import(
-            self,
-            auth,
-            &prepared.external_key,
-            &common,
-            "email",
-            None,
-        )
-        .await?;
+        let preflight =
+            preflight_import(self, auth, &prepared.external_key, &common, "email", None).await?;
 
         match preflight {
             ImportPreflight::Archived { id, space, title } => Ok(ImportEmailOutcome {
@@ -167,9 +160,7 @@ impl SourceSyncEngine {
                 })
             }
             ImportPreflight::ReadyToCreate { can_add_files }
-            | ImportPreflight::ReadyToUpdate {
-                can_add_files, ..
-            } => {
+            | ImportPreflight::ReadyToUpdate { can_add_files, .. } => {
                 // Stage attachments AFTER preflight succeeds (zero orphan blobs on denied/existing imports)
                 let clear_key = prepared.external_key.clone();
                 let outcome = self
@@ -1152,8 +1143,7 @@ async fn insert_on_demand_email_in_tx(
         OnDemandDocumentUpsert::Created { id, space, title } => (id, space, title),
     };
 
-    let file_ids =
-        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let file_ids = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     let link_added = if let Some(ref link) = payload.link {
         upsert_document_link_in_tx(tx, document_id, link).await?
@@ -1226,7 +1216,8 @@ pub async fn insert_staged_attachments_in_tx(
         .await
         .map_err(AppError::from_sqlx)?;
         if let Some(file) = file {
-            file_ids.push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
+            file_ids
+                .push(RecordUuid::try_from(file).map_err(|err| AppError::Internal(err.into()))?);
         }
     }
     Ok(file_ids)
@@ -1260,8 +1251,7 @@ async fn update_existing_thread_in_tx(
     let space: SpaceName = row.validated("space")?;
     let title = payload.title;
 
-    let file_ids =
-        insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
+    let file_ids = insert_staged_attachments_in_tx(tx, document_id, payload.attachments).await?;
 
     let link_added = if let Some(ref link) = payload.link {
         upsert_document_link_in_tx(tx, document_id, link).await?

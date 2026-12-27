@@ -330,9 +330,7 @@ pub async fn moving_a_sensitive_document(
             json!({ "edit_ids": [document_id], "reason": "move it" }),
         )
         .await?;
-    alice
-        .answer(&asked, Some(ApprovalTime::OneDay))
-        .await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     // An approval to edit is not one to share. The person moves it in the console and confirms it.
     env.tool_err(
         alice_jwt,
@@ -646,7 +644,11 @@ pub async fn file_transfers(
     assert_eq!(withheld["needs_approval"], true);
     assert!(withheld.get("raw_download_header").is_none(), "{withheld}");
     alice
-        .put_status(&path, limits(revision + 1, RecordLevel::Edit), StatusCode::OK)
+        .put_status(
+            &path,
+            limits(revision + 1, RecordLevel::Edit),
+            StatusCode::OK,
+        )
         .await?;
 
     // Cross-user RLS on files

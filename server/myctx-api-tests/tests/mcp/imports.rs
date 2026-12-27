@@ -39,9 +39,11 @@ async fn attached(web: &WebClient<'_>, document: &Value) -> Result<Value> {
 }
 
 fn same_place(file: &Value, document: &Value) {
-    ["space", "prefix", "sensitive"].into_iter().for_each(|field| {
-        assert_eq!(file[field], document[field], "{field}: {file}");
-    });
+    ["space", "prefix", "sensitive"]
+        .into_iter()
+        .for_each(|field| {
+            assert_eq!(file[field], document[field], "{field}: {file}");
+        });
 }
 
 async fn delete(web: &WebClient<'_>, record: &Value) -> Result<()> {
@@ -138,7 +140,11 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
             "APPROVAL_REQUIRED",
         )
         .await?;
-    assert!(refused.to_string().contains(json_str(&first, "document_id")?));
+    assert!(
+        refused
+            .to_string()
+            .contains(json_str(&first, "document_id")?)
+    );
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
     let ask = json!({ "edit_ids": [id], "reason": "add the reply" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
@@ -201,8 +207,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     let email = json!({
         "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "reason": "receipt"
     });
-    let lease =
-        json!({ "source_id": paperless, "paperless_document_id": 418, "reason": "lease" });
+    let lease = json!({ "source_id": paperless, "paperless_document_id": 418, "reason": "lease" });
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);

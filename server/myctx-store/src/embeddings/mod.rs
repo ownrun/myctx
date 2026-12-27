@@ -256,7 +256,10 @@ async fn try_search(
 
 // A record can match keywords in its name and semantics on a page.
 fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
-    if hit.revision == other.revision && hit.page.is_none() && (other.page.is_some() || hit.preview.is_none()) {
+    if hit.revision == other.revision
+        && hit.page.is_none()
+        && (other.page.is_some() || hit.preview.is_none())
+    {
         hit.page = other.page;
         hit.preview = other.preview;
     }

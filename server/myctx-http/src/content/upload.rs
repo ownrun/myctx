@@ -66,8 +66,8 @@ pub fn router(state: &Arc<ConsoleState>, file_timeout: Duration) -> ConsoleRoute
         "/api/content/files/multipart/{upload_id}/parts/{part_number}",
         put(put_api_content_file_multipart_part),
     );
-    let single = ConsoleRouter::new()
-        .route("/api/content/files", post(post_api_content_file_upload));
+    let single =
+        ConsoleRouter::new().route("/api/content/files", post(post_api_content_file_upload));
     let upload_timeout = file_timeout.max(Duration::from_secs(360));
     let single = protected(single, state)
         .layer(DefaultBodyLimit::max(single_shot_body_limit(
@@ -508,17 +508,11 @@ async fn post_api_content_file_upload(
         state.pools.file_statement_timeout(),
     );
 
-    let result = match commit_single_shot_upload(
-        state.pools.clone(),
-        write_ctx,
-        place,
-        parsed,
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => return Ok(console_multipart_err(err)),
-    };
+    let result =
+        match commit_single_shot_upload(state.pools.clone(), write_ctx, place, parsed).await {
+            Ok(res) => res,
+            Err(err) => return Ok(console_multipart_err(err)),
+        };
 
     tracing::info!(
         file_id = %result.file_id,

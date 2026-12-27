@@ -14,8 +14,8 @@ use super::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::sharing::{
-    CircleLinkAccess, CircleMemberSummary, CircleSummary, FilesNotSharedOutput, ManageCircleAction, ManageCircleInput,
-    ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
+    CircleLinkAccess, CircleMemberSummary, CircleSummary, FilesNotSharedOutput, ManageCircleAction,
+    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
     ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
@@ -381,9 +381,7 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::RemoveMember => {
             reject_if(
-                role.is_some()
-                    || target_circle.is_some()
-                    || access.is_some(),
+                role.is_some() || target_circle.is_some() || access.is_some(),
                 "`role`, `circle`, and `access` are not valid for `action: \"remove_member\"`.",
             )?;
             let member = require_field(
@@ -460,9 +458,7 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::UnlinkCircle => {
             reject_if(
-                target_member.is_some()
-                    || role.is_some()
-                    || access.is_some(),
+                target_member.is_some() || role.is_some() || access.is_some(),
                 "`member`, `role`, and `access` are not valid for `action: \"unlink_circle\"`.",
             )?;
             let circle = require_field(

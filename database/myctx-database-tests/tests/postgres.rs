@@ -182,9 +182,10 @@ async fn former_owner_cannot_regain_a_moved_document() -> Result<()> {
              VALUES ($1, 'other', 'read')",
         ] {
             let mut tx = begin_role_tx(&db.admin, "myctx_user", ben).await?;
-            let doc: Uuid = sqlx::query_scalar("SELECT context.add_record('document', 'trip', 'Planted')")
-                .fetch_one(&mut *tx)
-                .await?;
+            let doc: Uuid =
+                sqlx::query_scalar("SELECT context.add_record('document', 'trip', 'Planted')")
+                    .fetch_one(&mut *tx)
+                    .await?;
             sqlx::query(
                 "INSERT INTO context.record_members (record_id, user_id, role)
                  VALUES ($1, $2, 'owner')",
@@ -608,7 +609,8 @@ async fn a_page_waits_for_an_open_replacement() -> Result<()> {
 // anything that the first one still needs.
 #[tokio::test]
 async fn two_uploads_to_one_document_do_not_deadlock() -> Result<()> {
-    const ATTACH: &str = "SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf',
+    const ATTACH: &str =
+        "SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf',
              p_checksum => repeat('a', 64), p_attach_to => id)
          FROM context.records WHERE title = 'Garage'";
     const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => body || '+')
@@ -941,7 +943,8 @@ async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> R
          WHERE circle = 'trip' AND user_id = context.acting_user_id()";
     const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
          FROM context.records WHERE title = 'Of Ana'";
-    const ATTACH: &str = "SELECT context.add_record('file', 'trip', 'scan.pdf', p_mime => 'application/pdf',
+    const ATTACH: &str =
+        "SELECT context.add_record('file', 'trip', 'scan.pdf', p_mime => 'application/pdf',
              p_checksum => repeat('a', 64), p_attach_to => id)
          FROM context.records WHERE title = 'Also of Ben'";
     isolated(async |db| {
@@ -1116,10 +1119,7 @@ async fn finish_in_turn(
     query: &'static str,
 ) -> Result<()> {
     let (committed, waited) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            commit_once_blocked(&db.admin, first),
-            second.execute(query)
-        )
+        tokio::join!(commit_once_blocked(&db.admin, first), second.execute(query))
     })
     .await
     .context("the second transaction never waited for the first")?;
@@ -1135,7 +1135,8 @@ const ARCHIVE_CIRCLE: &str = "UPDATE context.circles SET archived_at = now()";
 const MAKE_SENSITIVE: &str =
     "SELECT context.set_sensitive(id, revision, true) FROM context.records WHERE title = 'Direct'";
 // Nobody may write these columns directly, so this one resets the role before it.
-const TRASH: &str = "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '30 days'
+const TRASH: &str =
+    "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '30 days'
      WHERE title = 'Direct'";
 
 enum Order {
@@ -1149,9 +1150,13 @@ enum Order {
 #[rstest]
 #[case::leave(LEAVE)]
 #[case::archive(ARCHIVE_CIRCLE)]
-#[case::unlink("DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Circle')")]
-#[case::remove("DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
-     AND record_id = (SELECT id FROM context.records WHERE title = 'Direct')")]
+#[case::unlink(
+    "DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Circle')"
+)]
+#[case::remove(
+    "DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
+     AND record_id = (SELECT id FROM context.records WHERE title = 'Direct')"
+)]
 #[case::sensitive(MAKE_SENSITIVE)]
 #[case::trash(TRASH)]
 #[tokio::test]
@@ -1185,7 +1190,10 @@ async fn no_approval_stays_for_a_lost_record(
                 let mut ask = db.admin.begin().await?;
                 ask.execute("SET LOCAL lock_timeout = '200ms'").await?;
                 if ask.execute(ASK).await.is_err() {
-                    assert!(![LEAVE, ARCHIVE_CIRCLE].contains(&lose), "{lose} locked a record");
+                    assert!(
+                        ![LEAVE, ARCHIVE_CIRCLE].contains(&lose),
+                        "{lose} locked a record"
+                    );
                     return Ok(());
                 }
                 ask.commit().await?;
@@ -1204,13 +1212,16 @@ async fn no_approval_stays_for_a_lost_record(
 #[rstest]
 #[case::leave(LEAVE)]
 #[case::archive(ARCHIVE_CIRCLE)]
-#[case::unlink("DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Both')")]
+#[case::unlink(
+    "DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Both')"
+)]
 #[tokio::test]
 async fn an_approval_ends_when_both_ways_end_at_once(
     #[case] circle: &'static str,
     #[values(true, false)] circle_first: bool,
 ) -> Result<()> {
-    const DIRECT: &str = "DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
+    const DIRECT: &str =
+        "DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
          AND record_id = (SELECT id FROM context.records WHERE title = 'Both')";
     isolated(async |db| {
         db.prepare().await?;
@@ -1221,7 +1232,11 @@ async fn an_approval_ends_when_both_ways_end_at_once(
         tx.commit().await?;
         assert_eq!(approvals(db).await?, 1);
 
-        let (one, two) = if circle_first { (circle, DIRECT) } else { (DIRECT, circle) };
+        let (one, two) = if circle_first {
+            (circle, DIRECT)
+        } else {
+            (DIRECT, circle)
+        };
         let mut first = begin_role_tx(&db.admin, "myctx_user", mom).await?;
         first.execute(one).await?;
         let second = begin_role_tx(&db.admin, "myctx_user", mom).await?;
@@ -1481,7 +1496,9 @@ async fn the_purge_leaves_a_record_that_is_restored_meanwhile() -> Result<()> {
         .await?;
         tx.commit().await?;
         db.admin
-            .execute("UPDATE context.records SET purge_at = clock_timestamp() + interval '2 seconds'")
+            .execute(
+                "UPDATE context.records SET purge_at = clock_timestamp() + interval '2 seconds'",
+            )
             .await?;
 
         let mut restore = begin_role_tx(&db.admin, "myctx_user", ana).await?;

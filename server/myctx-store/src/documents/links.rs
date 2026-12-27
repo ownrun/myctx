@@ -84,11 +84,7 @@ pub async fn load_document_links_by_dir(
                 "l.from_id = $1 AND l.relation <> 'attachment'",
                 "l.relation, i.title, l.to_id"
             ),
-            link_sql!(
-                "from_id",
-                "l.to_id = $1",
-                "l.relation, i.title, l.from_id"
-            ),
+            link_sql!("from_id", "l.to_id = $1", "l.relation, i.title, l.from_id"),
         )
     };
 

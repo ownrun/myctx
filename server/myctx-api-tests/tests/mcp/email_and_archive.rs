@@ -1481,7 +1481,11 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     assert_eq!(
         alice
-            .post_json(&arch_path, json!({ "expected_revision": 1 }), StatusCode::OK)
+            .post_json(
+                &arch_path,
+                json!({ "expected_revision": 1 }),
+                StatusCode::OK
+            )
             .await?["changed"],
         false
     );
@@ -1881,8 +1885,13 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         "expected_revision": 2,
         "reason": "restore archived file"
     });
-    env.tool_err(bob_jwt, "manage_document", restore_file.clone(), "NOT_FOUND")
-        .await?;
+    env.tool_err(
+        bob_jwt,
+        "manage_document",
+        restore_file.clone(),
+        "NOT_FOUND",
+    )
+    .await?;
     let no_vault = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
         "context:read context:write sharing:write",
@@ -1914,21 +1923,13 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
 
     let file_restored = env
-        .tool_ok(
-            alice_jwt,
-            "manage_document",
-            restore_file.clone(),
-        )
+        .tool_ok(alice_jwt, "manage_document", restore_file.clone())
         .await?;
     assert_eq!(file_restored["archived"], false);
     assert_eq!(file_restored["changed"], true);
 
     let file_restored_idem = env
-        .tool_ok(
-            alice_jwt,
-            "manage_document",
-            restore_file,
-        )
+        .tool_ok(alice_jwt, "manage_document", restore_file)
         .await?;
     assert_eq!(file_restored_idem["archived"], false);
     assert_eq!(file_restored_idem["changed"], false);

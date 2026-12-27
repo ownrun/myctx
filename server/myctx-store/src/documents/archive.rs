@@ -46,10 +46,12 @@ pub(crate) async fn check_edit(
         ));
     }
     if !row.get::<bool, _>("may_write") {
-        return Err(AppError::insufficient_scope(match row.validated("kind")? {
-            RecordKind::Document => &[AuthScope::ContextRead, AuthScope::ContextWrite],
-            RecordKind::File => &[AuthScope::VaultRead, AuthScope::VaultWrite],
-        }));
+        return Err(AppError::insufficient_scope(
+            match row.validated("kind")? {
+                RecordKind::Document => &[AuthScope::ContextRead, AuthScope::ContextWrite],
+                RecordKind::File => &[AuthScope::VaultRead, AuthScope::VaultWrite],
+            },
+        ));
     }
     // An approval does not work for it, so do not send the assistant to ask.
     if row.opt_timestamp("archived_at").is_some() {
@@ -110,10 +112,7 @@ fn version_conflict_err(expected_revision: i32, row: &PgRow) -> AppError {
     .into_app_error(None)
 }
 
-fn map_archive_row(
-    row: &PgRow,
-    changed: bool,
-) -> Result<DocumentArchiveStateResult, AppError> {
+fn map_archive_row(row: &PgRow, changed: bool) -> Result<DocumentArchiveStateResult, AppError> {
     Ok(DocumentArchiveStateResult {
         id: row.entity_uuid("id")?,
         space: row.validated("space")?,
@@ -205,9 +204,7 @@ async fn archive_record(
 
     // Plain SELECT first so read-only / non-owner callers get OwnerAccessRequired (403).
     let existing = fetch_document_diag(tx, document_id).await?;
-    if let Some(noop) =
-        check_archive_diag(&existing, archive, expected_revision, owner_msg)?
-    {
+    if let Some(noop) = check_archive_diag(&existing, archive, expected_revision, owner_msg)? {
         return Ok(noop);
     }
     check_assistant(tx, document_id, false).await?;
@@ -225,9 +222,7 @@ async fn archive_record(
 
     // Diagnostic re-check on concurrent modification
     let recheck = fetch_document_diag(tx, document_id).await?;
-    if let Some(noop) =
-        check_archive_diag(&recheck, archive, expected_revision, owner_msg)?
-    {
+    if let Some(noop) = check_archive_diag(&recheck, archive, expected_revision, owner_msg)? {
         return Ok(noop);
     }
     Err(version_conflict_err(expected_revision, &recheck))

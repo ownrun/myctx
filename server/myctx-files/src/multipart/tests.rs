@@ -9,8 +9,8 @@ use myctx_config::{
 };
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_types::{
-    AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId, UserId,
-    Username,
+    AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId,
+    UserId, Username,
 };
 use uuid::Uuid;
 

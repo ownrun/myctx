@@ -742,18 +742,12 @@ mod return_to_tests {
             Some("/?question=01960000-0000-7000-8000-000000000001&err=sign_in_canceled#records")
         );
 
-        let resp_no_q = redirect_with_error(
-            "/#records",
-            ConsoleFlashError::SignInFailed,
-        );
+        let resp_no_q = redirect_with_error("/#records", ConsoleFlashError::SignInFailed);
         let loc_no_q = resp_no_q
             .headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok());
-        assert_eq!(
-            loc_no_q,
-            Some("/?err=sign_in_failed#records")
-        );
+        assert_eq!(loc_no_q, Some("/?err=sign_in_failed#records"));
     }
 
     #[test]

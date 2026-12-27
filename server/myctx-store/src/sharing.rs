@@ -7,10 +7,10 @@ use myctx_types::{
 };
 use sqlx::{Postgres, Row, Transaction};
 
+use crate::MemberOrder;
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
 use crate::documents::{DocumentListRow, map_document_list_row};
 use crate::files::RecordName;
-use crate::MemberOrder;
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.
@@ -80,7 +80,10 @@ pub(crate) async fn with_attached<R: From<i32>>(
     .into_iter()
     .map(|row| Ok((row.entity_uuid("id")?, R::from(row.get("revision")))))
     .collect::<Result<Vec<_>, AppError>>()?;
-    if files.iter().any(|id| found.iter().all(|(known, _)| known != id)) {
+    if files
+        .iter()
+        .any(|id| found.iter().all(|(known, _)| known != id))
+    {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
             "Only attached files that you own can change together with the document.",

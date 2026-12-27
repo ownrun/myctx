@@ -481,10 +481,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
 
     let init_request = |reason: &str, description: &str| {
         env.http
-            .post(format!(
-                "{}/api/content/files/multipart/init",
-                srv.base_url
-            ))
+            .post(format!("{}/api/content/files/multipart/init", srv.base_url))
             .header(header::COOKIE, &alice_cookie)
             .header(header::ORIGIN, &srv.base_url)
             .header("x-csrf-token", &alice_csrf)
@@ -543,7 +540,10 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
             "{}/api/content/files/multipart/{up_12m}/status",
             srv.base_url
         ))
-        .header(header::COOKIE, env.web_cookie(env.bob_id, "rauthy-sub-bob").await?)
+        .header(
+            header::COOKIE,
+            env.web_cookie(env.bob_id, "rauthy-sub-bob").await?,
+        )
         .send()
         .await?;
     assert_eq!(status_for_bob.status(), StatusCode::NOT_FOUND);
@@ -676,10 +676,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let payload_10m = make_pdf_payload(10 * MIB, 0x22);
     let init_10m: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -894,10 +891,7 @@ async fn retry_after_interrupted_part(env: &TestServer, fixture: UploadFixture) 
 
     let init_sp: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -1094,10 +1088,7 @@ async fn resume_after_restart(env: &TestServer, fixture: UploadFixture) -> Resul
     // Start Console upload + upload Part 1 against Server #1.
     let init_rc: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -1304,10 +1295,7 @@ async fn concurrent_parts(env: &TestServer, fixture: UploadFixture) -> Result<()
     let payload_lease = make_pdf_payload(12 * MIB, 0x77);
     let init_ls: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -1523,10 +1511,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let payload_5a = make_pdf_payload(5 * MIB, 0x81);
     let init_5a: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
@@ -1624,10 +1609,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     let payload_5b = make_pdf_payload(5 * MIB, 0x82);
     let init_5b: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
@@ -1902,7 +1884,10 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
     let revision = &uploaded["revision"];
     let protected = env
         .http
-        .put(format!("{}/api/content/records/{id}/sensitive", srv.base_url))
+        .put(format!(
+            "{}/api/content/records/{id}/sensitive",
+            srv.base_url
+        ))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -1941,10 +1926,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
 
     let init_6b_part: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
@@ -1978,10 +1960,7 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
 
     let init_6b_comp: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &bob_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &bob_csrf)
@@ -2074,10 +2053,7 @@ async fn completion_reconciliation(env: &TestServer, fixture: UploadFixture) -> 
     let payload_7 = make_pdf_payload(5 * MIB, 0xA1);
     let init_7: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -2377,10 +2353,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     let payload_r1 = make_pdf_payload(5 * MIB, 0xC1);
     let init_r1: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -2476,10 +2449,7 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
     // R2 (P1-2a): Dropped handler future releases fenced lease immediately via RAII LeaseGuard.
     let init_r2: Value = env
         .http
-        .post(format!(
-            "{}/api/content/files/multipart/init",
-            srv.base_url
-        ))
+        .post(format!("{}/api/content/files/multipart/init", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
@@ -2665,7 +2635,12 @@ impl Console<'_> {
 
     async fn post(&self, path: &str, body: Value, expected: StatusCode) -> Result<Value> {
         let (status, body) = self
-            .send(reqwest::Method::POST, path, body.to_string(), "application/json")
+            .send(
+                reqwest::Method::POST,
+                path,
+                body.to_string(),
+                "application/json",
+            )
             .await?;
         let body: Value = serde_json::from_slice(&body)?;
         assert_eq!(status, expected, "{path}: {body}");
@@ -2830,9 +2805,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         csrf: &alice_csrf,
     };
     let first = make_pdf_payload(6 * MIB, 1);
-    let upload = alice
-        .send_parts(json!({"sensitive": true}), &first)
-        .await?;
+    let upload = alice.send_parts(json!({"sensitive": true}), &first).await?;
     let file = alice.complete(upload, StatusCode::CREATED).await?["file_id"].clone();
     let path = file.as_str().context("file_id")?.to_owned();
     let tool = async |name: &str, args: Value| {
@@ -2892,7 +2865,10 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
     let (status, refused) = complete().await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert!(refused.to_string().contains("APPROVAL_REQUIRED"));
-    assert_eq!(alice.contents(&path).await?, (StatusCode::OK, first.clone()));
+    assert_eq!(
+        alice.contents(&path).await?,
+        (StatusCode::OK, first.clone())
+    );
 
     allow().await?;
     let (status, done) = complete().await?;

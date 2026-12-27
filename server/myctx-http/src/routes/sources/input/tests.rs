@@ -5,8 +5,8 @@ use axum::http::StatusCode;
 use jiff::civil::date;
 use myctx_sources::store::{ImapSourceConfig, ImapTlsMode, SourceKind, SyncMode};
 use myctx_types::{
-    AuditReason, DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    RecordUuid, ShortDescription, SourceName, SpaceName, Tag,
+    AuditReason, DocumentTitle, ImapFolder, ImapUid, ImapUidValidity, LinkRelation, RecordUuid,
+    ShortDescription, SourceName, SpaceName, Tag,
 };
 
 use super::*;

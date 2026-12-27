@@ -21,7 +21,10 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     )?;
     let validated = validate_update_document_request(full_req)?;
     assert_eq!(validated.expected_revision, 4);
-    assert_eq!(validated.patch.title.as_ref().map(|title| title.as_str()), Some("Family Travel Notes"));
+    assert_eq!(
+        validated.patch.title.as_ref().map(|title| title.as_str()),
+        Some("Family Travel Notes")
+    );
     assert_eq!(
         validated.patch.body.as_ref().map(DocumentBody::as_str),
         Some("## Plan\n\n- Pack passports\t(2)\n")
@@ -47,7 +50,10 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         ends_on: None,
         reason: None,
     })?;
-    assert_eq!(title_only.patch.title.as_ref().map(|title| title.as_str()), Some("Renamed"));
+    assert_eq!(
+        title_only.patch.title.as_ref().map(|title| title.as_str()),
+        Some("Renamed")
+    );
     assert_eq!(title_only.patch.body, None);
     assert_eq!(title_only.patch.tags, None);
     assert_eq!(title_only.reason, "Edited in web console");
@@ -56,7 +62,10 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         serde_json::from_str(r#"{"expected_revision": 2, "body": "", "reason": "   "}"#)?;
     let empty_body =
         validate_update_document_request(UpdateContentDocumentRequest::try_from(empty_body_raw)?)?;
-    assert_eq!(empty_body.patch.body.as_ref().map(DocumentBody::as_str), Some(""));
+    assert_eq!(
+        empty_body.patch.body.as_ref().map(DocumentBody::as_str),
+        Some("")
+    );
     assert_eq!(empty_body.reason, "Edited in web console");
 
     let clear_tags = validate_update_document_request(UpdateContentDocumentRequest {
@@ -124,9 +133,7 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
     assert!(
         validate_update_document_request(UpdateContentDocumentRequest {
             expected_revision: 1,
-            title: Some(RecordTitle::try_new(
-                "a".repeat(RecordTitle::MAX_CHARS)
-            )?),
+            title: Some(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS))?),
             body: None,
             tags: None,
             prefix: None,

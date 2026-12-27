@@ -10,8 +10,8 @@ use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobId, BlobPutResult, BlobRef, EffectiveScopes,
-    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, ShortDescription,
-    SpaceName, StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
+    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, ShortDescription, SpaceName,
+    StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
 };
 use rand::Rng as _;
 use sqlx::Row as _;
@@ -30,7 +30,9 @@ use super::types::{
 };
 use crate::capability::FileLinks;
 use crate::security::extract_and_validate_filename;
-use crate::upload::{CommitUploadParams, UploadPlace, UploadedFileResult, commit_staged_upload, uploaded_file};
+use crate::upload::{
+    CommitUploadParams, UploadPlace, UploadedFileResult, commit_staged_upload, uploaded_file,
+};
 
 impl FileTransfers {
     /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
@@ -388,7 +390,11 @@ impl FileTransfers {
                 prefix,
                 sensitive,
                 ..
-            } => (space.as_ref().map(SpaceName::as_str), prefix.as_str(), *sensitive),
+            } => (
+                space.as_ref().map(SpaceName::as_str),
+                prefix.as_str(),
+                *sensitive,
+            ),
             UploadPlace::Replace { .. } => (None, "", false),
         };
         sqlx::query(
@@ -1204,9 +1210,7 @@ impl FileTransfers {
             match current_status {
                 Some(MultipartUploadStatus::Published) => {
                     tx.commit().await.map_err(AppError::from_sqlx)?;
-                    let res = self
-                        .fetch_published_file_result(caller, session)
-                        .await?;
+                    let res = self.fetch_published_file_result(caller, session).await?;
                     return Ok((UploadCompletion::AlreadyPublished, res));
                 }
                 Some(MultipartUploadStatus::ObjectCommitted) => {
@@ -1229,9 +1233,7 @@ impl FileTransfers {
                         .await
                         .map_err(AppError::from_sqlx)?;
                         tx.commit().await.map_err(AppError::from_sqlx)?;
-                        let res = self
-                            .fetch_published_file_result(caller, session)
-                            .await?;
+                        let res = self.fetch_published_file_result(caller, session).await?;
                         return Ok((UploadCompletion::Created, res));
                     }
                     tx.commit().await.map_err(AppError::from_sqlx)?;

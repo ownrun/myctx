@@ -82,10 +82,12 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 
     // A record of contents that no file uses goes too.
     let owner = PgPool::connect(&env.context_url).await?;
-    sqlx::query("INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)")
-        .bind(&orphan_hex)
-        .execute(&owner)
-        .await?;
+    sqlx::query(
+        "INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)",
+    )
+    .bind(&orphan_hex)
+    .execute(&owner)
+    .await?;
     let records = || {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.blobs WHERE sha256 = $1")
             .bind(&orphan_hex)

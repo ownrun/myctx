@@ -7,7 +7,8 @@ use myctx_blobs::BlobStore;
 use myctx_database_tests::enroll_embeddings;
 use myctx_files::text::{Extractor, UnreadableFiles};
 use myctx_test_support::fixtures::{
-    FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs, json_str,
+    FULL_MCP_SCOPES, NewFile, TestServer, WebClient, build_multipart_body, count_disk_blobs,
+    json_str,
 };
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Response;
@@ -134,9 +135,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
         .tool_ok(&bob_jwt, "get_document", json!({"id": id}))
         .await?;
     assert!(!seen.to_string().contains(json_str(&ticket, "id")?));
-    let page = bob
-        .get_json(&format!("/api/content/records/{id}"))
-        .await?;
+    let page = bob.get_json(&format!("/api/content/records/{id}")).await?;
     assert!(!page.to_string().contains(json_str(&ticket, "id")?));
     // In the space of the document it also gets its prefix.
     let beside = add(&jwt, json!({"document_id": id, "space": "family"})).await?;
@@ -170,12 +169,15 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
         .await?;
     let ask = json!({"edit_ids": [passport], "reason": "attach a scan"});
     let link = json!({"document_id": passport, "reason": "test"});
-    env.tool_err(&jwt, "create_upload_link", link.clone(), "APPROVAL_REQUIRED")
-        .await?;
+    env.tool_err(
+        &jwt,
+        "create_upload_link",
+        link.clone(),
+        "APPROVAL_REQUIRED",
+    )
+    .await?;
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
-    alice
-        .answer(&asked, Some(ApprovalTime::TenMinutes))
-        .await?;
+    alice.answer(&asked, Some(ApprovalTime::TenMinutes)).await?;
     let scan = add(&jwt, json!({"document_id": passport})).await?;
     assert_eq!(scan["sensitive"], true);
     let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
@@ -294,8 +296,13 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         if !level.is_empty() {
             allow(&alice, &jwt, level, file).await?;
         }
-        env.tool_err(&jwt, "create_upload_link", link.clone(), "APPROVAL_REQUIRED")
-            .await?;
+        env.tool_err(
+            &jwt,
+            "create_upload_link",
+            link.clone(),
+            "APPROVAL_REQUIRED",
+        )
+        .await?;
         env.tool_err(&jwt, "upload_file", direct(1, "x"), "APPROVAL_REQUIRED")
             .await?;
     }
@@ -308,16 +315,26 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert_eq!(replaced["sensitive"], true);
 
     // The approval ends after the link was made. It opens again with a new approval.
-    let minted = env.tool_ok(&jwt, "create_upload_link", link.clone()).await?;
+    let minted = env
+        .tool_ok(&jwt, "create_upload_link", link.clone())
+        .await?;
     end_approvals(&alice).await?;
-    let page = env.http.get(json_str(&minted, "upload_url")?).send().await?;
+    let page = env
+        .http
+        .get(json_str(&minted, "upload_url")?)
+        .send()
+        .await?;
     assert_eq!(page.status(), StatusCode::FORBIDDEN);
     let refused = put(env, &minted, "scan.txt", "not stored").await?;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert!(refused.text().await?.contains("APPROVAL_REQUIRED"));
     assert_eq!(count_disk_blobs(&env.blob_dir), before + 1);
     allow(&alice, &jwt, "edit_ids", file).await?;
-    let page = env.http.get(json_str(&minted, "upload_url")?).send().await?;
+    let page = env
+        .http
+        .get(json_str(&minted, "upload_url")?)
+        .send()
+        .await?;
     let page = page.text().await?;
     assert!(page.contains("new version of an existing file"));
     // Neither the name nor a field that would be ignored.
@@ -331,19 +348,16 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     );
 
     // A link names the version that it replaces.
-    let stale = env.tool_ok(&jwt, "create_upload_link", link.clone()).await?;
+    let stale = env
+        .tool_ok(&jwt, "create_upload_link", link.clone())
+        .await?;
     let revision = sharper["revision"].as_i64().context("revision")?;
     let place = format!("replace_file_id={file}&expected_revision={revision}");
     created(upload(&alice, &place, "scan.txt", "by a person").await?).await?;
     let refused = put(env, &stale, "scan.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     let missing = env
-        .tool_err(
-            &env.bob_jwt()?,
-            "create_upload_link",
-            link,
-            "NOT_FOUND",
-        )
+        .tool_err(&env.bob_jwt()?, "create_upload_link", link, "NOT_FOUND")
         .await?;
     assert!(!missing.to_string().contains("scan"));
 
@@ -361,11 +375,12 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
             )
             .await?
         {}
-        let text: Option<String> =
-            sqlx::query_scalar("SELECT string_agg(body, '|') FROM context.record_pages WHERE record_id = $1")
-                .bind(file.into_uuid())
-                .fetch_one(&env.ephemeral_admin_pool)
-                .await?;
+        let text: Option<String> = sqlx::query_scalar(
+            "SELECT string_agg(body, '|') FROM context.record_pages WHERE record_id = $1",
+        )
+        .bind(file.into_uuid())
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
         assert_eq!(text.as_deref(), pages);
     }
     Ok(())
@@ -382,8 +397,13 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let file = sensitive_file(env, "scan.txt", "a blurred scan").await?;
     allow(&alice, &jwt, "edit_ids", file).await?;
     let link = json!({"replace_file_id": file, "reason": "a sharp scan"});
-    env.tool_err(&other, "create_upload_link", link.clone(), "APPROVAL_REQUIRED")
-        .await?;
+    env.tool_err(
+        &other,
+        "create_upload_link",
+        link.clone(),
+        "APPROVAL_REQUIRED",
+    )
+    .await?;
     let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
     created(put(env, &link, "scan.txt", "a sharp scan").await?).await?;
     let opened = env.download_raw(&jwt, file.into_uuid()).await?;
@@ -413,7 +433,11 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
         anyhow::Ok(request.send().await?)
     };
     let closed = async |token: &str, why: &str| {
-        assert_eq!(open(token, None).await?.status(), StatusCode::NOT_FOUND, "{why}");
+        assert_eq!(
+            open(token, None).await?.status(),
+            StatusCode::NOT_FOUND,
+            "{why}"
+        );
         anyhow::Ok(())
     };
 
@@ -537,7 +561,15 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
         .await?;
     // The document can be asked for and the file too, but a new file is nothing yet.
     for (revision, (documents, files, answers)) in [
-        ("edit", "read", [Err("WRITE_ACCESS_DENIED"), Err("WRITE_ACCESS_DENIED"), Err("APPROVAL_REQUIRED")]),
+        (
+            "edit",
+            "read",
+            [
+                Err("WRITE_ACCESS_DENIED"),
+                Err("WRITE_ACCESS_DENIED"),
+                Err("APPROVAL_REQUIRED"),
+            ],
+        ),
         ("read", "edit", [Ok(()), Err("APPROVAL_REQUIRED"), Ok(())]),
         ("edit", "edit", [Ok(()), Ok(()), Ok(())]),
     ]
@@ -547,7 +579,10 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
         set(revision.try_into()?, documents, files).await?;
         for (place, answer) in [&alone, &attached, &replacing].into_iter().zip(answers) {
             match answer {
-                Ok(()) => env.tool_ok(&jwt, "create_upload_link", place.clone()).await?,
+                Ok(()) => {
+                    env.tool_ok(&jwt, "create_upload_link", place.clone())
+                        .await?
+                }
                 Err(code) => {
                     env.tool_err(&jwt, "create_upload_link", place.clone(), code)
                         .await?
