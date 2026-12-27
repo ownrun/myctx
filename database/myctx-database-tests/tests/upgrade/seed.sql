@@ -178,14 +178,14 @@ INSERT INTO context.document_links (from_id, to_id, relation, note) VALUES (test
   (test.d(3), test.d(2), 'attachment', 'an old word'), (test.d(3), test.d(2), 'attached_document', '');
 
 INSERT INTO context.document_embeddings (document_id, model, chunk_no, start_char, end_char, embedding)
-SELECT d.id, m.model, 0, 0, 5, '[1,2,3]'::vector FROM context.documents d, context.embedding_models m WHERE d.tags <> '{no-embed}';
+SELECT d.id, m.model, 0, 0, 5, '{1,2,3}'::real[]::vector FROM context.documents d, context.embedding_models m WHERE d.tags <> '{no-embed}';
 INSERT INTO context.target_embeddings (document_id, model, chunk_no, start_char, end_char, embedding, file_id, label, page_no, extractor)
-SELECT e.document_id, m.model, 0, 0, 5, '[3,2,1]'::vector, f.id, f.filename, p.page_no, p.page_no FROM vault.entries e
+SELECT e.document_id, m.model, 0, 0, 5, '{3,2,1}'::real[]::vector, f.id, f.filename, p.page_no, p.page_no FROM vault.entries e
 JOIN vault.file_versions f ON f.entry_id = e.id AND f.replaced_at IS NULL JOIN context.documents d ON d.id = e.document_id
 JOIN context.embedding_models m ON m.trusted_local OR NOT e.is_secret
 CROSS JOIN LATERAL (SELECT 0 AS page_no UNION ALL SELECT 1 FROM vault.file_pages WHERE file_id = f.id AND extractor = 1) p
 WHERE e.archived_at IS NULL AND d.tags <> '{no-embed}'
-UNION ALL SELECT document_id, 'compatible/v1/3/here', 0, 0, 5, '[1,1,1]'::vector, NULL, name, 0, 0 FROM vault.entries
+UNION ALL SELECT document_id, 'compatible/v1/3/here', 0, 0, 5, '{1,1,1}'::real[]::vector, NULL, name, 0, 0 FROM vault.entries
 WHERE kind = 'field' AND archived_at IS NULL AND document_id <> test.d(8);
 
 INSERT INTO test.agents (name, person, scopes, client) SELECT name, person, scopes,

@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use myctx_database::{OpenField, SecretField};
 use myctx_database_tests::{TestDatabase, describe, exclusive};
+use rstest::rstest;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, PgConnection};
 
 /// The last commit with the rules from before the records, and its last migration.
@@ -44,7 +45,7 @@ async fn load_old_rules(conn: &mut PgConnection) -> Result<()> {
 }
 
 /// A database as it was before the upgrade, with a family that used everything.
-async fn old_family(db: &TestDatabase) -> Result<()> {
+async fn old_family(db: &TestDatabase, pgvector: bool) -> Result<()> {
     db.admin.execute(myctx_database::SETUP_SQL).await?;
     let mut owner = PgConnection::connect(&db.owner_url).await?;
     myctx_database::MIGRATOR
@@ -52,11 +53,17 @@ async fn old_family(db: &TestDatabase) -> Result<()> {
         .await?;
     load_old_rules(&mut owner).await?;
     owner.close().await?;
+    let mut seed = include_str!("upgrade/seed.sql").to_owned();
+    if !pgvector {
+        seed = seed
+            .replace("CREATE EXTENSION vector;", "")
+            .replace("::vector", "");
+    }
     // Every paragraph is a request, so it needs its own transaction.
     let mut admin = db.admin.acquire().await?;
-    for paragraph in include_str!("upgrade/seed.sql").split("\n\n") {
+    for paragraph in seed.split("\n\n") {
         let mut tx = admin.begin().await?;
-        tx.execute(paragraph)
+        tx.execute(AssertSqlSafe(paragraph))
             .await
             .with_context(|| paragraph.to_owned())?;
         tx.commit().await?;
@@ -110,7 +117,7 @@ async fn upgrade(db: &TestDatabase) -> Result<()> {
 #[tokio::test]
 async fn everyone_keeps_what_they_had() -> Result<()> {
     exclusive(async |db| {
-        old_family(db).await?;
+        old_family(db, true).await?;
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
         upgrade(db).await?;
@@ -138,7 +145,7 @@ async fn everyone_keeps_what_they_had() -> Result<()> {
 #[tokio::test]
 async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result<()> {
     exclusive(async |db| {
-        old_family(db).await?;
+        old_family(db, true).await?;
         db.admin.execute(include_str!("upgrade/before.sql")).await?;
         look(db, "old", "old").await?;
         let tables = describe(&db.admin).await?;
@@ -165,10 +172,13 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
     .await
 }
 
+#[rstest]
 #[tokio::test]
-async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything() -> Result<()> {
+async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
+    #[values(true, false)] pgvector: bool,
+) -> Result<()> {
     exclusive(async |db| {
-        old_family(db).await?;
+        old_family(db, pgvector).await?;
         // Fields cannot go back.
         db.admin
             .execute("DELETE FROM vault.field_versions; DELETE FROM vault.entries WHERE kind = 'field'")
