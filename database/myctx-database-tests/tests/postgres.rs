@@ -839,7 +839,7 @@ async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
 
         let mut upload = begin_role_tx(&db.admin, "myctx_user", ana).await?;
         let spent: bool = sqlx::query_scalar(
-            "SELECT context.spend_file_link(id, '00000000-0000-4000-8000-000000000001', NULL) FROM context.records",
+            "SELECT context.spend_file_link(id, '00000000-0000-4000-8000-000000000001') FROM context.records",
         )
         .fetch_one(&mut *upload)
         .await?;

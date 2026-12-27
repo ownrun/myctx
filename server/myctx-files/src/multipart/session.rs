@@ -10,7 +10,7 @@ use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AgentId, AuditReason, AuthScope, BlobId, BlobPutResult, BlobRef, EffectiveScopes,
-    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordPrefix, RecordUuid, ShortDescription,
+    LCB2_FOOTER_BYTES, MimeType, MultipartUploadStatus, RecordUuid, ShortDescription,
     SpaceName, StoreId, StoreName, TokenHash, UploadUuid, UserId, VersionUuid, lcb2_ciphertext_len,
 };
 use rand::Rng as _;
@@ -28,8 +28,9 @@ use super::types::{
     is_definite_business_rejection, is_definite_complete_rejection, load_completed_parts,
     parse_place, parse_session_row,
 };
+use crate::capability::FileLinks;
 use crate::security::extract_and_validate_filename;
-use crate::upload::{CommitUploadParams, UploadPlace, UploadedFileResult, commit_staged_upload};
+use crate::upload::{CommitUploadParams, UploadPlace, UploadedFileResult, commit_staged_upload, uploaded_file};
 
 impl FileTransfers {
     /// Authenticate a `/u/{tok}/multipart/{upload_id}/*` request after `init`:
@@ -94,12 +95,17 @@ impl FileTransfers {
             EffectiveScopes::from_scopes(scopes).map_err(|e| AppError::Internal(e.into()))?;
 
         let agent_id: Option<AgentId> = row.opt_validated("agent_id")?;
+        // An approval for an app that cannot be identified holds for one sign-in, and only the link knows which.
+        // It lasts no longer than a link does by default.
+        let link = FileLinks::new(&self.pools, &self.config.files)
+            .get_upload(tok)
+            .await?;
         Ok(MultipartCaller {
             user_id: db_user.user_id,
             username: db_user.username,
             actor: row.get("actor"),
             scopes: cap_scopes.with_agent(agent_id),
-            client: None,
+            client: link.and_then(|link| link.client),
             capability_token_hash: Some(provided_hash),
         })
     }
@@ -274,7 +280,6 @@ impl FileTransfers {
 
         // Live preflight RLS, write permission, vault USAGE, and optional replace_file_id check.
         self.verify_live_write_authz(caller, &input.place).await?;
-        let (space, prefix) = self.place_of(caller, &input.place).await?;
         self.pools
             .check_file_size(&self.upload_context(caller), input.total_size_bytes)
             .await?;
@@ -377,6 +382,15 @@ impl FileTransfers {
             ));
         }
 
+        let (space, prefix, sensitive) = match &input.place {
+            UploadPlace::New {
+                space,
+                prefix,
+                sensitive,
+                ..
+            } => (space.as_ref().map(SpaceName::as_str), prefix.as_str(), *sensitive),
+            UploadPlace::Replace { .. } => (None, "", false),
+        };
         sqlx::query(
             "INSERT INTO mcp.blob_uploads (
                id, file_id, user_id, actor, document_id, replace_file_id, capability_token_hash,
@@ -421,9 +435,9 @@ impl FileTransfers {
         .bind(expected_sha256.as_ref().map(myctx_types::Sha256Hex::as_str))
         .bind(expires_at.to_sqlx())
         .bind(caller.scopes.agent_id().map(AgentId::as_str))
-        .bind(matches!(input.place, UploadPlace::New { sensitive: true, .. }))
-        .bind(space.as_str())
-        .bind(prefix.as_str())
+        .bind(sensitive)
+        .bind(space)
+        .bind(prefix)
         .execute(&mut *init_tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -1376,69 +1390,25 @@ impl FileTransfers {
     ) -> Result<UploadedFileResult, AppError> {
         let version = session.file_id;
         let document_id = session.place.attach_to();
-        self.pools
-            .with_user_tx(&self.upload_context(caller), move |tx| {
-                Box::pin(async move {
-                    let row = sqlx::query(
-                        "SELECT r.id, r.space, r.prefix, r.title, r.revision, v.version, t.body, v.mime_type,
-                                v.size_bytes, v.checksum, v.created_at,
-                                context.person_name(v.created_by) AS created_by
-                         FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
-                         JOIN context.record_texts t ON t.record_id = r.id
-                         WHERE v.id = $1",
-                    )
-                    .bind(version.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| AppError::NotFound("Published file not found.".to_string()))?;
-                    Ok(UploadedFileResult {
-                        file_id: row.entity_uuid("id")?,
-                        version_id: version,
-                        version: row.get("version"),
-                        revision: row.get("revision"),
-                        document_id,
-                        space: row.validated("space")?,
-                        prefix: row.validated("prefix")?,
-                        filename: row.get("title"),
-                        description: row.get("body"),
-                        mime_type: row.get("mime_type"),
-                        size_bytes: row
-                            .get::<Option<i64>, _>("size_bytes")
-                            .unwrap_or_default()
-                            .max(0) as u64,
-                        checksum: row.validated("checksum")?,
-                        created_by: row.get("created_by"),
-                        created_at: row.timestamp("created_at"),
-                    })
-                })
-            })
-            .await
-    }
-
-    /// The row of an upload names a space even for a new version, so that the files of a space can be found.
-    async fn place_of(
-        &self,
-        caller: &MultipartCaller,
-        place: &UploadPlace,
-    ) -> Result<(SpaceName, RecordPrefix), AppError> {
-        let version = match place {
-            UploadPlace::New { space, prefix, .. } => return Ok((space.clone(), prefix.clone())),
-            UploadPlace::Replace { version } => *version,
+        let (Some(checksum), Some(mime_type)) = (
+            session.computed_sha256.clone(),
+            session.resolved_mime_type.clone(),
+        ) else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "published session without checksum or type"
+            )));
         };
+        let size_bytes = session.total_size_u64()?;
         self.pools
             .with_user_tx(&self.upload_context(caller), move |tx| {
-                Box::pin(async move {
-                    let row = sqlx::query(
-                        "SELECT r.space, r.prefix FROM context.file_to_replace($1) f
-                         JOIN context.records r ON r.id = f.record_id",
-                    )
-                    .bind(version.as_uuid())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    Ok((row.validated("space")?, row.validated("prefix")?))
-                })
+                Box::pin(uploaded_file(
+                    tx,
+                    version,
+                    document_id,
+                    mime_type,
+                    size_bytes,
+                    checksum,
+                ))
             })
             .await
     }

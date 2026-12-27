@@ -558,7 +558,7 @@ pub fn parse_place(row: &sqlx::postgres::PgRow) -> Result<UploadPlace, AppError>
     Ok(match row.opt_entity_uuid("replace_file_id")? {
         Some(version) => UploadPlace::Replace { version },
         None => UploadPlace::New {
-            space: row.validated("space")?,
+            space: row.opt_validated("space")?,
             prefix: row.validated("prefix")?,
             sensitive: row.get("sensitive"),
             attach_to: row.opt_entity_uuid("document_id")?,
@@ -634,7 +634,8 @@ pub fn map_s3_upload_part_error(err: S3Error) -> AppError {
 /// Classify whether a `commit_staged_upload` error is a definite business rejection
 /// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
 /// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
-/// `object_committed` and NEVER delete the S3 object!).
+/// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give
+/// another one before the session expires.
 pub fn is_definite_business_rejection(err: &AppError) -> bool {
     match err {
         AppError::Validation(_)
@@ -650,7 +651,10 @@ pub fn is_definite_business_rejection(err: &AppError) -> bool {
         | AppError::Upload { .. } => true,
         AppError::Tool { code, .. } => !matches!(
             code,
-            ErrorCode::QueryTimeout | ErrorCode::LockTimeout | ErrorCode::InternalError
+            ErrorCode::QueryTimeout
+                | ErrorCode::LockTimeout
+                | ErrorCode::InternalError
+                | ErrorCode::ApprovalRequired
         ),
         AppError::TooManyRequests(_)
         | AppError::BadGateway(_)

@@ -43,13 +43,13 @@ BEGIN
     RAISE EXCEPTION 'FAIL: a new name made a version';
   END IF;
 
-  -- Who may replace a file can name it by its own ID or its current version, but not by an earlier one.
+  -- Who can see a file can name it by its own ID or by a version, and learns which one is current.
   FOREACH person IN ARRAY ARRAY['v_owner', 'v_writer', 'v_reader', 'v_stranger'] LOOP
     PERFORM set_config('myctx.user_id', context.resolve_user_id(person)::text, true);
     IF (SELECT array_agg(n.name || (f.record_id = file AND f.version_id = latest AND f.revision = 3)::text ORDER BY n.name)
         FROM (VALUES ('record ', file), ('current ', latest), ('document ', doc), ('earlier ', earlier)) n(name, id),
           context.file_to_replace(n.id) f)
-      IS DISTINCT FROM (CASE WHEN person IN ('v_owner', 'v_writer') THEN ARRAY['current true', 'record true'] END) THEN
+      IS DISTINCT FROM (CASE WHEN person <> 'v_stranger' THEN ARRAY['current true', 'earlier true', 'record true'] END) THEN
       RAISE EXCEPTION 'FAIL: wrong file to replace for %', person;
     END IF;
   END LOOP;

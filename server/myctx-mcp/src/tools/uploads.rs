@@ -23,8 +23,13 @@ fn upload_place(
     replace_file_id: Option<&str>,
     space: Option<&str>,
     prefix: Option<&str>,
+    description: Option<&str>,
 ) -> Result<PlaceRequest, AppError> {
     require_scopes(auth, &[AuthScope::VaultRead, AuthScope::VaultWrite])?;
+    reject_if(
+        replace_file_id.is_some() && description.is_some(),
+        "A new version keeps the description of the file. Leave out `description`.",
+    )?;
     let attach_to = parse_opt_uuid(document_id, "document_id")?;
     if attach_to.is_some() {
         // Attaching also changes the document.
@@ -74,6 +79,7 @@ pub async fn create_upload_link(
         input.replace_file_id.as_deref(),
         input.space.as_deref(),
         input.prefix.as_deref(),
+        input.description.as_deref(),
     )?;
     let description = ShortDescription::try_new(input.description.unwrap_or_default())?;
     let reason = match AuditReason::try_optional(input.reason.as_deref())? {
@@ -88,7 +94,10 @@ pub async fn create_upload_link(
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {
-        UploadPlace::New { space, prefix, .. } => (Some(space.to_string()), Some(prefix.clone())),
+        UploadPlace::New { space, prefix, .. } => (
+            Some(space.as_ref().map_or(auth.db_role.as_str(), SpaceName::as_str).to_owned()),
+            Some(prefix.clone()),
+        ),
         UploadPlace::Replace { .. } => (None, None),
     };
 
@@ -131,6 +140,7 @@ pub async fn upload_file(
         input.replace_file_id.as_deref(),
         input.space.as_deref(),
         input.prefix.as_deref(),
+        input.description.as_deref(),
     )?;
     reject_if(
         place.replace_file_id.is_some() != input.expected_revision.is_some(),
@@ -194,6 +204,7 @@ pub async fn upload_file(
         document_id: uploaded.document_id,
         space: uploaded.space.into_inner(),
         prefix: uploaded.prefix,
+        sensitive: uploaded.sensitive,
         filename: uploaded.filename,
         description: uploaded.description,
         mime_type: uploaded.mime_type,

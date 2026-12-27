@@ -5,7 +5,7 @@ use myctx_core::error::AppError;
 use myctx_database_tests::isolated;
 use myctx_files::{FileLinks, MintUploadRequest, UploadPlace};
 use myctx_types::{
-    AuditReason, AuthScope, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
+    AuditReason, AuthScope, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription,
     UserId, VersionUuid,
 };
 use sqlx::PgPool;
@@ -75,7 +75,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let caps = FileLinks::new(&pools, &config);
         let request = MintUploadRequest {
             place: UploadPlace::New {
-                space: SpaceName::try_new("alice")?,
+                space: None,
                 prefix: RecordPrefix::default(),
                 sensitive: false,
                 attach_to: None,
@@ -107,7 +107,7 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let mut attached = request.clone();
         attached.scopes = EffectiveScopes::console_full();
         attached.place = UploadPlace::New {
-            space: SpaceName::try_new("alice")?,
+            space: None,
             prefix: RecordPrefix::default(),
             sensitive: false,
             attach_to: Some(RecordUuid::now_v7()),

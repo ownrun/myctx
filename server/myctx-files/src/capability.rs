@@ -327,7 +327,7 @@ pub(crate) async fn spend(
     target: Option<Uuid>,
     attempt: Uuid,
 ) -> Result<(), AppError> {
-    let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1, $2, NULL)")
+    let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1, $2)")
         .bind(target)
         .bind(attempt)
         .fetch_one(&mut **tx)

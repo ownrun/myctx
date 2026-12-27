@@ -596,6 +596,7 @@ fn render_upload_page_interpolates_all_placeholders_without_leftovers() {
         max_label: "25 MiB",
         format_hint: "PDF, JPEG, PNG, GIF, WebP, HEIC",
         replace_notice: "",
+        description_attr: "",
         escaped_tok: "tok123",
         accept_attr: r#" accept="application/pdf,image/*""#,
         script_nonce: "nonceXYZ",

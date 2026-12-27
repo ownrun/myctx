@@ -123,6 +123,8 @@ pub struct UploadFileOutput {
     pub document_id: Option<RecordUuid>,
     pub space: String,
     pub prefix: RecordPrefix,
+    /// True without asking if it was attached to a sensitive document.
+    pub sensitive: bool,
     pub filename: String,
     pub description: String,
     pub mime_type: String,

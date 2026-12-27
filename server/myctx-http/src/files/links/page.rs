@@ -20,6 +20,7 @@ pub struct UploadPageRenderParams<'a> {
     pub max_label: &'a str,
     pub format_hint: &'a str,
     pub replace_notice: &'a str,
+    pub description_attr: &'a str,
     pub escaped_tok: &'a str,
     pub accept_attr: &'a str,
     pub script_nonce: &'a str,
@@ -36,6 +37,7 @@ pub fn render_upload_page(params: &UploadPageRenderParams<'_>) -> String {
         .replace("{{MAX_LABEL}}", params.max_label)
         .replace("{{FORMAT_HINT}}", params.format_hint)
         .replace("{{REPLACE_NOTICE}}", params.replace_notice)
+        .replace("{{DESCRIPTION_ATTR}}", params.description_attr)
         .replace("{{ESCAPED_TOK}}", params.escaped_tok)
         .replace("{{ACCEPT_ATTR}}", params.accept_attr)
         .replace(
@@ -118,11 +120,13 @@ pub async fn get_upload_page(
 
     let escaped_tok = escape_html(&tok);
 
-    let replace_notice = match cap.place {
-        UploadPlace::Replace { .. } => {
-            r#"<div class="notice">This adds a new version of an existing file. The previous one stays in its history.</div>"#
-        }
-        UploadPlace::New { .. } => "",
+    // A new version keeps the description of the file.
+    let (replace_notice, description_attr) = match cap.place {
+        UploadPlace::Replace { .. } => (
+            r#"<div class="notice">This adds a new version of an existing file. The previous one stays in its history.</div>"#,
+            " hidden",
+        ),
+        UploadPlace::New { .. } => ("", ""),
     };
 
     let (accept_attr, format_hint) = if multipart_enabled && !strict_mime {
@@ -139,6 +143,7 @@ pub async fn get_upload_page(
         max_label: &max_label,
         format_hint,
         replace_notice,
+        description_attr,
         escaped_tok: &escaped_tok,
         accept_attr,
         script_nonce: &script_nonce,

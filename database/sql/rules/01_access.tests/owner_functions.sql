@@ -115,7 +115,7 @@ INSERT INTO allowed VALUES
   ),
   ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])'),
   ('context.set_record_key(uuid,text)'),
-  ('context.spend_file_link(uuid,uuid,bytea)'),
+  ('context.spend_file_link(uuid,uuid)'),
   ('context.track_storage_quota()'),
   ('context.trg_circles_before_write()'),
   ('context.trg_record_texts_search_vocab()'),

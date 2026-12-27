@@ -21,9 +21,10 @@ use crate::security::{extract_and_validate_filename, format_bytes, resolve_uploa
 /// Where an upload goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UploadPlace {
-    /// A new file, on a document if there is one.
+    /// A new file, on a document if there is one. Without a space it goes to the personal space, whose name can
+    /// change before the upload ends.
     New {
-        space: SpaceName,
+        space: Option<SpaceName>,
         prefix: RecordPrefix,
         sensitive: bool,
         attach_to: Option<RecordUuid>,
@@ -44,13 +45,14 @@ pub struct PlaceRequest {
 }
 
 impl PlaceRequest {
-    /// Check that the caller may upload there, before any bytes are read. A new file goes to the space and prefix
-    /// that were given, or to those of its document, or to the personal space.
+    /// Check that the caller may upload there, before any bytes are read. A new file goes to the personal space if
+    /// no other was given, also when it is attached to a shared document, because attaching shares nothing. It gets
+    /// the prefix of its document if both are in the same space.
     pub async fn resolve(
         self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<UploadPlace, AppError> {
-        require_file_scope(tx).await?;
+        let caller = require_file_scope(tx).await?;
         if let Some(file) = self.replace_file_id {
             if self.attach_to.is_some() || self.space.is_some() || self.prefix.is_some() {
                 return Err(AppError::BadRequest(
@@ -58,14 +60,14 @@ impl PlaceRequest {
                         .into(),
                 ));
             }
-            let target = require_edit(tx, file, RecordKind::File).await?;
+            require_edit(tx, file, RecordKind::File).await?;
+            let current = current_file(tx, file.into_uuid()).await?;
             if self
                 .expected_revision
-                .is_some_and(|expected| expected != target.revision)
+                .is_some_and(|expected| expected != current.revision)
             {
                 return Err(file_replaced());
             }
-            let current = file_to_replace(tx, file.into_uuid()).await?;
             return Ok(UploadPlace::Replace {
                 version: current.version,
             });
@@ -74,22 +76,23 @@ impl PlaceRequest {
             Some(id) => Some(require_edit(tx, id, RecordKind::Document).await?),
             None => None,
         };
-        let (space, prefix) = match (self.space, document) {
-            (Some(space), _) => (space, self.prefix),
-            (None, Some(document)) => (document.space, self.prefix.or(Some(document.prefix))),
-            (None, None) => {
-                let personal: String = sqlx::query_scalar("SELECT context.acting_user()")
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                (SpaceName::try_new(personal)?, self.prefix)
-            }
-        };
+        let space = self
+            .space
+            .filter(|space| space.as_str() != caller.personal_space);
+        let place = space
+            .as_ref()
+            .map_or(caller.personal_space.as_str(), SpaceName::as_str);
+        let beside = document
+            .as_ref()
+            .filter(|document| document.space.as_str() == place)
+            .map(|document| document.prefix.clone());
         Ok(UploadPlace::New {
-            space,
-            prefix: prefix.unwrap_or_default(),
-            sensitive: self.sensitive,
+            prefix: self.prefix.or(beside).unwrap_or_default(),
+            // A person chooses in the console. An assistant cannot, so the file is as sensitive as its document.
+            sensitive: self.sensitive
+                || caller.is_assistant && document.is_some_and(|d| d.sensitive),
             attach_to: self.attach_to,
+            space,
         })
     }
 }
@@ -123,8 +126,8 @@ impl UploadPlace {
                         } => require_edit(tx, document, RecordKind::Document).await?,
                         Self::New { .. } => return Ok(()),
                         Self::Replace { version } => {
-                            let file = file_to_replace(tx, version.into_uuid()).await?;
-                            require_edit(tx, file.id, RecordKind::File).await?
+                            file_to_replace(tx, version).await?;
+                            return Ok(());
                         }
                     };
                     Ok(())
@@ -134,6 +137,10 @@ impl UploadPlace {
     }
 }
 
+fn unavailable() -> AppError {
+    AppError::NotFound("The document or file is not available.".into())
+}
+
 fn file_replaced() -> AppError {
     AppError::tool(
         ErrorCode::VersionConflict,
@@ -141,18 +148,28 @@ fn file_replaced() -> AppError {
     )
 }
 
-async fn require_file_scope(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
-    let allowed: bool = sqlx::query_scalar("SELECT context.has_scope('vault:write')")
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-    if !allowed {
+#[derive(sqlx::FromRow)]
+struct Uploader {
+    may_upload: bool,
+    personal_space: String,
+    is_assistant: bool,
+}
+
+async fn require_file_scope(tx: &mut Transaction<'_, Postgres>) -> Result<Uploader, AppError> {
+    let caller: Uploader = sqlx::query_as(
+        "SELECT context.has_scope('vault:write') AS may_upload, coalesce(context.acting_user(), '') AS personal_space,
+                context.is_assistant() AS is_assistant",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if !caller.may_upload {
         return Err(AppError::tool(
             ErrorCode::VaultAccessDenied,
             "This sign-in does not allow adding or changing files.",
         ));
     }
-    Ok(())
+    Ok(caller)
 }
 
 struct CurrentFile {
@@ -161,8 +178,21 @@ struct CurrentFile {
     revision: i32,
 }
 
-/// The file with this ID, or with this current version.
+/// The file that still has this version, if the caller may replace it.
 async fn file_to_replace(
+    tx: &mut Transaction<'_, Postgres>,
+    version: VersionUuid,
+) -> Result<CurrentFile, AppError> {
+    let file = current_file(tx, version.into_uuid()).await?;
+    require_edit(tx, file.id, RecordKind::File).await?;
+    if file.version != version {
+        return Err(file_replaced());
+    }
+    Ok(file)
+}
+
+/// The file with this ID, or with this ID of a version.
+async fn current_file(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> Result<CurrentFile, AppError> {
@@ -171,7 +201,7 @@ async fn file_to_replace(
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?
-        .ok_or_else(file_replaced)?;
+        .ok_or_else(unavailable)?;
     Ok(CurrentFile {
         id: row.entity_uuid("record_id")?,
         version: row.entity_uuid("version_id")?,
@@ -182,7 +212,7 @@ async fn file_to_replace(
 struct EditTarget {
     space: SpaceName,
     prefix: RecordPrefix,
-    revision: i32,
+    sensitive: bool,
 }
 
 /// Explain early why the caller cannot change a document or file. The change itself checks again.
@@ -192,7 +222,7 @@ async fn require_edit(
     kind: RecordKind,
 ) -> Result<EditTarget, AppError> {
     let row = sqlx::query(
-        "SELECT r.space, r.prefix, r.revision, r.archived_at IS NOT NULL AS archived,
+        "SELECT r.space, r.prefix, r.sensitive, r.archived_at IS NOT NULL AS archived,
                 context.my_record_access(r.id) >= 2 AS can_write, context.may_edit(r.id) AS may_edit
          FROM context.records r WHERE r.id = $1 AND r.kind = $2",
     )
@@ -201,7 +231,7 @@ async fn require_edit(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?
-    .ok_or_else(|| AppError::NotFound("The document or file is not available.".into()))?;
+    .ok_or_else(unavailable)?;
     if !row.get::<bool, _>("can_write") {
         return Err(AppError::tool(
             ErrorCode::WriteAccessDenied,
@@ -220,7 +250,7 @@ async fn require_edit(
     Ok(EditTarget {
         space: row.validated("space")?,
         prefix: row.validated("prefix")?,
-        revision: row.get("revision"),
+        sensitive: row.get("sensitive"),
     })
 }
 
@@ -249,6 +279,7 @@ pub struct UploadedFileResult {
     pub document_id: Option<RecordUuid>,
     pub space: SpaceName,
     pub prefix: RecordPrefix,
+    pub sensitive: bool,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -343,30 +374,32 @@ async fn publish_upload(
     // moment can deadlock, and then PostgreSQL refuses one of the two. Lock the document here if that happens.
     add_blob(tx, &staged).await?;
     let document_id = place.attach_to();
-    let file: Uuid = match place {
+    match place {
         UploadPlace::New {
             space,
             prefix,
             sensitive,
             attach_to,
-        } => sqlx::query_scalar(
-            "SELECT context.add_record('file', $1, $2, $3, p_prefix => $4, p_sensitive => $5, p_mime => $6,
-                                       p_checksum => $7, p_version => $8, p_attach_to => $9)",
-        )
-        .bind(space.as_str())
-        .bind(filename)
-        .bind(&description)
-        .bind(prefix.as_str())
-        .bind(sensitive)
-        .bind(&mime_type)
-        .bind(staged.sha256_hex.as_str())
-        .bind(version.as_uuid())
-        .bind(attach_to.map(RecordUuid::into_uuid))
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?,
+        } => {
+            sqlx::query(
+                "SELECT context.add_record('file', coalesce($1, context.acting_user()), $2, $3, p_prefix => $4,
+                   p_sensitive => $5, p_mime => $6, p_checksum => $7, p_version => $8, p_attach_to => $9)",
+            )
+            .bind(space.as_ref().map(SpaceName::as_str))
+            .bind(filename)
+            .bind(&description)
+            .bind(prefix.as_str())
+            .bind(sensitive)
+            .bind(&mime_type)
+            .bind(staged.sha256_hex.as_str())
+            .bind(version.as_uuid())
+            .bind(attach_to.map(RecordUuid::into_uuid))
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        }
         UploadPlace::Replace { version: replaced } => {
-            let current = file_to_replace(tx, replaced.into_uuid()).await?;
+            let current = file_to_replace(tx, replaced).await?;
             let name: String = sqlx::query_scalar("SELECT title FROM context.records WHERE id = $1")
                 .bind(current.id.as_uuid())
                 .fetch_one(&mut **tx)
@@ -383,37 +416,59 @@ async fn publish_upload(
                 .execute(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-            current.id.into_uuid()
         }
-    };
-    // An assistant with an approval, or one that adds a sensitive file, may not read the result.
+    }
+    uploaded_file(
+        tx,
+        version,
+        document_id,
+        mime_type,
+        staged.size_bytes,
+        staged.sha256_hex,
+    )
+    .await
+}
+
+/// The file of an upload that has published this version. An assistant with an approval, or one that adds a
+/// sensitive file, may not read all of it.
+pub(crate) async fn uploaded_file(
+    tx: &mut Transaction<'_, Postgres>,
+    version: VersionUuid,
+    document_id: Option<RecordUuid>,
+    mime_type: String,
+    size_bytes: u64,
+    checksum: Sha256Hex,
+) -> Result<UploadedFileResult, AppError> {
+    let file = current_file(tx, version.into_uuid()).await?;
     let row = sqlx::query(
-        "SELECT r.id, r.space, r.prefix, r.title, r.revision, r.updated_at, v.version, t.body,
-                context.person_name(r.updated_by) AS saved_by
+        "SELECT r.space, r.prefix, r.sensitive, r.title, r.revision, v.version, t.body,
+                coalesce(v.created_at, r.updated_at) AS saved_at,
+                context.person_name(coalesce(v.created_by, r.updated_by)) AS saved_by
          FROM context.records r LEFT JOIN context.record_versions v ON v.id = $2
          LEFT JOIN context.record_texts t ON t.record_id = r.id
          WHERE r.id = $1",
     )
-    .bind(file)
+    .bind(file.id.as_uuid())
     .bind(version.as_uuid())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
     Ok(UploadedFileResult {
-        file_id: row.entity_uuid("id")?,
+        file_id: file.id,
         version_id: version,
         version: row.get("version"),
         revision: row.get("revision"),
         document_id,
         space: row.validated("space")?,
         prefix: row.validated("prefix")?,
+        sensitive: row.get("sensitive"),
         filename: row.get("title"),
         description: row.get::<Option<String>, _>("body").unwrap_or_default(),
         mime_type,
-        size_bytes: staged.size_bytes,
-        checksum: staged.sha256_hex,
+        size_bytes,
+        checksum,
         created_by: row.get("saved_by"),
-        created_at: row.timestamp("updated_at"),
+        created_at: row.timestamp("saved_at"),
     })
 }
 

@@ -61,7 +61,7 @@ async fn put_upload_raw_enforces_origin_headers_and_token_checks(
 
     let request = MintUploadRequest {
         place: UploadPlace::New {
-            space: myctx_types::SpaceName::try_new("alice")?,
+            space: None,
             prefix: myctx_types::RecordPrefix::default(),
             sensitive: false,
             attach_to: Some(myctx_types::RecordUuid::now_v7()),
@@ -233,7 +233,7 @@ async fn cap_multipart_init_route_enforces_csrf_schema_and_reverts_cap_on_local_
     let (tok, _) = caps
         .mint_upload(MintUploadRequest {
             place: UploadPlace::New {
-                space: myctx_types::SpaceName::try_new("alice")?,
+                space: None,
                 prefix: myctx_types::RecordPrefix::default(),
                 sensitive: false,
                 attach_to: Some(myctx_types::RecordUuid::now_v7()),

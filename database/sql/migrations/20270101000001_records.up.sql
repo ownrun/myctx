@@ -300,7 +300,7 @@ ALTER INDEX context.embedding_work_parent RENAME TO embedding_work_record;
 COMMENT ON TABLE context.search_vocab IS
 'Every search lexeme of every text that is not sensitive. Global across users: only context._expand_readable reads it, for words of texts that the caller can read. A save adds words, and context.rebuild_vocabulary removes those that no text has.';
 
--- An upload can be for no document, so it says where the file goes.
+-- An upload can be for no document, so it says where the file goes. Without a space it is the person's own.
 ALTER TABLE mcp.blob_uploads RENAME COLUMN is_secret TO sensitive;
 ALTER TABLE mcp.blob_uploads
 ALTER COLUMN document_id DROP NOT NULL,
@@ -308,7 +308,6 @@ ADD COLUMN space context.space_name,
 ADD COLUMN prefix context.record_prefix DEFAULT '' NOT NULL;
 UPDATE mcp.blob_uploads u SET space = d.space FROM context.documents d
 WHERE d.id = u.document_id;
-ALTER TABLE mcp.blob_uploads ALTER COLUMN space SET NOT NULL;
 -- Open links to upload name the document, also to replace a file. People make a new one.
 DELETE FROM mcp.file_links
 WHERE kind = 'upload';

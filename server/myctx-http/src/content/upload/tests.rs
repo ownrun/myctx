@@ -744,7 +744,7 @@ async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
         failing_pools,
         write_ctx,
         UploadPlace::New {
-            space: SpaceName::try_new("alice")?,
+            space: None,
             prefix: RecordPrefix::default(),
             sensitive: false,
             attach_to: None,

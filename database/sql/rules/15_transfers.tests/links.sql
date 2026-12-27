@@ -45,11 +45,11 @@ BEGIN
     PERFORM mcp.release_upload(ticket,true);
     PERFORM set_config('myctx.user_id',b::text,true);
     SET LOCAL ROLE myctx_user;
-    ASSERT NOT context.spend_file_link(target,next_ticket,NULL);
+    ASSERT context.spend_file_link(target,next_ticket) IS NULL;
     PERFORM set_config('myctx.user_id',a::text,true);
-    ASSERT NOT context.spend_file_link(target,ticket,NULL);
-    ASSERT context.spend_file_link(target,next_ticket,NULL);
-    ASSERT NOT context.spend_file_link(target,next_ticket,NULL);
+    ASSERT context.spend_file_link(target,ticket) IS NULL;
+    ASSERT context.spend_file_link(target,next_ticket);
+    ASSERT context.spend_file_link(target,next_ticket) IS NULL;
     RESET ROLE;
     ASSERT (SELECT outcome='published' AND failures=0 FROM mcp.file_link(first,'upload'));
     ASSERT mcp.claim_upload(first) IS NULL;
@@ -79,7 +79,7 @@ BEGIN
     ASSERT mcp.renew_upload(ticket);
     PERFORM mcp.prune_links();
     ASSERT mcp.issue_file_link(token,b,'upload',target,'{}',600,1) IS NULL;
-    ASSERT context.spend_file_link(target,ticket,NULL);
+    ASSERT context.spend_file_link(target,ticket);
     ASSERT mcp.claim_upload(other) IS NULL;
     ASSERT mcp.issue_file_link(sha256('idle'),b,'upload',target,'{}',600,1) IS NOT NULL;
     UPDATE mcp.file_links SET issued_at=now()-interval '2 minutes',expires_at=now()-interval '1 minute'
@@ -117,8 +117,8 @@ BEGIN
     ASSERT mcp.issue_file_link(first,a,'upload',NULL,'{}',600,9) IS NOT NULL;
     ticket := mcp.claim_upload(first);
     SET LOCAL ROLE myctx_user;
-    ASSERT NOT context.spend_file_link(target,ticket,NULL), 'the link was for something else';
-    ASSERT context.spend_file_link(NULL,ticket,NULL), 'upload a file on its own';
+    ASSERT context.spend_file_link(target,ticket) IS NULL, 'the link was for something else';
+    ASSERT context.spend_file_link(NULL,ticket), 'upload a file on its own';
     RESET ROLE;
     BEGIN
         PERFORM mcp.issue_file_link(other,a,'download',NULL,'{}',600,9);

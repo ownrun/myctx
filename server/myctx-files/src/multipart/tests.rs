@@ -181,7 +181,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
             &caller,
             MultipartInitInput {
                 place: crate::UploadPlace::New {
-                    space: myctx_types::SpaceName::try_new("alice")?,
+                    space: None,
                     prefix: myctx_types::RecordPrefix::default(),
                     sensitive: false,
                     attach_to: None,

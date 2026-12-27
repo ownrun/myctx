@@ -60,7 +60,7 @@ INSERT INTO open VALUES
   ('context.lock_sync_source(uuid,timestamp with time zone,text,bigint,bigint)'), ('context.name_agent(text)'),
   ('context.observe_agent(jsonb,bigint)'), ('context.remember_agent_name(text)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'), ('context.revoke_my_sessions()'),
-  ('context.spend_file_link(uuid,uuid,bytea)');
+  ('context.spend_file_link(uuid,uuid)');
 
 -- What it must not do. A call must give nothing, false or no permission.
 CREATE TEMP TABLE attempts (name text, call text) ON COMMIT DROP;

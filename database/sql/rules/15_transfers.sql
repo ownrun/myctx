@@ -21,7 +21,7 @@ BEGIN
         AND (expires_at>issued OR lease_until>issued))>=capacity THEN
         IF is_upload THEN RETURN NULL; END IF;
         DELETE FROM mcp.file_links WHERE digest=(
-            SELECT digest FROM mcp.file_links WHERE owner_id=uid AND kind IN ('download','secret')
+            SELECT digest FROM mcp.file_links WHERE owner_id=uid AND kind='download'
                 AND expires_at>issued ORDER BY issued_at,digest LIMIT 1 FOR UPDATE);
         IF NOT FOUND THEN RETURN NULL; END IF;
     END IF;
@@ -120,30 +120,17 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION mcp.release_upload(uuid, boolean) TO myctx_mcp;
 
--- Called inside the same RLS transaction as file publication or secret redemption.
-CREATE FUNCTION context.spend_file_link(target uuid, ticket uuid, secret_hash bytea) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    uid uuid := context._acting_enabled_user_id();
-    cutoff timestamptz;
-BEGIN
-    SELECT tokens_valid_after INTO cutoff FROM context.users WHERE id=uid;
-    IF ticket IS NOT NULL AND secret_hash IS NULL THEN
-        -- A receipt lasts until link expiry, without counting against capacity.
-        UPDATE mcp.file_links SET outcome='published', attempt=NULL, lease_until=NULL
-            WHERE owner_id=uid AND kind='upload' AND target_id IS NOT DISTINCT FROM target AND attempt=ticket
-                AND lease_until>clock_timestamp() AND (cutoff IS NULL OR issued_at>=cutoff);
-    ELSIF ticket IS NULL AND secret_hash IS NOT NULL THEN
-        DELETE FROM mcp.file_links WHERE owner_id=uid AND kind='secret'
-            AND target_id=target AND digest=secret_hash AND expires_at>clock_timestamp()
-            AND (cutoff IS NULL OR issued_at>=cutoff);
-    ELSE
-        RETURN false;
-    END IF;
-    RETURN FOUND;
-END;
+-- Called inside the same RLS transaction as file publication.
+CREATE FUNCTION context.spend_file_link(target uuid, ticket uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    -- A receipt lasts until link expiry, without counting against capacity.
+    UPDATE mcp.file_links l SET outcome='published', attempt=NULL, lease_until=NULL
+    FROM context.users u
+    WHERE u.id=context._acting_enabled_user_id() AND l.owner_id=u.id AND l.kind='upload'
+        AND l.target_id IS NOT DISTINCT FROM target AND l.attempt=ticket AND l.lease_until>clock_timestamp()
+        AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after) RETURNING true
 $$;
-GRANT EXECUTE ON FUNCTION context.spend_file_link(uuid, uuid, bytea) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.spend_file_link(uuid, uuid) TO myctx_user;
 
 CREATE FUNCTION mcp.spend_multipart_link(token_hash bytea, ticket uuid, session_id uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$

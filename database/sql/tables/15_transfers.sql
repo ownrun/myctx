@@ -8,7 +8,8 @@ CREATE TABLE mcp.blob_uploads (
   -- The document to attach the file to, and the version it replaces. Both can be empty.
   document_id uuid,
   replace_file_id uuid,
-  space context.space_name NOT NULL,
+  -- Empty for the personal space, whose name can change before the upload ends.
+  space context.space_name,
   prefix context.record_prefix DEFAULT '' NOT NULL,
   capability_token_hash context.token_hash,
   store_name context.store_name NOT NULL,
