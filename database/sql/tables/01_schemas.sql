@@ -1,11 +1,7 @@
 -- The schemas, the types of columns, and the functions that columns call.
 -- Changing one of these needs a migration.
 
--- request_reported_name() names a table that comes later.
-SET LOCAL check_function_bodies = off;
-
 CREATE SCHEMA context;
-CREATE SCHEMA vault;
 CREATE SCHEMA mcp;
 CREATE SCHEMA ingest;
 
@@ -17,7 +13,7 @@ CREATE DOMAIN context.line AS text
 CHECK (value !~ '[\u0001-\u001f\u007f-\u009f]')
 CHECK (value !~ '^[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
 CHECK (value !~ '[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$');
-CREATE DOMAIN context.document_title AS context.line CHECK (char_length(value) BETWEEN 1 AND 300);
+CREATE DOMAIN context.record_title AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.display_name AS context.line CHECK (char_length(value) <= 120);
 CREATE DOMAIN context.short_description AS context.line CHECK (char_length(value) <= 500);
 CREATE DOMAIN context.audit_reason AS context.line CHECK (char_length(value) BETWEEN 1 AND 500);
@@ -31,6 +27,14 @@ CREATE DOMAIN context.embedding_model_key AS context.line CHECK (char_length(val
 CREATE DOMAIN context.imap_folder AS context.line
 CHECK (char_length(value) BETWEEN 1 AND 200)
 CHECK (value = 'INBOX' OR value !~ '^[Ii][Nn][Bb][Oo][Xx]$');
+
+-- The place of a record in its space, such as Travel/2026. Empty if it has none. No part is empty, and
+-- no space touches a slash.
+CREATE DOMAIN context.record_prefix AS context.line
+CHECK (char_length(value) <= 500)
+CHECK (value !~ '^/|/$')
+CHECK (value !~ '/[/ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
+CHECK (value !~ '[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/');
 
 -- Any text. Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
 CREATE DOMAIN context.document_body AS text CHECK (char_length(value) <= 250000);
@@ -50,12 +54,6 @@ CREATE DOMAIN context.sha256_hex AS text CHECK (value ~ '^[0-9a-f]{64}$');
 CREATE DOMAIN context.agent_id AS context.sha256_hex;
 CREATE DOMAIN context.generation_commitment AS context.sha256_hex;
 
--- Any character but control characters. Spaces alone are not a key.
-CREATE DOMAIN context.secret_field_key AS text
-CHECK (char_length(value) <= 128)
-CHECK (value !~ '[\u0001-\u001f\u007f-\u009f]')
-CHECK (value ~ '[^ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]');
-
 -- One @ between a name and a domain. Capital letters stay as they came. The server also checks that
 -- the domain can be a real one.
 CREATE DOMAIN context.oidc_email AS text
@@ -66,20 +64,12 @@ CREATE DOMAIN context.mime_type AS text
 CHECK (char_length(value) <= 128)
 CHECK (value ~ '^[a-z0-9][a-z0-9.+_-]*/[a-z0-9][a-z0-9.+_-]*$');
 
--- The server encrypts each field before it saves it: v1:<key ID>:<nonce and ciphertext>. The rule
--- only keeps plain text out. The size of all fields of a document is limited when they are saved.
-CREATE DOMAIN context.encrypted_value AS text
-CHECK (value LIKE 'v1:%')
-CHECK (value !~ '[^A-Za-z0-9_:-]')
-CHECK (char_length(value) >= 21);
-
--- vault.entries says which kinds there are, together with the rule for the name of each.
-CREATE DOMAIN context.entry_kind AS text;
-
 -- Closed lists.
 CREATE DOMAIN context.acl_role AS text CHECK (value IN ('read', 'write', 'owner'));
 CREATE DOMAIN context.circle_access AS text CHECK (value IN ('read', 'write'));
-CREATE DOMAIN context.approval_decision AS text CHECK (value IN ('pending', 'once', 'always'));
+CREATE DOMAIN context.record_kind AS text CHECK (value IN ('document', 'file'));
+-- What an assistant may do with a record. Each level includes the one before it.
+CREATE DOMAIN context.record_level AS text CHECK (value IN ('find', 'read', 'edit'));
 CREATE DOMAIN context.source_kind AS text CHECK (value IN ('imap', 'paperless'));
 CREATE DOMAIN context.multipart_upload_status AS text CHECK (
   value IN ('initializing', 'open', 'completing', 'object_committed', 'published', 'abort_requested', 'aborted')
@@ -100,18 +90,6 @@ CREATE DOMAIN context.imap_uid AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 CREATE DOMAIN context.imap_uid_validity AS bigint CHECK (value BETWEEN 1 AND 4294967295);
 CREATE DOMAIN context.credential_key_version AS smallint CHECK (value IN (1, 2));
 CREATE DOMAIN context.page_number AS integer CHECK (value BETWEEN 1 AND 100);
-
--- Only the same bearer may supply a request's reported-name snapshot.
--- A refreshed token may reuse the account's display label, never its nonce.
-CREATE FUNCTION vault.request_reported_name() RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-  SELECT coalesce(nullif(current_setting('myctx.reported_name',true),''),
-    (SELECT h.reported_name FROM vault.agent_hints h,
-      (SELECT nullif(current_setting('myctx.secret_client',true),'')::jsonb AS client) c
-     WHERE h.user_id = context.acting_user_id() AND h.agent_id = vault.secret_agent_id(h.user_id,c.client)
-       AND h.binding = c.client->>'binding' AND h.seen_at > now() - interval '1 day'))
-$$;
-REVOKE ALL ON FUNCTION vault.request_reported_name() FROM public;
 
 CREATE FUNCTION context.valid_tags(p_tags text[]) RETURNS boolean
 LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog AS $$

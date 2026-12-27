@@ -57,6 +57,102 @@ impl DocumentTitle {
     }
 }
 
+single_line_validator!(RecordTitle, RecordTitleError, "Title");
+
+/// The title of a document or the name of a file. For a document, use [`DocumentTitle`], which is shorter.
+#[nutype(
+    sanitize(trim),
+    validate(with = RecordTitle::validate, error = RecordTitleError),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct RecordTitle(String);
+
+impl RecordTitle {
+    pub const MAX_CHARS: usize = 1024;
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecordPrefixError {
+    #[error("prefix exceeds maximum length of {max} characters (got {actual})")]
+    TooLong { max: usize, actual: usize },
+    #[error("prefix must not contain control characters")]
+    ControlCharacters,
+}
+
+/// The place of a record in its space, such as `Travel/2026`. Empty if it has none.
+#[nutype(
+    sanitize(with = without_empty_parts),
+    validate(with = RecordPrefix::validate, error = RecordPrefixError),
+    default = "",
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Default,
+        Display,
+        AsRef,
+        Deref,
+        TryFrom,
+        FromStr,
+        Serialize,
+        Deserialize,
+    )
+)]
+pub struct RecordPrefix(String);
+
+fn without_empty_parts(raw: String) -> String {
+    raw.split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl RecordPrefix {
+    pub const MAX_CHARS: usize = 500;
+
+    fn validate(s: &str) -> Result<(), RecordPrefixError> {
+        let actual = s.chars().count();
+        if actual > Self::MAX_CHARS {
+            return Err(RecordPrefixError::TooLong {
+                max: Self::MAX_CHARS,
+                actual,
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(RecordPrefixError::ControlCharacters);
+        }
+        Ok(())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DocumentBodyError {
     #[error("`body` exceeds maximum length of {max} characters.")]
@@ -194,7 +290,7 @@ impl ExternalKey {
     }
 
     /// `email|thread|paperless:<source id>:...` names a source record. Any other key is a
-    /// person's own. Keep in step with `documents_external_key_check`.
+    /// person's own. Keep in step with `records_import_key`.
     pub fn is_import(&self) -> bool {
         let mut parts = self.as_str().splitn(3, ':');
         matches!(parts.next(), Some("email" | "thread" | "paperless"))
@@ -446,6 +542,8 @@ impl AuditReason {
 
 impl_str_partial_eq! {
     DocumentTitle,
+    RecordTitle,
+    RecordPrefix,
     Tag,
     ExternalKey,
     LinkRelation,
@@ -456,6 +554,8 @@ impl_str_partial_eq! {
 #[cfg(feature = "schemars")]
 impl_json_schema_delegate! {
     DocumentTitle => String,
+    RecordTitle => String,
+    RecordPrefix => String,
     Tag => String,
     ExternalKey => String,
     LinkRelation => String,

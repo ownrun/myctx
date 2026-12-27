@@ -36,7 +36,54 @@ fn content_enums_roundtrip_and_reject_unknown() -> anyhow::Result<()> {
 
     assert_enum_roundtrip(ListingMode::VARIANTS)?;
     assert!("recent".parse::<ListingMode>().is_err());
+
+    assert_enum_roundtrip(RecordKind::VARIANTS)?;
+    assert!("field".parse::<RecordKind>().is_err());
+
+    assert_enum_roundtrip(RecordLevel::VARIANTS)?;
+    assert!("write".parse::<RecordLevel>().is_err());
+    assert!(RecordLevel::Find < RecordLevel::Read && RecordLevel::Read < RecordLevel::Edit);
     Ok(())
+}
+
+#[test]
+fn a_prefix_has_no_empty_parts() -> Result<(), RecordPrefixError> {
+    [
+        ("", ""),
+        (" / ", ""),
+        ("Travel", "Travel"),
+        ("/Travel//2026/", "Travel/2026"),
+        (" Travel / Road trip \u{a0}/2026", "Travel/Road trip/2026"),
+    ]
+    .into_iter()
+    .try_for_each(|(raw, expected)| {
+        assert_eq!(RecordPrefix::try_new(raw)?.as_str(), expected);
+        Ok(())
+    })?;
+    assert!(RecordPrefix::try_new("a".repeat(RecordPrefix::MAX_CHARS)).is_ok());
+    assert_eq!(
+        RecordPrefix::try_new("a".repeat(RecordPrefix::MAX_CHARS + 1)),
+        Err(RecordPrefixError::TooLong {
+            max: RecordPrefix::MAX_CHARS,
+            actual: RecordPrefix::MAX_CHARS + 1
+        })
+    );
+    assert_eq!(
+        RecordPrefix::try_new("a\nb"),
+        Err(RecordPrefixError::ControlCharacters)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_record_title_has_room_for_a_file_name() {
+    assert!(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS)).is_ok());
+    assert!(RecordTitle::try_new("a".repeat(RecordTitle::MAX_CHARS + 1)).is_err());
+    assert_eq!(RecordTitle::try_new(" "), Err(RecordTitleError::Empty));
+    assert_eq!(
+        RecordTitle::try_new("a\tb"),
+        Err(RecordTitleError::ControlCharacters)
+    );
 }
 
 #[test]

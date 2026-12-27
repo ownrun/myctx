@@ -6,7 +6,7 @@ use crate::auth::{
 };
 use crate::content::{
     AuditActionError, AuditReasonError, DocumentBodyError, DocumentTitleError, ExternalKeyError,
-    LinkRelationError, ShortDescriptionError, TagError,
+    LinkRelationError, RecordPrefixError, RecordTitleError, ShortDescriptionError, TagError,
 };
 use crate::embeddings::EmbeddingProfileError;
 use crate::ids::{
@@ -69,6 +69,10 @@ pub enum ValidationError {
     TooManyTags { max_count: usize },
     #[error(transparent)]
     DocumentTitle(#[from] DocumentTitleError),
+    #[error(transparent)]
+    RecordTitle(#[from] RecordTitleError),
+    #[error(transparent)]
+    RecordPrefix(#[from] RecordPrefixError),
     #[error(transparent)]
     DocumentBody(#[from] DocumentBodyError),
     #[error(transparent)]
