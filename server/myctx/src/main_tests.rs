@@ -575,6 +575,12 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "--database-url",
             "postgres://context@localhost/context",
         ],
+        // gc
+        vec!["myctx", "gc"],
+        vec!["myctx", "gc", "--daily"],
+        vec!["myctx", "gc", "--daily", "--only", "trash"],
+        vec!["myctx", "gc", "--only", "contents", "--store", "myb2"],
+        vec!["myctx", "gc", "--dry-run", "--grace-hours", "48"],
         // gc-blobs
         vec!["myctx", "gc-blobs"],
         vec![
@@ -721,6 +727,8 @@ fn phase3_s3_ops_cli_subcommands_parse_and_enforce_mutual_exclusion() -> anyhow:
             "1",
             "--all-gens",
         ],
+        vec!["myctx", "gc", "--daily", "--dry-run"],
+        vec!["myctx", "gc", "--daily", "--grace-hours", "0", "--allow-short-grace"],
         // gc-blobs rejects --store + --all-stores together
         vec!["myctx", "gc-blobs", "--store", "myb2", "--all-stores"],
         // verify-blobs requires exactly one of --store or --all-stores

@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
+use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use myctx::admin_cli::database::{
     self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
     connect_same_version, resolve_owner_database_url,
 };
 use myctx::admin_cli::embeddings::{EmbeddingsArgs, cmd_embeddings};
+use myctx::admin_cli::gc::{empty_trash, overdue};
 use myctx::admin_cli::provision::{BootstrapArgs, cmd_bootstrap};
 use myctx::admin_cli::users::{OwnershipArgs, UsersArgs, run_ownership_cmd, run_users_cmd};
 use myctx::blobs_cli::{
@@ -90,7 +91,13 @@ enum Command {
     Users(UsersArgs),
     /// Inspect and transfer circle/document ownership and locate orphaned resources (must run as `context`)
     Ownership(OwnershipArgs),
+    /// Empty the trash of what is overdue, then delete stored contents that nothing uses (must run as DB owner `context`)
+    ///
+    /// Run it once a day, and never during a backup. Nobody can restore what it removes.
+    Gc(GcArgs),
     /// Reap unreferenced orphan blobs across local and S3 stores (must run as DB owner `context`)
+    ///
+    /// The second step of `myctx gc` alone. The trash stays as it is.
     GcBlobs(GcBlobsArgs),
     /// Copy blobs between configured stores (`local`, `local_enc`, S3) without deleting source blobs (must run as `context`)
     MigrateBlobs(MigrateBlobsArgs),
@@ -289,6 +296,26 @@ struct KeysDrainUploadsTarget {
     /// Drain/abort all non-terminal uploads for this store regardless of generation ID
     #[arg(long)]
     all_gens: bool,
+}
+
+#[derive(Args)]
+struct GcArgs {
+    /// Run one of the two steps, where no service reaches both the database as owner and the stores
+    #[arg(long, value_enum)]
+    only: Option<GcStep>,
+    /// Keep running and repeat it every day. After a failure, try again in an hour
+    #[arg(long, conflicts_with_all = ["dry_run", "allow_short_grace"])]
+    daily: bool,
+    #[command(flatten)]
+    contents: GcBlobsArgs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum GcStep {
+    /// Remove overdue records from the database. Needs no store or configuration
+    Trash,
+    /// Delete stored contents that nothing uses, as `gc-blobs` does
+    Contents,
 }
 
 #[derive(Args)]
@@ -552,7 +579,8 @@ async fn main() -> Result<()> {
         }
         Command::Users(args) => run_users_cmd(args).await,
         Command::Ownership(args) => run_ownership_cmd(args).await,
-        Command::GcBlobs(args) => cmd_gc_blobs(args).await,
+        Command::Gc(args) => cmd_gc(&args).await,
+        Command::GcBlobs(args) => cmd_gc_blobs(&args).await,
         Command::MigrateBlobs(args) => cmd_migrate_blobs(args).await,
         Command::S3Qualify(args) => cmd_s3_qualify(args).await,
         Command::LocalQualify(args) => cmd_local_qualify(args),
@@ -913,7 +941,59 @@ async fn run_prune_loop(
     }
 }
 
-async fn cmd_gc_blobs(args: GcBlobsArgs) -> Result<()> {
+async fn cmd_gc(args: &GcArgs) -> Result<()> {
+    if !args.daily {
+        return collect_garbage(args).await;
+    }
+    let mut stop = std::pin::pin!(shutdown_signal());
+    loop {
+        let pass = async {
+            let hours = match collect_garbage(args).await {
+                Ok(()) => 24,
+                Err(error) => {
+                    tracing::error!(error = %format_args!("{error:#}"), "gc failed, trying again in an hour");
+                    1
+                }
+            };
+            tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
+        };
+        tokio::select! {
+            () = &mut stop => return Ok(()),
+            () = pass => {}
+        }
+    }
+}
+
+/// The trash goes first, because its files still use their contents. If that fails, the contents wait.
+async fn collect_garbage(args: &GcArgs) -> Result<()> {
+    if args.only != Some(GcStep::Contents) {
+        let url = resolve_owner_database_url(args.contents.db.database_url.as_deref())?;
+        let pool = connect_same_version(&url).await?;
+        let report = if args.contents.dry_run {
+            overdue(&pool).await.map(|due| {
+                format!(
+                    "Would remove from the trash: {} records and {} earlier versions of others. Nothing else uses {} of their stored contents ({} bytes).",
+                    due.records, due.versions, due.contents, due.bytes
+                )
+            })
+        } else {
+            empty_trash(&pool).await.map(|removed| {
+                format!(
+                    "Removed from the trash: {} records and {} earlier versions of others.",
+                    removed.records, removed.versions
+                )
+            })
+        };
+        pool.close().await;
+        println!("{}", report?);
+    }
+    if args.only != Some(GcStep::Trash) {
+        cmd_gc_blobs(&args.contents).await?;
+    }
+    Ok(())
+}
+
+async fn cmd_gc_blobs(args: &GcBlobsArgs) -> Result<()> {
     let url = resolve_owner_database_url(args.db.database_url.as_deref())?;
     let store_filter = match args.store {
         Some(ref raw) => Some(

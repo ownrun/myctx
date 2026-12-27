@@ -94,6 +94,7 @@ async fn cli_lifecycle() -> Result<()> {
         check_failure(other_version)?;
         [
             &["gc-blobs", "--all-stores"][..],
+            &["gc"],
             &["users", "list"],
             &["ownership", "orphans"],
             &["embeddings"],
