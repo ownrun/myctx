@@ -203,6 +203,9 @@ BEGIN
   NEW.kind       := OLD.kind;
   NEW.created_by := OLD.created_by;
   NEW.created_at := OLD.created_at;
+  -- Who may see an archived file depends on the time, so nobody can choose or change it. now() is the start of the
+  -- transaction, which can be before someone got access.
+  IF NEW.archived_at IS NOT NULL THEN NEW.archived_at := coalesce(OLD.archived_at, clock_timestamp()); END IF;
   IF NEW IS NOT DISTINCT FROM OLD THEN RETURN NEW; END IF;
 
   -- Another trigger moves records too, for example when a person gets another username.
@@ -212,8 +215,6 @@ BEGIN
     RAISE EXCEPTION 'Only an owner can move, archive or restore a record'
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
   END IF;
-  -- now() is the start of the transaction, which can be before someone got access.
-  IF OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN NEW.archived_at := clock_timestamp(); END IF;
   NEW.revision   := OLD.revision + 1;
   NEW.updated_by := context.acting_person();
   NEW.updated_at := now();
@@ -297,11 +298,12 @@ BEGIN
   UPDATE context.record_keys SET current = false WHERE record_id = NEW.id AND space <> NEW.space AND current;
   -- trg_record_circles_after_delete_space_sync already changed the circles.
   IF pg_trigger_depth() > 1 THEN RETURN NULL; END IF;
-  DELETE FROM context.record_circles WHERE record_id = NEW.id AND circle = OLD.space;
   -- The trigger on record_circles adds the owners, and refuses a circle that somebody has just archived.
   INSERT INTO context.record_circles (record_id, circle, access)
   SELECT NEW.id, c.name, 'write' FROM context.circles c WHERE c.name = NEW.space
   ON CONFLICT (record_id, circle) DO NOTHING;
+  -- Only now, or it would end the approvals of people who are in both circles.
+  DELETE FROM context.record_circles WHERE record_id = NEW.id AND circle = OLD.space;
   RETURN NULL;
 END;
 $$;

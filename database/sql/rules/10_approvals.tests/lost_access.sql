@@ -28,8 +28,9 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(owner_id);
-  INSERT INTO context.circles (name) VALUES ('la_circle');
-  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('la_circle', reader_id, 'read');
+  INSERT INTO context.circles (name) VALUES ('la_circle'), ('la_other');
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES
+    ('la_circle', reader_id, 'read'), ('la_other', reader_id, 'read');
   ids := ARRAY[
     context.add_record('document', 'la_owner', 'direct', p_sensitive => true), context.add_record('document', 'la_owner', 'linked'),
     context.add_record('document', 'la_owner', 'both', p_sensitive => true),
@@ -64,6 +65,9 @@ BEGIN
     ('remove both ways to a document', 'direct, file, linked',
       $q$WITH m AS (DELETE FROM context.record_members WHERE record_id = $1[3] AND user_id = $2)
         DELETE FROM context.record_circles WHERE record_id = $1[3]$q$),
+    ('move to another circle of the reader', everything,
+      $q$DO 'BEGIN UPDATE context.records SET space = ''la_circle'' WHERE title = ''linked'';
+        UPDATE context.records SET space = ''la_other'' WHERE title = ''linked''; END'$q$),
     ('unlink a document', 'both, direct, file', $q$DELETE FROM context.record_circles WHERE record_id = $1[2]$q$),
     ('remove from a circle', 'both, direct, file',
       $q$DELETE FROM context.circle_members WHERE circle = 'la_circle' AND user_id = $2$q$),

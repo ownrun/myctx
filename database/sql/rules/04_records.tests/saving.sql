@@ -164,6 +164,11 @@ BEGIN
     problems := problems || E'\nan import key was used twice, or not at all';
   END IF;
   UPDATE context.records SET archived_at = now() WHERE id = before;
+  -- The time decides who sees an archived file, so nobody can change it.
+  UPDATE context.records SET archived_at = 'infinity' WHERE id = before;
+  IF (SELECT (archived_at BETWEEN now() AND clock_timestamp()) AND revision = 2 FROM context.records WHERE id = before) IS NOT TRUE THEN
+    problems := problems || E'\nthe time of archiving was changed';
+  END IF;
   IF context.add_record('document', 'w_dad', 'Mail', p_key => got) IS NULL THEN problems := problems || E'\nan archived record keeps its import key'; END IF;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
