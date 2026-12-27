@@ -331,7 +331,7 @@ What happens automatically, by trigger:
 - **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
 - **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
 
-Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. `manage_document_access` returns the files that were not shared.
+Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. `manage_document_access` returns the files that were not shared.
 
 <a name="44-what-gives-more-people-access"></a>
 
@@ -393,7 +393,7 @@ Archiving does not take away access. Everyone with `read` can still open the rec
 
 These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. The console refuses that last one.
 
-Archiving a document leaves its files active. The console offers to archive them too.
+Archiving a document leaves its files active. On the page of the document, the console offers to archive them too.
 
 <a name="links-between-documents"></a>
 <a name="47-links-between-documents"></a>
@@ -575,7 +575,7 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | Changing the levels, limits or the name | Only the person, in the console | Grant, row rule and function |
 | Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
-- The files of a selected document are not selected with it. The console offers to add them.
+- The files of a selected document are not selected with it. The console reminds you to select them too.
 - Within its selection, a limited assistant can still edit, link, archive and restore with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.
 - The levels do not stop an assistant from reading mail and Paperless sources. A selection does.
 - Levels and limits also apply to download tokens and upload links it has already created. They do not apply to a [link for a person](#file-links), which uses that person's own access.

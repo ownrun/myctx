@@ -238,6 +238,7 @@ pub(super) fn BulkActionBar(
                                     }
                                 }}
                             </span>
+                            <span class="hint">"Attached files stay active."</span>
                             <input
                                 type="text"
                                 class="bulk-reason-input"

@@ -576,6 +576,10 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     page.get_by_role("button", Some(NameMatch::exact("Archive (1)")))
         .click()
         .await?;
+    page.get_by_text("Attached files stay active.")
+        .wait_for()
+        .await?;
+    page.screenshots("bulk-archive").await?;
     let recorded_before = bulk_payloads.lock().await.len();
     assert_eq!(recorded_before, 0);
     page.get_by_label("Bulk archive reason (optional)")
