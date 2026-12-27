@@ -62,11 +62,10 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
                ('a person', context.acting_user_id() IS NOT NULL OR context.acting_user() IS NOT NULL),
                ('the scope context:read', context.has_scope('context:read')),
                ('context.user_directory', EXISTS (SELECT FROM context.user_directory)),
-               ('context.documents', EXISTS (SELECT FROM context.documents)),
-               ('context.circles', EXISTS (SELECT FROM context.circles)),
-               ('vault.entries', EXISTS (SELECT FROM vault.entries)),
-               ('vault.file_versions', EXISTS (SELECT FROM vault.file_versions)),
-               ('vault.field_versions', EXISTS (SELECT FROM vault.field_versions))
+               ('context.records', EXISTS (SELECT FROM context.records)),
+               ('context.record_texts', EXISTS (SELECT FROM context.record_texts)),
+               ('context.record_versions', EXISTS (SELECT FROM context.record_versions)),
+               ('context.circles', EXISTS (SELECT FROM context.circles))
              ) AS checks (name, found) WHERE found IS NOT FALSE",
         )
         .fetch_all(&mut *tx)
@@ -79,7 +78,7 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
         );
 
         for insert in [
-            "INSERT INTO context.documents (space, title, body) VALUES ('probe_empty_guc', 'probe', 'probe')",
+            "SELECT context.add_record('document', 'probe_empty_guc', 'probe')",
             "INSERT INTO context.circles (name) VALUES ('probe_empty_guc')",
         ] {
             let mut attempt = tx.begin().await?;

@@ -336,7 +336,7 @@ pub async fn cmd_check(pool: &PgPool) -> Result<()> {
 
     let tables = sqlx::query(
         "SELECT table_schema, table_name, table_type FROM information_schema.tables
-         WHERE table_schema IN ('context', 'vault', 'mcp', 'ingest')
+         WHERE table_schema IN ('context', 'mcp', 'ingest')
          ORDER BY table_type, table_schema, table_name",
     )
     .fetch_all(pool)

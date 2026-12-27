@@ -163,9 +163,9 @@ async fn migrator_and_revert() -> Result<()> {
         db.admin
             .execute(
                 "CREATE ROLE myctx_vault;
-                 GRANT USAGE ON SCHEMA vault TO myctx_vault;
-                 GRANT SELECT, INSERT ON vault.entries TO myctx_vault;
-                 GRANT EXECUTE ON FUNCTION vault.forget_agent(text) TO myctx_vault;
+                 GRANT USAGE ON SCHEMA context TO myctx_vault;
+                 GRANT SELECT, INSERT ON context.records TO myctx_vault;
+                 GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_vault;
                  COMMENT ON SCHEMA context IS 'other rules'",
             )
             .await?;
@@ -260,8 +260,8 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
             .execute(
                 "CREATE FUNCTION context.obsolete() RETURNS int LANGUAGE sql AS 'SELECT 1';
                  GRANT EXECUTE ON FUNCTION context.obsolete() TO myctx_user;
-                 CREATE POLICY obsolete ON context.documents USING (true);
-                 GRANT DELETE ON context.documents TO myctx_user",
+                 CREATE POLICY obsolete ON context.records USING (true);
+                 GRANT DELETE ON context.records TO myctx_user",
             )
             .await?;
         owner.execute(OTHER_RULES).await?;
@@ -286,7 +286,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         assert_eq!(policies(&owner).await?, expected);
         let left: bool = sqlx::query_scalar(
             "SELECT to_regproc('context.obsolete') IS NOT NULL
-               OR has_table_privilege('myctx_user', 'context.documents', 'DELETE')",
+               OR has_table_privilege('myctx_user', 'context.records', 'DELETE')",
         )
         .fetch_one(&owner)
         .await?;
@@ -299,15 +299,12 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
 
 const EMBEDDINGS: &str = "
     INSERT INTO context.users(username) VALUES ('ana');
-    INSERT INTO context.documents(space,title) VALUES ('ana','Plan');
-    INSERT INTO vault.blobs(sha256,size_bytes,data) VALUES (encode(sha256('text'),'hex'),4,'text');
-    SELECT vault.save_file(id,'plan.txt','text/plain',encode(sha256('text'),'hex')) FROM context.documents;
-    INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
-      SELECT id,'compatible/v1/3/upgrade',0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.documents;
-    INSERT INTO context.target_embeddings
-      (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
-      SELECT e.document_id,'compatible/v1/2/upgrade',f.id,f.filename,0,0,0,0,0,ARRAY[-0.5,3]::real[]
-      FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id";
+    SELECT set_config('myctx.user_id',id::text,false), set_config('myctx.scopes','console:full',false) FROM context.users;
+    SELECT context.add_record('document','ana','Plan'), context.add_record('document','ana','Trip');
+    INSERT INTO context.record_chunks(version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
+      SELECT id,record_id,'compatible/v1/3/upgrade',0,0,0,0,5,ARRAY[0.25,-1,2]::real[] FROM context.record_versions WHERE title='Plan'
+      UNION ALL
+      SELECT id,record_id,'compatible/v1/2/upgrade',0,0,0,0,5,ARRAY[-0.5,3]::real[] FROM context.record_versions WHERE title='Trip'";
 
 // Before, every file had its own copy: in the database, in a local folder or in an encrypted store.
 #[tokio::test]
@@ -712,12 +709,9 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
         owner.execute(EMBEDDINGS).await?;
         let check = async |storage: &str| -> Result<()> {
             let preserved: bool = sqlx::query_scalar(
-                "SELECT EXISTS (
-                   SELECT FROM context.document_embeddings d JOIN context.target_embeddings t USING (document_id)
-                   WHERE pg_typeof(d.embedding)=to_regtype($1) AND pg_typeof(t.embedding)=to_regtype($1)
-                     AND d.embedding::real[]=ARRAY[0.25,-1,2]::real[]
-                     AND t.embedding::real[]=ARRAY[-0.5,3]::real[]
-                 )",
+                "SELECT array_agg(embedding::real[]::text ORDER BY model) = ARRAY[ARRAY[-0.5,3]::real[]::text, ARRAY[0.25,-1,2]::real[]::text]
+                   AND bool_and(pg_typeof(embedding)=to_regtype($1))
+                 FROM context.record_chunks",
             )
             .bind(storage)
             .fetch_one(&owner)
@@ -844,7 +838,7 @@ async fn migrations_build_the_tables_that_the_files_show() -> Result<()> {
                         "SET search_path = pg_catalog;
                          DO $$ DECLARE f regprocedure; BEGIN
                            FOR f IN SELECT oid FROM pg_proc WHERE pronamespace::regnamespace::text
-                             IN ('context', 'vault', 'mcp', 'ingest') LOOP
+                             IN ('context', 'mcp', 'ingest') LOOP
                              EXECUTE pg_get_functiondef(f);
                            END LOOP;
                          END $$",
