@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="470" viewBox="0 0 1120 470" role="img" aria-labelledby="title desc">
   <title id="title">Many agents and people sharing one myctx server</title>
-  <desc id="desc">Coding agents via MCP, chat apps, and the web console all connect to one myctx server. Two locks protect access: who you are via PostgreSQL RLS and client scopes via OAuth 2.1. Authorized clients share one store of records and history plus separate opt-in files and vault.</desc>
+  <desc id="desc">Coding agents via MCP, chat apps, and the web console all connect to one myctx server. Two locks protect access: who you are via PostgreSQL RLS and client scopes via OAuth 2.1. Authorized clients share one store of documents with their history, and of files with their own access.</desc>
   <defs>
     <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse">
       <path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="#193563" stroke-width="1.5"/>
@@ -128,7 +128,7 @@
       <path d="M-30 -8A30 10 0 0 0 30 -8 M-30 8A30 10 0 0 0 30 8"/>
     </g>
 
-    <!-- Right icon 2: Tilted coral/cream vault folder + tiny key (Files & vault) -->
+    <!-- Right icon 2: Tilted coral/cream folder + tiny key (Files) -->
     <g transform="translate(936 324)">
       <path fill="url(#hatch)" stroke="none" d="M-46 21H36L48 29H-34Z"/>
       <g transform="rotate(-6)">
@@ -170,10 +170,10 @@
     <text x="652" y="395">OAuth 2.1</text>
 
     <!-- Right labels -->
-    <text class="title" x="949" y="186">Records &amp; history</text>
+    <text class="title" x="949" y="186">Documents &amp; history</text>
     <text x="949" y="214">Fresh on every request</text>
 
-    <text class="title" x="949" y="384">Files &amp; vault</text>
-    <text x="949" y="412">Separate opt-in access</text>
+    <text class="title" x="949" y="384">Files</text>
+    <text x="949" y="412">With their own access</text>
   </g>
 </svg>
