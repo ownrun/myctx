@@ -232,11 +232,12 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
         let ids = |hits: &[DocumentListRow]| hits.iter().map(|hit| hit.id.as_uuid()).collect::<Vec<_>>();
         let page = |number| PageNumber::try_new(number).ok();
 
-        // The person finds the sensitive file too. The closest page of a file counts.
+        // The person finds the sensitive file too, but opens it to read it, so that its log says so. The closest
+        // page of a file counts.
         let hits = search("nebula").await?;
         assert_eq!(ids(&hits), files);
         assert_eq!((hits[0].page, hits[0].excerpt.as_deref()), (page(2), Some("other ")));
-        assert_eq!((hits[1].page, hits[1].excerpt.as_deref()), (page(1), Some("hidden")));
+        assert_eq!((hits[1].page, hits[1].excerpt.as_deref()), (page(1), None));
         assert_eq!((hits[2].page, hits[2].excerpt.as_deref()), (None, Some("import")));
         assert_eq!((hits[3].page, hits[3].excerpt.as_deref()), (None, None));
 

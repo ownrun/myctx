@@ -235,7 +235,8 @@ async fn try_search(
                 let extractor: i32 = r.get("extractor");
                 let mut row = map_document_list_row(r, true).ok()?;
                 row.page = shown_page(page, Some(extractor)).ok()?;
-                row.preview = Some(match page {
+                // Nobody reads a sensitive text without an entry in its log.
+                row.preview = (!row.sensitive).then_some(match page {
                     None => SearchPreview::Passage {
                         start_char,
                         end_char,
