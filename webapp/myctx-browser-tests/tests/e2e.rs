@@ -322,3 +322,71 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
         .await?;
     page.close().await
 }
+
+#[tokio::test]
+async fn bob_sees_the_place_of_what_alice_shares_and_nothing_else() -> Result<()> {
+    with_server(places_and_trash).await
+}
+
+async fn places_and_trash(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let save = |title: &'static str, prefix: &'static str| {
+        let note = json!({"title": title, "body": "Text.", "prefix": prefix, "reason": "test"});
+        env.tool_ok(&jwt, "save_document", note)
+    };
+    let (packing, clinic) =
+        tokio::try_join!(save("Packing list", "Travel/2026"), save("Clinic visit", "Health"))?;
+    let share = json!({
+        "ids": [json_str(&packing, "id")?], "member": env.bob_role, "role": "read",
+    });
+    let alice_web = env.alice_web().await?;
+    alice_web
+        .post_json("/api/content/records/access", share, StatusCode::OK)
+        .await?;
+
+    let bob = sign_in(env, env.bob_id, "rauthy-sub-bob").await?;
+    exact_button(&bob, "Shared with me").click().await?;
+    let link = |page: &Page, name: &str| page.get_by_role("link", Some(NameMatch::exact(name)));
+    link(&bob, "Packing list").wait_for().await?;
+    assert_eq!(bob.locator(".record-row").count().await?, 1);
+    bob.get_by_text(format!("{} / Travel/2026", env.alice_space)).wait_for().await?;
+    // The space of Alice is not a place of his, and the filter knows only the prefix of the one document.
+    exact_button(&bob, "All documents").click().await?;
+    bob.get_by_role("button", Some(NameMatch::contains("Filter documents by keyword")))
+        .click()
+        .await?;
+    let prefix = |name: &str| bob.get_by_role("menuitem", Some(NameMatch::exact(name)));
+    prefix("Travel/2026").click().await?;
+    bob.get_by_text("Prefix: Travel/2026").wait_for().await?;
+    assert!(!bob.locator("body").inner_text().await?.contains("Health"));
+    assert_eq!(
+        bob.get_by_role("button", Some(NameMatch::contains(format!("Expand {}", env.alice_space))))
+            .count()
+            .await?,
+        0
+    );
+
+    // Alice sees the same as he does on his page, and only she finds what she deleted.
+    let clinic_path = format!("/api/content/records/{}", json_str(&clinic, "id")?);
+    let revision = alice_web.get_json(&clinic_path).await?["revision"].clone();
+    let delete = json!({"expected_revision": revision, "reason": "test"});
+    alice_web
+        .post_json(&format!("{clinic_path}/delete"), delete, StatusCode::OK)
+        .await?;
+    exact_button(&bob, "Trash").click().await?;
+    bob.get_by_text("The trash is empty").wait_for().await?;
+    let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
+    alice
+        .goto(&format!("{}/?tab=shared&with={}", env.base_url, env.bob_role))
+        .await?;
+    link(&alice, "Packing list").wait_for().await?;
+    assert_eq!(alice.locator(".record-row").count().await?, 1);
+    link(&alice, "Access").wait_for().await?;
+    exact_button(&alice, "Trash").click().await?;
+    exact_button(&alice, "Restore Clinic visit").click().await?;
+    alice.get_by_text("Restored.").wait_for().await?;
+    alice.get_by_text("The trash is empty").wait_for().await?;
+    alice_web.get_status(&clinic_path, StatusCode::OK).await?;
+    alice.close().await?;
+    bob.close().await
+}
