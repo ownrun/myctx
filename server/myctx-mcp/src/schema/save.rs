@@ -83,6 +83,9 @@ pub struct SaveRecordOutput {
     pub revision: i32,
     pub outcome: &'static str,
     pub changed: bool,
+    /// What was there before, such as an old password, stays in the history. Only the person can delete it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub earlier_versions_kept: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub updated_by: String,

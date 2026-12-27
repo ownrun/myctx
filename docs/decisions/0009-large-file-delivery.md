@@ -36,6 +36,7 @@ useful that way.
 | Image or PDF in a browser | Up to 25 MiB | Download |
 | Text in the console | First part, existing limit | Download for the rest |
 | Image returned to an agent | Existing inline limit | Link |
+| Text returned to an agent | Page by page, up to a size limit | Link |
 | Anything else | Never | Download |
 
 Downloads have no limit of their own. The
@@ -82,7 +83,10 @@ curl -sSf -H "$RAW_DOWNLOAD_HEADER" -C - -o report.zip.part "$RAW_DOWNLOAD_URL" 
 Repeat the command to resume. Any HTTP client that can set a header works the
 same way. A download that is already running can finish after the header expires.
 
-The bytes never pass through the MCP connection or the model. The client needs
+An agent can also read the text of a text file, or the text that Paperless read
+from a scan, with `text_offset`. It needs the same access as for the download.
+Such text and small images are all that passes through the MCP connection. The
+bytes of a download never do. For a download, the client needs
 somewhere to run an HTTP request and permission to reach this server. If it
 has neither, it gives `download_url` to the person. Whoever opens it uses their
 own access, not the permissions of the agent.

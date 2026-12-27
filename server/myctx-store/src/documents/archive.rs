@@ -9,8 +9,7 @@ use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::files::RecordName;
-use crate::sharing::{check_assistant, own_attached, with_attached};
+use crate::sharing::{AttachedRecord, check_assistant, own_attached, with_attached};
 use crate::{VersionConflictDetails, VersionedMutationError};
 
 /// Outcome of `archive_document` or `restore_document`.
@@ -23,7 +22,9 @@ pub struct DocumentArchiveStateResult {
     pub archived_at: Option<Timestamp>,
     pub changed: bool,
     /// Attached files that the caller could restore too, after a document was restored.
-    pub files_archived: Vec<RecordName>,
+    pub files_archived: Vec<AttachedRecord>,
+    /// Attached files that stay after an archive.
+    pub files_not_archived: Vec<AttachedRecord>,
 }
 
 /// Outcome of `bulk_archive_documents`.
@@ -124,6 +125,7 @@ fn map_archive_row(row: &PgRow, changed: bool) -> Result<DocumentArchiveStateRes
         archived_at: row.opt_timestamp("archived_at"),
         changed,
         files_archived: Vec::new(),
+        files_not_archived: Vec::new(),
     })
 }
 
@@ -156,7 +158,7 @@ pub async fn set_document_archived(
     archive: bool,
     also: Vec<(RecordUuid, i32)>,
 ) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
-    let (out, changed) = pools
+    let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let records = with_attached(tx, document_id, expected_revision, &also).await?;
@@ -170,20 +172,20 @@ pub async fn set_document_archived(
                 }
                 let mut out =
                     out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
-                if !archive {
-                    out.files_archived = own_attached(tx, document_id)
-                        .await?
-                        .into_iter()
-                        .filter(|found| found.archived)
-                        .map(|found| found.record)
-                        .collect();
+                let mut left = own_attached(tx, document_id).await?;
+                left.retain(|file| file.archived != archive);
+                if archive {
+                    out.files_not_archived = left;
+                } else {
+                    out.files_archived = left;
                 }
-                Ok((out, changed))
+                out.changed = changed;
+                Ok(out)
             })
         })
         .await
         .map_err(VersionedMutationError::from_tx_error)?;
-    if changed {
+    if out.changed {
         if archive {
             pools.wake_embeddings();
         } else {

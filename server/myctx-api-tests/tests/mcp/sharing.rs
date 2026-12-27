@@ -598,13 +598,8 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     // Attaching gives nobody access, and the answer to an owner says who misses the file.
     let attached = env.tool_ok(&alice_jwt, LINKS, call("link", hidden)).await?;
     assert_eq!(attached["cannot_see"]["members"], json!([env.bob_role]));
-    env.tool_err(
-        &bob_jwt,
-        "get_file",
-        json!({ "file_id": hidden }),
-        "NOT_FOUND",
-    )
-    .await?;
+    env.tool_err(&bob_jwt, "get_file", json!({ "id": hidden }), "NOT_FOUND")
+        .await?;
     // Somebody who may not share it gets no names.
     let no_sharing = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
@@ -675,5 +670,188 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
         "DOCUMENT_ARCHIVED",
     )
     .await?;
+    Ok(())
+}
+
+/// An assistant shares a document and its files in one call, and sees what one person can see.
+pub async fn many_at_once(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let (jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let document = add(env, RecordKind::Document, "House").await?;
+    let plan = add_scan(env, "plan.txt", Some(document)).await?;
+    let codes = add_scan(env, "codes.txt", None).await?;
+    alice.set_sensitive(&codes.to_string(), true).await?;
+    let call = |action: &str, ids: &[RecordUuid]| {
+        let mut call = json!({ "ids": ids, "action": action, "reason": "test" });
+        match action {
+            "add_member" => {
+                call["member"] = json!(env.bob_role);
+                call["role"] = json!("read");
+            }
+            "remove_member" => call["member"] = json!(env.bob_role),
+            _ => call["circle"] = json!("family"),
+        }
+        call
+    };
+    let share = async |call: Value| env.tool_ok(&jwt, "manage_record_access", call).await;
+    let with = async |jwt: &str, name: &str, more: Value| -> Result<Vec<Value>> {
+        let mut args = more;
+        args["shared_with"] = json!(name);
+        let found = env.tool_ok(jwt, "search_records", args).await?;
+        Ok(json_arr(&found, "records")?
+            .iter()
+            .map(|hit| hit["id"].clone())
+            .collect())
+    };
+
+    // One that the assistant cannot share leaves all as they are.
+    for refused in [codes, RecordUuid::now_v7()] {
+        let call = call("add_member", &[document, plan, refused]);
+        let (failed, answer, _) = env.call_tool(&jwt, "manage_record_access", call).await?;
+        assert!(failed, "{answer}");
+        bob.get_status(&path(document), StatusCode::NOT_FOUND)
+            .await?;
+    }
+    alice
+        .post_status(
+            &format!("{}/members", path(plan)),
+            json!({ "member": env.bob_role, "role": "write" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let shared = share(call("add_member", &[document, plan])).await?;
+    assert_eq!(shared["already_shared_ids"], json!([plan]), "{shared}");
+    assert_eq!(with(&jwt, &env.bob_role, json!({})).await?.len(), 2);
+    assert_eq!(with(&bob_jwt, &env.bob_role, json!({})).await?.len(), 2);
+    assert_eq!(
+        with(&jwt, &env.alice_role, json!({})).await?,
+        [] as [Value; 0]
+    );
+    let mut pages = with(&jwt, &env.bob_role, json!({ "limit": 1 })).await?;
+    pages.extend(with(&jwt, &env.bob_role, json!({ "limit": 1, "offset": 1 })).await?);
+    pages.sort_by_key(Value::to_string);
+    let mut both = [json!(document), json!(plan)];
+    both.sort_by_key(Value::to_string);
+    assert_eq!(pages, both);
+    for (args, code) in [
+        (json!({ "shared_with": "nobody" }), "NOT_FOUND"),
+        (
+            json!({ "shared_with": env.bob_role, "query": "House" }),
+            "INVALID_INPUT",
+        ),
+    ] {
+        env.tool_err(&jwt, "search_records", args, code).await?;
+    }
+
+    // The circle shows the file to Bob too, so he keeps it when the assistant stops the direct share.
+    share(call("link_circle", &[plan])).await?;
+    let one = json!({ "id": document, "action": "remove_member", "member": env.bob_role, "reason": "test" });
+    let stopped = share(one).await?;
+    let file = &stopped["files_still_shared"]["files"][0];
+    assert_eq!(
+        (&file["id"], &file["cannot_stop"]),
+        (&json!(plan), &json!(true))
+    );
+    let stopped = share(call("remove_member", &[document, plan])).await?;
+    assert_eq!(stopped["not_shared_ids"], json!([document]), "{stopped}");
+    record(&bob, plan).await?;
+    share(call("unlink_circle", &[plan])).await?;
+    bob.get_status(&path(plan), StatusCode::NOT_FOUND).await?;
+
+    let hidden = env
+        .add_document(env.bob_id, &env.bob_role, "Hidden", false)
+        .await?;
+    let call_hidden = call("remove_member", &[plan, hidden]);
+    env.tool_err(&jwt, "manage_record_access", call_hidden, "NOT_FOUND")
+        .await?;
+    let too_many: Vec<_> = std::iter::repeat_with(RecordUuid::now_v7)
+        .take(101)
+        .collect();
+    let mut both = call("add_member", &[plan]);
+    both["id"] = json!(document);
+    let mut leave = call("remove_member", &[plan]);
+    leave["action"] = json!("leave");
+    let neither =
+        json!({ "action": "add_member", "member": env.bob_role, "role": "read", "reason": "test" });
+    for wrong in [
+        call("add_member", &[]),
+        call("add_member", &too_many),
+        both,
+        leave,
+        neither,
+    ] {
+        env.tool_err(&jwt, "manage_record_access", wrong, "INVALID_INPUT")
+            .await?;
+    }
+    Ok(())
+}
+
+/// An assistant changes a document together with the attached files that it names.
+pub async fn assistants_change_files_too(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let document = add(env, RecordKind::Document, "Boat").await?;
+    let engine = add_scan(env, "engine.txt", Some(document)).await?;
+    let sails = add_scan(env, "sails.txt", Some(document)).await?;
+    let other = add_scan(env, "other.txt", None).await?;
+    let get = async |id: RecordUuid| record(&alice, id).await;
+    let change = async |action: &str, ids: Value| -> Result<Value> {
+        let revision = get(document).await?["revision"].clone();
+        let mut call = json!({
+            "id": document, "ids": ids, "action": action, "expected_revision": revision, "reason": "test"
+        });
+        if action == "move_space" {
+            call["target_space"] = json!("family");
+        }
+        Ok(call)
+    };
+    let apply = async |action: &str| -> Result<Value> {
+        let call = change(action, json!([engine])).await?;
+        env.tool_ok(&jwt, "manage_record", call).await
+    };
+
+    let wrong = change("archive", json!([engine, other])).await?;
+    env.tool_err(&jwt, "manage_record", wrong, "INVALID_INPUT")
+        .await?;
+    let mut wrong = change("archive", json!([engine])).await?;
+    wrong["expected_revision"].take();
+    env.tool_err(&jwt, "manage_record", wrong, "INVALID_INPUT")
+        .await?;
+    assert!(get(document).await?["archived_at"].is_null());
+
+    let archived = apply("archive").await?;
+    let stays = &archived["files_not_archived"];
+    assert_eq!(stays["count"], 1, "{archived}");
+    assert_eq!(stays["files"][0]["id"], json!(sails), "{archived}");
+    assert_eq!(stays["files"][0]["revision"], get(sails).await?["revision"]);
+    assert!(get(engine).await?["archived_at"].is_string());
+    assert!(get(sails).await?["archived_at"].is_null());
+    let again = change("archive", json!([engine, sails])).await?;
+    let again = env.tool_ok(&jwt, "manage_record", again).await?;
+    assert_eq!(again["changed"], true, "{again}");
+    let restored = apply("restore").await?;
+    assert_eq!(restored["files_archived"]["count"], 1, "{restored}");
+    let call = change("restore", json!([sails])).await?;
+    let restored = env.tool_ok(&jwt, "manage_record", call).await?;
+    assert!(restored.get("files_archived").is_none(), "{restored}");
+    assert!(get(engine).await?["archived_at"].is_null());
+
+    let moved = apply("move_space").await?;
+    assert_eq!(
+        moved["files_not_shared"]["files"][0]["id"],
+        json!(sails),
+        "{moved}"
+    );
+    assert_eq!(get(engine).await?["space"], "family");
+    assert_eq!(get(sails).await?["space"], env.alice_space);
+
+    let marked = apply("mark_sensitive").await?;
+    assert_eq!(marked["files_not_sensitive"]["count"], 1, "{marked}");
+    assert_eq!(get(engine).await?["sensitive"], true);
+    assert_eq!(get(sails).await?["sensitive"], false);
+    // The rest can follow later, when the document is sensitive already.
+    let call = change("mark_sensitive", json!([engine, sails])).await?;
+    let marked = env.tool_ok(&jwt, "manage_record", call).await?;
+    assert!(marked.get("files_not_sensitive").is_none(), "{marked}");
+    assert_eq!(get(sails).await?["sensitive"], true);
     Ok(())
 }

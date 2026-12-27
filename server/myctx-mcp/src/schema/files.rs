@@ -1,5 +1,6 @@
 use jiff::Timestamp;
-use myctx_store::files::FileRow;
+use myctx_files::text::NoText;
+use myctx_store::files::{FileContents, FileRow};
 use myctx_types::{
     AclRole, FileKind, FileStorageKind, PageNumber, RecordPrefix, RecordUuid, Sha256Hex,
 };
@@ -18,6 +19,10 @@ pub struct SearchFilesInput {
     pub prefix: Option<String>,
     /// Only files on this document.
     pub document_id: Option<String>,
+    /// False: on no document that you can find.
+    pub attached: Option<bool>,
+    /// Only archived ones.
+    pub archived: Option<bool>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -25,8 +30,10 @@ pub struct SearchFilesInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetFileInput {
-    pub file_id: String,
+    pub id: String,
     pub inline_image: Option<bool>,
+    /// 0 reads the text of a text file or, if current, an imported scan. Then `next_text_offset`.
+    pub text_offset: Option<u32>,
     /// Earlier version.
     pub version: Option<i32>,
 }
@@ -42,7 +49,9 @@ pub struct AttachedDocument {
 pub struct FileContentsInfo {
     pub version: i32,
     pub is_current: bool,
-    pub description: String,
+    /// Not in `get_record`, where it is the `body`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub mime_type: String,
     pub storage: FileStorageKind,
     pub size_bytes: Option<u64>,
@@ -77,6 +86,23 @@ pub struct FileDetails {
     pub archived_at: Option<Timestamp>,
 }
 
+impl From<FileContents> for FileContentsInfo {
+    fn from(contents: FileContents) -> Self {
+        Self {
+            version: contents.version,
+            is_current: contents.is_current,
+            storage: contents.storage(),
+            size_bytes: contents.size_bytes(),
+            description: Some(contents.description),
+            mime_type: contents.mime_type,
+            checksum: contents.checksum,
+            external_uri: contents.external_uri,
+            created_by: contents.created_by,
+            created_at: contents.created_at,
+        }
+    }
+}
+
 impl From<FileRow> for FileDetails {
     fn from(file: FileRow) -> Self {
         Self {
@@ -90,18 +116,7 @@ impl From<FileRow> for FileDetails {
             revision: file.revision,
             sensitive: file.sensitive,
             needs_approval: file.contents.is_none(),
-            contents: file.contents.map(|contents| FileContentsInfo {
-                version: contents.version,
-                is_current: contents.is_current,
-                storage: contents.storage(),
-                size_bytes: contents.size_bytes(),
-                description: contents.description,
-                mime_type: contents.mime_type,
-                checksum: contents.checksum,
-                external_uri: contents.external_uri,
-                created_by: contents.created_by,
-                created_at: contents.created_at,
-            }),
+            contents: file.contents.map(Into::into),
             updated_at: file.updated_at,
             archived_at: file.archived_at,
         }
@@ -119,7 +134,7 @@ pub struct FileLinkInfo {
 /// A file in the results of `search_files`.
 #[derive(Debug, Serialize)]
 pub struct FileHit {
-    pub file_id: RecordUuid,
+    pub id: RecordUuid,
     pub attached_to: Vec<AttachedDocument>,
     #[serde(flatten)]
     pub file: FileDetails,
@@ -153,12 +168,32 @@ pub struct DownloadInfo {
     pub inline_image_skipped_reason: Option<&'static str>,
 }
 
+/// A part of the text of a file, for `text_offset`. Positions count characters.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum FileTextOutput {
+    Text {
+        text: String,
+        text_offset: u32,
+        text_total_chars: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_text_offset: Option<usize>,
+    },
+    Skipped {
+        text_skipped_reason: NoText,
+    },
+}
+
 #[derive(Debug, Serialize)]
 pub struct GetFileOutput {
     pub id: RecordUuid,
+    /// The page for the person.
+    pub console_url: String,
     pub attached_to: Vec<AttachedDocument>,
     #[serde(flatten)]
     pub file: FileDetails,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub download: Option<DownloadInfo>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub text: Option<FileTextOutput>,
 }

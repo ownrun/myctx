@@ -376,24 +376,15 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             RecordKind::Document,
             "search_records",
             "records",
-            "id",
             "get_record",
-            "id",
         ),
-        (
-            RecordKind::File,
-            "search_files",
-            "files",
-            "file_id",
-            "get_file",
-            "file_id",
-        ),
+        (RecordKind::File, "search_files", "files", "get_file"),
     ];
     let web_list = |kind| match kind {
         RecordKind::Document => ("/api/content/documents", "documents"),
         RecordKind::File => ("/api/content/files", "files"),
     };
-    for (kind, search, list, key, get, arg) in tools {
+    for (kind, search, list, get) in tools {
         for sensitive in [false, true] {
             let title = format!("Wombat {} {sensitive}", kind.as_str());
             let word = format!("quokka{}{sensitive}", kind.as_str());
@@ -408,11 +399,11 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
                 let found = json_arr(&found, list)?;
                 Ok(found
                     .iter()
-                    .filter(|hit| hit[key] == json!(id))
+                    .filter(|hit| hit["id"] == json!(id))
                     .cloned()
                     .collect())
             };
-            let open = async |jwt: &str| env.tool_ok(jwt, get, json!({ arg: id })).await;
+            let open = async |jwt: &str| env.tool_ok(jwt, get, json!({ "id": id })).await;
             let case = format!("{title}, by its text");
 
             // Everybody who sees the record finds it by its name.
@@ -458,7 +449,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
             // Nobody else learns of it.
             assert!(hits(&bob_jwt, &title).await?.is_empty(), "{title}");
-            env.tool_err(&bob_jwt, get, json!({ arg: id }), "NOT_FOUND")
+            env.tool_err(&bob_jwt, get, json!({ "id": id }), "NOT_FOUND")
                 .await?;
             let found = bob.get_json(&format!("{page}?q={word}")).await?;
             assert_eq!(found[rows], json!([]), "{case}");
@@ -474,7 +465,7 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
     // At the level Find, ordinary records are withheld like sensitive ones.
     set_level(0, "find").await?;
-    for (kind, search, list, _, get, arg) in tools {
+    for (kind, search, list, get) in tools {
         let word = format!("quokka{}false", kind.as_str());
         let found = env.tool_ok(&jwt, search, json!({ "query": word })).await?;
         assert_eq!(found[list], json!([]));
@@ -485,8 +476,8 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
             .find(|hit| hit["title"] == title.as_str() || hit["filename"] == title.as_str())
             .context("found by its name")?;
         assert_eq!(hit["needs_approval"], true);
-        let id = hit.get("file_id").unwrap_or(&hit["id"]).clone();
-        let opened = env.tool_ok(&jwt, get, json!({ arg: id })).await?;
+        let id = hit["id"].clone();
+        let opened = env.tool_ok(&jwt, get, json!({ "id": id })).await?;
         assert_eq!(opened["needs_approval"], true);
         assert!(!opened.to_string().contains(&word), "{opened}");
     }
@@ -545,7 +536,7 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     tx.rollback().await?;
 
     let documents_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
-    let id = json!({ "file_id": file });
+    let id = json!({ "id": file });
     let opened = env.tool_ok(&documents_only, "get_file", id).await?;
     assert_eq!(opened["filename"], "payslip.pdf");
     assert_eq!(opened["attached_to"][0]["title"], "Tax return");
@@ -778,10 +769,9 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
         search(query)
             .await?
             .iter()
-            .zip(["id", "file_id"])
-            .try_for_each(|(found, key)| -> Result<()> {
+            .try_for_each(|found| -> Result<()> {
                 let hit = &found["files"][0];
-                assert_eq!((&hit[key], &hit["page"]), (&json!(file), &json!(page)));
+                assert_eq!((&hit["id"], &hit["page"]), (&json!(file), &json!(page)));
                 assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
                 assert!(hit.get("external_uri").is_none_or(Value::is_null), "{hit}");
                 Ok(())
@@ -824,7 +814,7 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     let by_name = env.tool_ok(&jwt, "search_files", args).await?;
     let hit = &by_name["files"][0];
     assert_eq!(
-        (&hit["file_id"], &hit["needs_approval"]),
+        (&hit["id"], &hit["needs_approval"]),
         (&json!(file), &json!(true))
     );
     assert!(hit.get("excerpt").is_none(), "{hit}");
@@ -835,30 +825,15 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
 pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
     let jwt = env.alice_jwt()?;
-    let list =
-        |rows: &'static str, search, hits, key, get, arg| (rows, search, hits, key, get, arg);
-    for (kind, (rows, search, hits, key, get, arg)) in [
+    let list = |rows: &'static str, search, hits, get| (rows, search, hits, get);
+    for (kind, (rows, search, hits, get)) in [
         (
             RecordKind::Document,
-            list(
-                "documents",
-                "search_records",
-                "records",
-                "id",
-                "get_record",
-                "id",
-            ),
+            list("documents", "search_records", "records", "get_record"),
         ),
         (
             RecordKind::File,
-            list(
-                "files",
-                "search_files",
-                "files",
-                "file_id",
-                "get_file",
-                "file_id",
-            ),
+            list("files", "search_files", "files", "get_file"),
         ),
     ] {
         let title = format!("Numbat {}", kind.as_str());
@@ -882,7 +857,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
             Ok([
                 has(json_arr(&listed, rows)?, "id", id),
                 has(json_arr(&searched, rows)?, "id", id),
-                has(json_arr(&assistant, hits)?, key, id),
+                has(json_arr(&assistant, hits)?, "id", id),
             ])
         };
         assert_eq!(found().await?, [true; 3], "{title}");
@@ -898,7 +873,7 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
             .await?;
         assert!(shown["archived_at"].is_string(), "{shown}");
         // Whoever has the ID can still open it. A document has to be asked for as archived.
-        let mut open = json!({ arg: id });
+        let mut open = json!({ "id": id });
         if kind == RecordKind::Document {
             let missing = env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
             assert!(

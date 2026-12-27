@@ -155,6 +155,7 @@ BEGIN
     ('context.end_approvals(uuid[])', format('SELECT context.end_approvals(ARRAY[%L::uuid])', approval)),
     ('context.ask_access(uuid[],uuid[],text)', format('SELECT status FROM context.ask_access(ARRAY[%L::uuid], NULL)', file)),
     ('context.read_approved(uuid,integer)', format('SELECT body FROM context.read_approved(%L)', secret)),
+    ('context.read_approved_pages(uuid)', format('SELECT context.read_approved_pages(%L)', pg_temp.current_version(secret))),
     ('context.log_opened(uuid)', format('SELECT ''logged'' FROM context.log_opened(%L)', pg_temp.current_version(secret))),
     ('context.record_reads(uuid)', format('SELECT person FROM context.record_reads(%L)', secret)),
     ('context.forget_agent(text)', 'SELECT context.forget_agent(repeat(''a'', 64))'),

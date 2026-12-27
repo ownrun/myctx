@@ -4,6 +4,7 @@ mod console_circles_api;
 mod console_reads;
 mod core_flows;
 mod email_and_archive;
+mod file_text;
 mod imports;
 mod protocol;
 mod reading;
@@ -379,4 +380,34 @@ async fn attaching_a_file() -> Result<()> {
 #[tokio::test]
 async fn archived_and_deleted() -> Result<()> {
     with_server(async |env| reading::archived_and_deleted(env).await).await
+}
+
+#[tokio::test]
+async fn text_of_files() -> Result<()> {
+    with_server(async |env| file_text::text_of_files(env).await).await
+}
+
+#[tokio::test]
+async fn details_of_files() -> Result<()> {
+    with_server(async |env| file_text::details_of_files(env).await).await
+}
+
+#[tokio::test]
+async fn overdue_travel() -> Result<()> {
+    with_server(async |env| file_text::overdue_travel(env).await).await
+}
+
+#[tokio::test]
+async fn many_at_once() -> Result<()> {
+    with_server(async |env| sharing::many_at_once(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_change_files_too() -> Result<()> {
+    with_server(async |env| sharing::assistants_change_files_too(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_look_into_sources() -> Result<()> {
+    with_server(async |env| imports::assistants_look_into_sources(env).await).await
 }

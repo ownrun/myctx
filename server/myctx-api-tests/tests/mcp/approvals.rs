@@ -446,7 +446,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         let edit = ask(env, &jwt, &[], &[document, file]).await?;
         let (text, contents) = tokio::try_join!(
             env.tool_ok(&jwt, "get_record", json!({ "id": document })),
-            env.tool_ok(&jwt, "get_file", json!({ "file_id": file }))
+            env.tool_ok(&jwt, "get_file", json!({ "id": file }))
         )?;
         let opened = |id: RecordUuid| if id == document { &text } else { &contents };
         assert_eq!(text["needs_approval"], json!(text.get("body").is_none()));
@@ -699,7 +699,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let records = sensitive_records(env).await?;
     let document = json!({ "id": records.document });
-    let file = json!({ "file_id": records.alone });
+    let file = json!({ "id": records.alone });
     let withheld = env.tool_ok(&jwt, "get_record", document.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert_eq!(withheld["title"], "Bank login");
@@ -744,7 +744,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
         .await?;
     let asked = ask(env, &jwt, &[third], &[]).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    env.tool_err(&jwt, "get_file", json!({ "file_id": third }), "NOT_FOUND")
+    env.tool_err(&jwt, "get_file", json!({ "id": third }), "NOT_FOUND")
         .await?;
     let reads = format!("/api/content/records/{third}/reads");
     assert_eq!(alice.get_json(&reads).await?, json!([]));
@@ -775,7 +775,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         attach_to: Some(document.into_uuid()),
     };
     let file = env.add_file(env.alice_id, scan, b"warranty").await?;
-    let open = json!({ "file_id": file });
+    let open = json!({ "id": file });
     let search = async || -> Result<Vec<Value>> {
         let args = json!({ "query": "boiler" });
         let found = env.tool_ok(&jwt, "search_records", args).await?;

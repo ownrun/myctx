@@ -826,7 +826,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
         &srv.base_url,
         &alice_jwt,
         "get_file",
-        json!({ "file_id": file_5m_id.to_string() }),
+        json!({ "id": file_5m_id.to_string() }),
     )
     .await?;
     assert!(!is_err, "get_file failed: {gf_5m}");

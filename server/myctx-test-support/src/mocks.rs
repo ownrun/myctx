@@ -187,6 +187,29 @@ impl ImapTransport for MockImapTransport {
                     has_attachments: true,
                 });
             }
+            // A newsletter, for a search with more than one page. The dates do not follow the UIDs.
+            messages.extend(
+                [(303, 10), (302, 12), (301, 10)]
+                    .into_iter()
+                    .filter(|_| req.query.as_deref() == Some("weekly"))
+                    .filter_map(|(uid, day)| {
+                        let uid = ImapUid::new(uid)?;
+                        Some(ImapSearchHit {
+                            uid,
+                            from: "News <news@letters.example>".to_string(),
+                            to: "Alice <alice@gmail.com>".to_string(),
+                            subject: format!("Weekly {uid}"),
+                            date: format!("2026-12-{day}T09:00:00Z").parse().ok(),
+                            message_id: Some(format!("<weekly-{uid}@letters.example>")),
+                            in_reply_to: None,
+                            references: Vec::new(),
+                            size_bytes: 640,
+                            unseen: true,
+                            has_attachments: false,
+                        })
+                    }),
+            );
+            messages.retain(|m| req.before_uid.is_none_or(|before| m.uid < before));
             let total_matches = messages.len();
             if req.limit > 0 && messages.len() > req.limit {
                 messages.truncate(req.limit);

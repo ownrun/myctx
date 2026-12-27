@@ -261,6 +261,9 @@ impl DocumentDetailRecord {
     /// Show a version that the person approved, in place of a withheld text.
     pub fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
         let is_current = approved.replaced_at.is_none();
+        if let Some(file) = &mut self.file {
+            file.contents = Some(approved.clone().into());
+        }
         self.title = approved.title;
         // A file has the same tags and dates in all its versions.
         if self.kind == RecordKind::Document {
@@ -948,7 +951,7 @@ pub async fn get_document_detail_in_tx(
         RecordKind::Document => (load_document_files(tx, document_id).await?, None),
         RecordKind::File => (
             (Vec::new(), false),
-            load_file(tx, document_id.into(), None, keys).await?,
+            load_file(tx, document_id.into(), params.requested_version, keys).await?,
         ),
     };
 

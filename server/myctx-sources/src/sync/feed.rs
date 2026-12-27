@@ -472,6 +472,7 @@ impl SourceSyncEngine {
             subject: filters.subject.clone(),
             since: filters.since,
             before: filters.before,
+            before_uid: None,
             unseen_only: filters.unseen_only,
             limit: per_source_limit,
         };
@@ -677,6 +678,9 @@ impl SourceSyncEngine {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
 
+        let next_before_uid = (raw_result.total_matches > raw_result.messages.len())
+            .then(|| raw_result.messages.iter().map(|m| m.uid).min())
+            .flatten();
         let grouped_hits = match raw_result.uidvalidity {
             Some(uidvalidity) => Self::build_grouped_imap_hits(
                 source.id,
@@ -709,6 +713,7 @@ impl SourceSyncEngine {
             uidvalidity: raw_result.uidvalidity,
             total_matches: raw_result.total_matches,
             messages,
+            next_before_uid,
         })
     }
 
@@ -1593,7 +1598,7 @@ pub fn sanitize_feed_source_error(err: &AppError) -> String {
 }
 
 /// Map per-source Paperless-ngx errors to safe, non-leaky messages for `EmailFeedSourceStatus.error`.
-fn sanitize_paperless_feed_error(err: &AppError) -> String {
+pub fn sanitize_paperless_feed_error(err: &AppError) -> String {
     match err {
         AppError::BadGateway(msg) => {
             let lower = msg.to_ascii_lowercase();

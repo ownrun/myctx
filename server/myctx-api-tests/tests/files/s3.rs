@@ -454,7 +454,7 @@ recipients = [{recipients_toml}]
     let (is_err, png_gf, png_raw_result) = mcp_call_s3(
         "get_file",
         json!({
-            "file_id": png_file_id.to_string(),
+            "id": png_file_id.to_string(),
             "inline_image": true
         }),
     )
@@ -617,8 +617,7 @@ recipients = [{recipients_toml}]
     //    - Permanent coexistence: pre-existing `blob:sha256/...` + new `store:myb2/v1/...`
     // ------------------------------------------------------------------------
     let program_auth = |fid: Uuid| async move {
-        let (is_err, gf, _) =
-            mcp_call_s3("get_file", json!({ "file_id": fid.to_string() })).await?;
+        let (is_err, gf, _) = mcp_call_s3("get_file", json!({ "id": fid.to_string() })).await?;
         assert!(!is_err, "get_file failed: {gf}");
         gf["raw_download_header"]
             .as_str()

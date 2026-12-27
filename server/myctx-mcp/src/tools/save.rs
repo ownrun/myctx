@@ -8,8 +8,8 @@ use myctx_store::documents::save::{
     update_document, upsert_document,
 };
 use myctx_types::{
-    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix,
-    RecordTitle, RecordUuid, SpaceName, Tag, Username,
+    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind,
+    RecordPrefix, RecordTitle, RecordUuid, SpaceName, Tag, Username,
 };
 use rmcp::model::CallToolResult;
 
@@ -85,6 +85,12 @@ fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResul
             "unchanged"
         },
         changed: saved.changed,
+        // Only documents keep their old texts. An approval does not show the version.
+        earlier_versions_kept: saved.sensitive
+            && saved.changed
+            && !saved.created
+            && saved.kind == RecordKind::Document
+            && saved.version != Some(1),
         created_at: saved.created_at,
         updated_at: saved.updated_at,
         updated_by: saved.updated_by,

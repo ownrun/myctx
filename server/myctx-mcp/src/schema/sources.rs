@@ -28,12 +28,13 @@ pub struct SearchSourcesInput {
     pub query: Option<String>,
     /// IMAP only.
     pub folder: Option<String>,
-    /// IMAP sender filter.
     pub from: Option<String>,
-    /// IMAP date (inclusive).
+    /// IMAP date, inclusive.
     pub since: Option<String>,
-    /// IMAP date (exclusive).
+    /// Exclusive.
     pub before: Option<String>,
+    /// `next_before_uid`, with `source_id`.
+    pub before_uid: Option<ImapUid>,
     pub status: Option<SourceStatusFilter>,
     /// 1..=30 (default 15).
     pub limit: Option<u32>,
@@ -148,6 +149,11 @@ pub struct SearchSourcesOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_matches: Option<usize>,
     pub returned: usize,
+    /// There is more, maybe also when `status` leaves nothing of this page.
+    pub has_more: bool,
+    /// Only with the `source_id` of a mailbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_before_uid: Option<ImapUid>,
     pub sources: Vec<SearchSourceStatus>,
     pub documents: Vec<SourceSearchHit>,
 }
@@ -166,6 +172,8 @@ pub struct GetSourceDocumentInput {
 
 #[derive(Debug, Serialize)]
 pub struct EmailAttachmentSummary {
+    /// For `attachment_indices`.
+    pub index: usize,
     pub filename: String,
     pub mime_type: String,
     pub size_bytes: usize,
@@ -243,6 +251,8 @@ pub struct ImportSourceDocumentInput {
     pub title: Option<String>,
     pub tags: Option<Vec<String>>,
     pub save_attachments: Option<bool>,
+    /// Only these, by `index`. Not with `thread_messages`.
+    pub attachment_indices: Option<Vec<usize>>,
     /// Document to link.
     pub link_to_id: Option<String>,
     pub link_relation: Option<String>,
@@ -277,6 +287,7 @@ pub struct ImportSourceDocumentOutput {
 pub enum ManageSourceAction {
     SetupLink,
     Sync,
+    Test,
     Update,
     Dismiss,
     Undismiss,
@@ -314,6 +325,18 @@ pub struct ManageSourceSetupLinkOutput {
     pub expires_at: Timestamp,
     pub mode: &'static str,
     pub instructions: String,
+}
+
+/// The connection works.
+#[derive(Debug, Serialize)]
+pub struct ManageSourceTestOutput {
+    pub action: &'static str,
+    pub source_id: SourceUuid,
+    /// All folders of the mailbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_count: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

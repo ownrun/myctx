@@ -106,6 +106,7 @@ INSERT INTO allowed VALUES
   ('mcp.sealed_database_key()'),
   ('context.queue_embedding()'),
   ('context.read_approved(uuid,integer)'),
+  ('context.read_approved_pages(uuid)'),
   ('context.record_reads(uuid)'),
   ('context.refresh_preview_passages()'),
   ('context.remember_agent_name(text)'),

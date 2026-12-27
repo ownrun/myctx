@@ -242,6 +242,7 @@ pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
         env.tool_err(&jwt, "save_record", refused, code).await?;
     }
     let saved = env.tool_ok(&jwt, "save_record", secret.clone()).await?;
+    assert!(saved.get("earlier_versions_kept").is_none(), "{saved}");
     let id = json_str(&saved, "id")?;
     assert_eq!(saved["sensitive"], true);
     assert_eq!(saved["console_url"], env.url(&format!("/?document={id}")));
@@ -403,6 +404,9 @@ pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> 
             (&saved["revision"], &saved["changed"]),
             (&json!(revision + 1), &json!(true))
         );
+        // The old password stays in the history of a document. A file has no history of its description.
+        let kept = saved.get("earlier_versions_kept").is_some();
+        assert_eq!(kept, id == document, "{saved}");
         assert!(!saved.to_string().contains("new"), "{saved}");
         let shown = alice
             .get_json(&format!("/api/content/records/{id}"))

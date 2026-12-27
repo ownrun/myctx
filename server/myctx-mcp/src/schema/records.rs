@@ -3,13 +3,13 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
-    AclRole, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind, SourceUuid,
-    SyncMode,
+    AclRole, ImapFolder, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind,
+    SourceUuid, SyncMode, Username,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::files::FileLinkInfo;
+use super::files::{FileContentsInfo, FileLinkInfo};
 use super::sharing::CircleSummary;
 
 pub const DEFAULT_GET_BODY_CHARS: u32 = 12_000;
@@ -42,9 +42,11 @@ pub struct SearchRecordsInput {
     pub tags: Option<Vec<String>>,
     /// 1..=3650.
     pub expiring_within_days: Option<i32>,
-    /// Default true.
+    /// Default true. A list leaves out past travel unless you set it.
     pub include_overdue: Option<bool>,
     pub include_archived: Option<bool>,
+    /// Username: what they see directly or through your circles. Your own: what others share with you. Only with `limit`, `offset`.
+    pub shared_with: Option<String>,
     /// 1..=30 (default 10).
     pub limit: Option<u32>,
     /// From `next_offset`. A `query` finds its best 100.
@@ -117,11 +119,16 @@ pub struct OrientSourceSummary {
     pub id: SourceUuid,
     pub kind: SourceKind,
     pub name: String,
+    /// Those that `search_sources` can take. Only for a mailbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders: Option<Vec<ImapFolder>>,
     pub sync_mode: SyncMode,
     pub enabled: bool,
     pub imported_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_sync_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -131,6 +138,8 @@ pub struct OrientOutput {
     pub db_user: String,
     pub allowed_spaces: Vec<String>,
     pub circles: Vec<CircleSummary>,
+    /// Everybody that a record can be shared with.
+    pub known_users: Vec<Username>,
     pub effective_scopes: Vec<String>,
     /// The person lets the assistant use only some records and circles.
     pub selected_only: bool,
@@ -241,11 +250,26 @@ pub struct DocumentText {
 #[derive(Debug, Serialize)]
 pub struct VersionEntry {
     pub version: i32,
+    pub title: String,
     pub changed_at: Timestamp,
     pub changed_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Versions {
+    pub versions: Vec<VersionEntry>,
+    pub versions_has_more: bool,
+    /// There are versions from before the person got access.
+    pub hidden_earlier_versions: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -263,6 +287,9 @@ pub struct GetRecordOutput {
     pub needs_approval: bool,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub text: Option<DocumentText>,
+    /// What a file holds. Its `body` is the description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contents: Option<FileContentsInfo>,
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_key: Option<String>,
@@ -281,8 +308,8 @@ pub struct GetRecordOutput {
     /// Get all with `search_files` and `document_id`.
     pub files_has_more: bool,
     /// Newest first. Missing if the assistant may not read the record without an approval.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub versions: Option<Vec<VersionEntry>>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Versions>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]

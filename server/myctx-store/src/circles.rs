@@ -981,7 +981,7 @@ pub async fn leave_circle(
 // Document Access (document_members & document_circles)
 // ============================================================================
 
-async fn fetch_document_access_meta(
+pub(crate) async fn fetch_document_access_meta(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
 ) -> Result<(Option<Timestamp>, i16), AppError> {
@@ -1747,7 +1747,7 @@ pub async fn move_document_space(
     ctx: &TxContext,
     params: MoveDocumentSpaceParams,
 ) -> Result<MoveDocumentSpaceResult, VersionedMutationError> {
-    let (out, changed) = pools
+    let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let id = params.document_id;
@@ -1764,7 +1764,8 @@ pub async fn move_document_space(
                 let mut moved = moved
                     .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Document not found."))?;
 
-                if moved.changed
+                moved.changed = changed;
+                if changed
                     && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
                     && document_circle_exists(tx, id, &circle).await?
                 {
@@ -1778,12 +1779,12 @@ pub async fn move_document_space(
                     moved.members = acl.members;
                     moved.circles = acl.circles;
                 }
-                Ok((moved, changed))
+                Ok(moved)
             })
         })
         .await
         .map_err(VersionedMutationError::from_tx_error)?;
-    if changed {
+    if out.changed {
         pools.wake_file_indexing();
     }
     Ok(out)

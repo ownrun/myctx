@@ -124,7 +124,7 @@ impl MyctxMcpServer {
         blobs: Arc<dyn BlobStore>,
         sources: Option<SourcesHandle>,
     ) -> Self {
-        let mut tool_router = Self::tool_router();
+        let mut tool_router = Self::tools();
         if sources.is_none() {
             tool_router.remove_route("search_sources");
             tool_router.remove_route("get_source_document");
@@ -140,6 +140,15 @@ impl MyctxMcpServer {
             },
             tool_router,
         }
+    }
+
+    /// The tools without the `$schema` of each input. MCP already says that it is JSON Schema 2020-12.
+    fn tools() -> ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        router.map.values_mut().for_each(|route| {
+            Arc::make_mut(&mut route.attr.input_schema).remove("$schema");
+        });
+        router
     }
 
     // Keep rmcp's unpaginated response and version-dependent cache hints.
@@ -189,7 +198,7 @@ impl MyctxMcpServer {
 impl MyctxMcpServer {
     #[tool(
         name = "orient",
-        description = "Call once at start to list spaces, circles, prefixes, tag catalog, recent documents, expirations, and connected external sources.",
+        description = "Call once at start to list spaces, circles, prefixes, tags, recent documents, expirations and sources.",
         annotations(
             title = "Orient",
             read_only_hint = true,
@@ -271,7 +280,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record",
-        description = "Archive (`id` or bulk `ids`), restore, move a document or file across spaces (`move_space`), or make it sensitive (`mark_sensitive`). Attached files do not follow. Only the person can undo `mark_sensitive` or delete, in the console.",
+        description = "Archive (`id` or bulk `ids`), restore, move a document or file across spaces (`move_space`), or make it sensitive (`mark_sensitive`). Attached files follow only if `ids` names them. Only the person can undo `mark_sensitive` or delete, in the console.",
         annotations(
             title = "Manage Record",
             read_only_hint = false,
@@ -291,7 +300,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_files",
-        description = "Browse files or find names, descriptions and indexed file text. kind: pdf/image/text/other, leaves out files that need approval. Use next_cursor to page.",
+        description = "Browse files, newest first, or find names, descriptions and indexed file text. `kind` leaves out files that need approval. Page with `next_cursor`.",
         annotations(
             idempotent_hint = true,
             read_only_hint = true,
@@ -310,7 +319,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_file",
-        description = "Get file metadata and a download link that needs sign-in (programs use `raw_download_url`). Set `inline_image: true` to inspect small raster images.",
+        description = "Get file metadata, its text (`text_offset`) and a download link that needs sign-in (programs use `raw_download_url`). `inline_image: true` shows small raster images.",
         annotations(
             title = "Get File Link",
             read_only_hint = true,
@@ -330,7 +339,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "create_upload_link",
-        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit.",
+        description = "Create a short-lived upload link (`upload_url` browser form + `raw_upload_url` HTTP PUT) for files above the direct-upload limit. Afterwards find the file with `search_files`.",
         annotations(
             title = "Create Upload Link",
             read_only_hint = false,
@@ -394,7 +403,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_sources",
-        description = "Read-only live search across connected IMAP mailboxes (with thread grouping) and Paperless-ngx sources.",
+        description = "Live search in connected IMAP mailboxes (grouped by thread) and Paperless-ngx.",
         annotations(
             title = "Search Sources",
             read_only_hint = true,
@@ -416,7 +425,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_source_document",
-        description = "Read-only preview of an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`paperless_document_id`). Zero DB writes.",
+        description = "Preview an IMAP email (`folder`+`uid`+`uidvalidity`) or Paperless document (`paperless_document_id`). Stores nothing.",
         annotations(
             title = "Get Source Document",
             read_only_hint = true,
@@ -438,7 +447,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "import_source_document",
-        description = "Idempotently import an IMAP email, IMAP `thread_messages`, or Paperless `paperless_document_id` with optional tags, attachments, and document link. Repeating an import adds attachments only from new thread messages.",
+        description = "Import an IMAP email, `thread_messages` or a `paperless_document_id` with optional tags, attachments and document link. Repeating it adds attachments only from new thread messages.",
         annotations(
             title = "Import Source Document",
             read_only_hint = false,
@@ -460,7 +469,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_source",
-        description = "Manage connected sources: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
+        description = "Manage connected sources: `setup_link` (15-min passkey link; never ask for passwords/tokens), `sync` (`auto` IMAP), `test` (lists all folders), `update` (name/sync_mode/enabled), or `dismiss`/`undismiss` feed items.",
         annotations(
             title = "Manage Source",
             read_only_hint = false,
@@ -500,7 +509,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_record_access",
-        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files are shared one by one (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
+        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files do not follow (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
         annotations(
             title = "Manage Record Access",
             read_only_hint = false,
@@ -671,7 +680,7 @@ mod tests {
     #[test]
     fn tool_router_registers_all_tools_with_expected_annotations_and_budget() -> anyhow::Result<()>
     {
-        let router = MyctxMcpServer::tool_router();
+        let router = MyctxMcpServer::tools();
         let tools = router.list_all();
         assert_eq!(tools.len(), 17);
 

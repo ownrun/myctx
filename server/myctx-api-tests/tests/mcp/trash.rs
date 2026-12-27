@@ -43,10 +43,10 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
     let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
     let cases = [
-        (RecordKind::Document, "Boiler", "get_record", "id"),
-        (RecordKind::File, "boiler.txt", "get_file", "file_id"),
+        (RecordKind::Document, "Boiler", "get_record"),
+        (RecordKind::File, "boiler.txt", "get_file"),
     ];
-    for (number, (kind, title, tool, key)) in cases.into_iter().enumerate() {
+    for (number, (kind, title, tool)) in cases.into_iter().enumerate() {
         let id = add(env, kind, title).await?;
         let path = format!("/api/content/records/{id}");
         let delete = format!("{path}/delete");
@@ -54,7 +54,7 @@ pub async fn records_in_the_trash(env: &TestServer) -> Result<()> {
         alice
             .post_status(&format!("{path}/members"), shared, StatusCode::CREATED)
             .await?;
-        let open = json!({ key: id });
+        let open = json!({ "id": id });
         env.tool_ok(&bob_jwt, tool, open.clone()).await?;
 
         // Only an owner, only in the console, and only the revision they saw.

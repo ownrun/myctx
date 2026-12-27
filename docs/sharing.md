@@ -138,7 +138,7 @@ A file on a document is linked to it, not part of it. **Attaching a file gives n
 
 When you share, move or archive a document with files, the console asks about its files. Tick the ones that should follow, or choose **Not now**. If you archive several documents at once in the list, their files stay active. If you stop sharing a document with someone, it asks whether to stop sharing its files too. Someone who can read the document but not one of its files does not see that the file is there.
 
-An assistant that shares a document gets back a list of the files that were not shared, and which of them it cannot share itself.
+An assistant that shares a document gets back a list of the files that were not shared, and which of them it cannot share itself. It can then share the others in one call.
 
 <a name="protect-an-attachment"></a>
 <a name="sensitive"></a>

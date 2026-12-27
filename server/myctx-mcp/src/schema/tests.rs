@@ -128,11 +128,12 @@ fn validate_body_offset_cases(
 #[test]
 fn registered_tool_inputs_are_flat_objects_that_reject_unknown_fields() {
     // Inspect the full router before configuration filters out optional tools.
-    let tools = crate::MyctxMcpServer::tool_router().list_all();
+    let tools = crate::MyctxMcpServer::tools().list_all();
     assert!(!tools.is_empty());
     tools.into_iter().for_each(|tool| {
         let name = tool.name;
         let schema = tool.input_schema;
+        assert!(!schema.contains_key("$schema"), "{name}");
         assert_eq!(
             schema.get("type").and_then(|v| v.as_str()),
             Some("object"),

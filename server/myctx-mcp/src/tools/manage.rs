@@ -1,4 +1,5 @@
 //! `manage_record`: archive, restore, move and mark documents and files as sensitive.
+use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_store::MemberOrder;
@@ -6,7 +7,7 @@ use myctx_store::circles::{self as circles_domain, MoveDocumentSpaceParams};
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
 use myctx_store::set_sensitive;
 use myctx_store::sharing::own_attached;
-use myctx_types::{AuditReason, AuthScope, MAX_BULK_ARCHIVE_IDS, RecordUuid, SpaceName};
+use myctx_types::{AuditReason, AuthScope, RecordUuid, SpaceName};
 use rmcp::model::CallToolResult;
 
 use super::sharing::SENSITIVE_IS_REFUSED;
@@ -17,8 +18,38 @@ use crate::schema::manage::{
     ArchiveRecordOutput, BulkArchiveOutput, ManageRecordAction, ManageRecordInput,
     MarkSensitiveOutput, MoveRecordSpaceOutput,
 };
-use crate::schema::parse_uuid;
 use crate::schema::sharing::AttachedFilesOutput;
+use crate::schema::{parse_ids, parse_uuid};
+
+/// The revisions of attached files that should change with their document. The store checks them again, so nothing
+/// that somebody changes in between gets lost.
+async fn attached_revisions(
+    deps: &ToolDeps,
+    ctx: &TxContext,
+    document: RecordUuid,
+    ids: Vec<RecordUuid>,
+) -> Result<Vec<(RecordUuid, i32)>, AppError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let attached = deps
+        .pools
+        .with_user_tx(ctx, move |tx| Box::pin(own_attached(tx, document)))
+        .await?;
+    ids.into_iter()
+        .map(|id| {
+            attached
+                .iter()
+                .find(|file| file.record.id == id)
+                .map(|file| (id, file.revision))
+                .ok_or_else(|| {
+                    invalid_input(
+                        "`ids` can only name files on the document `id` that the person owns.",
+                    )
+                })
+        })
+        .collect()
+}
 
 pub async fn manage_record(
     deps: &ToolDeps,
@@ -39,31 +70,20 @@ pub async fn manage_record(
         !moving && input.target_space.is_some(),
         "`target_space` is only valid for `action: \"move_space\"`.",
     )?;
-    reject_if(
-        input.ids.is_some() && input.action != ManageRecordAction::Archive,
-        "`ids` is only valid for `action: \"archive\"`.",
-    )?;
+    let ids = input.ids.map(|ids| parse_ids(&ids)).transpose()?;
     let ctx = rw_ctx(
         deps,
         auth,
         AuditReason::try_new(&input.reason)?.into_inner(),
     );
 
-    if let Some(raw_ids) = input.ids {
+    if input.id.is_none()
+        && let Some(requested_ids) = ids
+    {
         reject_if(
-            input.id.is_some() || input.expected_revision.is_some(),
-            "`ids` cannot be combined with `id` or `expected_revision`.",
+            input.action != ManageRecordAction::Archive || input.expected_revision.is_some(),
+            "`ids` without `id` is only valid for `action: \"archive\"`, and without `expected_revision`.",
         )?;
-        reject_if(
-            raw_ids.is_empty() || raw_ids.len() > MAX_BULK_ARCHIVE_IDS,
-            format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} UUIDs."),
-        )?;
-        let mut requested_ids = raw_ids
-            .iter()
-            .map(|raw| parse_uuid(raw, "ids"))
-            .collect::<Result<Vec<_>, _>>()?;
-        requested_ids.sort();
-        requested_ids.dedup();
         let res = bulk_archive_documents(&deps.pools, &ctx, requested_ids, true).await?;
         return json_success(&BulkArchiveOutput {
             outcome: "bulk_archived",
@@ -85,6 +105,7 @@ pub async fn manage_record(
     if expected_revision < 1 {
         return Err(invalid_input("`expected_revision` must be >= 1."));
     }
+    let also = attached_revisions(deps, &ctx, id, ids.unwrap_or_default()).await?;
 
     if moving {
         let target_space = require_field(
@@ -96,7 +117,7 @@ pub async fn manage_record(
             &ctx,
             MoveDocumentSpaceParams {
                 document_id: id,
-                also: Vec::new(),
+                also,
                 target_space: SpaceName::try_new(&target_space)?,
                 expected_revision: Some(expected_revision),
                 confirm_share_sensitive: SENSITIVE_IS_REFUSED,
@@ -127,7 +148,7 @@ pub async fn manage_record(
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
                     let revision =
-                        set_sensitive(tx, id, expected_revision, true, &[], &keys).await?;
+                        set_sensitive(tx, id, expected_revision, true, &also, &keys).await?;
                     Ok((revision, own_attached(tx, id).await?))
                 })
             })
@@ -139,26 +160,18 @@ pub async fn manage_record(
             files_not_sensitive: AttachedFilesOutput::new(
                 attached
                     .into_iter()
-                    .map(|file| file.record)
-                    .filter(|file| !file.sensitive)
+                    .filter(|file| !file.record.sensitive)
                     .collect(),
             ),
         });
     }
 
     let archive = input.action == ManageRecordAction::Archive;
-    let res = set_document_archived(
-        &deps.pools,
-        &ctx,
-        id,
-        expected_revision,
-        archive,
-        Vec::new(),
-    )
-    .await
-    .map_err(|e| {
-        e.into_app_error("Call `get_record(include_archived=true)` to reload before retrying.")
-    })?;
+    let res = set_document_archived(&deps.pools, &ctx, id, expected_revision, archive, also)
+        .await
+        .map_err(|e| {
+            e.into_app_error("Call `get_record(include_archived=true)` to reload before retrying.")
+        })?;
     json_success(&ArchiveRecordOutput {
         id: res.id,
         space: res.space.into_inner(),
@@ -168,5 +181,6 @@ pub async fn manage_record(
         changed: res.changed,
         archived_at: res.archived_at,
         files_archived: AttachedFilesOutput::new(res.files_archived),
+        files_not_archived: AttachedFilesOutput::new(res.files_not_archived),
     })
 }

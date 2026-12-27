@@ -506,11 +506,7 @@ pub async fn file_transfers(
 
     // get_file -> a page link that needs a sign-in, and a header for programs
     let gf_out = env
-        .tool_ok(
-            alice_jwt,
-            "get_file",
-            json!({ "file_id": uploaded_file_id }),
-        )
+        .tool_ok(alice_jwt, "get_file", json!({ "id": uploaded_file_id }))
         .await?;
     let dl_url = json_str(&gf_out, "download_url")?.to_string();
 
@@ -639,7 +635,7 @@ pub async fn file_transfers(
         StatusCode::NOT_FOUND
     );
     let withheld = env
-        .tool_ok(alice_jwt, "get_file", json!({"file_id":uploaded_file_id}))
+        .tool_ok(alice_jwt, "get_file", json!({"id":uploaded_file_id}))
         .await?;
     assert_eq!(withheld["filename"], "passport.pdf");
     assert_eq!(withheld["needs_approval"], true);
@@ -656,7 +652,7 @@ pub async fn file_transfers(
     env.tool_err(
         bob_jwt,
         "get_file",
-        json!({ "file_id": uploaded_file_id }),
+        json!({ "id": uploaded_file_id }),
         "NOT_FOUND",
     )
     .await?;
@@ -774,7 +770,7 @@ pub async fn inline_files_and_archive(
         .call_tool(
             alice_jwt,
             "get_file",
-            json!({ "file_id": inline_png_id.to_string(), "inline_image": true }),
+            json!({ "id": inline_png_id.to_string(), "inline_image": true }),
         )
         .await?;
     assert!(!is_err);

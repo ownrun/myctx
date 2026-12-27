@@ -20,7 +20,7 @@ pub enum ManageRecordAction {
 pub struct ManageRecordInput {
     pub action: ManageRecordAction,
     pub id: Option<String>,
-    /// Bulk `archive` (1..=100 UUIDs).
+    /// 1..=100. With `id`: its attached files that change too. Without: bulk `archive`.
     pub ids: Option<Vec<String>>,
     pub expected_revision: Option<i32>,
     pub target_space: Option<String>,
@@ -66,6 +66,9 @@ pub struct ArchiveRecordOutput {
     /// Attached files that did not come back with the document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_archived: Option<AttachedFilesOutput>,
+    /// Attached files that stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_archived: Option<AttachedFilesOutput>,
 }
 
 #[derive(Debug, Serialize)]

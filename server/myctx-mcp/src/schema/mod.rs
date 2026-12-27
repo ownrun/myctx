@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_types::Username;
+use myctx_types::{MAX_BULK_ARCHIVE_IDS, RecordUuid, Username};
 
 // ============================================================================
 // Shared Validation & Normalization Helpers
@@ -55,6 +55,23 @@ pub fn parse_uuid<T: std::str::FromStr>(raw: &str, field_name: &str) -> Result<T
             format!("Invalid UUID for `{field_name}`."),
         )
     })
+}
+
+/// The list of a bulk call, sorted and without repeats.
+pub fn parse_ids(raw: &[String]) -> Result<Vec<RecordUuid>, AppError> {
+    if raw.is_empty() || raw.len() > MAX_BULK_ARCHIVE_IDS {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            format!("`ids` must contain between 1 and {MAX_BULK_ARCHIVE_IDS} UUIDs."),
+        ));
+    }
+    let mut ids = raw
+        .iter()
+        .map(|id| parse_uuid(id, "ids"))
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 pub fn parse_opt_uuid<T: std::str::FromStr>(

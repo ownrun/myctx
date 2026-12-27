@@ -141,6 +141,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             expiring_within_days: None,
             include_overdue: None,
             include_archived: None,
+            shared_with: None,
             limit: None,
             offset: None,
         },
@@ -373,7 +374,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &ctx_rw,
         ManageRecordAccessInput {
             action: ManageRecordAccessAction::AddMember,
-            id: Uuid::now_v7().to_string(),
+            id: Some(Uuid::now_v7().to_string()),
+            ids: None,
             member: Some("bob".to_string()),
             role: Some(AclRole::Read),
             circle: None,
@@ -392,8 +394,9 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &deps,
         &sources_only,
         GetFileInput {
-            file_id: Uuid::now_v7().to_string(),
+            id: Uuid::now_v7().to_string(),
             inline_image: None,
+            text_offset: None,
             version: None,
         },
     )
@@ -411,6 +414,8 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             space: None,
             prefix: None,
             document_id: None,
+            attached: None,
+            archived: None,
             cursor: None,
             limit: None,
         },

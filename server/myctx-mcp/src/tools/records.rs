@@ -5,7 +5,7 @@ use myctx_core::types::AuthUser;
 use myctx_sources::query_source_import_stats;
 use myctx_sources::store::list_user_sources;
 use myctx_store::approvals::read_approved;
-use myctx_store::circles::load_members_by_circle;
+use myctx_store::circles::{list_known_users, load_members_by_circle};
 use myctx_store::documents::catalog::{
     load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
 };
@@ -15,6 +15,7 @@ use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
+use myctx_store::sharing::shared_with_person;
 use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami, only_selected};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
@@ -23,15 +24,17 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 
 use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
+use crate::schema::files::FileContentsInfo;
 use crate::schema::files::FileLinkInfo;
-use crate::schema::parse_opt_uuid;
 use crate::schema::records::{
     CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentText, ExpiringDocumentSummary, GetRecordInput,
     GetRecordOutput, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, OrientInput, OrientOutput,
     OrientSourceSummary, PrefixEntry, RecentDocumentSummary, RecordLinkEntry, RecordLinks,
-    SearchHit, SearchRecordsInput, SearchRecordsOutput, VersionEntry, validate_body_offset,
+    SearchHit, SearchRecordsInput, SearchRecordsOutput, VersionEntry, Versions,
+    validate_body_offset,
 };
 use crate::schema::sharing::{CircleMemberSummary, CircleSummary};
+use crate::schema::{normalize_member_role, parse_opt_uuid};
 
 // ============================================================================
 // 1. orient
@@ -65,6 +68,7 @@ pub async fn orient(
     let effective_scopes = auth.scopes.to_strings();
     let ctx = ro_ctx(deps, auth);
 
+    let known_users = list_known_users(&deps.pools).await?;
     let mut output = deps
         .pools
         .with_user_tx(&ctx, move |tx| {
@@ -176,6 +180,7 @@ pub async fn orient(
                     db_user,
                     allowed_spaces,
                     circles,
+                    known_users,
                     effective_scopes,
                     selected_only,
                     documents,
@@ -211,11 +216,13 @@ pub async fn orient(
                 OrientSourceSummary {
                     id: src.id,
                     kind: src.kind,
+                    folders: src.imap_config().map(|imap| imap.folders.clone()),
                     name: src.name.into_inner(),
                     sync_mode: src.config.sync_mode(),
                     enabled: src.enabled,
                     imported_count,
                     last_sync_at: src.last_sync_at,
+                    last_success_at: src.last_success_at,
                     last_error: src.last_error,
                 }
             })
@@ -308,10 +315,44 @@ pub async fn search_records(
     let expiring_within_days = input.expiring_within_days;
     let ctx = ro_ctx(deps, auth);
     let expiring_only = query.is_none() && expiring_within_days.is_some();
-    // `expiring_soon` holds only active records.
-    let rows = if let Some(days) = expiring_within_days
+    let shared_with = input
+        .shared_with
+        .as_deref()
+        .map(|name| normalize_member_role(name, "shared_with"))
+        .transpose()?;
+    reject_if(
+        shared_with.is_some()
+            && (query.is_some()
+                || input.kind.is_some()
+                || space.is_some()
+                || prefix.is_some()
+                || tags.is_some()
+                || expiring_within_days.is_some()
+                || input.include_overdue.is_some()
+                || input.include_archived.is_some()),
+        "`shared_with` is only valid with `limit` and `offset`.",
+    )?;
+    let sharing = shared_with.is_some();
+    // `expiring_soon` holds only active records, and no past travel.
+    let rows = if let Some(person) = shared_with {
+        let person = (person != auth.db_role).then_some(person);
+        deps.pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    shared_with_person(
+                        tx,
+                        person.as_ref(),
+                        i64::from(end - offset) + 1,
+                        i64::from(offset),
+                    )
+                    .await
+                })
+            })
+            .await?
+    } else if let Some(days) = expiring_within_days
         && query.is_none()
         && !include_archived
+        && input.include_overdue != Some(true)
     {
         deps.pools
             .with_user_tx(&ctx, move |tx| {
@@ -404,7 +445,9 @@ pub async fn search_records(
                 archived_at: r.archived_at,
                 updated_by: (!expiring_only).then_some(r.updated_by),
                 score: r.score,
-                match_type: if expiring_only {
+                match_type: if sharing {
+                    "shared".to_string()
+                } else if expiring_only {
                     "expiring".to_string()
                 } else {
                     r.match_type.unwrap_or_default()
@@ -535,18 +578,29 @@ pub async fn get_record(
         deps.pools
             .with_user_tx(&ctx, move |tx| Box::pin(history::list(tx, id)))
             .await?
-            .map(|history| {
-                history
+            .map(|history| Versions {
+                versions_has_more: history.has_more,
+                hidden_earlier_versions: history.hidden_earlier_versions,
+                versions: history
                     .versions
                     .into_iter()
-                    .map(|v| VersionEntry {
-                        version: v.version,
-                        changed_at: v.changed_at,
-                        changed_by: v.changed_by,
-                        change_reason: v.change_reason,
-                        changed_fields: v.changed_fields,
+                    .map(|v| {
+                        let (mime_type, size_bytes) = v
+                            .contents
+                            .map_or((None, None), |file| (file.mime_type, file.size_bytes));
+                        VersionEntry {
+                            version: v.version,
+                            title: v.title,
+                            changed_at: v.changed_at,
+                            changed_by: v.changed_by,
+                            actor_app: v.actor_app,
+                            mime_type,
+                            size_bytes,
+                            change_reason: v.change_reason,
+                            changed_fields: v.changed_fields,
+                        }
                     })
-                    .collect()
+                    .collect(),
             })
     } else {
         None
@@ -608,6 +662,13 @@ pub async fn get_record(
         sensitive: rec.sensitive,
         needs_approval: text.is_none(),
         text,
+        contents: rec
+            .file
+            .and_then(|file| file.contents)
+            .map(|contents| FileContentsInfo {
+                description: None,
+                ..contents.into()
+            }),
         tags: rec.tags,
         external_key: rec.external_key,
         starts_on: rec.starts_on,

@@ -757,7 +757,7 @@ max_initial_messages = 25
 
     pub async fn download_raw(&self, jwt: &str, file_id: Uuid) -> Result<Response> {
         let gf = self
-            .tool_ok(jwt, "get_file", json!({ "file_id": file_id.to_string() }))
+            .tool_ok(jwt, "get_file", json!({ "id": file_id.to_string() }))
             .await?;
         let (name, value) = json_str(&gf, "raw_download_header")?
             .split_once(": ")

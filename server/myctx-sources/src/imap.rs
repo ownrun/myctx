@@ -70,6 +70,8 @@ pub struct ImapSearchRequest {
     pub since: Option<Date>,
     /// Exclusive upper date bound (`IMAP BEFORE DD-Mon-YYYY`).
     pub before: Option<Date>,
+    /// Only messages with a lower UID, to go on after a page. Pages are cut by UID, not by date.
+    pub before_uid: Option<ImapUid>,
     /// Restrict to unread messages (`IMAP UNSEEN`).
     pub unseen_only: bool,
     /// Maximum newest matching messages to return (`1..=30`, default `15`).
@@ -361,6 +363,7 @@ impl ImapTransport for LiveImapTransport {
 
             let mut matched_uids: Vec<ImapUid> =
                 uid_set.into_iter().filter_map(ImapUid::new).collect();
+            matched_uids.retain(|uid| req.before_uid.is_none_or(|before| *uid < before));
             matched_uids.sort_unstable();
             matched_uids.reverse();
             let total_matches = matched_uids.len();
@@ -1479,6 +1482,7 @@ mod tests {
             subject: Some("Tax Notice".to_string()),
             since: Some(jiff::civil::date(2026, 1, 5)),
             before: Some(jiff::civil::date(2026, 12, 31)),
+            before_uid: None,
             unseen_only: true,
             limit: 15,
         };

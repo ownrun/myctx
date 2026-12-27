@@ -395,7 +395,7 @@ Archiving does not take away access. Everyone with `read` can still open the rec
 
 These still work: changing or removing existing shares, making it sensitive or ordinary, deleting it, and linking from it to another document as an assistant. The console refuses that last one.
 
-Archiving a document leaves its files active. On the page of the document, the console offers to archive them too.
+Archiving a document leaves its files active. On the page of the document, the console offers to archive them too. An assistant can name them in the same call.
 
 <a name="links-between-documents"></a>
 <a name="47-links-between-documents"></a>
@@ -600,12 +600,13 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
 | `manage_record`: archive, restore, make sensitive | `context:write` for documents, `vault:write` for files |
 | `manage_record`: move | The same, plus `sharing:write` |
+| `manage_record` with attached files | The same for each of them. All change or none, and only files that the person owns |
 | `manage_record_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: list | `context:read` |
 | `manage_circle`: create | `context:write` |
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
-| `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file |
+| `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file. With several records, for each one, and one refusal changes none |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |
@@ -629,6 +630,7 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 | List archived circles | Only for their owners | For every member |
 | Link from an archived document | Refused | Allowed |
 | Sync a mail source set to manual | Allowed | Refused |
+| Delete a source, or choose its folders and rules | Available | Not available |
 
 <a name="links-uploads-and-background-work"></a>
 

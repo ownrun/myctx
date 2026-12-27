@@ -472,7 +472,7 @@ pub async fn circles_and_acls(
     // The answer offers the attached file. Nobody sees it with the document alone.
     assert_eq!(
         shared["files_not_shared"],
-        json!({ "count": 1, "files": [{ "id": acl_file_id, "filename": "acl-scan.pdf" }] })
+        json!({ "count": 1, "files": [{ "id": acl_file_id, "filename": "acl-scan.pdf", "revision": 1 }] })
     );
 
     let bob_read_document = env
@@ -492,7 +492,7 @@ pub async fn circles_and_acls(
     env.tool_err(
         bob_jwt,
         "get_file",
-        json!({ "file_id": acl_file_id }),
+        json!({ "id": acl_file_id }),
         "NOT_FOUND",
     )
     .await?;

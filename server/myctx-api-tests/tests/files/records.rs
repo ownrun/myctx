@@ -107,7 +107,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     assert!(alone.get("document_id").is_none());
     let shared = add(&jwt, json!({"space": "family"})).await?;
     assert_eq!(shared["space"], "family");
-    env.tool_ok(&bob_jwt, "get_file", json!({"file_id": shared["id"]}))
+    env.tool_ok(&bob_jwt, "get_file", json!({"id": shared["id"]}))
         .await?;
 
     // Without a space it stays private, also on a document that others see, and the answer says who misses it.
@@ -137,7 +137,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     env.tool_err(
         &bob_jwt,
         "get_file",
-        json!({"file_id": ticket["id"]}),
+        json!({"id": ticket["id"]}),
         "NOT_FOUND",
     )
     .await?;
@@ -452,9 +452,7 @@ pub async fn download_links_stop(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
     let link = async |file: &Value| {
-        let found = env
-            .tool_ok(&jwt, "get_file", json!({"file_id": file}))
-            .await?;
+        let found = env.tool_ok(&jwt, "get_file", json!({"id": file})).await?;
         let token = json_str(&found, "raw_download_header")?;
         anyhow::Ok(token.replace("Authorization: ", ""))
     };
