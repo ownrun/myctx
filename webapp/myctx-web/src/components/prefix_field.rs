@@ -14,7 +14,6 @@ static NEXT_FIELD_ID: AtomicU64 = AtomicU64::new(1);
 pub struct KnownPrefixes {
     pub list: Signal<Vec<PrefixSummary>>,
     /// Load them again. Run it after a record got another prefix.
-    #[allow(dead_code, reason = "for the pages that change the prefix of a record")]
     pub reload: Callback<()>,
 }
 
