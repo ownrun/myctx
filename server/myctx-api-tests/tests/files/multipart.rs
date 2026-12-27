@@ -12,10 +12,9 @@ use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
 use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::{DbPools, TxContext};
-use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_files::{
-    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, commit_staged_upload,
-    run_keys_drain_uploads,
+    CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
+    commit_staged_upload, run_keys_drain_uploads,
 };
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
@@ -1745,7 +1744,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
     )
     .await;
     match late_res {
-        Err(AppError::Upload { code, .. }) => {
+        Err(UploadError::Coded { code, .. }) => {
             assert_eq!(code, UploadErrorCode::UploadAborted);
         }
         other => anyhow::bail!("expected 409 UPLOAD_ABORTED for late publisher, got: {other:?}"),

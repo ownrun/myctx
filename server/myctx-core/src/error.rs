@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use myctx_types::blob::BlobError;
 use myctx_types::{
     AgeRecipientError, AgentNameError, AllowedEmailError, AuditReasonError, AuthScope,
@@ -63,73 +65,7 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct McpErrorEnvelope {
-    pub error: McpErrorPayload,
-}
-
-#[derive(Debug, Serialize)]
-pub struct McpErrorPayload {
-    pub code: ErrorCode,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
-}
-
-/// Stable machine-readable reasons returned to upload clients.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum UploadErrorCode {
-    AlreadyCommitted,
-    ChecksumMismatch,
-    CompletionInProgress,
-    GenerationRevoked,
-    IncompleteUpload,
-    InvalidPartLength,
-    InvalidPartNumber,
-    LeaseExpired,
-    MultipartUnsupportedStore,
-    OutOfOrderPart,
-    PartAlreadyUploaded,
-    PartInFlight,
-    TooManyOpenUploads,
-    UploadAborted,
-    UploadConflict,
-    UploadInitializing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UploadErrorKind {
-    InvalidInput,
-    Conflict,
-    LimitExceeded,
-    ChecksumMismatch,
-}
-
-impl UploadErrorCode {
-    pub fn kind(self) -> UploadErrorKind {
-        match self {
-            Self::InvalidPartLength
-            | Self::InvalidPartNumber
-            | Self::IncompleteUpload
-            | Self::MultipartUnsupportedStore => UploadErrorKind::InvalidInput,
-            Self::ChecksumMismatch => UploadErrorKind::ChecksumMismatch,
-            Self::TooManyOpenUploads => UploadErrorKind::LimitExceeded,
-            Self::AlreadyCommitted
-            | Self::CompletionInProgress
-            | Self::GenerationRevoked
-            | Self::LeaseExpired
-            | Self::OutOfOrderPart
-            | Self::PartAlreadyUploaded
-            | Self::PartInFlight
-            | Self::UploadAborted
-            | Self::UploadConflict
-            | Self::UploadInitializing => UploadErrorKind::Conflict,
-        }
-    }
-}
-
-/// Unified application error shared across `db`, `oauth`, `mcp`, and `files`.
+/// Unified application error shared across `db`, `oauth`, `mcp`, `sources`, `store`, and `files`.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("{message}")]
@@ -159,13 +95,6 @@ pub enum AppError {
 
     #[error("{0}")]
     Conflict(String),
-
-    #[error("{message}")]
-    Upload {
-        code: UploadErrorCode,
-        message: String,
-        details: Option<Value>,
-    },
 
     #[error("{0}")]
     PayloadTooLarge(String),
@@ -209,26 +138,6 @@ impl AppError {
 
     pub fn tool_with_details(code: ErrorCode, message: impl Into<String>, details: Value) -> Self {
         Self::Tool {
-            code,
-            message: message.into(),
-            details: Some(details),
-        }
-    }
-
-    pub fn upload(code: UploadErrorCode, message: impl Into<String>) -> Self {
-        Self::Upload {
-            code,
-            message: message.into(),
-            details: None,
-        }
-    }
-
-    pub fn upload_with_details(
-        code: UploadErrorCode,
-        message: impl Into<String>,
-        details: Value,
-    ) -> Self {
-        Self::Upload {
             code,
             message: message.into(),
             details: Some(details),
@@ -517,55 +426,52 @@ impl AppError {
         }
     }
 
-    pub fn mcp_error_payload(&self) -> McpErrorEnvelope {
-        let (code, message, details) = match self {
-            Self::Tool {
-                code,
-                message,
-                details,
-            } => (*code, message.clone(), details.clone()),
-            Self::Validation(err) => (ErrorCode::InvalidInput, err.to_string(), None),
-            Self::BadRequest(msg) | Self::UnprocessableEntity(msg) => {
-                (ErrorCode::InvalidInput, msg.clone(), None)
+    /// Machine-readable error code for protocol responses.
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::Tool { code, .. } => *code,
+            Self::Validation(_)
+            | Self::BadRequest(_)
+            | Self::UnprocessableEntity(_)
+            | Self::PayloadTooLarge(_)
+            | Self::UnsupportedMediaType(_) => ErrorCode::InvalidInput,
+            Self::Unauthorized(_) | Self::Forbidden(_) => ErrorCode::SpaceAccessDenied,
+            Self::NotFound(_) | Self::Gone(_) => ErrorCode::NotFound,
+            Self::Conflict(_) => ErrorCode::ExternalKeyConflict,
+            Self::TooManyRequests(_) => ErrorCode::LockTimeout,
+            Self::BadGateway(_) | Self::ServiceUnavailable(_) => ErrorCode::QueryTimeout,
+            Self::Database(_) | Self::Io(_) | Self::Internal(_) => ErrorCode::InternalError,
+        }
+    }
+
+    /// Safe client-facing message that never exposes internal database, I/O, or anyhow causes.
+    pub fn public_message(&self) -> Cow<'_, str> {
+        match self {
+            Self::Tool { message, .. }
+            | Self::BadRequest(message)
+            | Self::Unauthorized(message)
+            | Self::Forbidden(message)
+            | Self::NotFound(message)
+            | Self::Gone(message)
+            | Self::Conflict(message)
+            | Self::PayloadTooLarge(message)
+            | Self::UnsupportedMediaType(message)
+            | Self::UnprocessableEntity(message)
+            | Self::TooManyRequests(message)
+            | Self::ServiceUnavailable(message)
+            | Self::BadGateway(message) => Cow::Borrowed(message),
+            Self::Validation(err) => Cow::Owned(err.to_string()),
+            Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
+                Cow::Borrowed("An internal server error occurred.")
             }
-            Self::Unauthorized(msg) | Self::Forbidden(msg) => {
-                (ErrorCode::SpaceAccessDenied, msg.clone(), None)
-            }
-            Self::NotFound(msg) | Self::Gone(msg) => (ErrorCode::NotFound, msg.clone(), None),
-            Self::Conflict(msg) => (ErrorCode::ExternalKeyConflict, msg.clone(), None),
-            Self::Upload {
-                code,
-                message,
-                details,
-            } => {
-                let code = match code.kind() {
-                    UploadErrorKind::InvalidInput | UploadErrorKind::ChecksumMismatch => {
-                        ErrorCode::InvalidInput
-                    }
-                    UploadErrorKind::Conflict => ErrorCode::ExternalKeyConflict,
-                    UploadErrorKind::LimitExceeded => ErrorCode::LockTimeout,
-                };
-                (code, message.clone(), details.clone())
-            }
-            Self::PayloadTooLarge(msg) | Self::UnsupportedMediaType(msg) => {
-                (ErrorCode::InvalidInput, msg.clone(), None)
-            }
-            Self::TooManyRequests(msg) => (ErrorCode::LockTimeout, msg.clone(), None),
-            Self::BadGateway(msg) | Self::ServiceUnavailable(msg) => {
-                (ErrorCode::QueryTimeout, msg.clone(), None)
-            }
-            Self::Database(_) | Self::Io(_) | Self::Internal(_) => (
-                ErrorCode::InternalError,
-                "An internal server error occurred.".to_string(),
-                None,
-            ),
-        };
-        McpErrorEnvelope {
-            error: McpErrorPayload {
-                code,
-                message,
-                details,
-            },
+        }
+    }
+
+    /// Optional structured error details attached to typed tool errors.
+    pub fn details(&self) -> Option<&Value> {
+        match self {
+            Self::Tool { details, .. } => details.as_ref(),
+            _ => None,
         }
     }
 }

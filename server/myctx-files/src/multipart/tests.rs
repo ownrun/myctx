@@ -7,7 +7,7 @@ use myctx_config::{
     DEFAULT_S3_PROVIDER_MAX_PART_BYTES, DEFAULT_S3_REQUEST_TIMEOUT, EncryptionMode, FilesConfig,
     GenerationConfig, RecipientPolicy, S3SseMode, S3StoreConfig, StoreEncryptionConfig,
 };
-use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{
     AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId,
     UserId, Username,
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::types::{is_definite_business_rejection, is_definite_complete_rejection};
 use super::*;
+use crate::error::{UploadError, UploadErrorCode};
 
 fn test_s3_config(
     max_part: u64,
@@ -200,7 +201,7 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
         .context("local store must reject multipart init")?;
     assert!(matches!(
         err,
-        AppError::Upload {
+        UploadError::Coded {
             code: UploadErrorCode::MultipartUnsupportedStore,
             ..
         }
@@ -211,33 +212,34 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
 
 #[test]
 fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
-    assert!(is_definite_business_rejection(&AppError::Forbidden(
-        "no".to_string()
+    assert!(is_definite_business_rejection(&UploadError::coded(
+        UploadErrorCode::UploadAborted,
+        "aborted"
     )));
-    assert!(is_definite_business_rejection(&AppError::Conflict(
-        "archived".to_string()
+    assert!(is_definite_business_rejection(&UploadError::App(
+        AppError::Forbidden("no".to_string())
     )));
-    assert!(is_definite_business_rejection(&AppError::tool(
-        ErrorCode::DocumentArchived,
-        "archived"
+    assert!(is_definite_business_rejection(&UploadError::App(
+        AppError::Conflict("archived".to_string())
     )));
-    assert!(!is_definite_business_rejection(
-        &AppError::ServiceUnavailable("busy".to_string())
-    ));
-    assert!(!is_definite_business_rejection(&AppError::tool(
-        ErrorCode::QueryTimeout,
-        "timeout"
+    assert!(is_definite_business_rejection(&UploadError::App(
+        AppError::tool(ErrorCode::DocumentArchived, "archived")
     )));
-    assert!(!is_definite_business_rejection(&AppError::tool(
-        ErrorCode::LockTimeout,
-        "lock"
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        AppError::ServiceUnavailable("busy".to_string())
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        AppError::tool(ErrorCode::QueryTimeout, "timeout")
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        AppError::tool(ErrorCode::LockTimeout, "lock")
     )));
     // The person can give another approval while the contents wait.
-    assert!(!is_definite_business_rejection(
-        &AppError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
-    ));
-    assert!(!is_definite_business_rejection(&AppError::Internal(
-        anyhow::anyhow!("boom")
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        AppError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
+    )));
+    assert!(!is_definite_business_rejection(&UploadError::App(
+        AppError::Internal(anyhow::anyhow!("boom"))
     )));
 }
 

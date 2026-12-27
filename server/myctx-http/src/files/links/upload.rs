@@ -316,7 +316,7 @@ async fn upload_from_link(
                 limit,
             )
             .await
-            .map_err(|err| budget.stream_error(maximum, err))?;
+            .map_err(|err| crate::files::upload_stream_error(budget, maximum, err))?;
             (
                 ParsedUpload {
                     filename,

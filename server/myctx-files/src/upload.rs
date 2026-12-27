@@ -3,8 +3,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_config::FilesConfig;
-use myctx_core::db::{DbPools, TxContext, add_blob};
-use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
+use myctx_core::db::{DbPools, TxContext, add_blob, roll_back};
+use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_store::files::{CannotSee, cannot_see};
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::error::{UploadError, UploadErrorCode};
 use crate::multipart::acquire_upload_advisory_lock;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 
@@ -329,14 +330,29 @@ pub async fn commit_staged_upload(
     params: CommitUploadParams,
     staged: BlobPutResult,
     reserved: Option<VersionUuid>,
-) -> Result<UploadedFileResult, AppError> {
-    let origin = reserved.map_or(UploadOrigin::Direct, UploadOrigin::Multipart);
-    commit_upload(pools, write_ctx, params, staged, origin).await
+) -> Result<UploadedFileResult, UploadError> {
+    let Some(version) = reserved else {
+        return commit_upload(pools, write_ctx, params, staged, UploadOrigin::Direct)
+            .await
+            .map_err(UploadError::App);
+    };
+    let mut tx = pools.begin_user_tx(write_ctx).await?;
+    let published = match publish_multipart_upload(&mut tx, params, staged, version).await {
+        Ok(val) => {
+            tx.commit().await.map_err(AppError::from_sqlx)?;
+            val
+        }
+        Err(err) => {
+            roll_back(tx).await;
+            return Err(err);
+        }
+    };
+    pools.wake_file_indexing();
+    Ok(published)
 }
 
 pub(crate) enum UploadOrigin {
     Direct,
-    Multipart(VersionUuid),
     Link { attempt: Uuid, target: Option<Uuid> },
 }
 
@@ -356,11 +372,51 @@ pub(crate) async fn commit_upload(
     Ok(published)
 }
 
+async fn publish_multipart_upload(
+    tx: &mut Transaction<'_, Postgres>,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    version: VersionUuid,
+) -> Result<UploadedFileResult, UploadError> {
+    acquire_upload_advisory_lock(tx, version).await?;
+    let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
+        .bind(version.as_uuid())
+        .bind(staged.blob_ref.to_uri())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    if !publishable {
+        return Err(UploadError::coded(
+            UploadErrorCode::UploadAborted,
+            "Upload session is no longer publishable.",
+        ));
+    }
+    publish_version(tx, params, staged, version)
+        .await
+        .map_err(UploadError::App)
+}
+
 async fn publish_upload(
     tx: &mut Transaction<'_, Postgres>,
     params: CommitUploadParams,
     staged: BlobPutResult,
     origin: UploadOrigin,
+) -> Result<UploadedFileResult, AppError> {
+    let version = match origin {
+        UploadOrigin::Direct => VersionUuid::now_v7(),
+        UploadOrigin::Link { attempt, target } => {
+            crate::capability::spend(tx, target, attempt).await?;
+            VersionUuid::now_v7()
+        }
+    };
+    publish_version(tx, params, staged, version).await
+}
+
+async fn publish_version(
+    tx: &mut Transaction<'_, Postgres>,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    version: VersionUuid,
 ) -> Result<UploadedFileResult, AppError> {
     let CommitUploadParams {
         place,
@@ -368,30 +424,6 @@ async fn publish_upload(
         description,
         mime_type,
     } = params;
-    let version = match origin {
-        UploadOrigin::Direct => VersionUuid::now_v7(),
-        UploadOrigin::Link { attempt, target } => {
-            crate::capability::spend(tx, target, attempt).await?;
-            VersionUuid::now_v7()
-        }
-        UploadOrigin::Multipart(version) => {
-            acquire_upload_advisory_lock(tx, version).await?;
-            let publishable: bool =
-                sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
-                    .bind(version.as_uuid())
-                    .bind(staged.blob_ref.to_uri())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-            if !publishable {
-                return Err(AppError::upload(
-                    UploadErrorCode::UploadAborted,
-                    "Upload session is no longer publishable.",
-                ));
-            }
-            version
-        }
-    };
     add_blob(tx, &staged).await?;
     let document_id = place.attach_to();
     match place {
@@ -555,7 +587,7 @@ pub async fn store_direct_upload(
     )
     .with_credential_id(auth.credential_id.clone());
     write_ctx.secret_client.clone_from(&auth.secret_client);
-    let result = commit_staged_upload(
+    let result = commit_upload(
         pools,
         &write_ctx,
         CommitUploadParams {
@@ -565,7 +597,7 @@ pub async fn store_direct_upload(
             mime_type,
         },
         staged,
-        None,
+        UploadOrigin::Direct,
     )
     .await?;
 

@@ -230,7 +230,8 @@ pub fn app_error_response(err: AppError) -> Response {
         AppError::Validation(_) => Some(ErrorCode::InvalidInput.slug().to_string()),
         _ => None,
     };
-    let payload = err.mcp_error_payload();
+    let message = err.public_message().into_owned();
+    let details = err.details().cloned();
     if matches!(err, AppError::BadGateway(_)) {
         tracing::warn!(error = %err, "upstream connector request failed");
     } else if matches!(err, AppError::Io(_) | AppError::Internal(_)) {
@@ -242,10 +243,10 @@ pub fn app_error_response(err: AppError) -> Response {
         status,
         &ApiErrorEnvelope {
             error: ApiErrorBody {
-                message: payload.error.message,
+                message,
                 code: code.clone(),
                 reauth_url: None,
-                details: payload.error.details,
+                details,
             },
             code,
         },

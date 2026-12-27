@@ -414,7 +414,11 @@ pub async fn parse_and_stage_multipart_upload(
         {
             tracing::warn!(error = %err, "failed to delete staged blob");
         }
-        return Err(opts.budget.stream_error(opts.max_bytes, err));
+        return Err(crate::files::upload_stream_error(
+            opts.budget,
+            opts.max_bytes,
+            err,
+        ));
     }
 
     let Some(file) = file else {

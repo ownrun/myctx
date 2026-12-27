@@ -598,10 +598,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let Err(over_err) = normalize_attachment_indices(&[0; 65]) else {
         anyhow::bail!("expected invalid input for > 64 attachment_indices");
     };
-    assert_eq!(
-        over_err.mcp_error_payload().error.code,
-        ErrorCode::InvalidInput
-    );
+    assert_eq!(over_err.code(), ErrorCode::InvalidInput);
 
     // 2. Email with: [0] tool.exe (non-importable), [1] logo.png (inline), [2] receipt.pdf (regular)
     let raw_multi = concat!(
@@ -662,10 +659,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let Err(oor_err) = parse_email_for_import(raw_multi.as_bytes(), None, Some(&[3]), 1024) else {
         anyhow::bail!("expected invalid input for out-of-range attachment index");
     };
-    assert_eq!(
-        oor_err.mcp_error_payload().error.code,
-        ErrorCode::InvalidInput
-    );
+    assert_eq!(oor_err.code(), ErrorCode::InvalidInput);
     assert!(
         oor_err.to_string().contains("Invalid attachment index"),
         "unexpected error message: {oor_err}"
@@ -682,10 +676,7 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     else {
         anyhow::bail!("expected invalid input for index 0 on email without attachments");
     };
-    assert_eq!(
-        plain_oor.mcp_error_payload().error.code,
-        ErrorCode::InvalidInput
-    );
+    assert_eq!(plain_oor.code(), ErrorCode::InvalidInput);
     assert!(plain_oor.to_string().contains("Invalid attachment index"));
 
     // Backward-compatible None preserves save_attachments (None/true -> all importable, false -> none)
@@ -1425,10 +1416,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     let Err(empty_err) = ThreadMessages::parse(&[]) else {
         anyhow::bail!("expected invalid input for empty messages");
     };
-    assert_eq!(
-        empty_err.mcp_error_payload().error.code,
-        ErrorCode::InvalidInput
-    );
+    assert_eq!(empty_err.code(), ErrorCode::InvalidInput);
 
     [(" ", 1, 1), ("Inbox", 0, 1), ("Inbox", 1, 0)]
         .into_iter()
@@ -1437,10 +1425,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
             else {
                 anyhow::bail!("accepted invalid message reference");
             };
-            assert_eq!(
-                error.mcp_error_payload().error.code,
-                ErrorCode::InvalidInput
-            );
+            assert_eq!(error.code(), ErrorCode::InvalidInput);
             anyhow::Ok(())
         })?;
 
@@ -1465,10 +1450,7 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     let Err(over_err) = ThreadMessages::parse(&over) else {
         anyhow::bail!("expected invalid input for an oversized thread");
     };
-    assert_eq!(
-        over_err.mcp_error_payload().error.code,
-        ErrorCode::InvalidInput
-    );
+    assert_eq!(over_err.code(), ErrorCode::InvalidInput);
 
     // Deduplicates exact duplicates and normalizes "inbox" -> "INBOX"
     let deduped = ThreadMessages::parse(&[
@@ -1509,9 +1491,6 @@ fn thread_messages_validate_bounds_and_deduplicate() -> Result<()> {
     ]) else {
         anyhow::bail!("expected invalid input for conflicting uidvalidity");
     };
-    assert_eq!(
-        conflict_err.mcp_error_payload().error.code,
-        ErrorCode::InvalidInput
-    );
+    assert_eq!(conflict_err.code(), ErrorCode::InvalidInput);
     Ok(())
 }

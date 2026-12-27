@@ -15,6 +15,7 @@ use axum::routing::{delete, get, post, put};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext, UploadBudget, UploadTarget};
 use myctx_core::error::AppError;
+use myctx_files::UploadError;
 use myctx_files::multipart::{MultipartCaller, MultipartInitInput};
 use myctx_files::upload::{
     CommitUploadParams, PlaceRequest, UploadPlace, UploadedFileResult, commit_staged_upload,
@@ -108,7 +109,7 @@ fn parse_upload_id(raw: &str) -> Result<UploadUuid, ApiErr> {
     })
 }
 
-fn console_multipart_err(err: AppError) -> Response {
+fn console_multipart_err(err: impl Into<UploadError>) -> Response {
     let mut resp = multipart_error_response(err);
     apply_json_security_headers(resp.headers_mut());
     resp
@@ -417,7 +418,7 @@ async fn commit_single_shot_upload(
     write_ctx: TxContext,
     place: UploadPlace,
     parsed: ParsedSingleShotUpload,
-) -> Result<UploadedFileResult, AppError> {
+) -> Result<UploadedFileResult, UploadError> {
     // Intentionally do NOT delete `parsed.staged` on `commit_staged_upload` errors:
     // a lost PostgreSQL commit acknowledgement returns through the same error path
     // as a rollback, so eager deletion could destroy live ciphertext referenced by a

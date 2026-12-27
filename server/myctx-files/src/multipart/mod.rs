@@ -63,7 +63,6 @@ use std::sync::{Arc, Weak};
 use myctx_blobs::crypto::verify_gen_kek_commitment;
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
 use myctx_config::RecipientPolicy;
-use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_types::{GenerationCommitment, UploadUuid};
 use tokio::sync::OwnedMutexGuard;
 use zeroize::Zeroizing;
@@ -76,6 +75,7 @@ pub use self::types::{
 };
 use self::types::{UploadSessionRow, VerifiedSessionStore, release_fenced_lease_on_pool};
 use crate::FileTransfers;
+use crate::error::{UploadError, UploadErrorCode};
 
 impl FileTransfers {
     /// Returns `true` when the active `default_store` is a writable S3 store capable of
@@ -107,15 +107,15 @@ impl FileTransfers {
         &self,
         session: &UploadSessionRow,
         require_writable_policy: bool,
-    ) -> Result<VerifiedSessionStore, AppError> {
+    ) -> Result<VerifiedSessionStore, UploadError> {
         let Some(ref registry) = self.registry else {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "S3 store registry is not available for this upload session.",
             ));
         };
         let Some(s3_store) = registry.s3_store(&session.store_name) else {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is no longer configured on this server.",
             ));
@@ -124,7 +124,7 @@ impl FileTransfers {
             && s3_store.store_config().encryption.recipient_policy
                 == RecipientPolicy::LegacyReadOnly
         {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store is read-only and cannot accept multipart writes.",
             ));
@@ -133,26 +133,26 @@ impl FileTransfers {
         let runtime = s3_store.key_runtime();
         let store_id = runtime.store_id();
         if store_id != session.store_id {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload store_id no longer matches live store configuration.",
             ));
         }
         let gen_id = u32::try_from(session.gen_id).map_err(|_out_of_range| {
-            AppError::upload(
+            UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload generation id is invalid.",
             )
         })?;
         let Some(gen_kek) = runtime.gen_kek(gen_id) else {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload encryption generation has been revoked.",
             ));
         };
         let expected_commitment =
             GenerationCommitment::try_new(&session.gen_commitment).map_err(|_invalid| {
-                AppError::upload(
+                UploadError::coded(
                     UploadErrorCode::GenerationRevoked,
                     "Upload generation commitment is invalid.",
                 )
@@ -160,7 +160,7 @@ impl FileTransfers {
         if !verify_gen_kek_commitment(store_id, gen_id, gen_kek, &expected_commitment)
             .map_err(anyhow::Error::from)?
         {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::GenerationRevoked,
                 "Upload encryption generation commitment no longer matches live runtime.",
             ));

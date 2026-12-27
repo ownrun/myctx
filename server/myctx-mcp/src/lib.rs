@@ -23,6 +23,8 @@ use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, tool, tool_handler, tool_router};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::schema::approvals::CreateApprovalLinkInput;
 use crate::schema::documents::{GetDocumentInput, OrientInput, SearchDocumentsInput};
@@ -38,6 +40,29 @@ use crate::schema::sources::{
 use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 use crate::tools::ToolDeps;
 
+#[derive(Debug, Serialize)]
+pub struct McpErrorEnvelope {
+    pub error: McpErrorPayload,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpErrorPayload {
+    pub code: ErrorCode,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
+
+pub fn mcp_error_payload(err: &AppError) -> McpErrorEnvelope {
+    McpErrorEnvelope {
+        error: McpErrorPayload {
+            code: err.code(),
+            message: err.public_message().into_owned(),
+            details: err.details().cloned(),
+        },
+    }
+}
+
 trait AppErrorMcpExt {
     fn to_mcp_call_result(&self) -> CallToolResult;
 }
@@ -45,7 +70,7 @@ trait AppErrorMcpExt {
 impl AppErrorMcpExt for AppError {
     fn to_mcp_call_result(&self) -> CallToolResult {
         self.log_hidden_cause();
-        let mut envelope = self.mcp_error_payload();
+        let mut envelope = mcp_error_payload(self);
         // The console shows the same errors to people, so only assistants get the tool name.
         if matches!(
             self,
@@ -879,6 +904,52 @@ mod tests {
             assert_eq!(text.contains("orient"), hinted, "{code:?}");
             anyhow::Ok(())
         })
+    }
+
+    #[test]
+    fn mcp_error_payload_preserves_wire_json_shape() -> anyhow::Result<()> {
+        let plain =
+            serde_json::to_value(mcp_error_payload(&AppError::NotFound("Missing.".into())))?;
+        assert_eq!(
+            plain,
+            serde_json::json!({
+                "error": {
+                    "code": "NOT_FOUND",
+                    "message": "Missing."
+                }
+            })
+        );
+
+        let with_details =
+            serde_json::to_value(mcp_error_payload(&AppError::insufficient_scope(&[
+                myctx_types::AuthScope::ContextWrite,
+            ])))?;
+        assert_eq!(
+            with_details,
+            serde_json::json!({
+                "error": {
+                    "code": "INSUFFICIENT_SCOPE",
+                    "message": "Token lacks required scope(s): context:write.",
+                    "details": {
+                        "required_scopes": ["context:write"]
+                    }
+                }
+            })
+        );
+
+        let hidden = serde_json::to_value(mcp_error_payload(&AppError::Internal(
+            anyhow::anyhow!("secret db detail"),
+        )))?;
+        assert_eq!(
+            hidden,
+            serde_json::json!({
+                "error": {
+                    "code": "INTERNAL_ERROR",
+                    "message": "An internal server error occurred."
+                }
+            })
+        );
+        Ok(())
     }
 
     #[test]

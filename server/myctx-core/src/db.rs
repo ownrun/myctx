@@ -130,13 +130,6 @@ impl UploadBudget {
         }
         Ok(())
     }
-
-    pub fn stream_error(&self, maximum: u64, err: AppError) -> AppError {
-        if matches!(err, AppError::PayloadTooLarge(_)) && self.file_limit(maximum) < maximum {
-            return AppError::quota_exceeded(QuotaResource::FileBytes);
-        }
-        err
-    }
 }
 
 /// Clear the role, all settings and locks before a connection returns to the pool. `RESET ALL`

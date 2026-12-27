@@ -1,5 +1,6 @@
 pub mod capability;
 pub mod download;
+pub mod error;
 pub mod gc;
 pub mod migrate;
 pub mod multipart;
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 pub use capability::{DownloadCap, FileLinks, MintUploadRequest, UploadCap, UploadState};
+pub use error::{UploadError, UploadErrorCode, UploadErrorKind};
 pub use gc::{
     GC_GRACE_PERIOD, GcBlobsOptions, GcBlobsReport, GcStats, StoreGcReport,
     min_safe_gc_grace_period, run_gc_blobs, run_gc_blobs_with_options, sweep_unreferenced_blobs,

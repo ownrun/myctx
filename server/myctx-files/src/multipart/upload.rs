@@ -11,7 +11,7 @@ use myctx_blobs::crypto::{
 };
 use myctx_blobs::s3::{CompletedPart, S3Error};
 use myctx_blobs::s3_store::S3EncryptedBlobStore;
-use myctx_core::error::{AppError, UploadErrorCode};
+use myctx_core::error::AppError;
 use myctx_types::{
     BlobId, LCB2_CHUNK_BYTES, LCB2_FOOTER_BYTES, LCB2_FULL_RECORD_BYTES,
     LCB2_RECORD_OVERHEAD_BYTES, MultipartUploadStatus, StoreId, UploadFilename, UploadUuid,
@@ -28,6 +28,7 @@ use super::types::{
     PartHashOutcome, ProducerError, UploadSessionRow, VerifiedSessionStore,
     extend_fenced_lease_on_pool, map_s3_upload_part_error, parse_session_row,
 };
+use crate::error::{UploadError, UploadErrorCode};
 use crate::security::enforce_upload_mime_policy;
 
 struct ClaimedPartUpload {
@@ -74,7 +75,7 @@ impl FileTransfers {
         upload_id: UploadUuid,
         part_number: u32,
         mut body_stream: S,
-    ) -> Result<MultipartPartResponse, AppError>
+    ) -> Result<MultipartPartResponse, UploadError>
     where
         S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
     {
@@ -84,7 +85,7 @@ impl FileTransfers {
 
         // Step 1b: Fast-path in-process per-upload_id try_lock.
         let Some(_in_proc_guard) = self.try_acquire_in_process_lock(upload_id) else {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::PartInFlight,
                 "Another part upload for this session is already in progress.",
             ));
@@ -103,7 +104,7 @@ impl FileTransfers {
                 self.release_fenced_lease(upload_id, claimed.attempt_id, claimed.lease_epoch)
                     .await;
                 lease_guard.disarm();
-                return Err(err);
+                return Err(err.into());
             }
         };
 
@@ -148,7 +149,7 @@ impl FileTransfers {
         caller: &MultipartCaller,
         upload_id: UploadUuid,
         part_number: u32,
-    ) -> Result<(ClaimedPartUpload, LeaseGuard), AppError> {
+    ) -> Result<(ClaimedPartUpload, LeaseGuard), UploadError> {
         let mut tx = self
             .pools
             .main_pool()
@@ -161,73 +162,73 @@ impl FileTransfers {
             .await
             .map_err(AppError::from_sqlx)?;
         let Some(row) = row else {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(AppError::NotFound("Upload session not found.".to_string()).into());
         };
         let session = parse_session_row(&row)?;
         if session.user_id != caller.user_id {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(AppError::NotFound("Upload session not found.".to_string()).into());
         }
         if let Some(caller_hash) = caller.capability_token_hash
             && session.capability_token_hash != Some(caller_hash)
         {
-            return Err(AppError::NotFound("Upload session not found.".to_string()));
+            return Err(AppError::NotFound("Upload session not found.".to_string()).into());
         }
 
         match session.status {
             MultipartUploadStatus::Open => {}
             MultipartUploadStatus::Initializing => {
-                return Err(AppError::upload(
+                return Err(UploadError::coded(
                     UploadErrorCode::UploadInitializing,
                     "Upload session is still initializing.",
                 ));
             }
             MultipartUploadStatus::Completing => {
-                return Err(AppError::upload(
+                return Err(UploadError::coded(
                     UploadErrorCode::CompletionInProgress,
                     "Upload completion is already in progress.",
                 ));
             }
             MultipartUploadStatus::ObjectCommitted | MultipartUploadStatus::Published => {
-                return Err(AppError::upload(
+                return Err(UploadError::coded(
                     UploadErrorCode::AlreadyCommitted,
                     "Upload has already been committed.",
                 ));
             }
             MultipartUploadStatus::AbortRequested | MultipartUploadStatus::Aborted => {
-                return Err(AppError::upload(
+                return Err(UploadError::coded(
                     UploadErrorCode::UploadAborted,
                     "Upload session has been aborted.",
                 ));
             }
         }
         if session.is_expired {
-            return Err(AppError::Gone("Upload session has expired.".to_string()));
+            return Err(AppError::Gone("Upload session has expired.".to_string()).into());
         }
 
         let total_parts = session.total_parts_u32()?;
         let next_part = session.next_part_u32()?;
         if part_number < 1 || part_number > total_parts {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::InvalidPartNumber,
                 format!("Part number {part_number} is out of range (1..={total_parts})."),
             ));
         }
         if part_number < next_part {
-            return Err(AppError::upload_with_details(
+            return Err(UploadError::coded_with_details(
                 UploadErrorCode::PartAlreadyUploaded,
                 format!("Part {part_number} has already been uploaded."),
                 serde_json::json!({ "next_part_number": next_part }),
             ));
         }
         if part_number > next_part {
-            return Err(AppError::upload_with_details(
+            return Err(UploadError::coded_with_details(
                 UploadErrorCode::OutOfOrderPart,
                 format!("Expected part {next_part}, got {part_number}."),
                 serde_json::json!({ "next_part_number": next_part }),
             ));
         }
         if session.in_flight_part.is_some() && session.lease_active {
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::PartInFlight,
                 "This part is currently being uploaded by another request.",
             ));
@@ -287,7 +288,7 @@ impl FileTransfers {
         expected_pt_len: u64,
         body_stream: &mut S,
         lease_guard: &mut LeaseGuard,
-    ) -> Result<Part1HeadResult, AppError>
+    ) -> Result<Part1HeadResult, UploadError>
     where
         S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
     {
@@ -308,7 +309,7 @@ impl FileTransfers {
                         )
                         .await;
                         lease_guard.disarm();
-                        return Err(AppError::upload(
+                        return Err(UploadError::coded(
                             UploadErrorCode::InvalidPartLength,
                             format!("Part {part_number} exceeds expected {expected_pt_len} bytes."),
                         ));
@@ -319,7 +320,7 @@ impl FileTransfers {
                     self.release_fenced_lease(upload_id, claimed.attempt_id, claimed.lease_epoch)
                         .await;
                     lease_guard.disarm();
-                    return Err(err);
+                    return Err(err.into());
                 }
                 None => {
                     hit_eof = true;
@@ -332,7 +333,7 @@ impl FileTransfers {
             self.release_fenced_lease(upload_id, claimed.attempt_id, claimed.lease_epoch)
                 .await;
             lease_guard.disarm();
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::InvalidPartLength,
                 format!(
                     "Part {part_number} truncated: received {} bytes, expected {expected_pt_len} bytes.",
@@ -378,7 +379,7 @@ impl FileTransfers {
                         .await;
                 }
                 lease_guard.disarm();
-                return Err(err);
+                return Err(err.into());
             }
         };
 
@@ -398,7 +399,7 @@ impl FileTransfers {
         head: Part1HeadResult,
         mut body_stream: S,
         lease_guard: &mut LeaseGuard,
-    ) -> Result<UploadedPart, AppError>
+    ) -> Result<UploadedPart, UploadError>
     where
         S: Stream<Item = Result<Bytes, AppError>> + Send + Unpin,
     {
@@ -420,7 +421,7 @@ impl FileTransfers {
                 self.release_fenced_lease(upload_id, attempt_id, lease_epoch)
                     .await;
                 lease_guard.disarm();
-                return Err(err);
+                return Err(err.into());
             }
         };
 
@@ -430,7 +431,8 @@ impl FileTransfers {
             lease_guard.disarm();
             return Err(AppError::Internal(anyhow::anyhow!(
                 "open multipart upload missing encrypted_dek"
-            )));
+            ))
+            .into());
         };
         let (per_blob_dek, stream_key) = match unwrap_session_dek(
             &claimed.gen_kek,
@@ -451,7 +453,8 @@ impl FileTransfers {
                 lease_guard.disarm();
                 return Err(AppError::Internal(
                     err.context("failed preparing multipart session keys"),
-                ));
+                )
+                .into());
             }
         };
 
@@ -464,7 +467,8 @@ impl FileTransfers {
                 lease_guard.disarm();
                 return Err(AppError::Internal(anyhow::anyhow!(
                     "missing sha256_checkpoint on multipart part {part_number}"
-                )));
+                ))
+                .into());
             };
             match deserialize_sha256_checkpoint(cp) {
                 Ok(h) => h,
@@ -474,7 +478,8 @@ impl FileTransfers {
                     lease_guard.disarm();
                     return Err(AppError::Internal(anyhow::anyhow!(
                         "corrupt sha256_checkpoint on upload {upload_id}: {err}"
-                    )));
+                    ))
+                    .into());
                 }
             }
         };
@@ -513,15 +518,15 @@ impl FileTransfers {
             );
 
             // Helper closure to feed incoming plaintext slices and flush full non-last chunks.
-            let mut process_slice = |mut slice: &[u8]| -> Result<Vec<Bytes>, AppError> {
+            let mut process_slice = |mut slice: &[u8]| -> Result<Vec<Bytes>, UploadError> {
                 std::iter::from_fn(|| {
                     if slice.is_empty() {
                         return None;
                     }
-                    let mut next_record = || -> Result<Option<Bytes>, AppError> {
+                    let mut next_record = || -> Result<Option<Bytes>, UploadError> {
                         let next_total = total_read.saturating_add(slice.len() as u64);
                         if next_total > expected_pt_len {
-                            return Err(AppError::upload(
+                            return Err(UploadError::coded(
                                 UploadErrorCode::InvalidPartLength,
                                 format!(
                                     "Part {part_number} exceeds expected {expected_pt_len} bytes."
@@ -587,7 +592,7 @@ impl FileTransfers {
                                 std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()),
                             )
                             .await;
-                            return Err(ProducerError::Client(e));
+                            return Err(ProducerError::Client(e.into()));
                         }
                     };
                     if chunk.is_empty() {
@@ -624,7 +629,7 @@ impl FileTransfers {
                             {
                                 Ok(true) => {}
                                 Ok(false) => {
-                                    let err = AppError::upload(
+                                    let err = UploadError::coded(
                                         UploadErrorCode::LeaseExpired,
                                         "Part upload lease expired or was superseded during streaming; check upload status and retry.",
                                     );
@@ -653,7 +658,7 @@ impl FileTransfers {
 
             // EOF reached: verify exact byte length before emitting the final record of this part.
             if total_read != expected_pt_len {
-                let err = AppError::upload(
+                let err = UploadError::coded(
                     UploadErrorCode::InvalidPartLength,
                     format!(
                         "Part {part_number} truncated: received {total_read} bytes, expected {expected_pt_len} bytes."
@@ -667,9 +672,9 @@ impl FileTransfers {
                 return Err(ProducerError::Client(err));
             }
             if pending.is_empty() || total_emitted_pt + (pending.len() as u64) != expected_pt_len {
-                let err = AppError::Internal(anyhow::anyhow!(
+                let err = UploadError::App(AppError::Internal(anyhow::anyhow!(
                     "internal LCB2 part framing invariant violation"
-                ));
+                )));
                 send_stream_error(&tx_ct, std::io::Error::other(err.to_string())).await;
                 return Err(ProducerError::Client(err));
             }
@@ -680,7 +685,9 @@ impl FileTransfers {
                 Ok(r) => r,
                 Err(e) => {
                     send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                    return Err(ProducerError::Client(AppError::Internal(e)));
+                    return Err(ProducerError::Client(UploadError::App(AppError::Internal(
+                        e,
+                    ))));
                 }
             };
             if tx_ct.send(Ok(Bytes::from(final_rec))).await.is_err() {
@@ -701,7 +708,9 @@ impl FileTransfers {
                     Ok(f) => f,
                     Err(e) => {
                         send_stream_error(&tx_ct, std::io::Error::other(e.to_string())).await;
-                        return Err(ProducerError::Client(AppError::Internal(e)));
+                        return Err(ProducerError::Client(UploadError::App(AppError::Internal(
+                            e,
+                        ))));
                     }
                 };
                 if tx_ct
@@ -753,7 +762,8 @@ impl FileTransfers {
                     Ok(_) => Err(AppError::ServiceUnavailable(
                         "Object storage closed connection during part upload; please retry."
                             .to_string(),
-                    )),
+                    )
+                    .into()),
                 };
             }
         };
@@ -788,7 +798,7 @@ impl FileTransfers {
         spec: &PartFramingSpec,
         uploaded: UploadedPart,
         lease_guard: &mut LeaseGuard,
-    ) -> Result<MultipartPartResponse, AppError> {
+    ) -> Result<MultipartPartResponse, UploadError> {
         let upload_id = claimed.session.id;
         let part_number = uploaded.completed.part_number;
         let (checkpoint_bytes, computed_sha256) = match uploaded.hash {
@@ -839,7 +849,7 @@ impl FileTransfers {
 
         let Some(committed_row) = committed_row else {
             lease_guard.disarm();
-            return Err(AppError::upload(
+            return Err(UploadError::coded(
                 UploadErrorCode::LeaseExpired,
                 "Part upload lease expired or was superseded before commit; check upload status and retry.",
             ));
