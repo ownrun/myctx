@@ -717,6 +717,52 @@ async fn two_uploads_do_not_deadlock_on_the_quota() -> Result<()> {
     .await
 }
 
+// A save queues the record for the vectors and counts its size. An upload that has counted before can queue any
+// record without waiting for that save.
+#[tokio::test]
+async fn a_save_does_not_hold_a_job_while_it_waits_for_the_quota() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        db.admin
+            .execute("INSERT INTO context.embedding_users (user_id, include_files) SELECT id, true FROM context.users WHERE username = 'ana'")
+            .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Garage')")
+            .await?;
+        tx.commit().await?;
+
+        let mut upload = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        upload
+            .execute("SELECT context.add_record('document', 'ana', 'Other')")
+            .await?;
+        upload.execute("RESET ROLE").await?;
+        let mut save = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (queued, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    let queued = upload
+                        .execute("UPDATE context.embedding_work SET ready_at = now() WHERE record_id = (SELECT id FROM context.records WHERE title = 'Garage')")
+                        .await?;
+                    upload.commit().await?;
+                    Ok::<_, sqlx::Error>(queued.rows_affected())
+                },
+                save.execute(
+                    "SELECT context.save_record(id, revision, NULL, NULL, 'Garage and car') FROM context.records WHERE title = 'Garage'",
+                )
+            )
+        })
+        .await
+        .context("the save never waited for the upload")?;
+        assert_eq!(queued?, 1);
+        saved?;
+        save.commit().await?;
+        Ok(())
+    })
+    .await
+}
+
 // The policies let a move that waited see the circle as it was before the wait.
 #[tokio::test]
 async fn a_document_cannot_move_to_a_circle_that_was_just_archived() -> Result<()> {

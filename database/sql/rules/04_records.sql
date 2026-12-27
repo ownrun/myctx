@@ -342,6 +342,8 @@ BEGIN
   ELSIF r.revision IS DISTINCT FROM p_revision THEN
     RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
   END IF;
+  -- The lock of _quota_charge. A save also locks the job for the vectors, and that must come second.
+  PERFORM pg_advisory_xact_lock(509);
   RETURN r;
 END;
 $$;
