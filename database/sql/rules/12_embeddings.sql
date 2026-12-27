@@ -129,7 +129,8 @@ $$;
 
 -- A batch can touch many pages of one file, or many records. Always
 -- acquire queue rows in the same order as the initial profile backfill.
--- Files of a space that indexes only documents would fill the queue for nothing.
+-- Files of a space that indexes only documents would fill the queue for nothing, and so would the trash,
+-- where a purge can remove the record meanwhile.
 CREATE FUNCTION context.enqueue_parents(parents uuid[]) RETURNS void
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     INSERT INTO context.embedding_work(profile,record_id)
@@ -137,7 +138,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
         SELECT name AS profile FROM context.embedding_models WHERE state<>'retired'
         UNION ALL SELECT 'default' WHERE NOT EXISTS (SELECT FROM context.embedding_models)
     ) profiles CROSS JOIN (
-        SELECT d.id AS doc FROM context.records d WHERE d.id=ANY(parents)
+        SELECT d.id AS doc FROM context.records d WHERE d.id=ANY(parents) AND d.deleted_at IS NULL
           AND (d.kind='document' OR d.space IN (SELECT s.space FROM context.embedding_spaces() s WHERE s.files))
     ) docs
     WHERE EXISTS (SELECT FROM context.embedding_users)
@@ -191,7 +192,7 @@ BEGIN
         IF NOT FOUND THEN RETURN; END IF;
         INSERT INTO context.embedding_work(profile,record_id)
         SELECT p_profile,d.id FROM context.records d JOIN context.embedding_spaces() s ON s.space=d.space
-        WHERE NOT ('no-embed'=ANY(d.tags)) AND (d.kind='document' OR s.files)
+        WHERE d.deleted_at IS NULL AND NOT ('no-embed'=ANY(d.tags)) AND (d.kind='document' OR s.files)
         ORDER BY d.id
         ON CONFLICT (profile,record_id) DO UPDATE SET ready_at=excluded.ready_at,lease=NULL,writer=NULL;
     ELSE

@@ -101,6 +101,15 @@ BEGIN
     IF context.embedding_writer(attachment) IS DISTINCT FROM owner_id THEN RAISE EXCEPTION 'No writer for a file'; END IF;
     UPDATE context.records SET deleted_at=now(),purge_at=now() WHERE id=attachment;
     IF context.embedding_writer(attachment) IS NOT NULL THEN RAISE EXCEPTION 'Writer for the trash'; END IF;
+    -- Neither a change of the space nor a new configuration queues what is in the trash.
+    UPDATE context.embedding_users SET include_files=true WHERE user_id=owner_id;
+    PERFORM pg_temp.take_jobs(ARRAY[personal,shared,other_doc]);
+    DELETE FROM context.embedding_queue_state;
+    SET LOCAL ROLE myctx_mcp;
+    PERFORM mcp.claim_embedding_work('default','v1',true,true,'{1,2}');
+    RESET ROLE;
+    IF EXISTS (SELECT FROM context.embedding_work WHERE record_id=attachment) THEN RAISE EXCEPTION 'A backfill queued the trash'; END IF;
+    DELETE FROM context.embedding_work;
     UPDATE context.records SET deleted_at=NULL,purge_at=NULL WHERE id=attachment;
     PERFORM pg_temp.take_jobs(ARRAY[attachment]);
 
