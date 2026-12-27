@@ -12,7 +12,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{AgentId, AgentName, AuthScope, CircleName, DocumentUuid};
 use myctx_wire::agents::{
-    AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, ApprovalDecision,
+    AgentDocumentsQuery, AgentDocumentsView, AgentLimitsRequest, AgentView, ApprovalDecision,
     InactiveAgentView, SecretApprovalView,
 };
 
@@ -87,7 +87,7 @@ pub fn AgentsSettingsView(
     let (dir_query, set_dir_query) = signal(String::new());
 
     // Agent detail browse/edit state
-    let (page, set_page) = signal(Option::<AgentDocumentsPage>::None);
+    let (page, set_page) = signal(Option::<AgentDocumentsView>::None);
     let (browse_loading, set_browse_loading) = signal(false);
     let (browse_error, set_browse_error) = signal(Option::<String>::None);
     let (doc_query, set_doc_query) = signal(String::new());

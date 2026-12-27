@@ -45,7 +45,7 @@ pub struct AgentDocumentView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentDocumentsPage {
+pub struct AgentDocumentsView {
     pub revision: i64,
     #[serde(default)]
     pub circles: Vec<CircleName>,

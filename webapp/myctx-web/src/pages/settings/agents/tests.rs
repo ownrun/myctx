@@ -118,7 +118,7 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyh
         &[],
         &[CircleName::try_new("family")?]
     ));
-    let matching_page = AgentDocumentsPage {
+    let matching_page = AgentDocumentsView {
         revision: 2,
         circles: vec![CircleName::try_new("family")?],
         documents: Vec::new(),
@@ -138,7 +138,7 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyh
     // Missing page or browse error or mismatched page revision fails closed.
     assert!(validate_edit_save(Some(&snap), Some(&agent), None, false).is_err());
     assert!(validate_edit_save(Some(&snap), Some(&agent), Some(&matching_page), true).is_err());
-    let stale_page = AgentDocumentsPage {
+    let stale_page = AgentDocumentsView {
         revision: 1,
         circles: Vec::new(),
         documents: Vec::new(),

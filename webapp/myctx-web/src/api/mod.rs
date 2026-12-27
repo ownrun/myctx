@@ -14,7 +14,7 @@ use myctx_types::{
     OidcProviderId, SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
 };
 use myctx_wire::agents::{
-    AgentDocumentsPage, AgentDocumentsQuery, AgentLimitsRequest, AgentView, InactiveAgentView,
+    AgentDocumentsQuery, AgentDocumentsView, AgentLimitsRequest, AgentView, InactiveAgentView,
     NewAgentDefaults, SecretApprovalView,
 };
 use myctx_wire::auth::{
@@ -883,7 +883,7 @@ impl ConsoleApi {
         &self,
         agent_id: &AgentId,
         query: &AgentDocumentsQuery,
-    ) -> ApiCall<AgentDocumentsPage> {
+    ) -> ApiCall<AgentDocumentsView> {
         self.call(ApiRequest::get(build_agent_documents_path(agent_id, query)))
     }
 
