@@ -8,7 +8,9 @@ DO $$
 DECLARE
   doc uuid;
   file uuid;
+  earlier uuid;
   latest uuid := uuidv7();
+  person text;
   attempt record;
   state text;
   detail text;
@@ -24,6 +26,7 @@ BEGIN
   file := pg_temp.file(doc, 'plan.mp4', 'video/mp4', repeat('a', 64), p_description => 'The way');
   INSERT INTO context.record_members (record_id, user_id, role) VALUES
     (file, context.resolve_user_id('v_writer'), 'write'), (file, context.resolve_user_id('v_reader'), 'read');
+  earlier := (SELECT id FROM context.record_versions WHERE record_id = file);
   -- The name follows only if the caller gives a new one, and the description stays.
   IF context.replace_file(file, 1, 'text/plain', repeat('b', 64), NULL, 'plan.txt', latest) <> 2 THEN
     RAISE EXCEPTION 'FAIL: a replaced file must count one revision';
@@ -39,6 +42,17 @@ BEGIN
     OR (SELECT count(*) FROM context.record_versions WHERE record_id = file) <> 2 THEN
     RAISE EXCEPTION 'FAIL: a new name made a version';
   END IF;
+
+  -- Who may replace a file can name it by its own ID or its current version, but not by an earlier one.
+  FOREACH person IN ARRAY ARRAY['v_owner', 'v_writer', 'v_reader', 'v_stranger'] LOOP
+    PERFORM set_config('myctx.user_id', context.resolve_user_id(person)::text, true);
+    IF (SELECT array_agg(n.name || (f.record_id = file AND f.version_id = latest AND f.revision = 3)::text ORDER BY n.name)
+        FROM (VALUES ('record ', file), ('current ', latest), ('document ', doc), ('earlier ', earlier)) n(name, id),
+          context.file_to_replace(n.id) f)
+      IS DISTINCT FROM (CASE WHEN person IN ('v_owner', 'v_writer') THEN ARRAY['current true', 'record true'] END) THEN
+      RAISE EXCEPTION 'FAIL: wrong file to replace for %', person;
+    END IF;
+  END LOOP;
 
   FOR attempt IN SELECT * FROM (VALUES
     ('replace an old state', 'v_owner', 'console:full', '23514 version_replaced',

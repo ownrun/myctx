@@ -1,7 +1,8 @@
 -- Who can see, change and join a circle.
 
 CREATE FUNCTION context.my_circles() RETURNS TABLE (
-  circle text, role text, auto_co_own boolean, description text, member_count bigint, document_count bigint
+  circle text, role text, auto_co_own boolean, description text, member_count bigint, document_count bigint,
+  file_count bigint
 )
 LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
   SELECT
@@ -13,7 +14,11 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
     (SELECT COUNT(*)::BIGINT
      FROM context.record_circles ic
      JOIN context.records i ON i.id = ic.record_id
-     WHERE ic.circle = c.name AND i.kind = 'document' AND i.archived_at IS NULL AND i.deleted_at IS NULL) AS document_count
+     WHERE ic.circle = c.name AND i.kind = 'document' AND i.archived_at IS NULL AND i.deleted_at IS NULL) AS document_count,
+    (SELECT COUNT(*)::BIGINT
+     FROM context.record_circles ic
+     JOIN context.records i ON i.id = ic.record_id
+     WHERE ic.circle = c.name AND i.kind = 'file' AND i.archived_at IS NULL AND i.deleted_at IS NULL) AS file_count
   FROM context.circles c
   JOIN context.circle_members cm
     ON cm.circle = c.name

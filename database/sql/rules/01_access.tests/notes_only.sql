@@ -138,6 +138,7 @@ BEGIN
     ('context.may_search_chunks(uuid)', format('SELECT context.may_search_chunks(%L)', file)),
     ('context.page_match(uuid,integer,integer,text)', format('SELECT context.page_match(%L, 1, 1, ''tent'')', file)),
     ('context.add_blob(text,bigint,text)', format('SELECT ''added'' FROM context.add_blob(%L, 1, ''store:s/v1/x'')', sha)),
+    ('context.file_to_replace(uuid)', format('SELECT record_id FROM context.file_to_replace(%L)', file)),
     ('context.has_contents(uuid,text)', format('SELECT context.has_contents(%L, %L)', doc, sha)),
     ('context.lock_embedding_page(uuid,uuid,integer,integer)',
       format('SELECT context.lock_embedding_page(uuidv7(), %L, 1, 1)', pg_temp.current_version(file))),

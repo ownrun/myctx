@@ -50,6 +50,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.has_contents(uuid, text) TO myctx_user;
 
+-- The file whose own ID or current version is p_id, if the caller may replace it. An assistant with an approval
+-- cannot read the versions, but must still name the one that it replaces.
+CREATE FUNCTION context.file_to_replace(p_id uuid) RETURNS TABLE (record_id uuid, version_id uuid, revision integer)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT r.id, v.id, r.revision FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+  WHERE (v.record_id = p_id OR v.id = p_id) AND v.replaced_at IS NULL AND r.kind = 'file' AND context.may_edit(r.id)
+$$;
+GRANT EXECUTE ON FUNCTION context.file_to_replace(uuid) TO myctx_user;
+
 -- Give a file new contents, as a new version with the ID p_version. The server changes the name if the
 -- ending no longer fits. Returns the new revision.
 CREATE FUNCTION context.replace_file(

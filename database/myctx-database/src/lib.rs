@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use anyhow::{Context as _, Result};
-use myctx_types::{DocumentUuid, EncryptedValue};
+use myctx_types::{EncryptedValue, RecordUuid};
 use sha2::{Digest as _, Sha256};
 use sqlx::migrate::{Migration, Migrator};
 use sqlx::types::Uuid;
@@ -35,7 +35,7 @@ const FILL_RECORDS: &str = "
 
 /// A secret field from before the records. Its value can be decrypted only with the document and the name.
 pub struct SecretField {
-    pub document: DocumentUuid,
+    pub document: RecordUuid,
     pub name: String,
     pub value: EncryptedValue,
 }
@@ -223,7 +223,7 @@ async fn read_fields(conn: &mut PgConnection, open_field: &OpenField<'_>) -> Res
         .into_iter()
         .map(|(id, document, name, value)| {
             let field = SecretField {
-                document: DocumentUuid::from_non_nil(document)?,
+                document: RecordUuid::from_non_nil(document)?,
                 name,
                 value: value.parse()?,
             };

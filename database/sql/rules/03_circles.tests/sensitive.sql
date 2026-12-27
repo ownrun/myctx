@@ -28,6 +28,10 @@ BEGIN
     INSERT INTO context.record_circles (record_id, circle, access) VALUES (v_id, 's_home', 'read');
     PERFORM set_config('myctx.user_id', v_mom::text, true);
     IF context.circle_has_sensitive('s_home') THEN RAISE EXCEPTION 'FAIL: % is ordinary', v_kind; END IF;
+    IF (SELECT ARRAY[document_count, file_count] FROM context.my_circles())
+      IS DISTINCT FROM ARRAY[v_kind = 'document', v_kind = 'file']::int[]::bigint[] THEN
+      RAISE EXCEPTION 'FAIL: wrong counts with a %', v_kind;
+    END IF;
     PERFORM set_config('myctx.user_id', v_dad::text, true);
     PERFORM pg_temp.sensitive(v_id);
 

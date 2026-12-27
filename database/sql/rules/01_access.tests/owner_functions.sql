@@ -81,6 +81,7 @@ INSERT INTO allowed VALUES
   ('context.clear_record_chunks()'),
   ('context.embedding_cutoff(text)'),
   ('context.end_approvals(uuid[])'),
+  ('context.file_to_replace(uuid)'),
   ('context.find_record_by_key(text,text)'),
   ('context.forget_agent(text)'),
   ('context.guard_embedding_publication()'),
