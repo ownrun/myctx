@@ -1,7 +1,7 @@
 use myctx_store::documents::{catalog, history, relations};
 use myctx_store::{DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, secrets};
 use myctx_wire::agents::{
-    AgentDocumentView, AgentDocumentsPage, AgentTokenView, AgentView, InactiveAgentView,
+    AgentDocumentView, AgentDocumentsView, AgentTokenView, AgentView, InactiveAgentView,
     SecretApprovalView,
 };
 pub use myctx_wire::content::*;
@@ -170,8 +170,8 @@ pub fn agent_view(row: agents::AgentDirectoryEntry) -> AgentView {
     }
 }
 
-pub fn agent_documents_view(row: agents::AgentDocumentsPage) -> AgentDocumentsPage {
-    AgentDocumentsPage {
+pub fn agent_documents_view(row: agents::AgentDocumentsPage) -> AgentDocumentsView {
+    AgentDocumentsView {
         revision: row.revision,
         circles: row.circles,
         documents: row.documents.into_iter().map(agent_document_view).collect(),

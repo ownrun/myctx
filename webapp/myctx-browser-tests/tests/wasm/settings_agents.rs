@@ -11,7 +11,7 @@ use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{AgentId, ApprovalUuid, CircleName, DocumentUuid};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
-    AgentDocumentView, AgentDocumentsPage, AgentLimitsRequest, AgentTokenView, AgentView,
+    AgentDocumentView, AgentDocumentsView, AgentLimitsRequest, AgentTokenView, AgentView,
     ApprovalDecision, InactiveAgentView, NewAgentDefaults,
 };
 use tokio::sync::{Mutex, watch};
@@ -127,7 +127,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                 } else {
                     rev
                 };
-                return RouteAction::json(AgentDocumentsPage {
+                return RouteAction::json(AgentDocumentsView {
                     revision: out_rev,
                     circles: vec![family_circle_route],
                     documents: docs,
@@ -305,7 +305,7 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
             if stalled_rx.wait_for(|released| *released).await.is_err() {
                 return RouteAction::Abort;
             }
-            RouteAction::json(AgentDocumentsPage {
+            RouteAction::json(AgentDocumentsView {
                 revision: 1,
                 circles: Vec::new(),
                 documents: Vec::new(),
@@ -610,7 +610,7 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     .await?;
     page.route_json(
         format!("**/api/agents/{AGENT_1}*"),
-        AgentDocumentsPage {
+        AgentDocumentsView {
             revision: 1,
             circles: Vec::new(),
             documents: Vec::new(),

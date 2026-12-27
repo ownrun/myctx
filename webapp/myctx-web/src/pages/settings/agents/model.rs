@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use myctx_types::{AgentId, AuthScope, CircleName, DocumentUuid};
-use myctx_wire::agents::{AgentDocumentView, AgentDocumentsPage, AgentView, SecretApprovalView};
+use myctx_wire::agents::{AgentDocumentView, AgentDocumentsView, AgentView, SecretApprovalView};
 
 use super::super::approvals::{format_client_id_display, group_approvals_by_agent};
 use crate::ui::ConfirmDialogSpec;
@@ -125,7 +125,7 @@ pub(super) enum EditSaveError {
 pub(super) fn validate_edit_save(
     snapshot: Option<&AgentEditSnapshot>,
     current_agent: Option<&AgentView>,
-    page: Option<&AgentDocumentsPage>,
+    page: Option<&AgentDocumentsView>,
     has_browse_error: bool,
 ) -> Result<(AgentId, i64), EditSaveError> {
     let Some(snap) = snapshot else {

@@ -42,11 +42,8 @@ pub struct AgentDirectoryEntry {
     pub revision: i64,
     pub selected: bool,
     pub files: bool,
-    #[serde(default)]
     pub documents: Vec<DocumentUuid>,
-    #[serde(default)]
     pub circles: Vec<CircleName>,
-    #[serde(default)]
     pub tokens: Vec<AgentTokenEntry>,
 }
 
@@ -58,18 +55,14 @@ pub struct AgentDocumentEntry {
     pub role: AclRole,
     pub archived: bool,
     pub has_secret: bool,
-    #[serde(default)]
     pub files: Vec<String>,
-    #[serde(default)]
     pub circles: Vec<CircleName>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AgentDocumentsPage {
     pub revision: i64,
-    #[serde(default)]
     pub circles: Vec<CircleName>,
-    #[serde(default)]
     pub documents: Vec<AgentDocumentEntry>,
 }
 
@@ -206,15 +199,31 @@ pub async fn documents(
 
 #[cfg(test)]
 mod tests {
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
     use super::*;
 
     const AGENT_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// Every part of the JSON is needed, so a wrong name in the SQL fails instead of showing an
+    /// agent without access.
+    fn assert_all_required<T: DeserializeOwned>(json: &Value) {
+        json.as_object()
+            .into_iter()
+            .flat_map(|fields| fields.keys())
+            .for_each(|name| {
+                let mut json = json.clone();
+                json.as_object_mut().and_then(|fields| fields.remove(name));
+                assert!(serde_json::from_value::<T>(json).is_err(), "missing {name}");
+            });
+    }
 
     #[test]
     fn agent_directory_entry_decodes_postgres_jsonb_timestamps_and_rejects_invalid_ids()
     -> anyhow::Result<()> {
         let doc_id = DocumentUuid::now_v7();
-        let entry: AgentDirectoryEntry = serde_json::from_value(serde_json::json!({
+        let mut json = json!({
             "id": AGENT_HEX,
             "name": "Research Bot",
             "client": "dyn$bot",
@@ -229,37 +238,27 @@ mod tests {
                 "until": "2026-12-21T12:00:00+00:00",
                 "scopes": ["context:read"]
             }]
-        }))?;
+        });
+        let entry: AgentDirectoryEntry = serde_json::from_value(json.clone())?;
         assert_eq!(entry.id.as_str(), AGENT_HEX);
         assert_eq!(entry.circles, vec![CircleName::try_new("family")?]);
         assert_eq!(entry.documents, vec![doc_id]);
         assert_eq!(entry.tokens.len(), 1);
         assert_eq!(entry.tokens[0].scopes, vec![AuthScope::ContextRead]);
+        assert_all_required::<AgentDirectoryEntry>(&json);
 
-        assert!(
-            serde_json::from_value::<AgentDirectoryEntry>(serde_json::json!({
-                "id": "not-a-hex-agent-id",
-                "name": "Bad",
-                "client": "dyn$bot",
-                "issuer": "https://idp.example.com",
-                "seen": "2026-12-20T12:00:00Z",
-                "revision": 1,
-                "selected": false,
-                "files": true
-            }))
-            .is_err()
-        );
+        json["id"] = json!("not-a-hex-agent-id");
+        assert!(serde_json::from_value::<AgentDirectoryEntry>(json).is_err());
         Ok(())
     }
 
     #[test]
     fn agent_documents_page_decodes_roles_circles_and_rejects_invalid_role() -> anyhow::Result<()> {
-        let doc_id = DocumentUuid::now_v7();
-        let page: AgentDocumentsPage = serde_json::from_value(serde_json::json!({
+        let mut json = json!({
             "revision": 2,
             "circles": ["family", "taxes"],
             "documents": [{
-                "id": doc_id,
+                "id": DocumentUuid::now_v7(),
                 "title": "Home Policy",
                 "space": "family",
                 "archived": false,
@@ -268,26 +267,16 @@ mod tests {
                 "files": ["policy.pdf"],
                 "circles": ["family"]
             }]
-        }))?;
+        });
+        let page: AgentDocumentsPage = serde_json::from_value(json.clone())?;
         assert_eq!(page.revision, 2);
         assert_eq!(page.circles.len(), 2);
         assert_eq!(page.documents[0].role, AclRole::Owner);
+        assert_all_required::<AgentDocumentsPage>(&json);
+        assert_all_required::<AgentDocumentEntry>(&json["documents"][0]);
 
-        assert!(
-            serde_json::from_value::<AgentDocumentsPage>(serde_json::json!({
-                "revision": 2,
-                "circles": [],
-                "documents": [{
-                    "id": doc_id,
-                    "title": "Home Policy",
-                    "space": "family",
-                    "archived": false,
-                    "role": "superuser",
-                    "has_secret": false
-                }]
-            }))
-            .is_err()
-        );
+        json["documents"][0]["role"] = json!("superuser");
+        assert!(serde_json::from_value::<AgentDocumentsPage>(json).is_err());
         Ok(())
     }
 }
