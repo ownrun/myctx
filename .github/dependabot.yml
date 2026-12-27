@@ -32,8 +32,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "docker-compose"
-    directories:
-      ["/e2e", "/examples", "/examples/integrations/rauthy-external-as", "/one-click-deploy"]
+    directories: ["/e2e", "/examples", "/examples/demo", "/one-click-deploy"]
     schedule:
       interval: "weekly"
     allow:

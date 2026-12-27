@@ -627,7 +627,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     );
 
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
-    let rauthy_dir = repo_root.join("examples/integrations/rauthy-external-as");
+    let rauthy_dir = repo_root.join("examples/demo");
     let rauthy_toml_path = rauthy_dir.join("myctx.toml");
     let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
         .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;

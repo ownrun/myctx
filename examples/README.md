@@ -6,8 +6,8 @@
 
 Use fictional data and keep the demos on loopback.
 
-- [Agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack with the web console, for real agents over OAuth 2.1.
-- [Offline page](demo/README.md) with sharing examples and a simulated approval of a sensitive note.
+- [Agent demo (Rauthy)](demo/README.md): Compose stack with the web console, for real agents over OAuth 2.1.
+- [Offline page](demo/preview/README.md) with sharing examples and a simulated approval of a sensitive note.
 
 <a name="choose-a-deployment"></a>
 

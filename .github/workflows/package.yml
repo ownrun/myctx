@@ -135,11 +135,11 @@ jobs:
           docker load --input dist/myctx-image-linux-amd64.tar.gz
           echo "MYCTX_IMAGE=myctx:$(python3 .github/release/release.py version)" >> "$GITHUB_ENV"
       - name: Start the demo
-        working-directory: examples/integrations/rauthy-external-as
+        working-directory: examples/demo
         run: docker compose up --wait
       - name: Show the logs
         if: failure()
-        working-directory: examples/integrations/rauthy-external-as
+        working-directory: examples/demo
         run: docker compose logs --tail 60
 
   bundle:

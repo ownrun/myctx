@@ -62,4 +62,4 @@ Connect my agent and verify my permissions.
 
 ## Quick Docker Compose demo
 
-Use public test accounts and fictional data. [Start the demo](examples/integrations/rauthy-external-as/README.md), [share the directions](examples/integrations/rauthy-external-as/README.md#share-the-note) or [try a one-time approval](examples/integrations/rauthy-external-as/README.md#23-approve-one-secret-read-optional).
+Use public test accounts and fictional data. [Start the demo](examples/demo/README.md), [share the directions](examples/demo/README.md#share-the-note) or [try a one-time approval](examples/demo/README.md#23-approve-one-secret-read-optional).
