@@ -143,6 +143,12 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     let web = created(upload(&alice, &format!("attach_to={id}"), "b.txt", "b").await?).await?;
     assert_eq!(web["space"], json!(env.alice_space));
 
+    // In the console an empty prefix is a choice.
+    let place = format!("attach_to={id}&space=family&prefix=");
+    let web = created(upload(&alice, &place, "c.txt", "c").await?).await?;
+    assert_eq!(web["space"], "family");
+    assert_eq!(web["prefix"], "");
+
     // A space that the caller cannot add to is refused before any bytes are stored.
     let before = count_disk_blobs(&env.blob_dir);
     let theirs = json!({"space": env.bob_role, "reason": "test"});
@@ -273,6 +279,19 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     let revision = page["revision"].as_i64().context("revision")?;
     let refused = upload(&alice, &replace(revision), "lease.txt", "x").await?;
     assert!(refused.status().is_client_error(), "{}", refused.status());
+
+    // Its owner finds it among the archived files, and nobody else learns of it.
+    for (web, filter, listed) in [
+        (&alice, "", false),
+        (&alice, "archived=1", true),
+        (&alice, "archived=1&q=lease", true),
+        (&alice, "archived=1&sensitive=1", false),
+        (&alice, "archived=1&sensitive=0", true),
+        (&kid, "archived=1", false),
+    ] {
+        let files = web.get_json(&format!("/api/content/files?{filter}")).await?;
+        assert_eq!(files.to_string().contains(id), listed, "{filter}");
+    }
     Ok(())
 }
 

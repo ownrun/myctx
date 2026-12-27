@@ -246,6 +246,9 @@ pub struct FileFilter {
     pub attached: Option<bool>,
     /// Only files on this document.
     pub document: Option<RecordUuid>,
+    pub sensitive: Option<bool>,
+    /// Only archived files, or only the others.
+    pub archived: bool,
 }
 
 pub struct FileSearch {
@@ -316,7 +319,7 @@ pub async fn browse_files(
         "WITH hits AS MATERIALIZED (
             -- shortcut: the 1000 matches changed last, page them in the function when somebody has more.
             SELECT h.* FROM context.search_records(
-              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_limit => 1000, p_sort => 'updated',
+              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_archived => $11, p_limit => 1000, p_sort => 'updated',
               p_extractor => $9) h
             WHERE $1::text IS NOT NULL
          )
@@ -325,7 +328,7 @@ pub async fn browse_files(
         " FROM context.records r
           LEFT JOIN hits h ON h.record_id = r.id
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-          WHERE r.kind = 'file' AND r.archived_at IS NULL AND r.deleted_at IS NULL AND ($1::text IS NULL OR h.record_id IS NOT NULL)
+          WHERE r.kind = 'file' AND (r.archived_at IS NOT NULL) = $11 AND r.deleted_at IS NULL AND ($1::text IS NULL OR h.record_id IS NOT NULL)
             AND ($2::text IS NULL OR v.id IS NOT NULL AND $2 = CASE
                  WHEN lower(v.mime_type) = 'application/pdf' THEN 'pdf'
                  WHEN lower(v.mime_type) LIKE 'image/%' THEN 'image'
@@ -338,6 +341,7 @@ pub async fn browse_files(
                  SELECT FROM context.record_links a WHERE a.to_id = r.id AND a.relation = 'attachment'))
             AND ($10::uuid IS NULL OR EXISTS (
                  SELECT FROM context.record_links a WHERE a.from_id = $10 AND a.to_id = r.id AND a.relation = 'attachment'))
+            AND ($12::boolean IS NULL OR r.sensitive = $12)
             AND ($6::timestamptz IS NULL OR (r.updated_at, r.id) < ($6, $7::uuid))
           ORDER BY r.updated_at DESC, r.id DESC LIMIT $8"
     ))
@@ -351,6 +355,8 @@ pub async fn browse_files(
     .bind(search.limit + 1)
     .bind(FILE_EXTRACTOR_VERSION)
     .bind(search.filter.document.map(RecordUuid::into_uuid))
+    .bind(search.filter.archived)
+    .bind(search.filter.sensitive)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

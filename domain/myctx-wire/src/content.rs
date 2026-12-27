@@ -106,6 +106,11 @@ pub struct FilesQuery {
     /// Only files on this document.
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub document: Option<RecordUuid>,
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub sensitive: Option<bool>,
+    /// Only archived files. Without it, only the others.
+    #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
+    pub archived: Option<bool>,
     #[serde(default)]
     pub before: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]

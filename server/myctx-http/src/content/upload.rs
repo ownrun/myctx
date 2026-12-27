@@ -125,6 +125,11 @@ fn parse_given<T, E: Into<AppError>>(
         .map_err(Into::into)
 }
 
+/// An empty prefix is a choice. Without one, the file gets that of its document.
+fn parse_prefix(raw: Option<String>) -> Result<Option<RecordPrefix>, AppError> {
+    Ok(raw.map(RecordPrefix::try_new).transpose()?)
+}
+
 async fn resolve_place(
     state: &ConsoleState,
     session: &WebSessionUser,
@@ -202,7 +207,7 @@ async fn post_api_content_file_multipart_init(
 
     let place = PlaceRequest {
         space: parse_given(req.space, SpaceName::try_new)?,
-        prefix: parse_given(req.prefix, RecordPrefix::try_new)?,
+        prefix: parse_prefix(req.prefix)?,
         sensitive: req.sensitive,
         attach_to: req.attach_to,
         replace_file_id: req.replace_file_id,
@@ -357,7 +362,7 @@ fn parse_single_shot_place(query: SingleShotUploadQuery) -> Result<PlaceRequest,
     };
     Ok(PlaceRequest {
         space: parse_given(query.space, SpaceName::try_new)?,
-        prefix: parse_given(query.prefix, RecordPrefix::try_new)?,
+        prefix: parse_prefix(query.prefix)?,
         sensitive: query.sensitive,
         attach_to: id(query.attach_to, "attach_to")?,
         replace_file_id: id(query.replace_file_id, "replace_file_id")?,

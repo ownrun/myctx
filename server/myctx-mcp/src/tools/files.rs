@@ -42,8 +42,7 @@ pub async fn search_files(
             kind: input.kind,
             space: SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner),
             prefix: input.prefix.map(RecordPrefix::try_new).transpose()?,
-            attached: None,
-            document: None,
+            ..FileFilter::default()
         },
         input.cursor,
         input.limit.unwrap_or(10),

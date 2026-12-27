@@ -210,6 +210,8 @@ async fn get_api_content_files(
             prefix: query.prefix,
             attached: query.attached,
             document: query.document,
+            sensitive: query.sensitive,
+            archived: query.archived.unwrap_or(false),
         },
         query.before,
         limit,
