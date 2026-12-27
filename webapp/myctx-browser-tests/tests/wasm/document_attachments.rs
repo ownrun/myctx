@@ -657,7 +657,7 @@ async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_br
         expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
     };
     let started = page
-        .record_json("**/api/content/files/multipart/init", "POST", init)
+        .record_json_status("**/api/content/files/multipart/init", "POST", 201, init)
         .await?;
     page.route_json(
         "**/api/content/files/multipart/*/status",

@@ -338,7 +338,8 @@ async fn serve_agent(
                 && let Ok(limits) = req.post_data_as::<AgentLimitsRequest>()
             {
                 if limits.revision != agent.revision {
-                    return RouteAction::json_status(409, api_error("Access changed."));
+                    let message = "Access changed. Refresh and review the selection.";
+                    return RouteAction::json_status(409, api_error(message));
                 }
                 (agent.documents, agent.files) = (limits.documents, limits.files);
                 agent.revision += 1;

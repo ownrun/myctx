@@ -451,6 +451,16 @@ impl Page {
         method: &'static str,
         answer: impl serde::Serialize,
     ) -> Result<Arc<Mutex<Vec<Value>>>> {
+        self.record_json_status(pattern, method, 200, answer).await
+    }
+
+    pub async fn record_json_status(
+        &self,
+        pattern: impl Into<String>,
+        method: &'static str,
+        status: u16,
+        answer: impl serde::Serialize,
+    ) -> Result<Arc<Mutex<Vec<Value>>>> {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let keep = Arc::clone(&sent);
         let answer = serde_json::to_value(answer).context("serialize recorded route answer")?;
@@ -463,7 +473,7 @@ impl Page {
                 RouteAction::from_result(match req.post_data_json() {
                     Ok(body) => {
                         keep.lock().await.push(body);
-                        Ok(RouteAction::json(answer))
+                        Ok(RouteAction::json_status(status, answer))
                     }
                     Err(err) => Err(err),
                 })

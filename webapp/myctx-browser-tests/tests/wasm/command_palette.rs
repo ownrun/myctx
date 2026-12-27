@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, api_error_with_code, content_file_view, document_summary, empty_documents_response,
+    api_error, content_file_view, document_summary, empty_documents_response,
     empty_overview, file_detail, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
@@ -319,10 +319,7 @@ async fn command_palette_transitions_to_sign_in_on_401_and_preserves_explicit_se
                 return RouteAction::json(empty_documents_response());
             }
             if unauth_route.load(Ordering::Acquire) {
-                return RouteAction::json_status(
-                    401,
-                    api_error_with_code("Session expired", "unauthorized"),
-                );
+                return RouteAction::json_status(401, api_error("Sign in required."));
             }
             drop(gate_rx.wait_for(|&released| released).await);
             let Ok(mut guide) = document_summary(guide_doc_id, "alice", "Account Guide") else {
