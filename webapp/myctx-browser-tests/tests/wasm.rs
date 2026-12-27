@@ -20,6 +20,8 @@ mod feed;
 mod files;
 #[path = "wasm/navigation_rail.rs"]
 mod navigation_rail;
+#[path = "wasm/places.rs"]
+mod places;
 #[path = "wasm/record_pages.rs"]
 mod record_pages;
 #[path = "wasm/settings_account.rs"]

@@ -742,7 +742,7 @@ input[type="text"].link-search-input {
   border-bottom: 1px solid var(--border);
 }
 
-.record-rows { list-style: none; margin: 0; padding: 0; }
+.record-rows { list-style: none; margin: 8px 0 0; padding: 0; }
 .record-row .row-title { text-decoration: none; }
 .record-row a.row-title:hover { text-decoration: underline; }
 .record-row > [role="img"] { color: var(--subtle); display: inline-flex; }

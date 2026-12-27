@@ -49,12 +49,12 @@ pub fn start_of_today_ms() -> f64 {
     .get_time()
 }
 
-/// Where a record is, such as `alice/Travel/2026`.
+/// Where a record is, such as `alice / Travel/2026`.
 pub fn format_place(space: &SpaceName, prefix: &RecordPrefix) -> String {
     if prefix.is_empty() {
         return space.to_string();
     }
-    format!("{space}/{prefix}")
+    format!("{space} / {prefix}")
 }
 
 /// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.

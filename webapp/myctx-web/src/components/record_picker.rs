@@ -18,7 +18,7 @@ const RESULTS: i64 = 8;
 pub struct PickedRecord {
     pub id: RecordUuid,
     pub title: String,
-    /// Such as `alice/Travel/2026`.
+    /// Such as `alice / Travel/2026`.
     pub place: String,
 }
 

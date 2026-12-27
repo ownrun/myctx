@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use myctx_types::{RecordPrefix, RecordPrefixError, SpaceName};
 
 use super::prefix_field::PrefixField;
-use crate::ui::{DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, IconName};
+use crate::ui::{DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, IconName, format_place};
 
 /// Where a record is: its space and prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,11 +13,7 @@ pub struct Place {
 
 impl std::fmt::Display for Place {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.space.as_str())?;
-        if !self.prefix.as_str().is_empty() {
-            write!(f, " / {}", self.prefix.as_str())?;
-        }
-        Ok(())
+        f.write_str(&format_place(&self.space, &self.prefix))
     }
 }
 

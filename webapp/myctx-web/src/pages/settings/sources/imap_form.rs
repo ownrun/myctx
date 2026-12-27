@@ -1005,13 +1005,13 @@ pub(super) fn ImapSourceEditor(
                                         } else if only_matching.get() {
                                             view! {
                                                 <span class="hint">
-                                                    {format!("Imports matching emails every {}s.", poll_interval_raw.get())}
+                                                    {format!("Imports matching emails into your personal space every {}s.", poll_interval_raw.get())}
                                                 </span>
                                             }.into_any()
                                         } else {
                                             view! {
                                                 <span class="hint">
-                                                    {format!("Imports all new emails every {}s.", poll_interval_raw.get())}
+                                                    {format!("Imports all new emails into your personal space every {}s.", poll_interval_raw.get())}
                                                 </span>
                                             }.into_any()
                                         }

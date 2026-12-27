@@ -8,7 +8,8 @@ use crate::components::{Loaded, PageFrame};
 use crate::routes::FlashMessage;
 use crate::ui::{
     ConfirmDialogSpec, ConfirmModal, EmptyState, Icon, IconName, IconSize, MascotScene,
-    format_person, format_place, format_relative_future_ts, format_relative_past_ts, format_ts_iso,
+    format_person, format_place, format_relative_future_ts, format_relative_past_ts, format_short_date_ts,
+    format_ts_iso,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,7 +146,7 @@ fn OverdueNote(overdue: OverdueTrashView) -> impl IntoView {
     (total > 0).then(|| {
         let since = overdue
             .since
-            .map(|ts| format!(" since {}", format_relative_past_ts(ts)))
+            .map(|ts| format!(" since {}", format_short_date_ts(ts, None)))
             .unwrap_or_default();
         view! {
             <p class="flash" role="note">

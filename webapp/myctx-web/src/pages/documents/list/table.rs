@@ -261,8 +261,7 @@ fn DocumentRow(
     };
     let expiry_mobile = expiry_info.clone();
     let place = format_place(&doc.space, &doc.prefix);
-    let place_title = place.clone();
-    let place_for_mobile = place.clone();
+    let prefix = doc.prefix.to_string();
     let updated_for_mobile = updated_rel.clone();
     let doc_title_aria = StoredValue::new(doc.title.clone());
 
@@ -348,11 +347,12 @@ fn DocumentRow(
                         })}
                     </span>
                     {snippet_view}
+                    {(!prefix.is_empty()).then(|| view! { <span class="doc-row-prefix">{prefix}</span> })}
                 </button>
             </div>
 
             <div class="doc-col-space" role="cell">
-                <code class="doc-space-code" title=place_title>{place}</code>
+                <code class="doc-space-code" title=place.clone()>{doc.space.into_inner()}</code>
             </div>
 
             <div class="doc-col-tags" role="cell">
@@ -401,7 +401,7 @@ fn DocumentRow(
             </div>
 
             <div class="doc-mobile-meta tabular" aria-hidden="true">
-                <code class="doc-space-code">{place_for_mobile}</code>
+                <code class="doc-space-code">{place}</code>
                 {expiry_mobile.map(|(lbl, cls)| view! {
                     <span class="meta-sep">"\u{00B7}"</span>
                     <span class=cls>{lbl}</span>
