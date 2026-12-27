@@ -222,7 +222,8 @@ stateDiagram-v2
 
 1. Remove everything in the trash whose days are over, with its shares, links, approvals, page text and
    search data. Give back its quota, and rebuild the list of words for typing errors.
-2. Delete stored contents that nothing uses any more, with the same grace period as today.
+2. Delete stored contents that nothing uses any more, with the same grace period as today. An upload
+   always writes its contents again, so it never depends on an old copy that is about to go.
 
 It runs once a day as the database owner, so neither the server nor the worker gets the right to
 delete. It must not run during a backup. On a host, a timer starts it. The Compose files get a
