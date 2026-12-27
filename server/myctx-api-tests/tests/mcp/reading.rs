@@ -521,3 +521,74 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
     assert!(hit.get("excerpt").is_none(), "{hit}");
     Ok(())
 }
+
+/// The archive hides a record from lists. The trash hides it from everybody, also from its owner outside the trash.
+pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let jwt = env.alice_jwt()?;
+    let list = |rows: &'static str, search, key, get, arg| (rows, search, key, get, arg);
+    for (kind, (rows, search, key, get, arg)) in [
+        (RecordKind::Document, list("documents", "search_documents", "id", "get_document", "id")),
+        (RecordKind::File, list("files", "search_files", "file_id", "get_file", "file_id")),
+    ] {
+        let title = format!("Numbat {}", kind.as_str());
+        let tags = &["numbat"];
+        let seed = Seed { tags, prefix: "Numbats", ..Seed::new(kind, &env.alice_space, &title, "Text") };
+        let id = add(env, env.alice_id, seed).await?;
+        let record = format!("/api/content/records/{id}");
+        // By the list, by a search and by an assistant.
+        let found = async || -> Result<[bool; 3]> {
+            let listed = alice.get_json(&format!("/api/content/{rows}")).await?;
+            let searched = alice.get_json(&format!("/api/content/{rows}?q=numbat")).await?;
+            let assistant = env.tool_ok(&jwt, search, json!({ "query": "numbat" })).await?;
+            Ok([
+                has(json_arr(&listed, rows)?, "id", id),
+                has(json_arr(&searched, rows)?, "id", id),
+                has(json_arr(&assistant, rows)?, key, id),
+            ])
+        };
+        assert_eq!(found().await?, [true; 3], "{title}");
+
+        let change = json!({ "expected_revision": 1 });
+        alice.post_json(&format!("{record}/archive"), change, StatusCode::OK).await?;
+        assert_eq!(found().await?, [false; 3], "{title}");
+        alice.get_status(&record, StatusCode::NOT_FOUND).await?;
+        let shown = alice.get_json(&format!("{record}?include_archived=true")).await?;
+        assert!(shown["archived_at"].is_string(), "{shown}");
+        // Whoever has the ID can still open it. A document has to be asked for as archived.
+        let mut open = json!({ arg: id });
+        if kind == RecordKind::Document {
+            env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
+            open["include_archived"] = json!(true);
+        }
+        assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
+        // Somebody who gets access later does not learn of a file that was already in the archive.
+        let mut tx = env.begin_user_tx(env.alice_id).await?;
+        sqlx::query("INSERT INTO context.record_members (record_id, user_id, role) VALUES ($1, $2, 'read')")
+            .bind(id.as_uuid())
+            .bind(env.bob_id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let expected = if kind == RecordKind::Document { StatusCode::OK } else { StatusCode::NOT_FOUND };
+        bob.get_status(&format!("{record}?include_archived=true"), expected).await?;
+
+        let change = json!({ "expected_revision": shown["revision"] });
+        alice.post_json(&format!("{record}/delete"), change, StatusCode::OK).await?;
+        assert_eq!(found().await?, [false; 3], "{title}");
+        env.tool_err(&jwt, get, open, "NOT_FOUND").await?;
+        for path in [format!("{record}?include_archived=true"), format!("{record}/versions"), format!("{record}/relations")] {
+            alice.get_status(&path, StatusCode::NOT_FOUND).await?;
+        }
+    }
+    let documents = alice.get_json("/api/content/documents?include_archived=true").await?;
+    assert_eq!(documents["documents"], json!([]));
+    let overview = alice.get_json("/api/content/overview").await?;
+    for count in ["total_documents", "total_files", "archived_count", "archived_file_count"] {
+        assert_eq!(overview[count], 0, "{count}");
+    }
+    for list in ["tags", "prefixes"] {
+        assert_eq!(overview[list], json!([]), "{list}");
+    }
+    Ok(())
+}
