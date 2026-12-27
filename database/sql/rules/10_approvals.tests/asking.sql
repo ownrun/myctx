@@ -181,6 +181,20 @@ BEGIN
   UPDATE context.records SET archived_at = now() WHERE id = scan;
   PERFORM pg_temp.same('an answer after the rights changed', context.answer_question(question, ARRAY[scan, passport, shared],
     '{read,edit,edit}', '{one_day,one_day,one_day}')::text, ARRAY[passport]::text);
+  -- The sign-in counts too, but only while a token is valid. The next one can have other rights.
+  FOR item IN SELECT * FROM (VALUES
+    ('notes', 'context:read', 'edit', false, false), ('notes', 'context:read', 'read', false, true),
+    ('expired', 'context:read', 'edit', true, true), ('writer', 'context:read,context:write', 'edit', false, true)
+  ) c (app, scopes, level, expired, works) LOOP
+    PERFORM pg_temp.assistant(mom, item.app || item.level, item.scopes);
+    SELECT a.question_id INTO STRICT question FROM context.ask_access(ARRAY[visa], NULL) a;
+    RESET ROLE;
+    UPDATE context.agent_scopes SET expires_at = now() WHERE item.expired AND agent_id = current_setting('myctx.agent_id');
+    SET LOCAL ROLE myctx_user;
+    PERFORM pg_temp.console(mom);
+    PERFORM pg_temp.same(format('%s to an app with %s, expired %s', item.level, item.scopes, item.expired),
+      (visa = ANY(context.answer_question(question, ARRAY[visa], ARRAY[item.level], '{one_day}')))::text, item.works::text);
+  END LOOP;
 
   -- The log says what happened, and holds no titles, words of the assistant or tokens.
   RESET ROLE;

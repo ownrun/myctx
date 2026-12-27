@@ -94,6 +94,9 @@ BEGIN
     WHERE l.user_id = uid AND l.action = 'approval.ask' AND l.details ->> 'agent_id' = aid
       AND l.occurred_at > clock_timestamp() - interval '10 minutes') < 20
   THEN
+    -- In the order in which everything else locks them.
+    PERFORM FROM context.record_grants g WHERE g.user_id = uid AND g.agent_id = aid AND g.record_id = ANY(open_ids)
+      AND g.level IS NULL AND g.binding IS NOT DISTINCT FROM token ORDER BY g.id FOR UPDATE;
     INSERT INTO context.record_grants (question_id, user_id, agent_id, record_id, asked, why, binding, reported_name)
       SELECT question, uid, aid, w.id, w.level, nullif(btrim(p_why), ''), token, (
         SELECT h.reported_name FROM context.agent_hints h
@@ -127,8 +130,8 @@ $$;
 -- The person answers a question once. The lists name each record to allow, its level read or edit, and for
 -- how long: ten_minutes, one_day or until_ended. Every other record of the question is denied for one day.
 -- Returns the records that were allowed, or NULL if there is no such open question. A record that the
--- person or the assistant lost in the meantime, that is archived now, or that the person can no longer
--- edit when they allow that, is not among them.
+-- person or the assistant lost in the meantime, that is archived now, or that one of the two can no longer
+-- edit when the person allows that, is not among them.
 CREATE FUNCTION context.answer_question(
   p_question uuid, p_records uuid[] DEFAULT '{}', p_levels text[] DEFAULT '{}', p_times text[] DEFAULT '{}'
 ) RETURNS uuid[]
@@ -167,7 +170,11 @@ BEGIN
   PERFORM FROM context.records r WHERE r.id = ANY(ids) ORDER BY r.id FOR SHARE;
   ids := ARRAY(SELECT r.id FROM unnest(p_records, p_levels) a (id, level) JOIN context.records r ON r.id = a.id
     WHERE r.id = ANY(ids) AND r.archived_at IS NULL AND context.agent_allows_record(uid, aid, r.id)
-      AND context.my_record_access(r.id) >= CASE a.level WHEN 'edit' THEN 2 ELSE 1 END);
+      AND context.my_record_access(r.id) >= CASE a.level WHEN 'edit' THEN 2 ELSE 1 END
+      -- Without a valid token nobody knows the rights of the next one.
+      AND (a.level = 'read' OR coalesce((
+        SELECT bool_or(CASE r.kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END = ANY(s.scopes))
+        FROM context.agent_scopes s WHERE s.user_id = uid AND s.agent_id = aid AND s.expires_at > now()), true)));
   -- The new answer replaces an approval that the assistant has already.
   DELETE FROM context.record_grants old USING context.record_grants g
     WHERE g.question_id = p_question AND g.user_id = uid AND g.level IS NULL AND g.record_id = ANY(ids)
@@ -211,6 +218,8 @@ BEGIN
   IF NOT context.is_console() THEN
     RAISE EXCEPTION 'Only a person in the console can end an approval' USING ERRCODE = '42501';
   END IF;
+  -- An answer replaces approvals, so do not run at the same time.
+  PERFORM pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507));
   RETURN context.end_grants(ARRAY(SELECT g.id FROM context.record_grants g
     WHERE g.id = ANY(p_ids) AND g.user_id = context.acting_user_id() AND num_nonnulls(g.level, g.denied_at) = 1), 'console');
 END;

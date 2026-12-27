@@ -884,6 +884,146 @@ async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
     .await
 }
 
+// An assistant shares an ordinary record at the moment when the person makes it sensitive.
+#[tokio::test]
+async fn an_assistant_cannot_share_a_record_that_becomes_sensitive() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "INSERT INTO context.circles (name) VALUES ('trip');
+             SELECT context.add_record('document', 'ana', 'Locker')",
+        )
+        .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, default_name)
+                 SELECT id, repeat('a', 64), 'App' FROM context.users WHERE username = 'ana'",
+            )
+            .await?;
+
+        for share in [
+            "INSERT INTO context.record_members (record_id, user_id, role)
+             SELECT id, context.resolve_user_id('ben'), 'read' FROM context.records",
+            "INSERT INTO context.record_circles (record_id, circle, access)
+             SELECT id, 'trip', 'read' FROM context.records",
+        ] {
+            let mut person = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            person
+                .execute("SELECT context.set_sensitive(id, revision, true) FROM context.records")
+                .await?;
+            let mut assistant = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            assistant
+                .execute(
+                    "SELECT set_config('myctx.agent_id', repeat('a', 64), true),
+                       set_config('myctx.scopes', 'context:read,context:write,sharing:write', true)",
+                )
+                .await?;
+            let (committed, shared) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    commit_once_blocked(&db.admin, person),
+                    assistant.execute(share)
+                )
+            })
+            .await
+            .context("sharing never waited for the record")?;
+            committed?;
+            let error = shared
+                .err()
+                .context("the assistant shared a sensitive record")?;
+            anyhow::ensure!(
+                error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501"),
+                "unexpected refusal: {error}"
+            );
+            assistant.rollback().await?;
+
+            let mut person = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+            person
+                .execute("SELECT context.set_sensitive(id, revision, false) FROM context.records")
+                .await?;
+            person.commit().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+// An assistant asks for more while the person loses the records. Both lock the open questions in the same order.
+#[tokio::test]
+async fn asking_again_locks_questions_in_order() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Code ' || n, p_sensitive => true) FROM generate_series(1, 2) n")
+            .await?;
+        tx.commit().await?;
+        // The IDs of the questions are in the opposite order of the records.
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name)
+                 SELECT id, repeat('a', 64), 'https://id.example', 'ana', 'app', 'App' FROM context.users;
+                 INSERT INTO context.record_grants (id, user_id, agent_id, record_id, asked)
+                 SELECT ('00000000-0000-4000-8000-00000000000' || 3 - row_number() OVER (ORDER BY r.id))::uuid,
+                   user_id, agent_id, r.id, 'read' FROM context.agents, context.records r",
+            )
+            .await?;
+
+        let mut other = db.admin.begin().await?;
+        other
+            .execute("SELECT FROM context.record_grants WHERE id = '00000000-0000-4000-8000-000000000001' FOR UPDATE")
+            .await?;
+        let mut ask = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        ask.execute(
+            "SELECT set_config('myctx.agent_id', repeat('a', 64), true),
+               set_config('myctx.scopes', 'context:read,context:write', true)",
+        )
+        .await?;
+        let (rest, asked) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    other
+                        .execute("SELECT FROM context.record_grants ORDER BY id FOR UPDATE NOWAIT")
+                        .await?;
+                    other.commit().await
+                },
+                ask.execute(
+                    "SELECT context.ask_access(NULL, ARRAY(SELECT id FROM context.records))"
+                )
+            )
+        })
+        .await
+        .context("asking never waited")?;
+        rest.context("asking locked the later question first")?;
+        assert_eq!(asked?.rows_affected(), 2);
+        ask.commit().await?;
+
+        // An answer replaces approvals, so ending them waits for it.
+        let mut answer = db.admin.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 507))")
+            .bind(ana)
+            .execute(&mut *answer)
+            .await?;
+        let mut end = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (answered, ended) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, answer),
+                end.execute("SELECT context.end_approvals('{}')")
+            )
+        })
+        .await
+        .context("ending approvals did not wait for an answer")?;
+        answered?;
+        ended?;
+        Ok(())
+    })
+    .await
+}
+
 // Leaving a circle locks the records in the order of their IDs. Choosing records for an assistant locks them too.
 #[tokio::test]
 async fn choosing_records_for_an_assistant_locks_them_in_order() -> Result<()> {
