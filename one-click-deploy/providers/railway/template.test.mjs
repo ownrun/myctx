@@ -7,20 +7,20 @@ const spec = await config(createRailwayContext(), project);
 const services = Object.fromEntries(spec.resources
   .filter(r => r.type === "service")
   .map(r => [r.name, r]));
-const { postgres, bootstrap, myctx } = services;
+const { postgres, bootstrap, gc, myctx } = services;
 
 test("only the app needs a public HTTP domain and each volume belongs to one service", () => {
   assert.equal(postgres.volumeAttachments.pgdata.mountPath, "/var/lib/postgresql");
   assert.equal(myctx.volumeAttachments.state.mountPath, "/var/lib/myctx");
   assert.equal(myctx.deploy.healthcheckPath, "/healthz");
-  for (const s of [postgres, bootstrap]) {
+  for (const s of [postgres, bootstrap, gc]) {
     assert.equal(s.networking, undefined);
     assert.equal(s.variables.PORT, undefined);
   }
   assert.equal(bootstrap.deploy.restartPolicyType, "ON_FAILURE");
   assert.equal(bootstrap.volumeAttachments, undefined);
   assert.equal(bootstrap.deploy.startCommand, "/usr/local/bin/myctx db bootstrap");
-  assert.deepEqual(Object.keys(services).sort(), ["bootstrap", "myctx", "postgres"]);
+  assert.deepEqual(Object.keys(services).sort(), ["bootstrap", "gc", "myctx", "postgres"]);
 });
 
 test("generate credentials inside Railway and isolate the runtime login", () => {
@@ -39,6 +39,15 @@ test("generate credentials inside Railway and isolate the runtime login", () => 
     assert.equal(myctx.variables[key].value.isOptional, false);
     assert.ok(myctx.variables.MYCTX_CONFIG_TOML.value.includes("${{" + key + "}}"));
   }
+});
+
+test("each half of the clean-up has only the access it needs", () => {
+  assert.equal(gc.deploy.startCommand, "/usr/local/bin/myctx gc --only trash --daily");
+  assert.equal(gc.volumeAttachments, undefined);
+  assert.deepEqual(Object.keys(gc.variables), ["DATABASE_URL"]);
+  assert.match(gc.variables.DATABASE_URL.value, /context:.*bootstrap\.CONTEXT_OWNER_PASSWORD/);
+  assert.equal(gc.source.image, myctx.source.image);
+  assert.equal(bootstrap.variables.MYCTX_SECRETS_KEY.value.isOptional, true);
 });
 
 test("composer keeps references and generators unresolved", async () => {

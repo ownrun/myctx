@@ -27,6 +27,17 @@ export default defineRailway(() => {
       POSTGRES_PASSWORD: db.env.POSTGRES_PASSWORD,
       CONTEXT_OWNER_PASSWORD: password(),
       MYCTX_MCP_PASSWORD: password(),
+      MYCTX_SECRETS_KEY: { description: "Only to upgrade a version that still has secret fields", isOptional: true },
+    },
+  });
+
+  // The volume with the files belongs to the app, which must not log in as the owner. So this job
+  // empties only the trash. The README says how to delete the files.
+  const gc = service("gc", {
+    source: myctx,
+    start: "/usr/local/bin/myctx gc --only trash --daily",
+    env: {
+      DATABASE_URL: "postgresql://context:${{bootstrap.CONTEXT_OWNER_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/context",
     },
   });
 
@@ -46,5 +57,5 @@ export default defineRailway(() => {
     volumeMounts: { "/var/lib/myctx": state },
   });
 
-  return project("myctx", { resources: [db, bootstrap, app, pgdata, state] });
+  return project("myctx", { resources: [db, bootstrap, gc, app, pgdata, state] });
 });
