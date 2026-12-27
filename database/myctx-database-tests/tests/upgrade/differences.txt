@@ -1,0 +1,88 @@
+# People see what was current when they got access, not only what was saved after that. "No log" never had an entry.
+gained: earlier text Car Car Sold zqcar {} (lee)
+gained: earlier text House House Everything zqhouse {} (harvey)
+gained: earlier text No log No log only here {} (mom, mom-home, mom-nofiles, mom-notes)
+gained: earlier text Old bank Old bank Closed {} (bob, bob-home)
+gained: earlier text Passport Passport Renew it. zqtexttwo {travel} (bob, bob-home)
+gained: earlier text Passport Passport Renewed. zqtextthree {travel} 2031-05-01 00:00:00+00 (lee, mom, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
+gained: who saved Car 1 (dad, dad-home, dad-unknown, lee)
+gained: who saved House 1 (harvey)
+gained: who saved No log 1 (mom, mom-home, mom-nofiles, mom-notes)
+gained: who saved Old bank 1 (bob, bob-home)
+gained: who saved Party 2 (mom, mom-home, mom-nofiles, mom-notes)
+gained: who saved Passport 2 (bob, bob-home)
+gained: who saved Passport 3 (lee, mom, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
+gained: who saved Visa for Lee 2 (harvey)
+
+# An assistant finds what it may ask for, by title. One with only vault:read finds only files, and finds them.
+gained: find back.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find code-card.pdf (dad-home, dad-unknown, mom-files, mom-home, mom-nofiles, mom-notes)
+gained: find diary.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find front-sharp.pdf (bob-home, dad-home, dad-unknown, mom-circle, mom-files, mom-home, mom-nofiles, mom-notes, mom-selected)
+gained: find gas.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find insurance.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find lease.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find plan.pdf (mom-files, mom-nofiles, mom-notes)
+gained: find registration.pdf (mom-files, mom-nofiles, mom-notes)
+gained: link Car code-card.pdf attachment (dad-home, dad-unknown, mom-home, mom-nofiles, mom-notes)
+gained: link Car registration.pdf attachment (mom-nofiles, mom-notes)
+gained: link Diary diary.pdf attachment (mom-nofiles, mom-notes)
+gained: link House gas.pdf attachment (mom-nofiles, mom-notes)
+gained: link House insurance.pdf attachment (mom-nofiles, mom-notes)
+gained: link House lease.pdf attachment (mom-nofiles, mom-notes)
+gained: link House plan.pdf attachment (mom-nofiles, mom-notes)
+gained: link Passport back.pdf attachment (mom-nofiles, mom-notes)
+gained: link Passport front-sharp.pdf attachment (bob-home, dad-home, dad-unknown, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
+gained: search lease.pdf lease (mom-files, mom-nofiles, mom-notes)
+lost: link Car registration.pdf attachment (mom-files)
+lost: link Diary diary.pdf attachment (mom-files)
+lost: link House gas.pdf attachment (mom-files)
+lost: link House insurance.pdf attachment (mom-files)
+lost: link House lease.pdf attachment (mom-files)
+lost: link House plan.pdf attachment (mom-files)
+lost: link Passport back.pdf attachment (mom-files)
+
+# The files of an archived document are archived too. They stay in a search that includes the archive.
+gained: search registration.pdf registration (dad, dad-home, dad-unknown, lee, mom, mom-files, mom-home, mom-nofiles, mom-notes)
+lost: change code-card.pdf (dad, mom)
+lost: change registration.pdf (dad, dad-home, mom, mom-home)
+
+# People search the text of what is sensitive. The new documents have the title of the old one.
+gained: search Car (secret fields) radio (dad, lee, mom)
+gained: search Car (secret fields) zqradio (dad, lee, mom)
+gained: search Codes (secret fields) zqalarmtwo (dad, lee, mom)
+gained: search Codes (secret fields) zqgarage (dad, lee, mom)
+gained: search Passport (secret fields) passport (bob, bob-home, dad, dad-home, dad-unknown, lee, mom, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
+gained: search Passport (secret fields) zqnote (bob, dad, lee, mom)
+gained: search Passport (secret fields) zqnumberthree (bob, dad, lee, mom)
+gained: search front-sharp.pdf zqsharp (bob, dad, lee, mom)
+
+# An assistant with only vault:read did not search or read by meaning.
+gained: meaning insurance.pdf 0 (mom-files)
+gained: meaning lease.pdf 1 (mom-files)
+gained: search back.pdf zqbackpage (mom-files)
+gained: search front-sharp.pdf front (mom-files)
+gained: search lease.pdf zqcopy (mom-files)
+gained: search lease.pdf zqleasepage (mom-files)
+
+# The worker makes the vector of a name again when the file has a description, and of the new documents.
+lost: meaning Passport (secret fields) 0 (dad, dad-home, dad-unknown)
+lost: meaning front-sharp.pdf 0 (dad, dad-home, dad-unknown)
+lost: meaning lease.pdf 0 (mom, mom-home, mom-selected)
+
+# An assistant finds a sensitive file only by title, prefix, tags and dates.
+lost: meaning front-sharp.pdf 1 (dad-home)
+lost: search front-sharp.pdf passport (dad-home, mom-selected)
+lost: search front-sharp.pdf zqfrontpage (dad-home, mom-selected)
+
+# Approvals for fields end.
+lost: open with approval Passport (secret fields) (dad-home)
+
+# A file is found itself, and not the document that it is on.
+lost: search House lease (harvey, mom, mom-home, mom-selected)
+lost: search House zqcopy (harvey, mom, mom-home, mom-selected)
+lost: search House zqleasepage (harvey, mom, mom-home, mom-selected)
+lost: search Invoice zqpaperless (bob, bob-home)
+lost: search Passport front (bob, bob-home, dad, dad-home, dad-unknown, lee, mom, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
+lost: search Passport zqbackpage (bob, bob-home, dad, dad-home, dad-unknown, lee, mom, mom-circle, mom-home, mom-selected)
+lost: search Passport zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)
