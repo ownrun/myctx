@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{LinkRelation, RecordKind, RecordUuid, SpaceName};
+use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::lock_active_document_for_share;
@@ -149,6 +149,28 @@ async fn require_document_visible(
     Ok(())
 }
 
+/// Say why an assistant may not change the links of a document that its person can write.
+async fn check_link_rights(
+    tx: &mut Transaction<'_, Postgres>,
+    from_id: RecordUuid,
+    relation: &str,
+) -> Result<(), AppError> {
+    let row = sqlx::query(
+        "SELECT context.may_edit($1) AS may_edit, context.has_scope('vault:write') AS may_attach",
+    )
+    .bind(from_id.as_uuid())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if relation == "attachment" && !row.get::<bool, _>("may_attach") {
+        return Err(AppError::insufficient_scope(&[AuthScope::VaultWrite]));
+    }
+    if !row.get::<bool, _>("may_edit") {
+        return Err(AppError::approval_required(&[from_id], RecordLevel::Edit));
+    }
+    Ok(())
+}
+
 /// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
     pools: &DbPools,
@@ -181,6 +203,8 @@ pub async fn upsert_document_link(
                         "You need write or owner access on `from_id` to manage its outgoing links.",
                     ));
                 }
+
+                check_link_rights(tx, from_id, &relation).await?;
 
                 if reject_archived_source {
                     if from_row.get::<bool, _>("is_archived") {
@@ -268,7 +292,7 @@ pub async fn delete_document_link(
                             "You need write or owner access on the source document to remove this link.",
                         ));
                     }
-                    Some(_) => {}
+                    Some(_) => check_link_rights(tx, from_id, &relation).await?,
                 }
 
                 if check_to_id_after {

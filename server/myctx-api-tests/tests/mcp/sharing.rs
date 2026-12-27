@@ -365,3 +365,55 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     assert_eq!(get(title).await?["sensitive"], false);
     Ok(())
 }
+
+pub async fn attaching(env: &TestServer) -> Result<()> {
+    let alice = env.alice_web().await?;
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let document = add(env, RecordKind::Document, "Bike").await?;
+    let bill = add_scan(env, "bill.txt", None).await?;
+    let hidden = add_scan(env, "hidden.txt", None).await?;
+    for id in [document, bill] {
+        let role = if id == document { "write" } else { "read" };
+        let shared = json!({ "member": env.bob_role, "role": role });
+        alice
+            .post_status(&format!("{}/members", path(id)), shared, StatusCode::CREATED)
+            .await?;
+    }
+    let call = |action: &str, file: RecordUuid| {
+        json!({
+            "action": action, "from_id": document, "to_id": file, "relation": "attachment", "reason": "test"
+        })
+    };
+    const LINKS: &str = "manage_document_links";
+
+    // Bob writes the document and finds one of the files. That is enough, also for the way back.
+    env.tool_err(&bob_jwt, LINKS, call("link", hidden), "NOT_FOUND")
+        .await?;
+    env.tool_ok(&bob_jwt, LINKS, call("link", bill)).await?;
+    env.tool_ok(&bob_jwt, LINKS, call("unlink", bill)).await?;
+    // Attaching gives nobody access, and the answer to an owner says who misses the file.
+    let attached = env
+        .tool_ok(&alice_jwt, LINKS, call("link", hidden))
+        .await?;
+    assert_eq!(attached["cannot_see"]["members"], json!([env.bob_role]));
+    env.tool_err(&bob_jwt, "get_file", json!({ "file_id": hidden }), "NOT_FOUND")
+        .await?;
+
+    let no_files =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write vault:read")?;
+    env.tool_err(&no_files, LINKS, call("link", bill), "INSUFFICIENT_SCOPE")
+        .await?;
+    alice.set_sensitive(&document.to_string(), true).await?;
+    for action in ["link", "unlink"] {
+        env.tool_err(&alice_jwt, LINKS, call(action, hidden), "APPROVAL_REQUIRED")
+            .await?;
+    }
+    let args = json!({ "edit_ids": [document], "reason": "test" });
+    let asked = env
+        .tool_ok(&alice_jwt, "create_approval_link", args)
+        .await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_ok(&alice_jwt, LINKS, call("unlink", hidden))
+        .await?;
+    Ok(())
+}

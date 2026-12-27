@@ -329,3 +329,8 @@ async fn a_document_in_the_trash_with_its_files() -> Result<()> {
 async fn an_earlier_version_in_the_trash() -> Result<()> {
     with_server(async |env| trash::an_earlier_version_in_the_trash(env).await).await
 }
+
+#[tokio::test]
+async fn attaching_a_file() -> Result<()> {
+    with_server(async |env| sharing::attaching(env).await).await
+}
