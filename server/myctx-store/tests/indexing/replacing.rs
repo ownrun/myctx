@@ -140,12 +140,11 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     // Removing a file queues its document for indexing. The foreign key of the queue locks the document.
     let contents = myctx_database_tests::store_blob(db, "note").await?;
     let mut tx = env.begin_vault_tx().await?;
-    let note: Uuid =
-        sqlx::query_scalar("SELECT vault.save_file($1, 'note.txt', 'text/plain', $2)")
-            .bind(doc)
-            .bind(contents)
-            .fetch_one(&mut *tx)
-            .await?;
+    let note: Uuid = sqlx::query_scalar("SELECT vault.save_file($1, 'note.txt', 'text/plain', $2)")
+        .bind(doc)
+        .bind(contents)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
     let mut removing = env.begin_vault_tx().await?;
     sqlx::query("SELECT FROM vault.file_versions WHERE id = $1 FOR NO KEY UPDATE")
