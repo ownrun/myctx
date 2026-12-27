@@ -2,7 +2,7 @@
 CREATE TABLE test.facts (state text, caller text, search boolean, what text, name text, item text, val text);
 CREATE TABLE test.callers AS
 SELECT username::text AS person, NULL::text AS agent FROM context.users UNION ALL SELECT person, name FROM test.agents;
--- A file and all its versions have the name of now. So has what comes from a document.
+-- A file and all its versions have the name of now.
 CREATE TABLE test.names AS
 SELECT id, title::text AS name, archived_at IS NOT NULL AS in_archive FROM context.documents
 UNION ALL
@@ -45,11 +45,11 @@ CREATE FUNCTION test.found_old() RETURNS TABLE (what text, name text, item text,
   SELECT 'search', test.name(w.doc_id), q.word, NULL
   FROM test.words q, context.keyword_window(q.word, NULL, NULL, true, 100, NULL, true, false, NULL, NULL, true, 1, true, 'relevance') w WHERE w.match_kind <> 'fuzzy'
   UNION
-  SELECT 'search', CASE WHEN m ->> 'file_id' IS NULL THEN test.name(w.doc_id) || ' (secret fields)' ELSE test.name((m ->> 'file_id')::uuid) END, q.word, NULL
+  SELECT 'search', test.name(coalesce((m ->> 'file_id')::uuid, w.doc_id)), q.word, NULL
   FROM test.words q, context.keyword_window(q.word, NULL, NULL, true, 100, NULL, true, false, NULL, NULL, true, 1, true, 'relevance') w,
     jsonb_array_elements(context.keyword_evidence(w.doc_id, w.evidence, q.word, 1) || w.evidence) m WHERE m ->> 'file_id' IS NOT NULL OR m ->> 'kind' = 'secret_field'
   UNION ALL
-  SELECT 'open with approval', coalesce(test.name(s.file), test.name(s.doc) || ' (secret fields)'), '', NULL
+  SELECT 'open with approval', test.name(coalesce(s.file, s.doc)), '', NULL
   FROM test.secrets s WHERE test.is_assistant() AND test.opens_old(s.doc, s.field, s.file)
 $$;
 CREATE FUNCTION test.seen_old() RETURNS TABLE (what text, name text, item text, val text) LANGUAGE sql AS $$
@@ -75,27 +75,19 @@ CREATE FUNCTION test.seen_old() RETURNS TABLE (what text, name text, item text, 
   UNION ALL SELECT 'version', test.name(id), revision::text, jsonb_build_array(filename, description, mime_type, size_bytes, checksum, external_uri, replaced_at, created_by, created_at)::text FROM vault.file_versions
   UNION ALL SELECT 'page', test.name(file_id), concat_ws(' ', extractor, page_no), body FROM vault.file_pages
   UNION ALL SELECT 'contents', '', sha256, NULL FROM vault.blobs
-  -- So has the new document with the fields.
-  UNION ALL SELECT 'find', test.name(id) || ' (secret fields)', '', jsonb_build_array(title || ' (secret fields)', space, tags && '{no-embed}', true, archived_at::text)::text
-  FROM context.documents WHERE id IN (SELECT document_id FROM test.fields)
-  UNION ALL SELECT 'level', test.name(id) || ' (secret fields)', '', context.my_document_access(id)::text FROM context.documents WHERE id IN (SELECT document_id FROM test.fields)
-  UNION ALL SELECT 'change', test.name(id) || ' (secret fields)', '', NULL FROM context.documents
-  WHERE id IN (SELECT document_id FROM test.fields) AND NOT test.is_assistant() AND context.my_document_access(id) >= 2
-  UNION ALL SELECT 'shared', test.name(document_id) || ' (secret fields)', test.person(user_id), concat_ws(' ', role, added_by, added_at) FROM context.document_members WHERE document_id IN (SELECT document_id FROM test.fields)
-  UNION ALL SELECT 'shared', test.name(document_id) || ' (secret fields)', circle, concat_ws(' ', access, added_by, added_at) FROM context.document_circles WHERE document_id IN (SELECT document_id FROM test.fields)
-  UNION ALL SELECT 'link', test.name(id), test.name(id) || ' (secret fields) secret_fields', '' FROM context.documents WHERE id IN (SELECT document_id FROM test.fields)
   UNION ALL SELECT 'field', test.name(e.document_id), concat_ws(' ', x.name, x.value), NULL FROM vault.field_versions v JOIN vault.entries e ON e.id = v.entry_id JOIN test.fields x ON x.id = v.id
   -- History.
   UNION ALL SELECT DISTINCT 'earlier text', test.name(document_id), concat_ws(' ', title, left(body, 40), tags, starts_on, ends_on), NULL FROM context.document_versions
   UNION ALL SELECT 'who saved', test.name(document_id), version::text, jsonb_build_array(changed_by, actor_app, change_reason, changed_at)::text FROM context.document_versions
-  WHERE changed_fields && '{title,body,tags,starts_on,ends_on}'
+  -- wrong_dates.sql compares the versions of documents with fields, which are counted again.
+  WHERE changed_fields && '{title,body,tags,starts_on,ends_on}' AND document_id NOT IN (SELECT document_id FROM test.fields)
   UNION ALL SELECT 'log', '', concat_ws(' ', table_name, action, id), jsonb_build_array(changed_by, actor_app, changed_at, space)::text FROM context.audit_log
   -- Who opened something secret, for the owners.
-  UNION ALL SELECT 'opened', CASE WHEN keys IS NULL THEN x.filename ELSE test.name(d.id) || ' (secret fields)' END, concat_ws(' ', x.person, x.agent_id), count(*)::text
+  UNION ALL SELECT 'opened', CASE WHEN keys IS NULL THEN x.filename ELSE test.name(d.id) END, concat_ws(' ', x.person, x.agent_id), count(*)::text
   FROM context.documents d, vault.secret_reads(d.id, 'sources-ui') x GROUP BY 2, 3
   UNION ALL SELECT 'meaning', test.name(document_id), '0', NULL FROM context.document_embeddings WHERE model LIKE '%/here'
-  UNION ALL SELECT 'meaning', test.name(coalesce(file_id, document_id)) || CASE WHEN file_id IS NULL THEN ' (secret fields)' ELSE '' END, page_no::text, NULL
-  FROM context.target_embeddings WHERE model LIKE '%/here' GROUP BY 2, 3
+  UNION ALL SELECT 'meaning', test.name(file_id), page_no::text, NULL
+  FROM context.target_embeddings WHERE model LIKE '%/here' AND file_id IS NOT NULL
 $$;
 -- Ask everyone, with the functions for these rules.
 CREATE PROCEDURE test.look(p_state text, p_rules text) LANGUAGE plpgsql AS $$

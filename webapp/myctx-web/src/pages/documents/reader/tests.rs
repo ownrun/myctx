@@ -111,11 +111,8 @@ fn doc_panel_view_query_parses_aliases_unknowns_and_roundtrips() {
     );
     assert_eq!(DocPanel::from_view_query(Some("files")), DocPanel::Files);
     assert_eq!(DocPanel::from_view_query(Some("access")), DocPanel::Access);
-    // Old links to the secret fields of a document lead to its links, where their documents are.
-    assert_eq!(
-        DocPanel::from_view_query(Some("secret")),
-        DocPanel::Relations
-    );
+    // Old links to the secret fields of a document lead to its text, which has them now.
+    assert_eq!(DocPanel::from_view_query(Some("secret")), DocPanel::Reader);
 
     let cases = [
         (DocPanel::Reader, None),

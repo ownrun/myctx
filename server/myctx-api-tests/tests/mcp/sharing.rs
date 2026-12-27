@@ -236,7 +236,7 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(
         own[2],
         json!({
-            "id": shown, "title": "c-shown.txt", "sensitive": false, "kind": "file", "revision": 1,
+            "id": shown, "title": "c-shown.txt", "sensitive": false, "revision": 1,
             "archived": false, "also_on": ["Claims"], "shared_with": [env.bob_role]
         })
     );

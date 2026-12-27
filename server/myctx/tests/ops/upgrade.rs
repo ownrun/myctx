@@ -92,12 +92,11 @@ async fn an_upgrade_needs_the_key_of_secret_fields_and_keeps_all_contents() -> R
         assert!(!done.contains("DEMO-"), "{done}");
         let (title, sensitive, text): (String, bool, String) = sqlx::query_as(
             "SELECT r.title, r.sensitive, t.body FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
-             JOIN context.record_links l ON l.to_id = r.id AND l.relation = 'secret_fields'
-             WHERE l.from_id = '01a2d000-0000-7000-8000-000000000042'",
+             WHERE r.id = '01a2d000-0000-7000-8000-000000000042'",
         )
         .fetch_one(&db.admin)
         .await?;
-        assert_eq!((title.as_str(), sensitive), ("Home Wi-Fi (secret fields)", true));
+        assert_eq!((title.as_str(), sensitive), ("Home Wi-Fi", true));
         assert!(text.contains("DEMO-maple-42") && text.contains("DEMO-private"), "{text}");
 
         // The fields are gone, so the key can go too.

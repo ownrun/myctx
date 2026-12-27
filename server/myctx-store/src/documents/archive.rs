@@ -174,7 +174,7 @@ pub async fn set_document_archived(
                     out.files_archived = own_attached(tx, document_id)
                         .await?
                         .into_iter()
-                        .filter(|found| found.archived && found.kind == RecordKind::File)
+                        .filter(|found| found.archived)
                         .map(|found| found.record)
                         .collect();
                 }

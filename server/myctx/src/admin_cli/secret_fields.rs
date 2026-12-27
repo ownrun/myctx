@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 
 const NONCE_BYTES: usize = 12;
 
-/// Opens the values of former secret fields, so that `myctx db migrate` can keep them as documents. They are
-/// encrypted with AES-256-GCM, each bound to its document and field.
+/// Opens the values of former secret fields, so that `myctx db migrate` can add them to the text of their document.
+/// They are encrypted with AES-256-GCM, each bound to its document and field.
 pub struct SecretCipher {
     cipher: Aes256Gcm,
     key_id: String,

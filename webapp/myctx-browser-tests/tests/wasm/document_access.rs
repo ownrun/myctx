@@ -6,7 +6,7 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    AclRole, AgentId, AgentName, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SpaceName,
+    AclRole, AgentId, AgentName, RecordLevel, RecordPrefix, RecordUuid, SpaceName,
     Username,
 };
 use myctx_wire::circles::{
@@ -131,7 +131,6 @@ pub fn attached() -> Result<Vec<AttachedRecordView>> {
     let [policy, codes] = files()?;
     let view = |record, revision, also_on, shared_with| AttachedRecordView {
         record,
-        kind: RecordKind::File,
         revision,
         archived: false,
         also_on,

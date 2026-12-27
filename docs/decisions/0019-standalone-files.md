@@ -179,19 +179,19 @@ find and when it must ask. It does not change how the record is stored.
 is its end date, the scans are attached, and it is sensitive. An assistant asks once and reads what
 it needs.
 
-The upgrade moves the fields of a document into a new sensitive document, linked to the old one, with
-the same place, people and circles. The text that is open today stays open, and an assistant still
-has to ask for the values.
+The upgrade adds the fields of a document to the end of its text and marks the document as sensitive.
+So there is one document for one thing, as for a new passport. The price is that an assistant has to
+ask for the rest of the text too.
 
-- `myctx db migrate` moves them in the same transaction as everything else. If the database has
+- `myctx db migrate` adds them in the same transaction as everything else. If the database has
   fields, it needs the key. If it cannot read one value, nothing changes.
-- The new document gets one version for each time a field was saved or removed, with the original
-  dates. So a password that was removed before Bob got access stays hidden from him.
+- The history of the text and of the fields becomes one: a version for each time that either of them
+  was saved, with the original dates. So a password that was removed before Bob got access stays hidden from him.
 - A field that was removed is not in the current text, only in the earlier versions.
-- An assistant that is limited to selected documents gets the new one too, if it had the old one.
+  A document with only removed fields is sensitive too, because its history can be read.
 - All approvals for fields end. Otherwise an approval for one field would open the whole document.
   **Always allow** for a file stays, as reading until the person ends it.
-- The values are bound to the ID of the old document and the name of the field. So they are read with
+- The values are bound to the ID of the document and the name of the field. So they are read with
   these, and compared once more before the old tables go away.
 
 ### 2.4 Archive and delete
@@ -680,7 +680,7 @@ What people notice after the upgrade:
   its text with **Always allow**.
 - An approval stays when the record changes, and lasts 10 minutes, one day, or until it is ended.
 - People see the text of a document that was current when they got access, also after it changed.
-- Fields are gone. Their values are in a sensitive document.
+- Fields are gone. Their values are in the text of their document, which is sensitive.
 
 What else follows:
 
@@ -747,12 +747,12 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - A new attachment for an imported message that is known already goes to the space where its document is
   now, and is sensitive if the document is. Other people get it only through that space.
 - Moving, archiving or restoring a document offers the same for its files. It is not preselected.
-- Deleting a document also offers to delete the document with its former secret fields.
 
 **Upgrade**
 
-- The new document is called like the old one with "(secret fields)", and is linked with the relation
-  `secret_fields`. Author, app, reason and dates of each change stay. The entries of the change log follow it.
+- The fields come under the heading "Secret fields". Author, app, reason and dates of each change stay. The
+  versions of these documents are counted again, and the revision grows, so nobody saves over the fields with a
+  text from before the upgrade.
 - **Always allow** stays for files that are in use. Every other approval and open question ends.
 - Links between two documents that already use the word `attachment` get `attached_document`, with a number if
   the two have a link with that word too.

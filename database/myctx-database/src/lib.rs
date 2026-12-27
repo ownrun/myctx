@@ -22,7 +22,7 @@ const BASELINE: i64 = 20261227000001;
 /// The last migration before the baseline changed only rules, so the tables are the same without it.
 const LAST_BEFORE_BASELINE: RangeInclusive<i64> = 20261226000003..=20261226000004;
 
-/// Turns documents and files into records, and secret fields into documents.
+/// Turns documents and files into records, and adds secret fields to the text of their documents.
 const RECORDS: i64 = 20270101000001;
 const LAST_BEFORE_RECORDS: i64 = 20261231000006;
 /// What the records need from the rules, which are not there during a migration.

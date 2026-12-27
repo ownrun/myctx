@@ -5,8 +5,8 @@ BEGIN;
 INSERT INTO context.users (username, display_name, enabled)
 VALUES ('ci_alice', 'Alice', true), ('ci_bob', 'Bob', true);
 \endif
--- v0.1.10 has other tables, a role of its own for files, and secret fields. The upgrade makes a sensitive document of
--- them. The value is encrypted for this document ID, with the public key of the demo.
+-- v0.1.10 has other tables, a role of its own for files, and secret fields. The upgrade adds them to
+-- the text. The value is encrypted for this document ID, with the public key of the demo.
 SELECT to_regclass('context.records') IS NOT NULL AS records \gset
 SELECT context.resolve_user_id('ci_alice') AS alice, context.resolve_user_id('ci_bob') AS bob \gset
 SET LOCAL ROLE myctx_user;
@@ -15,14 +15,13 @@ SELECT set_config('myctx.user_id', :'alice', true),
        set_config('myctx.actor', 'ci-fixture', true);
 \if :seed
 \if :records
-SELECT context.add_record('document', 'ci_alice', 'Packing list', 'Pack the tent') AS doc \gset
+SELECT context.add_record('document', 'ci_alice', 'Packing list', E'Pack the tent\n\n## Secret fields\n\nDEMO-maple-42', p_sensitive => true) AS doc \gset
 RESET ROLE;
 INSERT INTO context.blobs (sha256, size_bytes, data)
 VALUES (encode(sha256('Tent and poles'), 'hex'), octet_length('Tent and poles'), 'Tent and poles');
 SET LOCAL ROLE myctx_user;
 SELECT context.add_record('file', 'ci_alice', 'items.txt', p_mime => 'text/plain',
   p_checksum => encode(sha256('Tent and poles'), 'hex'), p_attach_to => :'doc');
-SELECT context.add_record('document', 'ci_alice', 'Packing list (secret fields)', 'DEMO-maple-42', p_sensitive => true);
 \else
 INSERT INTO context.documents (id, space, title, body)
 VALUES ('01a2d000-0000-7000-8000-000000000042', 'ci_alice', 'Packing list', 'Pack the tent') RETURNING id AS doc \gset
@@ -36,7 +35,7 @@ INSERT INTO vault.secrets (document_id, data) VALUES (:'doc',
 RESET ROLE;
 \if :records
 CREATE TEMP VIEW stored WITH (security_invoker) AS
-SELECT d.space, d.title, t.body, f.title AS filename, b.data
+SELECT d.space, d.title, split_part(t.body, E'\n\n## Secret fields', 1) AS body, f.title AS filename, b.data
 FROM context.records d JOIN context.record_texts t ON t.record_id = d.id
 JOIN context.record_links l ON l.from_id = d.id AND l.relation = 'attachment'
 JOIN context.records f ON f.id = l.to_id
@@ -44,7 +43,7 @@ JOIN context.record_versions v ON v.record_id = f.id AND v.replaced_at IS NULL
 JOIN context.blobs b ON b.sha256 = v.checksum;
 CREATE TEMP VIEW secret WITH (security_invoker) AS
 SELECT FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
-WHERE r.title = 'Packing list (secret fields)' AND r.sensitive AND strpos(t.body, 'DEMO-maple-42') > 0;
+WHERE r.title = 'Packing list' AND r.sensitive AND strpos(t.body, 'DEMO-maple-42') > 0;
 \else
 CREATE TEMP VIEW stored WITH (security_invoker) AS
 SELECT d.space, d.title, d.body, f.filename, f.data

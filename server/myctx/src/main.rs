@@ -151,8 +151,8 @@ enum DbCommand {
     Bootstrap(BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
     ///
-    /// Take a backup first. The upgrade from a version with secret fields turns them into sensitive
-    /// documents and needs their key. Without it, nothing changes.
+    /// Take a backup first. The upgrade from a version with secret fields adds them to the text of
+    /// their documents, makes these sensitive and needs the key. Without it, nothing changes.
     Migrate(MigrateArgs),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
     Revert(RevertArgs),

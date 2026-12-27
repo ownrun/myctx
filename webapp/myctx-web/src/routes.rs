@@ -331,8 +331,7 @@ impl DocPanel {
     pub fn from_view_query(raw: Option<&str>) -> Self {
         match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             Some("history") => Self::History,
-            // Secret fields became documents that are linked to their old one.
-            Some("links" | "relations" | "secret") => Self::Relations,
+            Some("links" | "relations") => Self::Relations,
             Some("files") => Self::Files,
             Some("access") => Self::Access,
             _ => Self::Reader,
@@ -1441,7 +1440,7 @@ mod tests {
         let doc_id = RecordUuid::now_v7();
         assert_eq!(
             ConsoleRoute::from_search(&format!("?document={doc_id}&view=secret")).to_href(),
-            format!("/?document={doc_id}&view=links")
+            format!("/?document={doc_id}")
         );
         Ok(())
     }

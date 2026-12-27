@@ -4,7 +4,7 @@
 
 [Operations hub](../operations.md) | [Sensitive notes and files](../sharing.md#vault-access-and-attachments) | [Upgrade](../operations.md#upgrade)
 
-Up to v0.1.10 a document could have secret fields, encrypted with a key of their own. They are gone. The first upgrade to a newer version turns them into [sensitive documents](../sharing.md#sensitive) and needs the key once. If your server never had such a key, there is nothing to do here.
+Up to v0.1.10 a document could have secret fields, encrypted with a key of their own. They are gone. The first upgrade to a newer version adds them to the text of their document, makes it [sensitive](../sharing.md#sensitive) and needs the key once. If your server never had such a key, there is nothing to do here.
 
 <a name="what-is-encrypted"></a>
 <a name="1-what-is-encrypted"></a>
@@ -53,7 +53,7 @@ The [changelog](../../CHANGELOG.md#secret-fields) says what becomes of the field
 
 The new version does not use the key. You still need it to go back: a backup from before the upgrade holds the fields in encrypted form. Delete the key when all of this is true:
 
-1. The upgrade is done, and you have opened a former field in the console.
+1. The upgrade is done, and you have opened a document that had fields in the console.
 2. You will not go back to the old version.
 3. You keep no backup from before the upgrade. Until then, keep the key apart from the backups.
 

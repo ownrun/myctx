@@ -16,6 +16,7 @@ Documents and files are now managed the same way. A file has its own readers and
 - **Prefixes** sort the documents and files of a space like folders, such as `Travel/2026`. They give no access.
 - Each file is a search result of its own. A document is no longer found by the text of its files.
 - The history of a document now also shows the text that was current when you got access, after it changed. Files did that already.
+- An owner who leaves a record in their own personal space, or steps down, no longer keeps it there. It moves to the personal space of an owner who is left.
 - Only owners can archive or restore a file. Before, everyone who could edit the document could.
 - New pages: **Trash**, **Shared with me**, and for each person in **Circles** what they can see through you.
 - The console no longer moves, archives, restores, deletes or marks anything that somebody else changed after you opened the question. That also counts for each file that you tick.
@@ -25,7 +26,6 @@ Documents and files are now managed the same way. A file has its own readers and
 ### Sensitive documents, files and approvals
 
 - **You can mark a document or a file as sensitive.** Assistants still find it by its title, tags and prefix, but have to ask before they read or change it. For people nothing changes. Secret files became sensitive files. See [sensitive records](docs/sharing.md#sensitive).
-- An owner who leaves a record in their own personal space, or steps down, no longer keeps it there. It moves to the personal space of an owner who is left.
 - **One question can cover all records of a task.** You choose for each one whether the assistant may only read or also edit, and whether for 10 minutes, one day or until you end it. After a denial it cannot ask for that record again for one day.
 - An approval covers the whole record, also after it changes. Before, each change ended it.
 - For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**. An assistant that could not use files before can now find them by name and ask for them, but not read them.
@@ -37,10 +37,14 @@ Documents and files are now managed the same way. A file has its own readers and
 
 ### Secret fields are gone
 
-A password now goes into the text of a [sensitive document](docs/using.md#keep-a-password). The upgrade moves the secret fields of each document into a new sensitive document:
+A password now goes into the text of a [sensitive document](docs/using.md#keep-a-password). The upgrade adds the secret fields of a document to the end of its text and marks the document as sensitive:
 
-- It is called like the old one with "(secret fields)" added, for example "Home Wi-Fi (secret fields)". The two are linked. It has the same place, people, circles and assistants.
-- Each field is a heading with its value. Each time somebody saved the fields is one version with its original date, so nobody sees older values than before.
+- The fields come under the heading **Secret fields**, each with its own heading and value. Title, place, people, circles and links stay.
+- **Assistants now have to ask before they read any of this document**, not only the fields. If you want its other text open, move the values to a document of their own and make this one ordinary. Its history still has the values, and assistants can then read it.
+- A document whose fields were all removed becomes sensitive too, because its history has the old values.
+- Each time somebody saved the text or the fields is one version with its original date, so nobody sees older values than before. The versions of these documents are counted again from 1.
+- A sensitive document has no other spellings and translations for the search. Assistants can no longer save them for it.
+- If you import an email thread again that had secret fields, its text is replaced as before, and the fields are then only in its history.
 - **The values are readable text in the database and in its backups from then on.** Before, they were encrypted. See [what is encrypted](docs/operations/secrets.md#what-is-encrypted).
 - **People who can read a document can now also see values that were current when they got access and were replaced later.** Before, they saw only the current value and those saved after. See [what new members can see](docs/sharing.md#what-new-members-can-see).
 - The server no longer needs a key for secrets. Only the upgrade does, once.
@@ -164,17 +168,17 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 - A value or its key cannot be read: see [if the upgrade stops](docs/operations/secrets.md#if-the-server-does-not-start).
 - Secret values are not encrypted: [encrypt them](#encrypt-existing-secrets) with v0.1.10.
-- A file has no valid checksum, or a text breaks a rule: correct what the message names and run it again.
+- A file has no valid checksum, a text breaks a rule, or a text has no room for its secret fields: correct what the message names and run it again.
 
 This is what the migration does to your data:
 
-- [Secret fields](#secret-fields) become sensitive documents, and secret files become sensitive files.
+- [Secret fields](#secret-fields) go into the text of their document, which becomes sensitive. Secret files become sensitive files.
 - Files keep their IDs, versions and readers. Old links to files and documents still work.
 - Files of archived documents become archived too. An archived document still shows them. When you restore it, also tick its files, or they stay in the archive.
 - Links between two documents that you called `attachment` are now called `attached_document`. If the same two documents have a link with that name already, it gets a number, such as `attached_document_2`.
 - **Always allow** for a file stays as reading until you end it. All other approvals, open questions, and links to upload or download that an assistant made end.
 
-**6. Start `myctx`**, and then the worker. Sign in and open a document, a file and a former secret field.
+**6. Start `myctx`**, and then the worker. Sign in and open a document, a file and a document that had secret fields.
 
 **7. Start the daily clean-up.** Its first run finds an empty trash. But it deletes stored files that nothing uses any more, and where the same contents were stored more than once, all copies but one. So it can take longer and delete more than later runs. If you have an encrypted store, check first, as the [database owner](docs/operations.md#run-administration-commands), that the copies in use are good:
 

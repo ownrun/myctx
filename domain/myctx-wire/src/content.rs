@@ -558,13 +558,12 @@ pub struct UnsharedFilesResponse {
     pub files: Vec<UnsharedFileView>,
 }
 
-/// A file on a document, or the document with its former secret fields, that the person owns. It can be archived,
-/// moved, deleted or made sensitive together with the document.
+/// A file on a document that the person owns. It can be archived, moved, deleted or made sensitive together with
+/// the document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachedRecordView {
     #[serde(flatten)]
     pub record: RecordRef,
-    pub kind: RecordKind,
     pub revision: i32,
     pub archived: bool,
     /// The titles of the other documents that it is on and that the person can see.

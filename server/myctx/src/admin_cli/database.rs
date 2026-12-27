@@ -23,8 +23,8 @@ pub struct DatabaseUrlArg {
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct OldSecretsKeyArg {
-    /// File with the key of the secret fields that older versions had. The upgrade turns each into a
-    /// document and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
+    /// File with the key of the secret fields that older versions had. The upgrade adds them to
+    /// the text of their documents and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
     #[arg(long)]
     pub secrets_key_file: Option<String>,
 }
@@ -137,7 +137,7 @@ pub async fn cmd_migrate(pool: &PgPool, old_key: &OldSecretsKeyArg) -> Result<()
         let cipher = match &*cipher {
             Ok(Some(cipher)) => cipher,
             Ok(None) => anyhow::bail!(
-                "this version keeps secret fields as documents, and needs their key once. Run the command again with the key that the server used until now, in MYCTX_SECRETS_KEY_FILE, MYCTX_SECRETS_KEY or --secrets-key-file"
+                "this version keeps secret fields in the text of their documents, and needs their key once. Run the command again with the key that the server used until now, in MYCTX_SECRETS_KEY_FILE, MYCTX_SECRETS_KEY or --secrets-key-file"
             ),
             Err(error) => anyhow::bail!("{error:#}"),
         };

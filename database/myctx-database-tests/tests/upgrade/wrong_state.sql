@@ -19,6 +19,11 @@ JOIN test.agents g USING (agent_id) WHERE (g.name, test.name(record_id), level) 
 UNION ALL SELECT 'the sign-in log has ' || count(*) || ' ended approvals' FROM mcp.auth_audit_log
 WHERE action = 'secret.invalidate' AND occurred_at > (SELECT at FROM test.upgrade)
 HAVING count(*) <> (SELECT count(*) FROM test.approvals WHERE id NOT IN (SELECT id FROM context.record_grants))
+-- An old program that saves with the revision it knows must not overwrite the fields.
+UNION ALL SELECT 'the revision did not grow: ' || title FROM context.records r WHERE id IN (SELECT document_id FROM test.fields)
+AND revision <= (SELECT max(document_version) FROM test.log WHERE document_id = r.id)
+UNION ALL SELECT 'still ordinary: ' || title FROM context.records WHERE id IN (SELECT document_id FROM test.fields) AND NOT sensitive
+UNION ALL SELECT 'other spellings of ' || title FROM context.records JOIN context.record_texts ON record_id = id WHERE sensitive AND search_aliases <> '{}'
 UNION ALL SELECT 'no title words: ' || title FROM context.records r WHERE NOT EXISTS (SELECT FROM context.record_titles t WHERE t.record_id = r.id)
 UNION ALL SELECT 'no work for the vectors of ' || title FROM context.records r WHERE sensitive AND archived_at IS NULL AND tags <> '{no-embed}'
   AND NOT EXISTS (SELECT FROM context.embedding_work w WHERE w.record_id = r.id)

@@ -205,7 +205,7 @@ impl RuntimeSecrets {
     }
 }
 
-/// The key of former secret fields. Only `myctx db migrate` needs it, to keep the fields as documents.
+/// The key of former secret fields. Only `myctx db migrate` needs it, to add the fields to their documents.
 /// A file named on the command line counts before the environment.
 pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
     let (key, _path) = load_optional_var_or_file_with(

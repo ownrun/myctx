@@ -3,8 +3,8 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     AGENT_1, ALICE_USER_UUID, DEFAULT_TIMESTAMP, agent_view, api_error, approval_view,
     approvals_response, content_file_view, document_detail, document_summary,
-    empty_documents_response, empty_overview, empty_relations_response, file_detail, open_question,
-    question_view, record_ref, sensitive_document, signed_in_me, trash_entry, trash_response,
+    empty_documents_response, empty_overview, file_detail, open_question, question_view, record_ref,
+    sensitive_document, signed_in_me, trash_entry, trash_response,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{QuestionUuid, RecordKind, RecordLevel, RecordUuid, Username};
@@ -226,11 +226,6 @@ async fn old_links_to_secrets_lead_on_and_the_browser_keeps_no_draft_of_them() -
     }];
     page.route_json(format!("**/api/content/records/{document}*"), doc)
         .await?;
-    page.route_json(
-        format!("**/api/content/records/{document}/relations*"),
-        empty_relations_response(document),
-    )
-    .await?;
 
     // The unit tests of the routes cover the other old links.
     page.route(format!("**/api/questions/{document}"), |_| async {
@@ -244,7 +239,7 @@ async fn old_links_to_secrets_lead_on_and_the_browser_keeps_no_draft_of_them() -
         .await?;
     page.goto(&env.url(&format!("/?document={document}&view=secret")))
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Link document")))
+    page.get_by_role("button", Some(NameMatch::exact("Edit")))
         .wait_for()
         .await?;
 

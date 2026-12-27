@@ -71,7 +71,7 @@ pub(crate) async fn with_attached<R: From<i32>>(
         "SELECT r.id FROM context.records r
          WHERE r.id = ANY($2) AND context.my_record_access(r.id) = 3 AND EXISTS (
            SELECT FROM context.record_links l
-           WHERE l.from_id = $1 AND l.to_id = r.id AND l.relation IN ('attachment', 'secret_fields'))",
+           WHERE l.from_id = $1 AND l.to_id = r.id AND l.relation = 'attachment')",
     )
     .bind(document.as_uuid())
     .bind(to_raw_uuids(&ids))
@@ -140,11 +140,10 @@ pub(crate) async fn files_to_share(
     .collect()
 }
 
-/// What can change together with a document: its files, and the document with its former secret fields.
+/// A file of a document, which can change together with it.
 #[derive(Debug, Clone)]
 pub struct AttachedRecord {
     pub record: RecordName,
-    pub kind: RecordKind,
     pub revision: i32,
     pub archived: bool,
     /// The titles of the other documents it is attached to, as far as the caller can see them.
@@ -159,7 +158,7 @@ pub async fn own_attached(
     document: RecordUuid,
 ) -> Result<Vec<AttachedRecord>, AppError> {
     sqlx::query(
-        "SELECT r.id, r.kind, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
+        "SELECT r.id, r.title, r.sensitive, r.revision, r.archived_at IS NOT NULL AS archived,
                 ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
                       WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> $1
                       ORDER BY lower(d.title), d.id) AS also_on,
@@ -171,7 +170,7 @@ pub async fn own_attached(
          FROM context.records r
          WHERE context.my_record_access(r.id) = 3 AND r.id IN (
            SELECT l.to_id FROM context.record_links l
-           WHERE l.from_id = $1 AND l.relation IN ('attachment', 'secret_fields'))
+           WHERE l.from_id = $1 AND l.relation = 'attachment')
          ORDER BY lower(r.title), r.id",
     )
     .bind(document.as_uuid())
@@ -186,7 +185,6 @@ pub async fn own_attached(
                 title: row.get("title"),
                 sensitive: row.get("sensitive"),
             },
-            kind: row.validated("kind")?,
             revision: row.get("revision"),
             archived: row.get("archived"),
             also_on: row.get("also_on"),

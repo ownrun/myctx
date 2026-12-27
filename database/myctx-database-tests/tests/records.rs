@@ -167,6 +167,12 @@ async fn an_upgrade_without_the_values_of_the_fields_changes_nothing() -> Result
         assert!(tables == describe(&db.admin).await?);
         look(db, "again", "old").await?;
         assert_eq!(differences(db, "old", "again").await?, [""; 0]);
+
+        db.admin
+            .execute("UPDATE context.documents SET body = repeat('long ', 50000) WHERE id = test.d(1)")
+            .await?;
+        let error = format!("{:#}", upgrade(db).await.err().context("the upgrade must fail")?);
+        assert!(error.contains("d0000000-0000-7000-8000-000000000001 has no room for its secret fields"), "{error}");
         Ok(())
     })
     .await
@@ -237,7 +243,7 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
                 // The worker makes the vector of a name with a description again.
                 "lost: meaning front-sharp.pdf 0 (dad, dad-home, dad-unknown)",
                 "lost: meaning lease.pdf 0 (mom, mom-home, mom-selected)",
-                "lost: opened Passport (secret fields) dad (dad)",
+                "lost: opened Passport dad (dad)",
             ]
         );
         Ok(())

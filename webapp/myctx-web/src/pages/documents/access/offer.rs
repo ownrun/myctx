@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{
-    AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordKind, RecordUuid, Username,
+    AclRole, CircleAccess, CircleName, MAX_BULK_ARCHIVE_IDS, RecordUuid, Username,
 };
 use myctx_wire::content::{
     AttachedRecordChange, AttachedRecordView, CannotSee, RecordRef, ShareRecordsRequest,
@@ -369,9 +369,6 @@ pub(crate) fn AlsoFiles(
 
 fn also_row(found: &AttachedRecordView) -> TickRow {
     let mut notes = Vec::new();
-    if found.kind == RecordKind::Document {
-        notes.push("Document with the former secret fields".to_string());
-    }
     if !found.also_on.is_empty() {
         notes.push(format!("Also on: {}", found.also_on.join(", ")));
     }
