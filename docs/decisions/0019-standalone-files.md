@@ -9,6 +9,8 @@ see the [changelog](../../CHANGELOG.md#upgrade-from-v0110).
 If an earlier section and [what the prototype settled](#6-what-the-prototype-settled) or
 [what the build settled](#7-what-the-build-settled) differ, the later one is right.
 
+**Built in steps:** the [encryption of sensitive texts](#8-encryption-of-sensitive-texts).
+
 ## 1. Context
 
 A file belongs to exactly one document. Sharing, the space, search and approvals all follow that
@@ -152,7 +154,7 @@ flowchart LR
 ### 2.3 Sensitive records
 
 A document or a file can be **sensitive**. This replaces "secret". It decides what an assistant may
-find and when it must ask. It does not change how the record is stored.
+find, when it must ask, and that the text is encrypted in the database.
 
 | | Ordinary | Sensitive |
 | --- | --- | --- |
@@ -160,7 +162,9 @@ find and when it must ask. It does not change how the record is stored.
 | An assistant finds it by its text | Yes | No |
 | An assistant reads or changes it | As set for this assistant | Asks the person first, and each read is logged |
 | Text goes to an outside service for search by meaning | If configured | Never |
-| People with access search and read it in the console | Yes | Yes |
+| People with access read it in the console | Yes | Yes |
+| People with access find it by its text | Yes | No, only by title, prefix, tags and dates |
+| The text in the database and its backups | Readable | [Encrypted](#8-encryption-of-sensitive-texts) |
 
 - **An assistant can always find what it may ask for.** It gets the ID with the title, and asks with it.
   An assistant that may not read files still finds their names, and asks for this one file. Today it learns only the names of secret files.
@@ -170,10 +174,10 @@ find and when it must ask. It does not change how the record is stored.
 - Finding and reading are [two layers](#28-access-rules) in the database. The text is not in the row
   that an assistant finds. Only the console can make a record ordinary again.
 - What a person can approve, and for how long, is in [2.9](#29-what-an-assistant-may-do).
-- Making a record sensitive deletes its vectors from outside models and its search aliases.
+- Making a record sensitive deletes its vectors and its search aliases.
 - Each record is sensitive for itself. Making a document sensitive offers the same for its files.
-- **The text stays plain in the database**, like every other text. Contents of files are encrypted by
-  their store, as in [decision 0003](0003-blob-encryption.md).
+- **The text is encrypted in the database**, see [section 8](#8-encryption-of-sensitive-texts). Contents of
+  files are encrypted by their store, as in [decision 0003](0003-blob-encryption.md).
 
 **Secret fields go away.** A passport or a login is a document: the number is in its text, the expiry
 is its end date, the scans are attached, and it is sensitive. An assistant asks once and reads what
@@ -340,8 +344,7 @@ flowchart LR
 - Text that came with an import cannot be read again from the file. So it is the one exception: it stays
   with an earlier version, is hidden there from search and reading, and is copied when the version is
   restored.
-- Sensitive records get vectors only from a model that runs on the same server, and assistants do not
-  get matches from them.
+- Sensitive records have no vectors, also not from a model on the same server.
 
 ### 2.7 Tables
 
@@ -671,8 +674,11 @@ A file that becomes a record does not count as a document in the quota.
 - **Keep secret fields.** An assistant would get one number instead of the whole text, and the text
   around it could stay open. But they are a second way to do the same thing, with their own tables,
   screens, history and approvals. Who wants the split can use two linked documents.
-- **Encrypt the text of sensitive documents.** Passwords would stay unreadable in a copy of the
-  database. But people could not search the text, and the server needs a key for it.
+- **Keep the text of sensitive documents readable.** People could search it, and there would be no key to
+  lose. But passwords that are encrypted today would become readable in every copy of the database.
+- **Encrypt all texts.** PostgreSQL could not search them any more, and the key would still be on the server.
+- **Encryption inside PostgreSQL.** PostgreSQL has none of its own. It would need another build of the server,
+  and a dump would still be readable.
 - **Delete at once.** Simple, but a mistake could only be undone from a backup.
 - **Let the worker empty the trash.** Runs everywhere without a schedule, but gives a process that
   is always running the right to delete, and the contents would still need the other command.
@@ -698,8 +704,8 @@ What else follows:
 - Search and previews need a join to get the text. The prototype measures it.
 - Every list, search and tool for documents must leave out files, or show them on purpose. One
   forgotten place fills a list of documents with files.
-- **Passwords that are encrypted in fields today become plain text** in the database and in its
-  backups. The upgrade guide must say so, and backups should be encrypted.
+- **If the server key and the recovery key are both lost, the texts of sensitive records are lost.** Ordinary texts are still readable in the
+  database, so backups should be encrypted too.
 - **Access can drift apart.** Bob can lose a document and still see its scans. The console needs one
   page with everything that a person can see.
 - In a shared document, a new file is not visible to the others until it is shared.
@@ -807,3 +813,334 @@ The tables, the two layers and the upgrade work with made-up data. These details
   [deletes them by hand](../../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
 - If the key for the secret fields is lost, the owner of the database can
   [delete the fields](../operations/secrets.md#if-the-key-is-lost) before the upgrade.
+
+## 8. Encryption of sensitive texts
+
+**Accepted, and built in steps.** The first version encrypts the texts and logins, has the two keys and commands
+for them, and does the upgrade. **Three parts are only proposed and come later:** a
+[new database key](#new-database-key) after a leak, the [key keeper](#key-keeper), and the page that
+[makes the recovery key](#make-the-recovery-key). For each of them, the text says what must be settled before it is
+built.
+
+The first plan was to keep these texts readable. Then the upgrade would turn passwords that are encrypted today into
+readable text. An assistant never finds a sensitive record by its text, so the only thing that encryption takes away
+is that people search inside it, by words or by meaning.
+
+The rule: **PostgreSQL never gets a readable text of a sensitive record.**
+
+### 8.1 What is encrypted
+
+| Data | In the database |
+| --- | --- |
+| Text of a sensitive document, all versions | Encrypted |
+| Description of a sensitive file, all versions, also of an upload that is not finished | Encrypted |
+| Content of a sensitive file | Not in the database. In an [encrypted file store](0003-blob-encryption.md) it is encrypted. **In the normal local store it is readable** |
+| What is made from a sensitive text or file: words for the search, previews, the text of pages, vectors | Not kept |
+| Title, prefix, tags, dates and file name of every record | Readable, because they are how a record is found |
+| Reason of a change and note on a link | Readable. They can hold something private, so the console [will say it](#three-things) where they are written |
+| Texts of ordinary records | Readable |
+| Logins of connected services | Encrypted, with the [same key](#keys) |
+
+- The server encrypts before it saves and decrypts after PostgreSQL allowed the read. **The key gives no
+  access**, as in [decision 0011](0011-database-boundary.md).
+- Texts and logins get one format, which names the key of each value. The cipher is XChaCha20-Poly1305, as for
+  files.
+- A text is bound to its record. A login is bound to its source, the owner and the address of the service, so nobody
+  can make the server send a password somewhere else by changing the database. A copy at another place cannot be
+  decrypted. A text is not bound to the version, because a save that changes only the title copies it into a new version.
+  So someone who can write to the database could put back an older text of the same record, or an older login of the
+  same service.
+- The encrypted text has a column of its own. PostgreSQL
+  refuses a readable text for a sensitive record, and an encrypted one for an ordinary record.
+- **The same text of the same record always looks the same when it is encrypted**, because the nonce is made from the
+  text with a secret key. So PostgreSQL sees whether a save changed the text, without knowing it, and a bad random
+  number cannot break the encryption. The price: someone with a copy of the database sees that a record has its old
+  text again, but not what it says. They also see how long each text is. The quota counts this length.
+- **No embedding model gets a sensitive text, also not one on the same server.** A vector says what a text is about, so
+  it would have to be encrypted too, and then PostgreSQL could not search it.
+- Making a record sensitive or ordinary changes all its versions in one transaction. An owner may not see the
+  versions from before they got access. So a function of its own gives the server all of them, only for this,
+  and the server never shows them. To compare, PostgreSQL gets each text readable and encrypted. If the record becomes
+  sensitive, it had the readable text before. Text that came with an import is gone after that, also if the record
+  becomes ordinary again. The console [will say so](#three-things) before.
+- **The upgrade never gives PostgreSQL a readable field.** The server decrypts the fields, puts them into the texts
+  and sends only encrypted ones.
+- A server without the keys has no sensitive records and no connected sources. The upgrade stops if there are secret
+  fields, secret files or sources and no keys, changes nothing, and says how to make them.
+- This is built after the new tables. **An installation with secret fields is upgraded only when both are
+  ready.** Encrypting later does not change the backups made in between.
+- If the server key is missing later or is another one, the server does not start and says so. Once there is a
+  [key keeper](#key-keeper), ordinary texts work without it. The server never saves a sensitive text
+  readable instead. The owner of the database can delete texts that nobody can decrypt.
+
+<a name="keys"></a>
+
+### 8.2 Who holds the keys
+
+**The server holds a key for daily work. The person who runs it holds a recovery key, offline.** It is the
+method that [encrypted file stores](0003-blob-encryption.md) have today, now also for the database.
+
+```mermaid
+flowchart LR
+    accTitle: Keys for sensitive texts, logins and files
+    accDescr: The server key and the recovery key each open two data keys. The database key opens sensitive texts and logins, and the files key opens files.
+    SK["Server key<br/>on the server"]
+    RK["Recovery key<br/>offline, with a person"]
+    subgraph sealed["Data keys, sealed for both"]
+        D["Database key"]
+        G["Files key"]
+    end
+    SK --> D & G
+    RK --> D & G
+    D --> T["Sensitive texts"]
+    D --> M["Logins of services"]
+    G --> F["Files in encrypted stores"]
+    classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef offline fill:#fef3c7,stroke:#b45309,color:#111827
+    classDef data fill:#dcfce7,stroke:#15803d,color:#111827
+    class SK key
+    class RK offline
+    class T,M,F data
+```
+
+| Key | Type | Where it is |
+| --- | --- | --- |
+| Server key | `age` identity, MLKEM768-X25519 | A file on the server, or [handed over](#key-keeper) after each start. Never in the database or a backup |
+| Recovery key | `age` identity, MLKEM768-X25519 | With the person, in two places. The server has only its public half |
+| Database key | 32 random bytes. The key for encryption and the one for nonces are made from it | In the database, sealed for the server key and the recovery key |
+| Files key | 32 random bytes | In the file store, sealed in the same way, as today |
+
+- **`age` only seals the data keys, and XChaCha20-Poly1305 encrypts the data.** myctx uses no other encryption for
+  data of its own. `age` cannot bind a text to its record, and it would add some kilobytes to every value.
+- **One files key covers a whole store.** It opens the key that each file has of its own. The
+  [storage guide](../operations/storage.md) and the commands call it the generation key, because a new
+  generation replaces it after a leak.
+- **The recovery key is made on the device of the person**, not by the installer. There it would stay in logs or
+  snapshots. [How](#make-the-recovery-key). The server has only its public half, **with one exception**: after a lost
+  server key, `myctx db key reseal` reads the private half once. So it must run on a computer that the person trusts,
+  and the file is deleted afterwards.
+- The person opens the real sealed key once with the recovery key. A key that was never saved would otherwise be noticed
+  only when it is needed. Now this is a command, `myctx db key test`, and the guide asks for it. The
+  [page](#make-the-recovery-key) will require it before the first record can be sensitive.
+- Someone with an encrypted file store can use the same two keys.
+- **The server proves that it sealed the database key.** Beside the sealed key is a proof that only the server key can
+  make, and the server refuses a sealed key without it. So nobody who can write to the database can put in a key of
+  their own. The proof does not say that a sealed key is the newest one. **So whenever the recovery key or the database
+  key is replaced, the server key is replaced too, and the server keeps only the new one.** Otherwise someone could put
+  back the old row, and the server would accept it: with a leaked database key in it, or sealed for the old recovery
+  key, so that the new one does not open the next backup. Everything stays in one row, and no setting has to match it.
+  File stores keep the commitments in their settings, as today. With only the recovery key there is nothing to check the
+  proof with, so after a lost server key the person has to trust the backup that they restore.
+- The sealed database key lists inside for whom it is sealed. Otherwise nobody can see from outside whether the recovery
+  key can open it. File stores get the same later.
+- **Texts and logins share one key.** A password and a passport number need the same protection, and the same
+  server opens both. A second key would help only if logins were used by a separate process that cannot open
+  texts. The worker already is a process of its own that uses logins, and the [key keeper](#key-keeper) can limit what
+  each process opens without a second key. The price of one key: after a leak, texts and logins are both encrypted
+  again. Each value names its key, so this can change later.
+- `myctx db key new` makes the server key and the recovery key, before the upgrade. The upgrade makes the database key.
+- The keys of today are not needed after the upgrade. Old fields and all logins, also of sources that are
+  turned off, are encrypted again with the database key. If a login cannot be opened, the upgrade names the source,
+  stops and changes nothing. The person deletes that source in the old version and connects it again afterwards.
+  Backups from before the upgrade still need the old keys.
+
+| What happened | What to do | Data afterwards |
+| --- | --- | --- |
+| Server key lost | Make a new one and seal the data keys again with the recovery key: `myctx db key reseal --recovery-key-file` for the database, and [another command for each encrypted file store](../operations/storage.md#recover-a-lost-server-identity) | Readable |
+| Recovery key lost | Make a new one and a new server key, seal the data keys again, also in every encrypted file store, and make a new backup | Readable. Older backups can be opened only with the server key of their time |
+| Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
+| One of them leaked | Replace it, and the server key in any case. Make new data keys and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Change the passwords. Make a new backup and test it, and only then delete the old ones | Readable. Copies that were already taken stay open. In the first version, later ones too |
+
+- **The first version cannot make a new database key.** After a leak, the person makes a new server key, and a new
+  recovery key if that one leaked, and seals the database key for them. Then they change the passwords, make and test
+  a new backup, and delete the old ones. **That does not lock a thief out.** The database key stays
+  the same, so whoever opened it once, with a stolen key and a copy of the database, can open every copy, also a later
+  one with the changed passwords in it. The guide must say so.
+- A backup from before a leak brings the leaked data keys back, and only the old server key or the recovery key of
+  that time opens them. After restoring one, they are replaced again.
+
+<a name="new-database-key"></a>
+
+#### A new database key
+
+**Proposed.** Everything that writes is stopped: the server, the worker and the admin commands. A command makes a new
+database key, always for a new server key. It encrypts again: all texts and versions, all logins, and the descriptions
+in unfinished uploads and upload links. The old key is removed only after everything was opened with the new one. The
+person makes and tests a new backup before they delete the old ones.
+
+To settle before it is built:
+
+- **An interruption at any step loses nothing.** Either everything changes in one transaction, or both keys stay until
+  the end and the command continues where it stopped. The new server key is a file outside of the transaction.
+- How it goes together with a new files key. That guide starts the servers again in between.
+- PostgreSQL keeps the old encrypted rows in unused space and in its log for some time, and the leaked key opens them.
+
+<a name="key-keeper"></a>
+
+#### The key keeper
+
+**Proposed.** The web part of myctx talks to the internet, so it should not hold keys. **A small process of its own,
+the key keeper, holds them.** It is the same program with its own system user and without a network. The web part asks
+it over a local socket.
+
+```mermaid
+flowchart LR
+    accTitle: The key keeper
+    accDescr: The server key comes from a file or from the command myctx keys unlock. The key keeper opens the data keys with it and keeps them in memory. The web part asks the key keeper to open one text, login or file key at a time.
+    F["Key file"] --> K["Key keeper<br/>data keys in memory"]
+    U["myctx keys unlock"] --> K
+    W["Web part<br/>no keys"] -- "open one text" --> K
+```
+
+- It encrypts or opens one text, one login, or the key of one file. It never gives out the database key or a files key.
+  The key of a single file does leave it, and opens every copy of that file.
+- It writes a log without texts, and limits how much can be opened in a minute. **So someone who takes over the web part
+  cannot take everything at once, and cannot take a data key away.** They can still ask for texts slowly, and they see
+  everything that people save or open in that time.
+- It does not check who may read a record. PostgreSQL does that before, as for every read.
+- It reads the server key once, opens the data keys and wipes the server key from memory.
+- **The server key comes in one of two ways:** from a file at the start, or later from `myctx keys unlock`, which
+  reads it from its input. With the second, the disk of the server holds no key. Another machine or a person brings it
+  after each start. myctx does not fetch it, because the login for that would be on the same disk.
+- Without the server key, ordinary texts work. Sensitive texts, encrypted files and imports wait for it.
+- Where a platform cannot connect two processes, the web part holds the keys itself.
+
+The first version opens all texts in one place in the code, still inside the web part. Then this place becomes a
+process of its own. The stored data stays the same.
+
+To settle before it is built:
+
+- **Who may ask for what.** The web part, the worker, the admin commands and `myctx keys unlock` each get only the
+  requests that they need, and the key keeper knows which of them is asking.
+- **A limit for each kind of request.** There are only a few logins, so a limit made for texts would give all of them
+  away in seconds. Encrypting needs a limit too: the same text always looks the same, so it can be used to try out a
+  short code.
+- **Changing a record with many versions.** It opens or encrypts all of them at once. It must not fail at the limit or
+  keep rows locked while it waits, and one person must not use up the limit of the others.
+- **Memory that reaches the disk.** Without protection against swap and crash dumps, the keys can end up on the disk.
+- **A restart.** After a crash of the key keeper, sensitive texts wait until somebody brings the server key again.
+
+<a name="make-the-recovery-key"></a>
+
+#### Making the recovery key
+
+**Proposed.** In the first version, the person runs `myctx db key new` on their own computer and gives the server the
+public half. But people should not need another program or a terminal for this. The browser makes the key:
+
+1. The installer makes the server key and prints a link that works once and for a short time. A command prints a new
+   one.
+2. The page behind the link makes the recovery key in the browser, also on a phone. The person saves it as a
+   file or in a password manager, and prints it. It is one line of text.
+3. The server gets only the public half, and seals the data keys for it.
+4. The page asks for the saved key again and opens the sealed keys with it, still in the browser. Only when that worked,
+   the new key counts, and records can be sensitive. Until then, an earlier recovery key keeps working.
+
+- The link is needed because the console does not know who runs the server.
+- Until this is done, everything else works. Someone who wants to make a record sensitive reads what is missing.
+- The page also replaces a recovery key, with a new link. **It does not ask for the key again later as a test.** A
+  server that was taken over in the meantime could steal it. That test stays on the own computer of the person, with
+  `myctx db key test` and a backup.
+- To settle before it is built: how the server knows that step 4 worked without getting the key, what happens if the
+  page is closed in between, and that the page works only over HTTPS. If somebody else used the link first, the person
+  must notice it and start again with new keys.
+- `age` can be built for the browser. In a small test under Node, WebAssembly made a key of this type, and the
+  `age` program opened what was sealed for it. It was not tried in a browser yet.
+- A server that is taken over at that moment could send a page that steals the key. Whoever wants to exclude
+  this makes the key with `age-keygen -pq` and gives the command only the public half.
+
+**myctx does not make or encrypt backups.** The person chooses a tool for that, such as restic, and keeps its
+password. Ordinary texts are readable in a dump, so the backup must be encrypted. The
+[guide](../operations/backup-and-restore.md) says what an empty server needs:
+
+- the database, which holds the sealed database key
+- the settings, which hold the commitments of the file stores
+- the files of all stores, together with their sealed keys
+- the data of the bundled sign-in and its key
+
+The server key is not needed, because the recovery key replaces it. It must not be in the backup, or someone
+who opens the backup can read everything in it.
+
+### 8.3 What it protects
+
+| Someone has | Can they read sensitive texts? |
+| --- | --- |
+| A copy of the database or a dump, without the key | No |
+| A login that can only read the database | No |
+| A login that can write to the database, such as the one of the server | **Yes.** They can give themselves access, and the server then decrypts the texts for them |
+| The recovery key and a copy of the database or a backup | Yes |
+| The whole disk of the server | Yes, if the server key is in a file on it. No, if it is handed over after each start and memory never reaches the disk |
+| Control of the web part of myctx | Yes. With the key keeper, only slowly, and what people save or open in that time |
+| Control of the server | Yes |
+
+This table is about texts. The content of a sensitive file is only as safe as its file store.
+
+Copies from before a record became sensitive still hold its text in readable form. So do the log of PostgreSQL
+and unused space in its files, until they are written over. **A password that leaked must still be changed.**
+
+<a name="three-things"></a>
+
+### 8.4 Three things that must come with it
+
+A lost note is worse than a readable one. **Encryption is not released without all three.** A command to test the
+recovery key, the notes in the guide and the hints in the console of 2 and 3 are there. The
+[test on an empty server](https://github.com/ownrun/myctx/issues/377) is not. Two smaller hints in the console are also
+missing: that reasons and notes on links stay readable, and that making a record sensitive deletes text that came with
+an import.
+
+1. **The recovery is tested, not assumed.** A database key cannot be made without a recovery key, and `myctx db key show`
+   lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. Neither
+   can know whether the person still has their key, so the guide asks them to test it regularly. A restore on an empty
+   server is part of the tests.
+2. **Search says what it leaves out.** If a person can see sensitive records, the results say that their texts
+   were not searched. Otherwise it looks as if the note is gone.
+3. **People know who can read it.** Where someone marks or shares a sensitive record, the console says that
+   whoever runs the server can read it.
+
+### 8.5 What we say about it
+
+- The promise is that **an assistant needs an approval**. Encryption is explained in the security policy and
+  the guide for secrets, not in the introduction.
+- We do not call it a vault, end-to-end encrypted or zero-knowledge. It is none of these.
+- myctx is no password manager, and an approved assistant sees the whole text. The guides suggest a password
+  manager for passwords, and sensitive notes for things like a door code or a passport number.
+
+### 8.6 Why the user does not hold the only key
+
+- **End to end**, where only the devices of a person can decrypt. An assistant in the cloud connects from
+  [the servers of its vendor](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp),
+  so no device is there to decrypt an approved record. Products that do this have their own apps. myctx has
+  a web page, and the server that delivers it could also deliver code that takes the key.
+- **Unlocked on the server**, with a passphrase or a passkey. This is the best case against our choice: one
+  stolen server key and a copy of the database open the sensitive texts of everybody, also those that nobody
+  read for years. With keys of their own, only what is opened during the attack is lost. But an approval that
+  lasts would wait for the next unlock, each person needs a key before something can be shared with them, and
+  a lost key loses the notes. Signing in gives no key, because another service does it. Nextcloud had such
+  keys and [chose a server key instead](https://github.com/nextcloud/server/pull/5174).
+- Mail is fetched when nobody is signed in, so its logins need a key on the server in any case.
+
+**So we accept that people trust whoever runs their server with their whole history.** We look at this again
+if someone runs myctx for people who should not have to trust them, or if myctx gets an app of its own. The
+server can then encrypt the texts again with new keys. Old backups would still open with the old ones.
+
+### 8.7 Tests
+
+- A dump of a database with a known sensitive text does not contain it: not in versions, pages, search
+  words, vectors, the change log or after the upgrade.
+- PostgreSQL refuses a readable text for a sensitive record, and the upgrade sends it none, not even for a
+  temporary table.
+- An owner who was added later makes a record sensitive, and all its versions are encrypted.
+- A save that changes only the title, and going back to an earlier version, keep the text readable for people.
+- Without the keys, or with other ones, no text is lost and no readable text is saved.
+- With only the recovery key and a backup, an empty server works again, with its files and sign-in. With only the
+  recovery key and a dump, a sensitive text and a login can be read. With only the dump, neither.
+- The private half of the recovery key is in no request to the server.
+- The web part cannot get a data key from the key keeper, and too many requests are refused.
+- With the key keeper and without the server key, myctx starts, ordinary texts work, and nothing sensitive is saved.
+  After `myctx keys unlock` everything works. Without both, myctx does not start.
+- The worker cannot make a request to the key keeper that it does not need. A record with more versions than the limit
+  can still become sensitive and ordinary.
+- A new database key that is interrupted at any step leaves every text and login readable for the server.
+- A sealed database key without the right proof is refused, also the one from before a new database key. So is a files
+  key that does not match its commitment.
+- After a lost server key, a new one opens everything. After a leak, the old data keys open nothing new.
+- Making a record sensitive and ordinary again keeps every version of its text.
