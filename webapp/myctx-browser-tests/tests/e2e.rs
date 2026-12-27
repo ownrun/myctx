@@ -4,7 +4,7 @@ use anyhow::Result;
 use axum::http::StatusCode;
 use myctx_api_tests::with_server;
 use myctx_browser_tests::{FilePayload, Locator, NameMatch, Page, PageGuard, WasmTestEnv};
-use myctx_test_support::fixtures::{TestServer, json_str};
+use myctx_test_support::fixtures::{NewFile, TestServer, json_str};
 use myctx_types::UserId;
 use serde_json::{Value, json};
 
@@ -73,6 +73,8 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     let note = json!({"title": TITLE, "body": "Check the filter.", "reason": "test"});
     let saved = env
         .tool_ok(&env.alice_jwt()?, "save_document", note)
+        .await?;
+    env.add_document(env.alice_id, &env.alice_space, "Packing list", false)
         .await?;
     // Search and direct reads use separate access rules, so check both.
     let path = format!("/api/content/records/{}", json_str(&saved, "id")?);
@@ -183,6 +185,12 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
         .get_by_text(NameMatch::contains("Moved to the trash."))
         .wait_for()
         .await?;
+    // The list no longer counts it: no "Showing 1 of 2" under the list.
+    alice.get_by_text("Packing list").first().wait_for().await?;
+    alice
+        .locator(".collection-footer")
+        .wait_for_detached()
+        .await?;
     bob_web.get_status(&path, StatusCode::NOT_FOUND).await?;
     bob_web
         .get_status(&format!("/api/content/records/{file}"), StatusCode::NOT_FOUND)
@@ -191,6 +199,80 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     alice.close().await?;
     bob.close().await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn alice_stops_sharing_a_document_with_its_file() -> Result<()> {
+    with_server(stop_sharing_with_the_file).await
+}
+
+async fn stop_sharing_with_the_file(env: &TestServer) -> Result<()> {
+    let space = env.alice_space.as_str();
+    let id = env.add_document(env.alice_id, space, TITLE, false).await?;
+    let file = NewFile {
+        space,
+        filename: FILENAME,
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: Some(id.as_uuid()),
+    };
+    let file = env
+        .add_file(env.alice_id, file, CONTENTS.as_bytes())
+        .await?;
+    let share = json!({"ids": [id, file], "member": env.bob_role, "role": "read"});
+    env.alice_web()
+        .await?
+        .post_json("/api/content/records/access", share, StatusCode::OK)
+        .await?;
+
+    // Bob has the document open while Alice takes it back.
+    let bob = sign_in(env, env.bob_id, "rauthy-sub-bob").await?;
+    open_document(&bob).await?;
+    exact_button(&bob, "Attached files").click().await?;
+    let download = format!("Download {FILENAME}");
+    bob.get_by_role("link", Some(NameMatch::contains(download)))
+        .wait_for()
+        .await?;
+
+    let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
+    alice
+        .goto(&env.url(&format!("/?document={id}&view=access")))
+        .await?;
+    let people = alice.get_by_role("region", Some(NameMatch::contains("People with access")));
+    people
+        .get_by_role("button", Some(NameMatch::contains("Remove")))
+        .click()
+        .await?;
+    alice
+        .get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Remove")))
+        .click()
+        .await?;
+    let title = format!("Stop sharing its files with {} too?", env.bob_role);
+    let offer = alice.get_by_role("dialog", Some(NameMatch::exact(title)));
+    let file_path = format!("/api/content/records/{file}");
+    offer.wait_for().await?;
+    let bob_web = env.bob_web().await?;
+    bob_web.get_status(&file_path, StatusCode::OK).await?;
+    offer.get_by_label(FILENAME).check().await?;
+    offer
+        .get_by_role("button", Some(NameMatch::exact("Stop sharing")))
+        .click()
+        .await?;
+    offer.wait_for_detached().await?;
+    bob_web
+        .get_status(&file_path, StatusCode::NOT_FOUND)
+        .await?;
+
+    // After loading it again, neither the title nor the file is left in his tab.
+    bob.reload().await?;
+    bob.get_by_text(NameMatch::contains("Document not found"))
+        .wait_for()
+        .await?;
+    let shown = bob.locator("body").inner_text().await?;
+    assert!(!shown.contains(TITLE) && !shown.contains(FILENAME));
+    alice.close().await?;
+    bob.close().await
 }
 
 #[tokio::test]
@@ -386,7 +468,21 @@ async fn places_and_trash(env: &TestServer) -> Result<()> {
     exact_button(&alice, "Restore Clinic visit").click().await?;
     alice.get_by_text("Restored.").wait_for().await?;
     alice.get_by_text("The trash is empty").wait_for().await?;
-    alice_web.get_status(&clinic_path, StatusCode::OK).await?;
+    let revision = alice_web.get_json(&clinic_path).await?["revision"].clone();
+
+    // Deleted for good, it cannot come back, also not with an old tab.
+    let delete = json!({"expected_revision": revision, "reason": "test"});
+    alice_web
+        .post_json(&format!("{clinic_path}/delete"), delete, StatusCode::OK)
+        .await?;
+    alice.reload().await?;
+    exact_button(&alice, "Delete Clinic visit now").click().await?;
+    exact_button(&alice, "Delete now").click().await?;
+    alice.get_by_text("Deleted for good.").wait_for().await?;
+    alice.get_by_text("The trash is empty").wait_for().await?;
+    alice_web
+        .get_status(&clinic_path, StatusCode::NOT_FOUND)
+        .await?;
     alice.close().await?;
     bob.close().await
 }

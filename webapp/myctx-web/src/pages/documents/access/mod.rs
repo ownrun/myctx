@@ -853,7 +853,7 @@ pub fn AccessPanel(
                             </div>
                             <Show when=move || can_manage.get()>
                                 <div class="access-space-desc">
-                                    "People there see it from the version that is current when you move it. It keeps its prefix."
+                                    "If you move it, people in the new space see it only from its current version on. It keeps its prefix."
                                 </div>
                             </Show>
                         </div>

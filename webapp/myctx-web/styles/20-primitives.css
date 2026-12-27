@@ -744,6 +744,7 @@ input[type="text"].link-search-input {
 }
 
 .record-rows { list-style: none; margin: 8px 0 0; padding: 0; }
+.record-rows:empty { display: none; }
 .record-row .row-title { text-decoration: none; }
 .record-row a.row-title:hover { text-decoration: underline; }
 .record-row > [role="img"] { color: var(--subtle); display: inline-flex; }

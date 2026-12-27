@@ -1291,6 +1291,7 @@ input[type="text"].link-note-input {
 }
 
 .reader-inline-flash { margin: 16px 28px 0; }
+.reader-inline-flash + .btn { margin: 12px 28px; }
 .reader-subview-measure .reader-inline-flash { margin: 0 0 16px; }
 
 .reader-archived-banner {

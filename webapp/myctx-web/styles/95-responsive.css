@@ -22,6 +22,7 @@
   .reader-subview-measure { padding: 20px 24px 56px; }
   .reader-archived-banner,
   .reader-inline-flash { margin: 14px 24px 0; }
+  .reader-inline-flash + .btn { margin: 12px 24px; }
 }
 
 /* Tablet & Mobile (< 960px / < 640px) */
@@ -53,6 +54,7 @@
   .reader-subview-measure { padding: 18px 20px 48px; }
   .reader-archived-banner,
   .reader-inline-flash { margin: 12px 20px 0; }
+  .reader-inline-flash + .btn { margin: 12px 20px; }
   .reader-doc-header h1,
   input[type="text"].reader-edit-title-input { font-size: 23px; }
   .files-thead { display: none; }
@@ -154,6 +156,7 @@
   .reader-subview-measure { padding: 14px 14px 36px; }
   .reader-archived-banner,
   .reader-inline-flash { margin: 10px 14px 0; }
+  .reader-inline-flash + .btn { margin: 12px 14px; }
   .reader-edit-autogrow::after,
   .reader-edit-autogrow > textarea.reader-edit-textarea {
     min-height: 300px;

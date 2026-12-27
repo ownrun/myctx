@@ -42,6 +42,16 @@ pub(super) fn SignedInRouteView(
         move |()| state.load_overview(token.clone())
     });
 
+    // What a person did on another page can change the counts and prefixes of the list.
+    let token = session.csrf_token.clone();
+    Effect::new(move |previous: Option<ActivePage>| {
+        let page = active_page.get();
+        if page == ActivePage::Documents && previous.is_some_and(|previous| previous != page) {
+            state.load_overview(token.clone());
+        }
+        page
+    });
+
     // Reactive Memo route slices so in-place filter/tab changes never remount views.
     let doc_space: Signal<Option<SpaceName>> = Memo::new(move |_| match state.route.get() {
         ConsoleRoute::Documents { space, .. } => space,
