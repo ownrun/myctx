@@ -419,13 +419,41 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         };
         Ok([level(document)?, level(file)?])
     };
+    // It cannot do more than that, and creates something only with the level Edit.
+    let save = async |id: RecordUuid, allowed: bool| {
+        let shown = alice
+            .get_json(&format!("/api/content/records/{id}"))
+            .await?;
+        let args = json!({
+            "id": id, "expected_revision": shown["revision"], "tags": [shown["revision"].to_string()],
+            "reason": "test"
+        });
+        if allowed {
+            env.tool_ok(&jwt, "save_document", args).await
+        } else {
+            env.tool_err(&jwt, "save_document", args, "APPROVAL_REQUIRED")
+                .await
+        }
+    };
+    let create = async || -> Result<[bool; 2]> {
+        let note = json!({ "title": "Note", "reason": "test" });
+        let file = json!({ "filename": "note.txt", "content_text": "x", "reason": "test" });
+        let (note, file) = tokio::try_join!(
+            env.call_tool(&jwt, "save_document", note),
+            env.call_tool(&jwt, "upload_file", file)
+        )?;
+        Ok([!note.0, !file.0])
+    };
     assert_eq!(can().await?, ["edit", "edit"]);
-    for (revision, levels) in [["find", "read"], ["read", "find"], ["edit", "find"]]
+    for (revision, levels) in [["find", "read"], ["find", "edit"], ["read", "find"], ["edit", "find"]]
         .into_iter()
         .enumerate()
     {
         set(revision.try_into()?, levels[0], levels[1]).await?;
         assert_eq!(can().await?, levels);
+        save(document, levels[0] == "edit").await?;
+        save(file, levels[1] == "edit").await?;
+        assert_eq!(create().await?, levels.map(|level| level == "edit"));
     }
 
     // The question still holds the document from when it was needed.
