@@ -27,6 +27,7 @@ These records explain why we chose a design. For current behavior see
 - [Store contents once, apart from the files](0015-shared-contents.md)
 - [Give files and secret fields one entry and exact versions](0016-vault-entries-and-versions.md)
 - [Lock in the database, and store files so that they need no lock](0018-locking.md)
+- [Keep documents and files in one table](0019-standalone-files.md)
 
 <a name="earlier-rfcs"></a>
 

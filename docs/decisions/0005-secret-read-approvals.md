@@ -8,6 +8,8 @@
 
 An approval now points to one exact version of a field or file. See
 [decision 0016](0016-vault-entries-and-versions.md).
+[Decision 0019](0019-standalone-files.md#29-what-an-assistant-may-do) will replace it with an approval
+for a whole record, with a level and a time.
 
 ## 1. Context
 

@@ -1,6 +1,7 @@
 # Give files and secret fields one entry and exact versions
 
-**Accepted.** Built
+**Accepted.** Built. [Decision 0019](0019-standalone-files.md) will replace the entries and the secret
+fields, and take the name of a file out of its versions.
 
 ## 1. Context
 
