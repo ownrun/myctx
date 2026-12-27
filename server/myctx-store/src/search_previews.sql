@@ -12,7 +12,7 @@ SELECT d.id,
                t.body, p.terms::tsquery, (SELECT languages FROM context.search_settings), b.passages,
                context.later_match(d.id, p.terms::tsquery))
            WHEN 'title' THEN left(t.body, 240)
-           WHEN 'browse' THEN left(regexp_replace(t.body, '\s+', ' ', 'g'), 240)
+           WHEN 'browse' THEN left(regexp_replace(left(t.body, 1000), '\s+', ' ', 'g'), 240)
            WHEN 'passage' THEN substring(t.body FROM p.start_char+1 FOR least(260,p.end_char-p.start_char))
        END AS snippet,
        CASE p.kind

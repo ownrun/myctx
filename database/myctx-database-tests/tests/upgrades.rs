@@ -3,7 +3,7 @@ use myctx::admin_cli::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
 use myctx_database::check_version;
-use myctx_database_tests::{TestDatabase, describe, exclusive, isolated};
+use myctx_database_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -332,12 +332,22 @@ async fn the_words_of_a_long_text_move_to_parts_and_back() -> Result<()> {
         // How many parts have the first word, and how many the last one.
         let found = "SELECT count(*), count(*) FILTER (WHERE terms @@ 'open'), count(*) FILTER (WHERE terms @@ 'lighthous')
                      FROM context.record_words";
-        db.create_user("mom").await?;
-        owner
+        let mom = db.create_user("mom").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        tx.execute(
+            "SELECT context.add_record('document', 'mom', 'Diary',
+               'Opening ' || repeat('quiet garden path ', 5000) || 'lighthouse'),
+               context.add_record('document', 'mom', 'Note', 'text')",
+        )
+        .await?;
+        tx.commit().await?;
+        // The worker has finished the note, but only one step of the diary.
+        db.admin
             .execute(
-                "INSERT INTO context.records (kind, space, title) VALUES ('document', 'mom', 'Diary');
-                 INSERT INTO context.record_texts (record_id, body)
-                 SELECT id, 'Opening ' || repeat('quiet garden path ', 5000) || 'lighthouse' FROM context.records",
+                "INSERT INTO context.record_chunks
+                   (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
+                 SELECT v.id, v.record_id, 'compatible/v1/3/test', 0, 0, 0, 0, 4, ARRAY[1, 0, 0]::real[]
+                 FROM context.record_versions v",
             )
             .await?;
         let before: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
@@ -345,18 +355,24 @@ async fn the_words_of_a_long_text_move_to_parts_and_back() -> Result<()> {
 
         cmd_revert(&owner, &to_one_row).await?;
         let whole: bool = sqlx::query_scalar(
-            "SELECT search_tsv @@ 'open & lighthous & diari' FROM context.record_texts",
+            "SELECT search_tsv @@ 'open & lighthous & diari' FROM context.record_texts WHERE body LIKE 'Opening%'",
         )
         .fetch_one(&owner)
         .await?;
         assert!(whole, "the old column misses words");
+        let indexed: Vec<String> = sqlx::query_scalar(
+            "SELECT r.title FROM context.record_chunks c JOIN context.records r ON r.id = c.record_id",
+        )
+        .fetch_all(&owner)
+        .await?;
+        assert_eq!(indexed, ["Note"], "the old worker would never finish the diary");
 
         cmd_migrate(&owner, &Default::default()).await?;
         let after: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
         assert_eq!(after, before);
 
         // The old version cannot hold a longer text, so nothing changes.
-        silently(db, "UPDATE context.record_texts SET body = repeat('a', 250001)").await?;
+        silently(db, "UPDATE context.record_texts SET body = repeat('a', 250001) WHERE body LIKE 'Opening%'").await?;
         let error = cmd_revert(&owner, &to_one_row)
             .await
             .err()

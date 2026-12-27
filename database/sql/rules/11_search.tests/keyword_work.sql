@@ -67,19 +67,22 @@ BEGIN
     RAISE EXCEPTION 'unexpected keyword work: % batches, % and % single checks',pg_temp.calls('context.my_records()'),
       pg_temp.calls('context.my_record_access(uuid)'),pg_temp.calls('context.may_read(uuid)');
   END IF;
-  -- A word that nobody has is looked up in the index, and not in every text.
+  -- Words, phrases and exclusions that nobody has are looked up in the index, and not in every text.
   ANALYZE context.record_words;
   scans := pg_stat_get_xact_numscans('context.record_words'::regclass);
   SET LOCAL ROLE myctx_user;
-  IF EXISTS (SELECT FROM context.search_records('nowhere')) THEN RAISE EXCEPTION 'unexpected hit'; END IF;
+  IF EXISTS (SELECT FROM context.search_records('nowhere')) OR EXISTS (SELECT FROM context.search_records('"nowhere here"'))
+     OR EXISTS (SELECT FROM context.search_records('elsewhere -nowhere')) THEN
+    RAISE EXCEPTION 'unexpected hit';
+  END IF;
   IF pg_stat_get_xact_numscans('context.record_words'::regclass)<>scans THEN
-    RAISE EXCEPTION 'a missing word read all texts';
+    RAISE EXCEPTION 'a missing word, phrase or exclusion read all texts';
   END IF;
   -- To show the hits, only the shown ones are checked, a few times each.
   hits := pg_temp.calls('context.my_record_access(uuid)');
   IF (SELECT count(*) FROM context.search('notes',p_limit=>5))<>5 THEN RAISE EXCEPTION 'missing hits'; END IF;
   hits := pg_temp.calls('context.my_record_access(uuid)')-hits;
-  IF hits>30 OR pg_temp.calls('context.my_records()')<>3 THEN
+  IF hits>30 OR pg_temp.calls('context.my_records()')<>5 THEN
     RAISE EXCEPTION '5 results took % single checks and % batches',hits,pg_temp.calls('context.my_records()');
   END IF;
 

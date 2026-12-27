@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -41,6 +42,21 @@ impl Worker {
     }
 }
 
+/// Whether the claim still holds and the model may still have the text.
+async fn may_send(pools: &DbPools, ctx: &TxContext, ticket: Uuid) -> Result<bool, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT context.embedding_work_record($1) IS NOT NULL")
+                    .bind(ticket)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+}
+
 struct Chunk {
     start: i32,
     end: i32,
@@ -76,24 +92,30 @@ enum Progress {
     Deferred,
 }
 
+/// The vectors of a step, or how the step ended without them.
 async fn encode_parts(
     worker: &Worker,
     pools: &DbPools,
     ctx: &TxContext,
+    ticket: Uuid,
     id: RecordUuid,
     parts: &[Chunk],
-) -> Result<Option<Vec<Embedding>>> {
+) -> Result<ControlFlow<Progress, Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
     if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
         // Reservations are billed to the account of the record, regardless of writer.
-        return Ok(None);
+        return Ok(ControlFlow::Break(Progress::Deferred));
     }
     let mut vectors = Vec::with_capacity(parts.len());
     for batch in parts.chunks(BATCH_SIZE) {
         // Retirement can occur between users or batches in a long pass.
         // PostgreSQL also fences publication of an already in-flight batch.
         if !worker.enabled(pools).await? {
-            return Ok(None);
+            return Ok(ControlFlow::Break(Progress::Deferred));
+        }
+        // The text can become sensitive or change between two requests. Then the rest must not go out.
+        if !may_send(pools, ctx, ticket).await? {
+            return Ok(ControlFlow::Break(Progress::Indexed));
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
         vectors.extend(
@@ -111,7 +133,7 @@ async fn encode_parts(
         passages = parts.len(),
         "encoded passages"
     );
-    Ok(Some(vectors))
+    Ok(ControlFlow::Continue(vectors))
 }
 
 /// Page 0 is the title and text of a document, or the name and description of a file. The others are pages.
@@ -172,8 +194,14 @@ async fn index_one(
     };
     let done = usize::try_from(target.next_chunk)?;
     let parts = chunks(&target.title, &target.body, done);
-    let Some(vectors) = encode_parts(worker, pools, &ctx, target.record, &parts).await? else {
-        return Ok(Progress::Deferred);
+    if parts.is_empty() {
+        // The chunks do not fit the text, so another try would find the same.
+        tracing::warn!(record_id = %target.record, "the vectors of a record have a gap");
+        return Ok(Progress::Complete);
+    }
+    let vectors = match encode_parts(worker, pools, &ctx, ticket, target.record, &parts).await? {
+        ControlFlow::Continue(vectors) => vectors,
+        ControlFlow::Break(progress) => return Ok(progress),
     };
     let model = worker.model.clone();
     pools

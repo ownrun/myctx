@@ -224,7 +224,8 @@ can then [ask for the note](../permissions.md#approvals). An approval lets it
 read the record, but does not change what its searches match.
 
 Files match by their pages only while they are not archived. When a query
-includes archived records, archived files match by name.
+includes archived records, archived files match by everything except their
+pages.
 
 ### 2.3 When to use embeddings
 
@@ -427,7 +428,7 @@ step. Other records get their turn between two steps.
 **What gets queued?** A change invalidates the affected vectors in the
 same transaction. PostgreSQL keeps one pending job per record and
 model profile, however often somebody saves. Tags, dates and a new prefix
-change no vector. Indexing survives a restart, because the queue is a table.
+change no vector, except the tag `no-embed`, which deletes them. Indexing survives a restart, because the queue is a table.
 A wakeup after commit only reduces the wait until the next poll. See
 [Decision 0007](0007-stateless-server.md#23-how-does-indexing-recover)
 for recovery rules.
@@ -439,7 +440,9 @@ trying another writer cannot resolve a quota refusal. Defer the job and
 pause that profile's worker even if more writes arrive. This can briefly
 delay other accounts on the same profile. Other profiles run independently.
 
-**What if access or content changes?** A new edit cancels the old claim.
+**What if access or content changes?** A new edit cancels the old claim, and
+so does marking a record as sensitive. The worker checks its claim before each
+request to the encoder, so the rest of such a text is not sent.
 Before publishing, recheck live permissions, the version, and the title and
 text. Lock a page of a file before the final
 claim check because extracted text can change under the same checksum.
@@ -509,6 +512,10 @@ files need excerpts.
 page of a file has a single row for its words. For a page with more than 1 MB
 of distinct words, index as much of its start as fits. Quoted phrases match
 within the first 16,383 words of a page. Single words match beyond that.
+PostgreSQL also keeps at most 256 places of one word in a part or page, so a
+phrase can be missed if one of its words is repeated more often than that. The
+short parts make this rare in long texts. With three or more languages, a
+phrase in a long part may match only as it is written, and not by its stems.
 
 **Index access.** PostgreSQL does not use a word index under RLS, because the
 match operator is not leakproof. So the lookup runs with the rights of the

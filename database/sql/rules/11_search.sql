@@ -32,7 +32,7 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
                     (SELECT languages FROM context.search_settings),b.passages,
                     context.later_match(i.id,w.terms::tsquery))
                 WHEN w.match_type='page' THEN context.page_match(i.id,w.extractor,w.page,p_query)
-                ELSE left(regexp_replace(t.body,'\s+',' ','g'),240)
+                ELSE left(regexp_replace(left(t.body,1000),'\s+',' ','g'),240)
            END,i.tags,i.external_key,i.starts_on,i.ends_on,i.revision,i.updated_at,
            context.person_name(i.updated_by),w.score,w.match_type
     FROM context.search_records(p_query,nullif(lower(btrim(p_space)),''),p_prefix,p_kind,
@@ -550,15 +550,19 @@ BEGIN
   -- Phrases and exclusions narrow the records first, because each can match in another part of a text.
   FOREACH v_part IN ARRAY coalesce(v_req, '{}') LOOP
     p_texts := ARRAY(SELECT DISTINCT i.record_id FROM context.record_words i
-      WHERE i.terms @@ v_part AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE);
+      WHERE cardinality(p_texts)>0 AND i.terms @@ v_part AND context._read_cost(i.record_id)
+        AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE);
     p_titles := ARRAY(SELECT n.record_id FROM context.record_titles n
-      WHERE n.terms @@ v_part AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE);
+      WHERE cardinality(p_titles)>0 AND n.terms @@ v_part AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE);
   END LOOP;
   IF v_neg IS NOT NULL THEN
     p_texts := ARRAY(SELECT unnest(p_texts)
-      EXCEPT SELECT i.record_id FROM context.record_words i WHERE i.terms @@ v_neg);
+      EXCEPT SELECT i.record_id FROM context.record_words i
+      WHERE cardinality(p_texts)>0 AND i.terms @@ v_neg AND context._read_cost(i.record_id)
+        AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE);
     p_titles := ARRAY(SELECT unnest(p_titles)
-      EXCEPT SELECT n.record_id FROM context.record_titles n WHERE n.terms @@ v_neg);
+      EXCEPT SELECT n.record_id FROM context.record_titles n
+      WHERE cardinality(p_titles)>0 AND n.terms @@ v_neg AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE);
   END IF;
   -- IDF counts all these records, including those without a term hit.
   population := coalesce(cardinality(p_texts), 0) + coalesce(cardinality(p_titles), 0);
@@ -616,14 +620,14 @@ BEGIN
   -- index. Carry the tie breaker through scoring to avoid a second scan
   -- of the materialized hits for each result on generic plans.
   -- A long text has a row for each matching part. Its best part counts.
+  -- Most callers can read all they find, and others nothing. The first conditions then skip a scan.
   vis AS MATERIALIZED (
     SELECT x.id,d.updated_at,x.tsv
     FROM (
       SELECT i.record_id AS id,i.terms AS tsv FROM context.record_words i CROSS JOIN hq
-      WHERE i.terms @@ hq.any_q AND context._read_cost(i.record_id)
+      WHERE cardinality(p_texts)>0 AND i.terms @@ hq.any_q AND context._read_cost(i.record_id)
         AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE
       UNION ALL
-      -- Most callers can read all they find. The first condition then skips the scan.
       SELECT n.record_id,n.terms FROM context.record_titles n CROSS JOIN hq
       WHERE cardinality(p_titles)>0 AND n.terms @@ hq.any_q
         AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE
@@ -851,6 +855,8 @@ $$;
 -- Save the words of a text in parts, because a tsvector holds at most 1 MB. A search has at most 2,000
 -- characters, and the parts share at least as many, so one part has every phrase whole. Only the first part has
 -- the title, the tags, the other spellings and the prefix. Without p_all, only that part is made again.
+-- shortcut: a phrase with 2,000 or more characters between two of its words that are no letters or digits can be cut.
+-- Measure the overlap in words if such a text matters.
 -- shortcut: substr reads the text from its start each time. Cut it into large pieces first if texts of more than
 -- 5 million characters matter.
 CREATE FUNCTION context.index_text(p_id uuid, p_all boolean) RETURNS void

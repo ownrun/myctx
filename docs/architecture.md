@@ -157,7 +157,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | What | Everything for search by words, and the job for the worker | Vectors for [semantic search](#semantic-search), nothing else | Text out of files, syncs of sources, deleting of expired sessions, links and uploads |
 | When | At once. If it fails, nothing is saved | Seconds to minutes later, a long text in several steps | See [background jobs](operations.md#background-jobs) |
-| If no worker runs | Works | The queue grows, and search uses words only | New files are found by name and description only |
+| If no worker runs | Works | Vectors that exist are still used. New and changed texts are found by their words only | New files are found by name and description only |
 
 - **The queue is a table in PostgreSQL**, so it survives a restart, and any worker can take the next job. It
   holds IDs and times, never a text. [Decision 0007](decisions/0007-stateless-server.md#23-how-does-indexing-recover)

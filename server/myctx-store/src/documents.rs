@@ -643,7 +643,7 @@ pub async fn query_expiring_documents(
 
     let sql: &'static str = if q.include_snippet {
         select_expiring_order!(
-            "(SELECT left(regexp_replace(t.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240)
+            "(SELECT left(regexp_replace(left(t.body, 1000), E'[\\r\\n\\t ]+', ' ', 'g'), 240)
               FROM context.record_texts t WHERE t.record_id = i.id AND NOT i.sensitive)"
         )
     } else {
@@ -681,7 +681,7 @@ pub async fn query_browse_documents(
             concat!(
                 "SELECT
                    i.id, i.kind, i.space, i.prefix, i.title,
-                   (SELECT left(regexp_replace(t.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240)
+                   (SELECT left(regexp_replace(left(t.body, 1000), E'[\\r\\n\\t ]+', ' ', 'g'), 240)
                     FROM context.record_texts t WHERE t.record_id = i.id AND NOT i.sensitive) AS snippet,
                    i.tags, context.record_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on,
                    CASE WHEN i.ends_on IS NOT NULL

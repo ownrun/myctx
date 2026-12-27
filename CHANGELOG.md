@@ -118,8 +118,8 @@ A source no longer reports "already in progress in another process" for a while 
 
 - A search can filter by up to 50 tags, as many as a document can have. Before, the limit was 10 in the web console and 20 in the MCP tool.
 - The MCP tool can archive up to 100 documents at once, like the web console. Before, the limit was 50.
-- A document text can have any length. Before, the limit was 250,000 characters. Search finds every word of a long text and shows the best place, and the console shows the text to its end. Only the size of one request limits a save: raise `mcp_max_request_body_bytes` under `[server]` if you need texts of more than about 2 million characters.
-- Semantic search indexes a long text or file in steps and saves each step. Before, a slow encoder could need longer for one text than the worker may keep it, and then it started again from the beginning. An embedding budget is now also used step by step.
+- A document text can have any length. Before, the limit was 250,000 characters. Search finds every word of a long text and shows the best place, and the console shows the text to its end. What remains is the size of one request, about 2 million Latin characters by default (`mcp_max_request_body_bytes` under `[server]`), the time of a save and your storage quota.
+- Semantic search indexes a long text or file in steps and saves each step. Before, a slow encoder could need longer for one text than the worker may keep it, and then it started again from the beginning. An embedding budget is now also used step by step. If a text becomes sensitive while it is being indexed, the rest of it is no longer sent to an outside service.
 - Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
 
 ### Keys in memory
@@ -174,9 +174,10 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 **5. Migrate.** If your server has secret fields, `myctx db migrate` or the setup job needs their key this one time. See [give the key to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
 
+- A text has more than 250,000 characters, or would have with its secret fields: shorten it with the old version, or move a part of it to another document. After the upgrade there is no limit.
 - A value or its key cannot be read: see [if the upgrade stops](docs/operations/secrets.md#if-the-server-does-not-start).
 - Secret values are not encrypted: [encrypt them](#encrypt-existing-secrets) with v0.1.10.
-- A file has no valid checksum, a text breaks a rule, or a text has no room for its secret fields: correct what the message names and run it again.
+- A file has no valid checksum, or a text breaks a rule: correct what the message names and run it again.
 
 This is what the migration does to your data:
 
