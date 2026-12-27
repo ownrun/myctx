@@ -173,7 +173,7 @@ impl SourceSyncEngine {
                 external_uri: prepared.external_uri,
                 pdf_saved: false,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
             }),
             ImportPreflight::Existing { id, space, title } => {
@@ -201,7 +201,7 @@ impl SourceSyncEngine {
                     external_uri: prepared.external_uri,
                     pdf_saved: false,
                     file_ids: Vec::new(),
-                    attachments_not_allowed: 0,
+                    attachments_not_allowed: Vec::new(),
                     link_added,
                 })
             }
@@ -340,7 +340,7 @@ async fn insert_on_demand_paperless_in_tx(
                 external_uri: payload.external_uri,
                 pdf_saved: false,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
             });
         }
@@ -359,7 +359,7 @@ async fn insert_on_demand_paperless_in_tx(
                 external_uri: payload.external_uri,
                 pdf_saved: false,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added,
             });
         }
@@ -423,7 +423,11 @@ async fn insert_on_demand_paperless_in_tx(
         external_uri: payload.external_uri,
         pdf_saved,
         file_ids,
-        attachments_not_allowed: usize::from(!payload.can_add_files),
+        attachments_not_allowed: if payload.can_add_files {
+            Vec::new()
+        } else {
+            vec![payload.filename]
+        },
         link_added,
     })
 }

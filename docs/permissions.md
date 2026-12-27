@@ -327,6 +327,7 @@ What happens automatically, by trigger:
 
 - **Moving** removes the link to the old circle and adds a `write` link to the new one. If the record was already linked to the new circle, that link keeps its level. Other shares stay, so moving a record to a personal space does not make it private.
 - **Unlinking** a record from its home circle moves it to another linked circle, or to an owner's personal space.
+- **An owner who leaves or steps down** does not keep the record in their personal space. It moves to the personal space of an owner who is left, first the one who made the record.
 - **A member leaving or being removed** unlinks every document and file in that circle that has no direct owner among the remaining members.
 - **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
 - **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
@@ -604,7 +605,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_document_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
-| `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and counted |
+| `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |
 | `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments, and the level Edit for what it saves |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off.

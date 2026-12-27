@@ -61,37 +61,26 @@ WITH CHECK (context.my_record_access(record_id) = 3);
 CREATE POLICY agent_links ON context.record_circles AS RESTRICTIVE
 USING (context.agent_allows_circle(circle));
 
-CREATE FUNCTION context.trg_record_circles_after_delete_space_sync() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
+-- Moves a record to this circle, or without one to the personal space of an owner that is left. Only triggers
+-- with the rights of the owner call it.
+CREATE FUNCTION context._move_home(p_record uuid, p_circle text DEFAULT null) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   r           context.records;
-  v_new_space TEXT;
+  v_new_space text := p_circle;
 BEGIN
-  -- A record that is removed for good is gone already.
-  SELECT * INTO r FROM context.records WHERE id = OLD.record_id FOR UPDATE;
-  IF NOT FOUND OR r.space <> OLD.circle THEN
-    RETURN OLD;
-  END IF;
-
-  -- Prefer another remaining active linked circle; otherwise a remaining owner's current personal username
-  SELECT ic.circle INTO v_new_space
-  FROM context.record_circles ic
-  JOIN context.circles c ON c.name = ic.circle AND c.archived_at IS NULL
-  WHERE ic.record_id = OLD.record_id
-  ORDER BY ic.circle ASC
-  LIMIT 1;
-
+  SELECT * INTO r FROM context.records WHERE id = p_record FOR UPDATE;
   IF v_new_space IS NULL THEN
     SELECT u.username INTO v_new_space
     FROM context.record_members im
     JOIN context.users u ON u.id = im.user_id
-    WHERE im.record_id = OLD.record_id AND im.role = 'owner'
+    WHERE im.record_id = p_record AND im.role = 'owner'
     ORDER BY (u.id = r.created_by) DESC NULLS LAST, u.username ASC
     LIMIT 1;
   END IF;
 
   IF v_new_space IS NULL OR v_new_space = r.space THEN
-    RETURN OLD;
+    RETURN;
   END IF;
 
   -- Only active records hold their import key.
@@ -108,7 +97,29 @@ BEGIN
   UPDATE context.records
   SET space = v_new_space, external_key = r.external_key
   WHERE id = r.id;
+END;
+$$;
 
+CREATE FUNCTION context.trg_record_circles_after_delete_space_sync() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_space text;
+BEGIN
+  -- A record that is removed for good is gone already.
+  SELECT space INTO v_space FROM context.records WHERE id = OLD.record_id FOR UPDATE;
+  IF NOT FOUND OR v_space <> OLD.circle THEN
+    RETURN OLD;
+  END IF;
+
+  -- Prefer another remaining active linked circle.
+  PERFORM context._move_home(OLD.record_id, (
+    SELECT ic.circle
+    FROM context.record_circles ic
+    JOIN context.circles c ON c.name = ic.circle AND c.archived_at IS NULL
+    WHERE ic.record_id = OLD.record_id
+    ORDER BY ic.circle ASC
+    LIMIT 1
+  ));
   RETURN OLD;
 END;
 $$;
@@ -265,6 +276,25 @@ END;
 $$;
 CREATE TRIGGER trg_record_members_before_write BEFORE INSERT OR DELETE OR UPDATE ON context.record_members
 FOR EACH ROW EXECUTE FUNCTION context.trg_record_members_before_write();
+
+-- Who gives up owning a record does not keep it in their personal space.
+CREATE FUNCTION context.trg_record_members_leave_space() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF EXISTS (
+    SELECT FROM context.records r JOIN context.users u ON u.username = r.space
+    WHERE r.id = OLD.record_id AND u.id = OLD.user_id
+  ) THEN
+    PERFORM context._move_home(OLD.record_id);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_record_members_after_delete_leave_space AFTER DELETE ON context.record_members
+FOR EACH ROW WHEN (old.role = 'owner') EXECUTE FUNCTION context.trg_record_members_leave_space();
+CREATE TRIGGER trg_record_members_after_update_leave_space AFTER UPDATE OF role ON context.record_members
+FOR EACH ROW WHEN (old.role = 'owner' AND new.role <> 'owner')
+EXECUTE FUNCTION context.trg_record_members_leave_space();
 
 -- An insert that waits for the lock of the record still passes RLS with the access its caller had before
 -- the wait. Check again once the lock is held, so a former owner cannot regain access to a record

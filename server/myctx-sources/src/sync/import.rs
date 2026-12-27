@@ -129,7 +129,7 @@ impl SourceSyncEngine {
                 title,
                 external_key: prepared.external_key,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
             }),
             ImportPreflight::Existing { id, space, title } => {
@@ -155,7 +155,7 @@ impl SourceSyncEngine {
                     title,
                     external_key: prepared.external_key,
                     file_ids: Vec::new(),
-                    attachments_not_allowed: 0,
+                    attachments_not_allowed: Vec::new(),
                     link_added,
                 })
             }
@@ -305,7 +305,7 @@ impl SourceSyncEngine {
                 title,
                 external_key: prepared.document.external_key,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
                 messages_imported: 0,
             }),
@@ -332,7 +332,7 @@ impl SourceSyncEngine {
                     title,
                     external_key: prepared.document.external_key,
                     file_ids: Vec::new(),
-                    attachments_not_allowed: 0,
+                    attachments_not_allowed: Vec::new(),
                     link_added,
                     messages_imported: 0,
                 })
@@ -508,12 +508,16 @@ impl SourceSyncEngine {
     }
 }
 
-/// How many attachments an import leaves out because the caller may not add files there.
-fn refused(can_add_files: bool, document: &PreparedEmailDocument) -> usize {
+/// The attachments that an import leaves out because the caller may not add files there.
+fn refused(can_add_files: bool, document: &PreparedEmailDocument) -> Vec<String> {
     if can_add_files {
-        0
+        Vec::new()
     } else {
-        document.attachments.len()
+        document
+            .attachments
+            .iter()
+            .map(|attachment| attachment.filename.clone())
+            .collect()
     }
 }
 
@@ -1053,7 +1057,7 @@ struct OnDemandEmailInsert {
     pub starts_on: Option<Timestamp>,
     external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
-    attachments_not_allowed: usize,
+    attachments_not_allowed: Vec<String>,
     link: Option<ImportLink>,
 }
 
@@ -1120,7 +1124,7 @@ async fn insert_on_demand_email_in_tx(
                 title,
                 external_key: payload.external_key,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added: false,
             });
         }
@@ -1137,7 +1141,7 @@ async fn insert_on_demand_email_in_tx(
                 title,
                 external_key: payload.external_key,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link_added,
             });
         }
@@ -1173,7 +1177,7 @@ struct ExistingThreadUpdate {
     pub starts_on: Option<Timestamp>,
     external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
-    attachments_not_allowed: usize,
+    attachments_not_allowed: Vec<String>,
     link: Option<ImportLink>,
     messages_imported: usize,
 }
@@ -1371,7 +1375,7 @@ mod tests {
                     mime_type: "application/pdf",
                     blob: blob.clone(),
                 }],
-                attachments_not_allowed: 0,
+                attachments_not_allowed: Vec::new(),
                 link: None,
             };
 

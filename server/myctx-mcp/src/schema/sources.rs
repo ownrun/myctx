@@ -269,8 +269,8 @@ pub struct ImportSourceDocumentOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf_saved: Option<bool>,
     pub file_ids: Vec<RecordUuid>,
-    /// Attachments left out, because the assistant may not add files there.
-    pub attachments_not_allowed: usize,
+    /// Names of the attachments left out, because the assistant may not add files there.
+    pub attachments_not_allowed: Vec<String>,
     pub link_added: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages_imported: Option<usize>,

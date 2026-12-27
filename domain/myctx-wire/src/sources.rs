@@ -840,9 +840,9 @@ pub struct ImportEmailOutcomeView {
     /// The files that this import saved.
     #[serde(default)]
     pub file_ids: Vec<RecordUuid>,
-    /// Attachments left out, because the person may not add files where the document is.
+    /// Names of the attachments left out, because the person may not add files where the document is.
     #[serde(default)]
-    pub attachments_not_allowed: usize,
+    pub attachments_not_allowed: Vec<String>,
     #[serde(default)]
     pub link_added: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

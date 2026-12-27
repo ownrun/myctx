@@ -25,6 +25,7 @@ Documents and files are now managed the same way. A file has its own readers and
 ### Sensitive documents, files and approvals
 
 - **You can mark a document or a file as sensitive.** Assistants still find it by its title, tags and prefix, but have to ask before they read or change it. For people nothing changes. Secret files became sensitive files. See [sensitive records](docs/sharing.md#sensitive).
+- An owner who leaves a record in their own personal space, or steps down, no longer keeps it there. It moves to the personal space of an owner who is left.
 - **One question can cover all records of a task.** You choose for each one whether the assistant may only read or also edit, and whether for 10 minutes, one day or until you end it. After a denial it cannot ask for that record again for one day.
 - An approval covers the whole record, also after it changes. Before, each change ended it.
 - For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**. An assistant that could not use files before can now find them by name and ask for them, but not read them.
@@ -65,7 +66,7 @@ Assistants load the new tools when they reconnect. Prompts, scripts and skills t
 - `manage_circle` needs `context:write`, `vault:write` and `sharing:write` to change, archive or restore a circle and its members, because a circle opens documents and files. Leaving still needs only `sharing:write`.
 - If the sign-in misses a scope, `create_approval_link` answers `INSUFFICIENT_SCOPE` and asks the person nothing.
 - `move_space` no longer returns `audit_redaction`, because the log holds no texts.
-- An import says in `attachments_not_allowed` what the assistant may not save.
+- An import names in `attachments_not_allowed` the files that the assistant may not save.
 - New error `APPROVAL_REQUIRED`. The scopes keep their names.
 - In the web API, `/api/content/documents/{id}` is now `/api/content/records/{id}`, for documents and files. The routes for secrets are gone.
 - The API and MCP tools no longer return the internal address of a stored file. Links to other systems are still returned.

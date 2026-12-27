@@ -580,12 +580,14 @@ pub(super) fn build_custom_import_fields(
 }
 
 /// Where the document is, the person may read it but not add files.
-pub(super) fn left_out_note(count: usize) -> String {
-    match count {
-        0 => String::new(),
-        1 => " \u{00B7} 1 attachment left out, because you cannot add files there".to_string(),
-        n => format!(" \u{00B7} {n} attachments left out, because you cannot add files there"),
+pub(super) fn left_out_note(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
     }
+    format!(
+        " \u{00B7} Left out, because you cannot add files there: {}",
+        names.join(", ")
+    )
 }
 
 pub(super) struct DismissOutcome {

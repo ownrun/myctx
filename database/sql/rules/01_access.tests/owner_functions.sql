@@ -48,6 +48,7 @@ INSERT INTO allowed VALUES
   ('context.trg_record_circles_before_write()'),
   ('context.trg_record_links_before_write()'),
   ('context.trg_record_members_before_write()'),
+  ('context.trg_record_members_leave_space()'),
   ('context.trg_records_after_insert_acl()'),
   ('context.trg_records_after_space_change()');
 

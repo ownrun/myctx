@@ -322,7 +322,7 @@ async fn setup_paperless_clinic_routes(
                         external_key: ExternalKey::try_new("paperless:doc/99")?,
                         attachments_saved: 0,
                         file_ids: Vec::new(),
-                        attachments_not_allowed: 0,
+                        attachments_not_allowed: Vec::new(),
                         link_added: false,
                         messages_imported: None,
                         pdf_saved: Some(false),
@@ -457,7 +457,7 @@ async fn setup_imap_and_paperless_feed_routes(
                         external_key: ExternalKey::try_new("email:42")?,
                         attachments_saved: 1,
                         file_ids: Vec::new(),
-                        attachments_not_allowed: 0,
+                        attachments_not_allowed: Vec::new(),
                         link_added: false,
                         messages_imported: None,
                         pdf_saved: None,
@@ -566,7 +566,7 @@ async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out(
                 external_key: ExternalKey::try_new("email:42")?,
                 attachments_saved: 0,
                 file_ids: Vec::new(),
-                attachments_not_allowed: 2,
+                attachments_not_allowed: vec!["dental-q4.pdf".into(), "x-ray.png".into()],
                 link_added: false,
                 messages_imported: None,
                 pdf_saved: None,
@@ -595,7 +595,7 @@ async fn an_import_goes_to_the_chosen_prefix_and_names_the_attachments_left_out(
         .await?;
     page.screenshots("feed-import").await?;
     page.locator(".split-btn-main").click().await?;
-    page.get_by_text("2 attachments left out, because you cannot add files there")
+    page.get_by_text("Left out, because you cannot add files there: dental-q4.pdf, x-ray.png")
         .wait_for()
         .await?;
     page.screenshots("feed-imported").await?;

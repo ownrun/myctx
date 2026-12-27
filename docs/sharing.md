@@ -122,7 +122,7 @@ flowchart LR
 
 To revoke fully, check both **People with access** and **Shared circles**.
 
-Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document or file remains in the circle, the database unlinks and, if needed, rehomes it. An `external_key` is private to the person who set it and stops matching when the document leaves the space. See [document keys](decisions/0008-document-keys.md).
+Archiving a circle suspends access through it only. When a member leaves and no owner of a linked document or file remains in the circle, the database unlinks and, if needed, rehomes it. An owner who leaves a record in their own personal space, or steps down, does not keep it there: it moves to the personal space of an owner who is left. An `external_key` is private to the person who set it and stops matching when the document leaves the space. See [document keys](decisions/0008-document-keys.md).
 
 <a name="6-vault-access-and-attachments"></a>
 <a name="vault-access-and-attachments"></a>

@@ -390,7 +390,7 @@ pub struct ImportEmailOutcome {
     /// The attachments that this import saved.
     pub file_ids: Vec<RecordUuid>,
     /// Attachments left out, because the caller may not add files where the document is.
-    pub attachments_not_allowed: usize,
+    pub attachments_not_allowed: Vec<String>,
     pub link_added: bool,
 }
 
@@ -476,7 +476,7 @@ pub struct ImportEmailThreadOutcome {
     /// The attachments that this import saved.
     pub file_ids: Vec<RecordUuid>,
     /// Attachments left out, because the caller may not add files where the document is.
-    pub attachments_not_allowed: usize,
+    pub attachments_not_allowed: Vec<String>,
     pub link_added: bool,
     pub messages_imported: usize,
 }
@@ -527,7 +527,7 @@ pub struct ImportPaperlessOutcome {
     /// The attachments that this import saved.
     pub file_ids: Vec<RecordUuid>,
     /// Attachments left out, because the caller may not add files where the document is.
-    pub attachments_not_allowed: usize,
+    pub attachments_not_allowed: Vec<String>,
     pub link_added: bool,
 }
 

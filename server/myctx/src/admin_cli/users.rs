@@ -1021,9 +1021,10 @@ async fn reconcile_merge_memberships(
     // circle_members inside this atomic owner transaction (keeping audit triggers and
     // `trg_circle_members_after_delete_detach` active) so owner merge works for disabled
     // source accounts. `version_history_start` would replace the copied `added_at` / `joined_at`
-    // with the current time and hide older versions.
+    // with the current time and hide older versions. The personal space of the source is dealt with later.
     sqlx::query(
         "ALTER TABLE context.record_members DISABLE TRIGGER trg_record_members_before_write,
+                                             DISABLE TRIGGER trg_record_members_after_delete_leave_space,
                                              DISABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
@@ -1120,6 +1121,7 @@ async fn reconcile_merge_memberships(
     .await?;
     sqlx::query(
         "ALTER TABLE context.record_members ENABLE TRIGGER trg_record_members_before_write,
+                                             ENABLE TRIGGER trg_record_members_after_delete_leave_space,
                                              ENABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)

@@ -678,7 +678,7 @@ impl FeedState {
                         ImportEmailStatusWire::ArchivedSkip => {
                             format!("Previously archived in {}", out.space)
                         }
-                    } + &left_out_note(out.attachments_not_allowed);
+                    } + &left_out_note(&out.attachments_not_allowed);
                     self.set_toast(Some(FeedToast {
                         text: label,
                         undo_items: Vec::new(),
@@ -776,7 +776,7 @@ impl FeedState {
                         ImportEmailStatusWire::ArchivedSkip => {
                             format!("Previously archived in {}", out.space)
                         }
-                    } + &left_out_note(out.attachments_not_allowed);
+                    } + &left_out_note(&out.attachments_not_allowed);
                     self.set_toast(Some(FeedToast {
                         text: single_label,
                         undo_items: Vec::new(),
@@ -1221,7 +1221,7 @@ impl FeedState {
         spawn_local(async move {
             let mut done = 0usize;
             let mut failed = 0usize;
-            let mut left_out = 0usize;
+            let mut left_out = Vec::new();
             let mut all_undo = Vec::new();
             for (idx, hit) in hits.into_iter().enumerate() {
                 let _ = self.set_batch_progress.try_set(format!(
@@ -1340,7 +1340,7 @@ impl FeedState {
                     match res {
                         Ok(out) => {
                             done += 1;
-                            left_out += out.attachments_not_allowed;
+                            left_out.extend(out.attachments_not_allowed);
                             let st = if out.outcome == ImportEmailStatusWire::ArchivedSkip {
                                 EmailImportStatusWire::Archived
                             } else {
@@ -1421,7 +1421,7 @@ impl FeedState {
                 format!("{verb} {done} item(s); {failed} failed.")
             } else {
                 format!("{verb} {done} item(s).")
-            } + &left_out_note(left_out);
+            } + &left_out_note(&left_out);
             if !import_action && !all_undo.is_empty() {
                 self.set_toast(Some(FeedToast {
                     text: msg,

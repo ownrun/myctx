@@ -182,7 +182,7 @@ pub async fn known_conversations(env: &TestServer) -> Result<()> {
     assert_eq!(third["document_id"], *id);
     assert_eq!(third["messages_imported"], 3);
     assert_eq!(third["file_ids"], json!([]));
-    assert_eq!(third["attachments_not_allowed"], 0);
+    assert_eq!(third["attachments_not_allowed"], json!([]));
 
     // A person who asks for a deleted conversation gets a new document.
     delete(&alice, &record(&alice, id).await?).await?;
@@ -251,25 +251,27 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     }
     limit(1, "edit", "read").await?;
     no_sync().await?;
+    let mut left_out = Vec::new();
     for import in [&email, &lease] {
         let done = env
             .tool_ok(&jwt, "import_source_document", import.clone())
             .await?;
         assert_eq!(done["outcome"], "created");
         assert_eq!(done["file_ids"], json!([]));
-        assert_eq!(done["attachments_not_allowed"], 1);
+        left_out.push(done["attachments_not_allowed"].clone());
         delete(&alice, &record(&alice, &done["document_id"]).await?).await?;
     }
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
     limit(2, "edit", "edit").await?;
     env.tool_ok(&jwt, "manage_source", update).await?;
-    for import in [email, lease] {
+    for (import, left_out) in [email, lease].into_iter().zip(left_out) {
         let done = env.tool_ok(&jwt, "import_source_document", import).await?;
-        assert_eq!(done["attachments_not_allowed"], 0);
+        assert_eq!(done["attachments_not_allowed"], json!([]));
         let document = record(&alice, &done["document_id"]).await?;
         let file = attached(&alice, &done["document_id"]).await?;
         assert_eq!(done["file_ids"], json!([file["id"]]));
+        assert_eq!(left_out, json!([file["title"]]));
         same_place(&file, &document);
     }
     Ok(())
