@@ -68,7 +68,7 @@ together, also across prefixes.
 
 An attachment is a link from a document to a file, like the links between documents today. A file
 can be on no document, on one or on many. **Only the people and circles a file is shared with can
-see it.** Someone who cannot see a file does not learn that it is attached.
+see it.** Someone who cannot see a file does not learn that it is attached, also not from a count.
 
 ```mermaid
 flowchart LR
@@ -133,12 +133,12 @@ flowchart LR
 - **Only an explicit Replace makes a new version of a file.** Every other upload is a new file, also
   when the name or the contents are the same.
 - Replace keeps the name and the description. If the type changes, the ending follows.
-- The description of a file is the only part of a version that can change without a new one.
 - Equal contents are stored once, as in [decision 0015](0015-shared-contents.md). Here versions 1 and 3
   share theirs.
 - A person sees what was current when they got access, and everything after that. For files it is so
   today. For documents the text that was current that day is new in their history. They could read it
-  then. What is hidden today because a document moved between spaces stays hidden.
+  then. The change log leaves out some texts, because the document moved between spaces. The upgrade
+  does not guess them, so these versions are missing in the history, as today.
 - Each change of a record, also one that makes no version, counts up its `revision`. A save names the
   revision it is based on, so two people cannot overwrite each other, as today.
 
@@ -163,8 +163,10 @@ find and when it must ask. It does not change how the record is stored.
   else.
 - Finding and reading are [two layers](#28-access-rules) in the database. The text is not in the row
   that an assistant finds. Only the console can make a record ordinary again.
-- An approval is for one version. **Always allow** ends when there is a new one, or when the title or
-  text of the record changes.
+- An approval is for one version. **Every approval and every open request ends** when there is a new
+  version, when the title or text changes, when the record becomes sensitive or goes to the trash, and
+  when the person or the assistant loses it.
+- Today an assistant with **Always allow** also finds a protected file by its text. This ends.
 - Making a record sensitive deletes its vectors from outside models and its search aliases.
 - Each record is sensitive for itself. Making a document sensitive offers the same for its files.
 - **The text stays plain in the database**, like every other text. Contents of files are encrypted by
@@ -182,7 +184,11 @@ has to ask for the values.
   fields, it needs the key. If it cannot read one value, nothing changes.
 - The new document gets one version for each time a field was saved or removed, with the original
   dates. So a password that was removed before Bob got access stays hidden from him.
+- A field that was removed is not in the current text, only in the earlier versions.
+- An assistant that is limited to selected documents gets the new one too, if it had the old one.
 - All approvals for fields end. Otherwise an approval for one field would open the whole document.
+- The values are bound to the ID of the old document and the name of the field. So they are read with
+  these, and compared once more before the old tables go away.
 
 ### 2.4 Archive and delete
 
@@ -212,7 +218,8 @@ stateDiagram-v2
 ```
 
 - A record or one of its earlier versions can be deleted.
-- Only owners delete and restore, and only in the console. Assistants cannot.
+- Only owners delete and restore, and only in the console. Assistants do not see the trash, also not
+  those of the owner.
 - Approvals end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
 - **Delete now** skips the days. From then on nobody can open or restore the record.
@@ -220,19 +227,27 @@ stateDiagram-v2
   bring back what was already gone.
 - The current version cannot be deleted alone, only an earlier one or the whole record.
 - If another record has taken the import key in the meantime, a restored record loses its own.
-- The change log keeps the title, who deleted it and when, for the people who owned it. It loses
-  texts, checksums and descriptions, because a short text can be guessed from its checksum.
+- **The change log no longer holds texts, descriptions or checksums**, only what changed, who did it and
+  when. The upgrade removes them from old entries, after it copied them to the versions. Otherwise a
+  password would stay in the entry of the next change.
+- After the last day, the log still tells the former owners the title, who deleted it and when. The
+  entry keeps their IDs for that.
 
-**One command cleans up.** `myctx gc` replaces `gc-blobs`, which stays as another name for it:
+**One command cleans up.** `myctx gc` does two things:
 
 1. Remove everything in the trash whose days are over, with its shares, links, approvals, page text and
    search data. Give back its quota, and rebuild the list of words for typing errors.
 2. Delete stored contents that nothing uses any more, with the same grace period as today. An upload
    always writes its contents again, so it never depends on an old copy that is about to go.
 
+Today's rules refuse to remove the last owner of a document, and move it when a circle is taken away.
+So the first step is one function for the database owner. It removes a record with everything that
+belongs to it, and checks again that its days are over. `--dry-run` shows both steps. `gc-blobs`
+stays and does only the second one, so an old timer does not start to delete records.
+
 It runs once a day as the database owner, so neither the server nor the worker gets the right to
 delete. It must not run during a backup. On a host, a timer starts it. The Compose files get a
-service that does. If it does not run, the trash shows what is overdue.
+service that does. If it does not run, the trash shows how many records are overdue, without their titles.
 
 The console says what deleting cannot do: backups keep a copy until they expire, people and
 assistants may have copied it, and an import can bring it back. **A password that leaked must still
@@ -256,8 +271,8 @@ each `/`.
 - A prefix exists as long as a record has it.
 - **Each record has its own prefix**, and it is changed on that record, like its title. Nothing changes the
   prefix of several records at once.
-- Lists, suggestions, counts and the filter use the prefix only for people who belong to the space.
-  Otherwise searching for `Medical` would tell Bob where his record is.
+- Only people who belong to the space see the prefix. Otherwise `Medical` would tell Bob where the
+  record is that Mom shared with him. So it is in a small table with its own rule.
 - The console and the MCP tools suggest prefixes that exist, and `travel` finds `Travel`, so one
   prefix does not become two.
 - Moving a record to another space changes who can see it, and stays a separate action for owners. It
@@ -306,7 +321,7 @@ flowchart LR
   deletes those of the old one, and the worker makes new ones shortly after. Until then the record is found by its words,
   but not by meaning.
 - If only tags or dates changed, the chunks move to the new version, and nothing is sent to the
-  model. A new name or description of a file replaces only its page 0.
+  model. A new tag `no-embed` deletes them. A new name or description of a file replaces only its page 0.
 - An earlier version that is restored is read and cut again.
 - **A chunk can have a vector from several models**, one row for each. That is how a new model is
   prepared while the old one still answers searches. One model is active at a time, because distances
@@ -314,7 +329,8 @@ flowchart LR
 - Long texts are cut like this already today. This stays, and becomes the same for every record. A result shows the page and the chunk that matched.
 - The tag `no-embed` and the choice whether files are read stay in force. In the upgrade a file gets the
   tag from its document.
-- Text that came with an import cannot be read again from the file, so it stays with its version.
+- Text that came with an import cannot be read again from the file. It stays with its version, is
+  searched only while this version is current, and is copied when the version is restored.
 - Sensitive records get vectors only from a model that runs on the same server, and assistants do not
   get matches from them.
 
@@ -327,10 +343,12 @@ rights needed to read them differ. The picture shows the important columns, not 
 ```mermaid
 erDiagram
     accTitle: Tables for records, sharing, versions, chunks and contents
-    accDescr: All documents and files are rows of the table records, which holds title, place, sensitivity, archive and trash. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file holds its description and points to stored contents. Pages and chunks belong to a version.
+    accDescr: All documents and files are rows of the table records, which holds title, space, sensitivity, archive and trash. The prefix and the current text are in tables of their own. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
     records ||--o{ record_members : "shared with"
     records ||--o{ record_circles : "shared with"
     records ||--o{ record_links : "from and to"
+    records ||--o| record_prefixes : "place in the space"
+    records ||--|| record_texts : "current text"
     records ||--|{ record_versions : "all versions"
     blobs |o--o{ record_versions : "contents of a file"
     record_versions ||--o{ record_pages : "if a file"
@@ -340,7 +358,6 @@ erDiagram
         text kind "document or file"
         text title "or file name"
         text space
-        text prefix "such as Travel/2026"
         text tags
         timestamp ends_on "for example expiry"
         boolean sensitive "assistants ask first"
@@ -348,6 +365,15 @@ erDiagram
         timestamp archived_at
         timestamp deleted_at "in the trash since"
         timestamp purge_at "gone from this day"
+    }
+    record_prefixes {
+        uuid record_id PK
+        text prefix "such as Travel/2026"
+    }
+    record_texts {
+        uuid record_id PK
+        text body "or description of a file"
+        tsvector search_tsv "words of title, tags and text"
     }
     record_members {
         uuid record_id FK
@@ -372,7 +398,7 @@ erDiagram
         text kind "same as the record"
         integer version "1, 2, 3"
         text title "document only"
-        text body "or description of a file"
+        text body "document only"
         text tags "document only, also dates"
         text checksum FK "file only"
         text external_uri "file only, link instead of contents"
@@ -392,6 +418,7 @@ erDiagram
         uuid record_id FK
         text model "one row for each model"
         integer page_no "0 is the title and text"
+        integer extractor "how it was read"
         integer chunk_no "piece of that page"
         integer start_char "where it starts"
         integer end_char "where it ends"
@@ -408,15 +435,15 @@ erDiagram
 | `records.id` | Sharing, links, place, sensitivity, archive and trash belong to it. They apply to all versions |
 | `records.kind` | Decides which rights an assistant needs to read it without asking. Lists filter by it. It never changes, and the versions of a record must have the same one |
 | `records.title` | 300 characters for a document and 1024 for a file, as today |
-| `record_versions.body` | The text is only here, not in `records`. So finding a record never shows its text |
+| `record_texts` | The text people see and search now. It is not in `records`, so finding a record never shows its text. For a document, the version keeps a copy, so versions never change |
 | `records.revision` | Finds two people who save at once, also when no version is made |
-| `records.prefix` | The place in the space. Only for sorting, so nothing is decided by this name |
+| `record_prefixes` | Only for sorting, so nothing is decided by this name. A record that moves to another space loses its row |
 | `record_versions.id` | One exact version. Pages, chunks and the approvals of assistants point to it. An approval ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
 | `checksum` | Finds the stored contents. Files with the same contents share them |
 | `purge_at` | The day in the trash is over. `myctx gc` and every read go by it |
-| `record_id` of a chunk | The same record as its version. It saves a join in each search |
+| `record_id` of a page or chunk | Must be the record of its version. A key over both columns checks it, so a text can never follow the sharing of another record |
 
 Compared with today:
 
@@ -424,7 +451,8 @@ Compared with today:
 | --- | --- |
 | `records` | `documents` with a new name, and a row for each file |
 | `record_members`, `record_circles`, `record_links` | The tables of documents with a new name |
-| `record_versions` | `file_versions`, and a row for each version of a document. The current text is in `documents` today, and earlier texts are in the change log. The name of a file moves to `records` |
+| `record_versions` | `file_versions`, and a row for each version of a document. Earlier texts are in the change log today. The name of a file moves to `records` |
+| `record_texts`, `record_prefixes` | New. The current text is in `documents` today |
 | `record_pages` | `file_pages` with a new name |
 | `record_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
 | `blobs` | Stays as it is |
@@ -438,6 +466,8 @@ Compared with today:
   every assistant.
 - `vault.files` and similar names in old entries of the change log.
 
+An upload in progress no longer needs a document.
+
 ### 2.8 Access rules
 
 The roles of the database stay: the server works as `myctx_user`, and PostgreSQL checks each row.
@@ -449,16 +479,32 @@ may be found and what may be read cannot be in one row.
 
 | Layer | Tables | An assistant gets a row if |
 | --- | --- | --- |
-| Find | `records` with its links and tags, and the search index of titles | The person can see the record, and it is within the limits of the assistant |
-| Read | `record_versions`, `record_pages`, `record_chunks`, `blobs`, and the search index of texts | It can find the record, **and** it has the right for this kind, the record is not sensitive, and the version was not replaced before the person got access |
+| Find | `records` with its tags and links, and the search index of titles. `record_prefixes`, only for people who belong to the space | The person can see the record, and it is within the limits of the assistant |
+| Read | `record_texts`, `record_versions`, `record_pages`, `record_chunks`, `blobs`, and the search index of texts | It can find the record, **and** it has the right for this kind, the record is not sensitive, and the version was not replaced before the person got access |
 
 - The rules of the second layer ask the first one, so a mistake in a query cannot skip it.
 - For people in the console, both layers show the same records.
 - A sensitive record is refused to every assistant in the second layer. An approved read goes through
   one function, which checks the approval and logs the read, as for secret files today.
+- Search works with two lists: what the caller can find, and what it can read. Matches in a text,
+  excerpts, suggestions for typing errors and search by meaning use only the second one. Words of
+  sensitive texts are not in the list for typing errors.
+- A note on a link belongs to the first layer, like a title. It is no place for a password.
 - Finding needs `context:read`. A token that has only `vault:read` finds only files.
 
-What changes:
+**Who may change what:**
+
+| Action | Person | An assistant also needs |
+| --- | --- | --- |
+| Create, change, Replace, attach | Write | `context:write` for documents, `vault:write` for files, both to attach |
+| Archive and restore | Owner | The same |
+| Share, move to another space | Owner, as today | `sharing:write`, and the right for the kind |
+| Change a sensitive record | Write | Not possible, only in the console, as for secret files today |
+| Make sensitive or ordinary, delete, restore from the trash | Owner | Not possible, only in the console |
+
+Sharing or moving a sensitive record asks for confirmation, as today.
+
+What changes for reading and deleting:
 
 | Rule | Today | New |
 | --- | --- | --- |
@@ -466,7 +512,9 @@ What changes:
 | An assistant without `vault:read` | Sees no files, only names of secret ones | Finds each file by name and can ask for it |
 | A sensitive document | Does not exist | An assistant reads it only with an approval |
 | A sensitive file | The console, or an approval | The same |
-| In the trash | Does not exist | Only owners, and nobody after the last day |
+| In the trash | Does not exist | Only owners in the console, and nobody after the last day |
+| A file archived before someone got access | Hidden from them | The same. For documents this rule does not exist, as today |
+| Archiving a file | Everybody who can write in its document | Only its owners, as for documents |
 | Earlier versions of a document | Rules of the change log | The same rule as for files |
 | Deleting rows for good | Nobody | Only the database owner, with `myctx gc` |
 
@@ -475,9 +523,12 @@ same pull request.
 
 ## 3. Building and upgrading
 
-**First a prototype that is thrown away.** On many files and shares it measures search, lists, the
-number of rows and locks when someone leaves a circle, and what each person and assistant sees before
-and after. If it is too slow, the design changes before anything is built.
+**First a prototype that is thrown away.** It answers two questions, before anything is built:
+
+- **Is it fast enough?** Search and lists with many files and long histories, a document with
+  thousands of files, and the rows and locks when someone leaves a circle.
+- **Does the upgrade keep everything?** What each person and assistant can find, read and see in the
+  history before and after, and that deleting leaves no copy.
 
 **Then everything in one pull request**: the tables and rules, the server, the console, the MCP tools,
 moving the fields, and the trash with `myctx gc` and its service in the Compose files. So there is one
@@ -488,6 +539,7 @@ keep the files of a document that is no longer shared with him, and nobody would
 
 - The space, people and circles of its document, with the dates of their access, and the limits of
   assistants.
+- The protection. A secret file becomes a sensitive one.
 - The tag `no-embed`.
 - The archive. A file that was archived before someone got access stays hidden from them. A file of an
   archived document is archived too, on the day of the upgrade, so the same people can still open it.
@@ -531,7 +583,8 @@ A file that becomes a record does not count as a document in the quota.
 - One large pull request is harder to review. It is built in commits that can be read one by one.
 - The upgrade changes what the access rules work on. The comparison from the prototype runs again on a
   database with real sharing before it is merged.
-- The order of locks in [decision 0018](0018-locking.md) becomes circle, records by ID, version. Actions
+- The order of locks in [decision 0018](0018-locking.md) becomes circle, records by ID, version,
+  approval, stored contents. Actions
   on many records must follow it.
 - Search and previews need a join to get the text. The prototype measures it.
 - Every list, search and tool for documents must leave out files, or show them on purpose. One
@@ -544,9 +597,11 @@ A file that becomes a record does not count as a document in the quota.
 - One forgotten place could show a sensitive text to an assistant: search, previews, search by
   meaning and the change log each need a test.
 - An approval gives the assistant, and the service it runs on, the whole text and not one value.
-- **The upgrade cannot be reverted once it moved fields**, because the values are no longer encrypted,
-  or once something was deleted, or a file is shared differently from its document. `myctx db revert`
-  stops then. The way back is a backup, so the upgrade guide asks for one.
+- **The upgrade can rarely be reverted.** `myctx db revert` stops as soon as the old tables cannot hold
+  the new state: when fields were moved, something was deleted, or a file is on no document, on two, or
+  shared differently. The way back is a backup, so the upgrade guide asks for one.
+- The scripts that load the rules and check the database name `vault` today. They must work before and
+  after the upgrade.
 - MCP tools that ask for a field by name stop working after the upgrade.
 - The trash replaces Erase, proposed in [#322](https://github.com/ownrun/myctx/pull/322).
 - When this decision is accepted, decision 0016 gets a note: the name of a file no longer belongs to
