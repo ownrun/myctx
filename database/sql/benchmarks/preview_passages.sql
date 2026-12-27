@@ -22,18 +22,18 @@ DECLARE
     wide integer;
     q text;
 BEGIN
-    INSERT INTO context.documents(space,title,body)
-    SELECT 'passage_reader','Engineering notes '||n,
+    PERFORM context.add_record('document','passage_reader','Engineering notes '||n,
         CASE WHEN n%2=0 THEN 'Repo review. ' ELSE '' END ||
         repeat('The team tested a change in a small, independent project. ',320) ||
-        CASE WHEN n%2=1 THEN 'Repo review. ' ELSE '' END
+        CASE WHEN n%2=1 THEN 'Repo review. ' ELSE '' END)
     FROM generate_series(1,80) n;
     elapsed := extract(epoch FROM clock_timestamp()-started)*1000;
     SELECT sum(pg_column_size(m)) INTO size_bytes FROM context.preview_passages m;
     RAISE NOTICE 'Insert ms %, trigger ms %, map row bytes %',
         round(elapsed,2),pg_stat_get_xact_function_total_time(build),size_bytes;
     started := clock_timestamp();
-    UPDATE context.documents SET body='Updated notes. '||body;
+    PERFORM context.save_record(r.id,r.revision,r.starts_on,r.ends_on,p_body=>'Updated notes. '||t.body)
+        FROM context.records r JOIN context.record_texts t ON t.record_id=r.id;
     RAISE NOTICE 'Edit ms %, cumulative trigger ms %',
         round(extract(epoch FROM clock_timestamp()-started)*1000,2),
         pg_stat_get_xact_function_total_time(build);
@@ -44,10 +44,9 @@ BEGIN
                count(*) FILTER (WHERE w IS NULL)
         INTO windows,misses,wide FROM (
             SELECT context.preview_window(d.body,c.terms,s.languages,m) AS w
-            FROM (SELECT doc_id AS id,query_terms::tsquery AS terms FROM context.keyword_window(
-                q,NULL,NULL,false,100,NULL,true,false,NULL,NULL,false,1,false,'relevance')) c
-            JOIN context.documents d USING (id)
-            JOIN context.preview_passages m ON m.document_id=d.id
+            FROM (SELECT record_id,terms::tsquery AS terms FROM context.search_records(q,p_limit=>100)) c
+            JOIN context.record_texts d USING (record_id)
+            JOIN context.preview_passages m USING (record_id)
             CROSS JOIN context.search_settings s
         ) x;
         RAISE NOTICE 'Query %, windows %, prefix only %, fallback %',q,windows,misses,wide;
@@ -55,9 +54,9 @@ BEGIN
             started := clock_timestamp();
             SELECT array_agg(context.search_headline(d.body,c.terms,
                 (SELECT languages FROM context.search_settings)) ORDER BY c.ordinality)
-            INTO baseline FROM (SELECT doc_id AS id,query_terms::tsquery AS terms,ordinality FROM context.keyword_window(
-                q,NULL,NULL,false,10,NULL,true,false,NULL,NULL,false,1,true,'relevance') WITH ORDINALITY) c
-            JOIN context.documents d USING (id);
+            INTO baseline FROM (SELECT record_id,terms::tsquery AS terms,ordinality
+                FROM context.search_records(q) WITH ORDINALITY) c
+            JOIN context.record_texts d USING (record_id);
             elapsed := extract(epoch FROM clock_timestamp()-started)*1000;
             started := clock_timestamp();
             SELECT array_agg(snippet ORDER BY ordinality) INTO actual
