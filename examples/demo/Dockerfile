@@ -6,6 +6,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY domain ./domain
 COPY server ./server
 # Cargo needs the workspace members and their entrypoints.
+COPY e2e/Cargo.toml ./e2e/
+COPY e2e/src/lib.rs ./e2e/src/
 COPY webapp/myctx-browser-tests/Cargo.toml ./webapp/myctx-browser-tests/
 COPY webapp/myctx-browser-tests/src/lib.rs ./webapp/myctx-browser-tests/src/
 COPY webapp/myctx-text/Cargo.toml ./webapp/myctx-text/

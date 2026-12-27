@@ -2,6 +2,8 @@
 !Cargo.toml
 !Cargo.lock
 !domain
+!e2e/Cargo.toml
+!e2e/src/lib.rs
 !server
 !webapp
 server/myctx-api-tests/tests

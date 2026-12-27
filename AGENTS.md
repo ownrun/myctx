@@ -25,6 +25,7 @@ Rules for everyone who changes `myctx`, people and coding agents alike. [CONTRIB
 - `database/myctx-database/` - embeds these files in the server, loads the rules and runs the migrations.
 - `database/myctx-database-tests/` - disposable databases, the runner of the SQL tests, and tests of migrations and upgrades.
 - `.github/release/` - check, test and publish a release. The upgrade and encrypted-store recovery checks share `restore_pg.sh`.
+- `e2e/` - uses the published image over MCP, as an agent does. It does not depend on other crates of the project.
 - `tests/install/` - installs the published image with Docker Compose, as people do.
 - `docs/` - Markdown guides, [architecture decisions](docs/decisions/) and research.
 - `one-click-deploy/` - standalone installer, Compose stacks, provider templates and deployment tests.

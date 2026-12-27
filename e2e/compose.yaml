@@ -1,0 +1,17 @@
+# Changes the agent demo to run the image in MYCTX_IMAGE instead of building one.
+x-image: &image
+  image: ${MYCTX_IMAGE:?Set it to the image to test}
+
+services:
+  bootstrap: *image
+
+  myctx:
+    <<: *image
+    build: !reset null
+    volumes:
+      - ./myctx.toml:/etc/myctx/config.toml:ro
+
+  rauthy:
+    environment:
+      # Every test registers a new agent.
+      DYN_CLIENT_RATE_LIMIT_REG: 0s
