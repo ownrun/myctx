@@ -361,9 +361,12 @@ pub async fn commit_multipart_upload(
     staged: BlobPutResult,
     version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
+    let keys = pools.keys().clone();
     let published = pools
         .with_user_tx_err(write_ctx, move |tx| {
-            Box::pin(publish_multipart_upload(tx, params, staged, version))
+            Box::pin(
+                async move { publish_multipart_upload(tx, params, staged, version, &keys).await },
+            )
         })
         .await?;
     pools.wake_file_indexing();
@@ -397,6 +400,7 @@ async fn publish_multipart_upload(
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
+    keys: &Keys,
 ) -> Result<UploadedFileResult, UploadError> {
     acquire_upload_advisory_lock(tx, version).await?;
     let publishable: bool = sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
@@ -410,7 +414,7 @@ async fn publish_multipart_upload(
             "Upload session is no longer publishable.",
         ));
     }
-    publish_version(tx, params, staged, version)
+    publish_version(tx, params, staged, version, keys)
         .await
         .map_err(UploadError::App)
 }
@@ -429,7 +433,7 @@ async fn publish_upload(
             VersionUuid::now_v7()
         }
     };
-    publish_version(tx, params, staged, version).await
+    publish_version(tx, params, staged, version, keys).await
 }
 
 async fn publish_version(
@@ -437,6 +441,7 @@ async fn publish_version(
     params: CommitUploadParams,
     staged: BlobPutResult,
     version: VersionUuid,
+    keys: &Keys,
 ) -> Result<UploadedFileResult, AppError> {
     let CommitUploadParams {
         place,

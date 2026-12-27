@@ -56,8 +56,8 @@ enum KeyAction {
     },
     /// Seal the key of the database for the present server key and a recovery key, after one of them was replaced
     ///
-    /// Texts and logins stay as they are. Restart the server afterwards. A key that someone has stolen still opens old
-    /// copies of the database.
+    /// Texts and logins stay as they are. Restart the server afterwards. This does not lock out someone who has opened the
+    /// key of the database with a stolen key: they can open every copy of the database, also later ones.
     Reseal {
         #[command(flatten)]
         database: DatabaseUrlArg,

@@ -53,7 +53,7 @@ Without these keys everything else works. Nobody can mark a record as sensitive 
 2. On the server, make the server key and give it to myctx.
 
    ```sh
-   # Docker Compose, from examples/integrations/docker/
+   # Docker Compose, from self-hosting/docker/
    (umask 077; docker compose run --rm --no-deps -T myctx db key new > secrets/server_key)
    sudo chown 65532:65532 secrets/server_key
    # Put MYCTX_RECOVERY_RECIPIENT=age1pq1... into .env.
@@ -97,7 +97,11 @@ These commands need the [connection of the database owner](../operations.md#run-
 | `myctx db key test --recovery-key-file FILE` | Checks that your saved recovery key works |
 | `myctx db key reseal` | Seals the key of the database again after you replaced one of the two |
 
+An encrypted file store has sealed keys of its own, also if it uses the same two keys. `reseal` does not change them. Do the steps for a [lost](storage.md#recover-a-lost-server-identity) or [leaked](storage.md#respond-to-a-key-compromise) key there too.
+
 **Test the recovery key** after you made it and once a year. Restore a backup on your own computer and run the test there, so that the recovery key never gets to the server. This also tests the backup. The file must belong to the user that runs the command and have mode `0600`.
+
+<a name="replace-the-server-key"></a>
 
 **Replace the server key.** Keep the old one until the end, because it opens the key of the database.
 
@@ -127,9 +131,9 @@ These commands need the [connection of the database owner](../operations.md#run-
 
 **The server key is lost,** for example after a restore on a new server. Make a new one as above and run the same command, but with `--recovery-key-file` and the file of the recovery key instead of `--old-server-key-file`. The file needs the same owner and mode as the old key above: `65532:65532` in Docker Compose, `context` on a host, and `0600`. The recovery key opens everything, so use a computer that you trust, and delete the file afterwards.
 
-**The recovery key is lost.** Make a new one, set its public part as `MYCTX_RECOVERY_RECIPIENT`, run `reseal` and then make a new backup. Older backups open only with the server key of their time.
+**The recovery key is lost.** Make a new one and set its public part as `MYCTX_RECOVERY_RECIPIENT`. Then [replace the server key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old server key, somebody who can write to the database could put back the row for the old recovery key, and the server would not notice. Older backups open only with the server key of their time.
 
-**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them, replace the server key or recovery key with `reseal`, change the passwords that are in sensitive notes and connected sources, and delete the old backups.
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them. If it was the recovery key, make a new one. [Replace the server key](#replace-the-server-key) in any case. Change the passwords that are in sensitive notes and connected sources. Then make a new backup, test it, and delete the old ones.
 
 <a name="secret-fields"></a>
 
