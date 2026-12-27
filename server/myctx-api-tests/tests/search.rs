@@ -51,7 +51,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     let updated = env.tool_ok(&jwt, "save_document", article).await?;
     env.check_indexing_wakeups(true, false)?;
 
-    let mut version = updated["version"].clone();
+    let mut revision = updated["revision"].clone();
     for (patch, embeddings, extraction) in [
         (json!({"tags":["notes"]}), false, false),
         (json!({"title":"Review repo"}), true, false),
@@ -61,18 +61,17 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     ] {
         let mut args = patch;
         args["id"] = json!(id);
-        args["expected_revision"] = version;
+        args["expected_revision"] = revision;
         args["reason"] = json!("test indexing");
-        version = env.tool_ok(&jwt, "save_document", args).await?["version"].clone();
+        revision = env.tool_ok(&jwt, "save_document", args).await?["revision"].clone();
         env.check_indexing_wakeups(embeddings, extraction)?;
     }
 
-    alice.set_sensitive(id, true).await?;
-    env.check_indexing_wakeups(true, false)?;
+    // A sensitive text never goes to an outside model. An ordinary one is indexed again.
     alice.set_sensitive(id, true).await?;
     env.check_indexing_wakeups(false, false)?;
-    alice.set_sensitive(id, true).await?;
-    env.check_indexing_wakeups(true, false)?;
+    alice.set_sensitive(id, false).await?;
+    env.check_indexing_wakeups(true, true)?;
 
     let upload = |filename: &str, bytes: &str| {
         json!({
@@ -80,7 +79,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
             "content_base64":bytes, "reason":"test indexing"
         })
     };
-    let first = env
+    let file = env
         .tool_ok(&jwt, "upload_file", upload("one.txt", "YWJj"))
         .await?;
     env.tool_ok(&jwt, "upload_file", upload("two.txt", "ZGVm"))
@@ -88,26 +87,24 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     env.check_indexing_wakeups(true, true)?;
     env.check_indexing_wakeups(false, false)?;
     let mut replacement = upload("renamed.txt", "Z2hp");
-    replacement["replace_file_id"] = first["id"].clone();
-    let replaced = env
-        .tool_ok(&jwt, "upload_file", replacement.clone())
+    replacement["replace_file_id"] = file["id"].clone();
+    replacement["expected_revision"] = file["revision"].clone();
+    env.tool_ok(&jwt, "upload_file", replacement.clone())
         .await?;
     env.check_indexing_wakeups(true, true)?;
     // The file has already been replaced.
-    env.tool_err(&jwt, "upload_file", replacement, "NOT_FOUND")
+    env.tool_err(&jwt, "upload_file", replacement, "VERSION_CONFLICT")
         .await?;
     env.check_indexing_wakeups(false, false)?;
 
-    // Names are searchable before extraction. Only the current revision matches.
+    // Names are searchable before extraction. Only the current one matches.
     let hits = env
         .tool_ok(&jwt, "search_documents", json!({"query":"renamed.txt"}))
         .await?;
-    assert_eq!(
-        hits["documents"][0]["matches"][0]["file_id"],
-        replaced["id"]
-    );
-    let old = alice.get_json("/api/content/documents?q=one.txt").await?;
-    assert_eq!(old["documents"], json!([]));
+    assert_eq!(hits["documents"][0]["id"], file["id"]);
+    assert_eq!(hits["documents"][0]["kind"], "file");
+    let old = alice.get_json("/api/content/files?q=one.txt").await?;
+    assert_eq!(old["files"], json!([]));
     env.check_indexing_wakeups(false, false)?;
     Ok(())
 }
@@ -116,11 +113,11 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
 pub async fn titles(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO context.records(space,title,body) VALUES
-         (context.acting_user(),'Message','Review repo'),
-         (context.acting_user(),'Review a repository',''),
-         (context.acting_user(),'How to review repo changes',''),
-         (context.acting_user(),'Review repo','')",
+        "SELECT context.add_record('document',context.acting_user(),title,body) FROM (VALUES
+         ('Message','Review repo'),
+         ('Review a repository',''),
+         ('How to review repo changes',''),
+         ('Review repo','')) d(title,body)",
     )
     .execute(&mut *tx)
     .await?;
@@ -845,32 +842,27 @@ async fn run_until(
 /// another sort or a more selective filter determines the winners.
 pub async fn filtered_search(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT context.add_record('document',context.acting_user(),'Archive',
+            'repo review '||repeat('garden ',300),p_ends=>now()+interval '1 day')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     tx.execute(
-        "INSERT INTO context.records(space,title,body)
-        SELECT context.acting_user(),'Memo '||n,repeat('repo review ',4)
+        "SELECT context.add_record('document',context.acting_user(),'Memo '||n,repeat('repo review ',4))
         FROM generate_series(1,160) n",
     )
     .await?;
     tx.commit().await?;
 
-    // All hits have version 1. Give the newest hit the lowest ID so version
-    // sorting must use updated_at before cutting the candidate window.
-    let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.records(id,space,title,body,ends_on)
-        VALUES($1,context.acting_user(),'Archive','repo review '||repeat('garden ',300),
-            now()+interval '1 day') RETURNING id",
-    )
-    .bind(Uuid::from_u128(1))
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    // The test has no such source, so set the key past the guard, without a new version.
+    // All hits have revision 1. The newest one has the lowest ID, so sorting by revision
+    // must use updated_at before cutting the candidate window. The test has no such source,
+    // so set the key past the guard too.
     env.ephemeral_admin_pool
         .execute(
             "ALTER TABLE context.records DISABLE TRIGGER USER;
-             UPDATE context.records SET external_key='email:'||repeat('abcdef12',4)||':1'
-             WHERE title='Archive';
+             UPDATE context.records SET external_key='email:'||repeat('abcdef12',4)||':1',
+                updated_at=updated_at+interval '1 second' WHERE title='Archive';
              ALTER TABLE context.records ENABLE TRIGGER USER",
         )
         .await?;
@@ -902,48 +894,44 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     sorted_pages(env).await
 }
 
-// Equal scores, case-folded titles, timestamps, versions and expiry dates
+// Equal scores, case-folded titles, timestamps, revisions and expiry dates
 // straddle page boundaries. Creation order differs from last edit order.
 async fn sorted_pages(env: &TestServer) -> Result<()> {
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    sqlx::query(
-        "INSERT INTO context.records(id,space,title,body,ends_on) VALUES
-         ($1,context.acting_user(),'Draft','quartz',NULL),
-         ($2,context.acting_user(),'Twin','quartz',now()+interval '1 day'),
-         ($3,context.acting_user(),'twin','quartz',now()+interval '1 day')",
+    // The IDs rise in this order.
+    tx.execute(
+        "SELECT context.add_record('document',context.acting_user(),title,'quartz',
+                                   p_ends=>now()+make_interval(days=>days))
+         FROM (VALUES ('Beta',2),('Draft',NULL),('Twin',1),('twin',1)) d(title,days)",
     )
-    .bind(Uuid::from_u128(11))
-    .bind(Uuid::from_u128(12))
-    .bind(Uuid::from_u128(13))
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
 
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    sqlx::query("UPDATE context.records SET title='Zulu' WHERE id=$1")
-        .bind(Uuid::from_u128(11))
-        .execute(&mut *tx)
+    tx.execute(
+        "SELECT context.save_record(id,revision,starts_on,ends_on,p_title=>'Zulu')
+         FROM context.records WHERE title='Draft'",
+    )
+    .await?;
+    tx.commit().await?;
+    // Beta is the newest one, with the lowest ID.
+    env.ephemeral_admin_pool
+        .execute(
+            "ALTER TABLE context.records DISABLE TRIGGER USER;
+             UPDATE context.records SET created_at=now()+interval '1 second',
+                updated_at=now()+interval '1 second' WHERE title='Beta';
+             ALTER TABLE context.records ENABLE TRIGGER USER",
+        )
         .await?;
-    tx.commit().await?;
-
-    let mut tx = env.begin_user_tx(env.alice_id).await?;
-    sqlx::query(
-        "INSERT INTO context.records(id,space,title,body,ends_on)
-         VALUES($1,context.acting_user(),'Beta','quartz',now()+interval '2 days')",
-    )
-    .bind(Uuid::from_u128(10))
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
 
     let web = env.alice_web().await?;
     for (sort, order) in [
-        ("relevance", [10, 11, 12, 13]),
-        ("created", [10, 13, 12, 11]),
-        ("updated", [10, 11, 13, 12]),
-        ("version", [11, 10, 13, 12]),
-        ("title", [10, 12, 13, 11]),
-        ("expiring", [13, 12, 10, 11]),
+        ("relevance", ["Beta", "Zulu", "Twin", "twin"]),
+        ("created", ["Beta", "twin", "Twin", "Zulu"]),
+        ("updated", ["Beta", "Zulu", "twin", "Twin"]),
+        ("version", ["Zulu", "Beta", "twin", "Twin"]),
+        ("title", ["Beta", "Twin", "twin", "Zulu"]),
+        ("expiring", ["twin", "Twin", "Beta", "Zulu"]),
     ] {
         for (offset, expected) in order.into_iter().enumerate() {
             let page = web
@@ -953,11 +941,7 @@ async fn sorted_pages(env: &TestServer) -> Result<()> {
                 .await?;
             let hits = page["documents"].as_array().context("page")?;
             assert_eq!(hits.len(), 1, "{sort} offset {offset}");
-            assert_eq!(
-                json_uuid(&hits[0], "id")?,
-                Uuid::from_u128(expected),
-                "{sort} offset {offset}"
-            );
+            assert_eq!(hits[0]["title"], expected, "{sort} offset {offset}");
             let more = offset + 1 < order.len();
             assert_eq!(page["has_more"], more);
             assert_eq!(page["next_offset"], json!(more.then_some(offset + 1)));
@@ -974,18 +958,12 @@ async fn indexing_wakeups() -> Result<()> {
 async fn unreadable_files(env: &TestServer) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let doc: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.records(space,title) VALUES(context.acting_user(),'Records') RETURNING id",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
     let utf16 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"a\0b").await?;
     let latin1 = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, b"caf\xe9").await?;
     sqlx::query(
-        "SELECT vault.save_file($1, 'utf16.txt', 'text/plain', $2),
-                vault.save_file($1, 'latin1.txt', 'text/plain', $3)",
+        "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256)
+         FROM (VALUES ('utf16.txt',$1), ('latin1.txt',$2)) f(name,sha256)",
     )
-    .bind(doc)
     .bind(utf16)
     .bind(latin1)
     .execute(&mut *tx)
@@ -1036,29 +1014,27 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
         .put(Box::pin("in the folder".as_bytes()), 1024)
         .await?;
     sqlx::query(
-        "WITH document AS (
-           INSERT INTO context.records(space,title) VALUES ($4,'Records') RETURNING id
-         ), stored AS (
-           INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES
-             ($2,13,$3), (repeat('e',64),9,'store:main/v1/'||gen_random_uuid())
-         ), file AS MATERIALIZED (
-           SELECT uuidv7() AS entry, * FROM (VALUES
-             ('database.txt',$1,false), ('folder.txt',$2,false),
-             ('secret.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
-           ) file(name,sha256,secret)
-         ), entry AS (
-           INSERT INTO vault.entries(id,document_id,kind,is_secret)
-           SELECT entry, id, 'file', secret FROM document, file
-         )
-         INSERT INTO context.record_versions(entry_id,revision,filename,mime_type,checksum)
-         SELECT entry, 1, name, 'text/plain', sha256 FROM file",
+        "INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES
+           ($1,13,$2), (repeat('e',64),9,'store:main/v1/'||gen_random_uuid())",
+    )
+    .bind(folder.sha256_hex.as_str())
+    .bind(folder.blob_ref.to_uri())
+    .execute(admin)
+    .await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.add_record('file',context.acting_user(),name,p_mime=>'text/plain',p_checksum=>sha256,
+                                   p_sensitive=>sensitive)
+         FROM (VALUES
+           ('database.txt',$1,false), ('folder.txt',$2,false),
+           ('sensitive.txt',$1,true), ('encrypted.txt',repeat('e',64),false)
+         ) file(name,sha256,sensitive)",
     )
     .bind(database)
     .bind(folder.sha256_hex.as_str())
-    .bind(folder.blob_ref.to_uri())
-    .bind(&env.alice_space)
-    .execute(admin)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     let read_all = async |embeddings: bool| -> Result<(Vec<String>, usize)> {
         let extractor = Extractor { embeddings };
         let (mut cursor, mut unreadable, mut failed) = (None, UnreadableFiles::new(), 0);
@@ -1079,8 +1055,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
             }
         }
         let read = sqlx::query_scalar(
-            "SELECT f.filename FROM context.record_pages p JOIN context.record_versions f ON f.id = p.file_id
-             ORDER BY f.filename",
+            "SELECT r.title FROM context.record_pages p JOIN context.records r ON r.id = p.record_id ORDER BY r.title",
         )
         .fetch_all(admin)
         .await?;
@@ -1094,7 +1069,7 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
     enroll_embeddings(admin, env.alice_id.as_uuid()).await?;
     assert_eq!(read_all(false).await?, (unencrypted, 0));
     // The worker also tries the encrypted file. Its store does not exist here, so that fails.
-    let all_but_encrypted = names(&["database.txt", "folder.txt", "secret.txt"]);
+    let all_but_encrypted = names(&["database.txt", "folder.txt", "sensitive.txt"]);
     assert_eq!(read_all(true).await?, (all_but_encrypted, 1));
     Ok(())
 }

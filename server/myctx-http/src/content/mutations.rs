@@ -375,6 +375,9 @@ async fn put_record_sensitive(
             Box::pin(set_sensitive(tx, id, req.expected_revision, req.sensitive))
         })
         .await?;
+    if !req.sensitive {
+        state.pools.wake_file_indexing();
+    }
     Ok(changed(id, revision))
 }
 
