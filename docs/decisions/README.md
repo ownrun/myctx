@@ -3,8 +3,6 @@
 These records explain why we chose a design. For current behavior see
 [architecture](../architecture.md). For changes see [contributing](../../CONTRIBUTING.md#propose-a-design).
 
-**Proposed** &nbsp; [Approve secret reads per client and key](0005-secret-read-approvals.md)
-
 **Proposed** &nbsp; [Unified, permission-aware search](0006-search-execution.md)
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
@@ -25,9 +23,13 @@ These records explain why we chose a design. For current behavior see
 - [Keep the current SQL in files, migrate only tables and data](0013-sql-layout.md)
 - [Decide by ID, not by a name someone typed](0014-ids-not-names.md)
 - [Store contents once, apart from the files](0015-shared-contents.md)
-- [Give files and secret fields one entry and exact versions](0016-vault-entries-and-versions.md)
 - [Lock in the database, and store files so that they need no lock](0018-locking.md)
 - [Keep documents and files in one table](0019-standalone-files.md)
+
+Replaced by [Keep documents and files in one table](0019-standalone-files.md):
+
+- [Approve secret reads per client and key](0005-secret-read-approvals.md)
+- [Give files and secret fields one entry and exact versions](0016-vault-entries-and-versions.md)
 
 <a name="earlier-rfcs"></a>
 

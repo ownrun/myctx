@@ -1,8 +1,13 @@
 # Keep documents and files in one table
 
-**Accepted.** A [prototype](#6-what-the-prototype-settled) was built and thrown away. It changes parts of
-[decision 0016](0016-vault-entries-and-versions.md) and replaces the approvals per version and key of
-[decision 0005](0005-secret-read-approvals.md).
+**Accepted.** Built. It replaces the entries and secret fields of
+[decision 0016](0016-vault-entries-and-versions.md) and the approvals of
+[decision 0005](0005-secret-read-approvals.md). "Today" and "as today" in this text mean v0.1.10, the last
+version before it. For the rules as they are now, see [permissions](../permissions.md). For the upgrade,
+see the [changelog](../../CHANGELOG.md#upgrade-from-v0110).
+
+If an earlier section and [what the prototype settled](#6-what-the-prototype-settled) or
+[what the build settled](#7-what-the-build-settled) differ, the later one is right.
 
 ## 1. Context
 
@@ -680,8 +685,7 @@ What else follows:
 - One large pull request is harder to review. It is built in commits that can be read one by one.
 - The upgrade changes what the access rules work on. The comparison from the prototype runs again on a
   database with real sharing before it is merged.
-- The order of locks in [decision 0018](0018-locking.md) becomes circle, records by ID, version,
-  approval, stored contents. Actions on many records must follow it.
+- The [order of locks](0018-locking.md#order-of-locks) grows. Actions on many records must follow it.
 - Search and previews need a join to get the text. The prototype measures it.
 - Every list, search and tool for documents must leave out files, or show them on purpose. One
   forgotten place fills a list of documents with files.
@@ -767,3 +771,19 @@ The tables, the two layers and the upgrade work with made-up data. These details
   for its plans. Free space in the files of the database, its log and backups still hold old bytes for a while.
 - It can repeat daily by itself, because the image has no shell. Where one service cannot reach both the
   database as owner and the files, as on Railway, the two steps run apart.
+
+## 7. What the build settled
+
+- **Assistants cannot share or move a sensitive record at all**, not even with an approval. The
+  confirmation is for people in the console.
+- Only the console restores an earlier version.
+- An assistant finds a file without its description, because that is the text of the file.
+- A document is no longer found by the text or the names of its files. Each file is a result of its own.
+- An approval ends when the person or the assistant can no longer find the record. Raising the role of
+  someone who can open a sensitive record already does not ask again.
+- An import leaves out attachments that the assistant may not save, and says which.
+- Contents that a file no longer uses are deleted by the same daily run, not before it.
+- On Railway the clean-up empties only the trash. The files stay on the volume until someone
+  [deletes them by hand](../../one-click-deploy/providers/railway/README.md#1-how-the-native-template-works).
+- If the key for the secret fields is lost, the owner of the database can
+  [delete the fields](../operations/secrets.md#if-the-key-is-lost) before the upgrade.

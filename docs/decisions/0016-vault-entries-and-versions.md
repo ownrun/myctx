@@ -1,7 +1,8 @@
 # Give files and secret fields one entry and exact versions
 
-**Accepted.** Built. [Decision 0019](0019-standalone-files.md) will replace the entries and the secret
-fields, and take the name of a file out of its versions.
+**Replaced** by [decision 0019](0019-standalone-files.md). There are no entries and no secret fields any
+more, and a file has one name for all its versions. What stays is that a version never changes, and that
+people see what was current when they got access. No release contains the entries.
 
 ## 1. Context
 
