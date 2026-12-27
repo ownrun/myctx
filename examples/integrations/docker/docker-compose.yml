@@ -25,12 +25,14 @@ services:
     networks:
       - internal
 
-  # Explicit one-off commands only. The running server never mounts owner_url.
+  # Explicit one-off commands only. Besides this, only gc mounts owner_url, and never the server.
   admin:
     image: *image
     profiles: [admin]
     environment:
       DATABASE_URL_FILE: /run/secrets/owner_url
+      # Only for `db migrate` of a version that still has secret fields.
+      MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
     secrets:
       - owner_url
     networks:
@@ -49,7 +51,6 @@ services:
       MYCTX_CONFIG: /etc/myctx/config.toml
       MYCTX_DB_URL_FILE: /etc/myctx/db_url
       # Set provider client_secret_env / introspection_client_secret_env vars as needed.
-      # MYCTX_SECRETS_KEY_FILE: /etc/myctx/secrets_key
       # MYCTX_SOURCES_KEY_FILE: /etc/myctx/sources_key
       RUST_LOG: info,myctx=info,sqlx=warn
     volumes:
@@ -59,8 +60,6 @@ services:
       # Use an explicit target outside Podman's /run/secrets on a read-only root.
       - source: db_url
         target: /etc/myctx/db_url
-      # - source: secrets_key
-      #   target: /etc/myctx/secrets_key
       # - source: sources_key
       #   target: /etc/myctx/sources_key
     read_only: true
@@ -81,6 +80,22 @@ services:
     healthcheck:
       disable: true
 
+  # Once a day, removes what is overdue in the trash, and stored contents that nothing uses.
+  # It runs as the database owner. Stop it during a backup: docker compose stop gc
+  gc:
+    <<: *myctx
+    command: ["gc", "--daily"]
+    ports: []
+    healthcheck:
+      disable: true
+    environment:
+      MYCTX_CONFIG: /etc/myctx/config.toml
+      DATABASE_URL_FILE: /etc/myctx/owner_url
+      RUST_LOG: info,myctx=info,sqlx=warn
+    secrets:
+      - source: owner_url
+        target: /etc/myctx/owner_url
+
 volumes:
   pgdata:
   myctx_state:
@@ -90,8 +105,6 @@ secrets:
     file: ./secrets/owner_url
   db_url:
     file: ./secrets/db_url
-  # secrets_key:
-  #   file: ./secrets/secrets_key
   # sources_key:
   #   file: ./secrets/sources_key
 

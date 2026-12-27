@@ -8,7 +8,7 @@ services:
         condition: service_completed_successfully
     environment:
       MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
-      MYCTX_CONFIG_TOML: |
+      MYCTX_CONFIG_TOML: &config |
         [server]
         bind_addr = "0.0.0.0:8090"
         public_base_url = "${PUBLIC_URL:?required}"
@@ -62,6 +62,29 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
+      # Only for the upgrade of a version that still has secret fields.
+      MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
+
+  # Once a day, removes what is overdue in the trash, and stored contents that nothing uses.
+  # It runs as the database owner. Stop it during a backup: docker compose stop gc
+  gc:
+    image: ghcr.io/ownrun/myctx:latest
+    restart: unless-stopped
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    command: ["gc", "--daily"]
+    healthcheck:
+      disable: true
+    environment:
+      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
+      MYCTX_CONFIG_TOML: *config
+    volumes:
+      - state:/var/lib/myctx
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   pgdata:
