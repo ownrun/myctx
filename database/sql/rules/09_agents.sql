@@ -19,46 +19,27 @@ GRANT EXECUTE ON FUNCTION context.secret_agent_id(uuid, jsonb) TO myctx_user;
 
 -- The caller holds the per-user approval lock. Only verified identity fields
 -- participate in lookup. The reported MCP name is a display hint.
-CREATE FUNCTION context.ensure_agent(uid uuid, client jsonb, hint text) RETURNS text
+CREATE FUNCTION context.ensure_agent(uid uuid, client jsonb) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   aid text := context.secret_agent_id(uid, client);
   cid text := client->>'client_id';
+  hint text;
   label text;
 BEGIN
-  IF EXISTS (SELECT FROM context.agents WHERE user_id = uid AND agent_id = aid) THEN
-    RETURN aid;
-  END IF;
+  IF EXISTS (SELECT FROM context.agents WHERE user_id = uid AND agent_id = aid) THEN RETURN; END IF;
   IF cid <> 'external-as' THEN
     UPDATE context.agents SET agent_id = aid, issuer = client->>'issuer',
       subject = client->>'subject', client_id = cid
       WHERE user_id = uid AND agent_id = context.legacy_agent_id(uid,client) AND issuer IS NULL;
-    IF FOUND THEN RETURN aid; END IF;
-    IF hint IS NULL THEN
-      SELECT reported_name INTO hint FROM context.agent_hints WHERE user_id = uid AND agent_id = aid
-        AND seen_at > now() - interval '1 day'
-        ORDER BY (binding = client->>'binding') DESC,seen_at DESC LIMIT 1;
-    END IF;
+    IF FOUND THEN RETURN; END IF;
+    SELECT reported_name INTO hint FROM context.agent_hints WHERE user_id = uid AND agent_id = aid
+      AND seen_at > now() - interval '1 day' ORDER BY seen_at DESC LIMIT 1;
     label := context.agent_label(uid,aid,cid,hint);
   END IF;
   INSERT INTO context.agents(user_id,agent_id,issuer,subject,client_id,default_name,fallback_name,selected_only)
     SELECT uid,aid,client->>'issuer',client->>'subject',cid,label,cid <> 'external-as' AND hint IS NULL,u.limit_new_agents
     FROM context.users u WHERE u.id = uid;
-  RETURN aid;
-END;
-$$;
-
-CREATE FUNCTION context.forget_inactive_agent(aid text) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE uid uuid := context._acting_enabled_user_id();
-BEGIN
-  IF uid IS NULL OR NOT context.has_scope('console:full') THEN RETURN false; END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended(uid::text, 507));
-  DELETE FROM context.record_grants WHERE user_id = uid AND agent_id = aid
-    AND CASE WHEN level IS NULL THEN answer_until ELSE ends_at END <= clock_timestamp();
-  DELETE FROM context.agents g WHERE g.user_id = uid AND g.agent_id = aid
-    AND NOT EXISTS (SELECT FROM context.record_grants WHERE user_id = uid AND agent_id = aid);
-  RETURN FOUND;
 END;
 $$;
 
@@ -119,8 +100,8 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.remember_agent_name(text) TO myctx_user;
 
--- An unidentifiable client gets the shared restriction for its sign-in.
--- Its one-read approvals still use the exact bearer, never this group ID.
+-- All apps of a sign-in that cannot be identified share one row, and so their limits. Their approvals also
+-- need the token that asked.
 CREATE FUNCTION context.observe_agent(
   client jsonb, valid_until bigint
 ) RETURNS TABLE (id text, effective text[])
@@ -138,7 +119,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT FROM context.agents WHERE user_id = uid AND agent_id = aid) THEN
     PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
-    PERFORM context.ensure_agent(uid,client,NULL);
+    PERFORM context.ensure_agent(uid,client);
   END IF;
   UPDATE context.agents SET last_seen = now()
     WHERE user_id = uid AND agent_id = aid AND (last_seen IS NULL OR last_seen < now() - interval '1 minute');
@@ -169,23 +150,9 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.name_agent(text) TO myctx_user;
 
--- Circle removal may end an agent's last path while the person keeps
--- direct access. Never revive that agent's old grant by relinking later.
-CREATE FUNCTION context.agent_lost_record(uid uuid, aid text, doc uuid) RETURNS boolean
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-  SELECT context._account_record_access(doc,uid) < 1 OR EXISTS (
-    SELECT FROM context.agents a
-    JOIN context.agents g ON g.user_id = a.user_id
-      AND g.agent_id = context.secret_agent_id(uid,jsonb_build_object(
-        'issuer',a.issuer,'subject',a.subject,'client_id',a.client_id))
-    WHERE a.user_id = uid AND a.agent_id = aid AND g.selected_only
-      AND NOT context.agent_allows_record(uid,g.agent_id,doc)
-  )
-$$;
-
 CREATE FUNCTION context.agent_includes(aid text, doc uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT context.has_scope('console:full') AND aid IS NOT NULL
+  SELECT context.is_console() AND aid IS NOT NULL
     AND context.agent_allows_record(context._acting_enabled_user_id(),aid,doc)
 $$;
 GRANT EXECUTE ON FUNCTION context.agent_includes(text, uuid) TO myctx_user;
@@ -197,7 +164,7 @@ CREATE FUNCTION context.set_agent_access(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF uid IS NULL OR NOT context.has_scope('console:full') OR limited IS NULL OR p_documents IS NULL OR p_files IS NULL
+  IF NOT context.is_console() OR limited IS NULL OR p_documents IS NULL OR p_files IS NULL
      OR p_records IS NULL OR groups IS NULL OR (NOT limited AND cardinality(p_records)+cardinality(groups)>0)
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
@@ -214,11 +181,8 @@ BEGIN
   INSERT INTO context.agent_circles SELECT DISTINCT uid,aid,c FROM unnest(groups) c;
   -- A later expansion must not resurrect a grant removed by this change.
   PERFORM context.end_grants(ARRAY(
-    SELECT p.id FROM context.record_grants p JOIN context.agents g USING (user_id,agent_id)
-    WHERE p.user_id = uid
-      AND (g.agent_id = aid OR (g.client_id = 'external-as' AND aid = context.secret_agent_id(uid,
-        jsonb_build_object('issuer',g.issuer,'subject',g.subject,'client_id',g.client_id))))
-      AND NOT context.agent_allows_record(uid,aid,p.record_id)));
+    SELECT p.id FROM context.record_grants p
+    WHERE p.user_id = uid AND p.agent_id = aid AND NOT context.agent_allows_record(uid,aid,p.record_id)));
   INSERT INTO mcp.auth_audit_log(occurred_at,user_id,action,actor,details)
     VALUES(clock_timestamp(),uid,'agent.access','console',jsonb_build_object(
       'agent_id',aid,'selected_only',limited,'documents_level',p_documents,'files_level',p_files,'records',p_records,'circles',groups));
@@ -227,22 +191,23 @@ END;
 $$;
 GRANT EXECUTE ON FUNCTION context.set_agent_access(text, bigint, boolean, text, text, uuid[], text[]) TO myctx_user;
 
--- A label reset must never remove a restriction or detach a live token.
+-- A label reset must never remove a restriction, an approval or denial, or detach a live token.
 -- An empty selection is the starting point while the setting is on, so it does not keep an unused
 -- agent. If the agent connects again, it starts limited again.
 CREATE FUNCTION context.forget_agent(aid text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF uid IS NULL OR NOT context.has_scope('console:full') THEN RETURN false; END IF;
+  IF NOT context.is_console() THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
-  IF EXISTS (SELECT FROM context.agents g WHERE user_id = uid AND agent_id = aid
-      AND ((selected_only AND NOT (context.new_agents_limited()
-          AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = uid AND d.agent_id = aid)
-          AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid)))
-        OR documents_level <> 'edit' OR files_level <> 'edit' OR EXISTS (SELECT FROM context.agent_scopes s
-        WHERE s.user_id = uid AND s.agent_id = aid AND expires_at > now()))) THEN RETURN false; END IF;
-  RETURN context.forget_inactive_agent(aid);
+  DELETE FROM context.agents g WHERE user_id = uid AND agent_id = aid
+    AND (NOT selected_only OR context.new_agents_limited()
+      AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = uid AND d.agent_id = aid)
+      AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = uid AND c.agent_id = aid))
+    AND documents_level = 'edit' AND files_level = 'edit'
+    AND NOT EXISTS (SELECT FROM context.agent_scopes s WHERE s.user_id = uid AND s.agent_id = aid AND s.expires_at > now())
+    AND NOT EXISTS (SELECT FROM context.record_grants r WHERE r.user_id = uid AND r.agent_id = aid AND NOT context.grant_ended(r));
+  RETURN FOUND;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_user;
@@ -250,7 +215,7 @@ GRANT EXECUTE ON FUNCTION context.forget_agent(text) TO myctx_user;
 CREATE FUNCTION context.new_agents_limited() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT limit_new_agents FROM context.users
-  WHERE id = context._acting_enabled_user_id() AND context.has_scope('console:full')
+  WHERE id = context.acting_user_id() AND context.is_console()
 $$;
 GRANT EXECUTE ON FUNCTION context.new_agents_limited() TO myctx_user;
 
@@ -258,7 +223,7 @@ CREATE FUNCTION context.limit_new_agents(limited boolean) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE uid uuid := context._acting_enabled_user_id();
 BEGIN
-  IF uid IS NULL OR NOT context.has_scope('console:full') OR limited IS NULL THEN RETURN false; END IF;
+  IF NOT context.is_console() OR limited IS NULL THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
   UPDATE context.users SET limit_new_agents = limited WHERE id = uid AND limit_new_agents <> limited;
   IF FOUND THEN
@@ -274,24 +239,24 @@ GRANT EXECUTE ON FUNCTION context.limit_new_agents(boolean) TO myctx_user;
 GRANT SELECT ON context.agents TO myctx_user;
 GRANT UPDATE (custom_name) ON context.agents TO myctx_user;
 CREATE POLICY manage_own ON context.agents
-USING (context.has_scope('console:full') AND context.my_is_enabled() AND user_id = context.acting_user_id());
+USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- context.agent_hints has row security and no policy, so only its owner can use it.
 
 -- context.agent_scopes
 GRANT SELECT ON context.agent_scopes TO myctx_user;
 CREATE POLICY console_read ON context.agent_scopes FOR SELECT
-USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
+USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- context.agent_records
 GRANT SELECT ON context.agent_records TO myctx_user;
 CREATE POLICY console_read ON context.agent_records FOR SELECT
-USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
+USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 -- context.agent_circles
 GRANT SELECT ON context.agent_circles TO myctx_user;
 CREATE POLICY console_read ON context.agent_circles FOR SELECT
-USING (context.has_scope('console:full') AND user_id = context.acting_user_id() AND context.my_is_enabled());
+USING ((SELECT context.is_console()) AND user_id = context.acting_user_id());
 
 CREATE FUNCTION context.forget_agent_hints() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

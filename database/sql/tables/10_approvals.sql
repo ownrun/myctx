@@ -1,21 +1,22 @@
 -- What assistants asked for, and what the person allowed or denied.
 
 -- A row is a question about one record, and later its answer. Rows with one question_id were asked together.
--- question_id is for the Console, and an assistant never learns the ID of a row.
--- Capture the display hint at request time. Keep it out of client identity, grant matching and the log.
+-- An assistant learns question_id for the link to the question, and never the ID of a row.
+-- reported_name is only a hint to show. Nothing is decided by it, and it is not in the log.
 CREATE TABLE context.record_grants (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
   question_id uuid DEFAULT gen_random_uuid() NOT NULL,
   user_id uuid NOT NULL,
   agent_id context.agent_id NOT NULL,
   record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
-  -- What the assistant asked for, and what the person chose. Without an answer, level is empty.
+  -- What the assistant asked for, and what the person chose. Without an approval, level is empty.
   asked context.record_level NOT NULL,
   level context.record_level,
   denied_at timestamptz,
   why context.audit_reason,
   reported_name context.agent_name,
   asked_at timestamptz DEFAULT clock_timestamp() NOT NULL,
+  -- How long the question waits. After a denial, how long the assistant cannot ask again.
   answer_until timestamptz DEFAULT clock_timestamp() + '1 day'::interval NOT NULL,
   granted_at timestamptz,
   -- Empty in an approval: until the person ends it.
@@ -23,7 +24,6 @@ CREATE TABLE context.record_grants (
   last_read_at timestamptz,
   -- Only for an app that cannot be identified: the token that asked.
   binding text CHECK (binding <> ''),
-  audit_id uuid DEFAULT gen_random_uuid() NOT NULL,
   CONSTRAINT record_grants_agent FOREIGN KEY (user_id, agent_id)
   REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,
   CONSTRAINT record_grants_level CHECK (asked <> 'find' AND level <> 'find'),
@@ -32,7 +32,10 @@ CREATE TABLE context.record_grants (
     AND (level IS NOT NULL OR ends_at IS NULL)
   )
 );
-CREATE UNIQUE INDEX record_grants_one ON context.record_grants (user_id, agent_id, record_id, coalesce(binding, ''));
+-- An assistant that may read a record can still ask to edit it, so a question or denial is beside the approval.
+CREATE UNIQUE INDEX record_grants_one ON context.record_grants (
+  user_id, agent_id, record_id, coalesce(binding, ''), (level IS NULL)
+);
 CREATE INDEX record_grants_record ON context.record_grants (record_id, user_id);
 CREATE INDEX record_grants_question ON context.record_grants (question_id);
 ALTER TABLE context.record_grants ENABLE ROW LEVEL SECURITY;

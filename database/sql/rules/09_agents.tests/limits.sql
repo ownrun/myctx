@@ -1,9 +1,10 @@
--- Exercise the agent ceiling through the normal RLS roles. No Console grant
--- can make an inaccessible record visible or turn one field into file access.
+-- The person limits an assistant to levels and selected records, through the normal roles. Nothing that they
+-- set makes a record visible that they cannot see. 01_access.tests/layers.sql has the levels in detail.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
+\ir ../../helpers/assistants.sql
 INSERT INTO context.users (username) VALUES ('limit_owner'), ('limit_other');
 INSERT INTO context.embedding_users (user_id, include_files)
 SELECT
@@ -12,6 +13,18 @@ SELECT
 FROM context.users
 WHERE username IN ('limit_owner', 'limit_other');
 
+-- What the caller sees of everything that lists or searches records.
+CREATE FUNCTION pg_temp.sees() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  titles text := (SELECT string_agg(title, ', ' ORDER BY title) FROM context.records);
+BEGIN
+  IF (SELECT array_agg(id ORDER BY id) FROM context.embedding_search_records() d (id))
+     IS DISTINCT FROM (SELECT array_agg(r.id ORDER BY r.id) FROM context.records r WHERE context.may_read(r.id)) THEN
+    RAISE EXCEPTION 'FAIL: search by meaning and the records differ';
+  END IF;
+  RETURN titles;
+END $$;
+
 DO $$
 DECLARE
   uid uuid := context.resolve_user_id('limit_owner');
@@ -19,183 +32,132 @@ DECLARE
   direct uuid;
   shared uuid;
   hidden uuid;
+  scan uuid;
   foreign_doc uuid;
-  plain uuid;
-  client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   aid text;
-  other text;
-  pending jsonb;
-  answer jsonb;
+  question uuid;
   detail text;
-  scopes text[] := ARRAY['context:read','context:write','sharing:write','vault:read','vault:write','sources:read'];
 BEGIN
   SET LOCAL ROLE myctx_user;
-  IF has_function_privilege('context.log_opened(uuid[])','EXECUTE') THEN
-    RAISE EXCEPTION 'Vault role can call the private approval audit writer';
-  END IF;
-  PERFORM set_config('myctx.scopes','console:full',true);
-  PERFORM set_config('myctx.actor','agent-test',true);
-  PERFORM set_config('myctx.reason','exercise agent limits',true);
-  PERFORM set_config('myctx.user_id',other_uid::text,true);
+  PERFORM set_config('myctx.reason', 'exercise agent limits', true);
+  PERFORM pg_temp.console(other_uid);
   foreign_doc := context.add_record('document', 'limit_other', 'Other');
-  PERFORM set_config('myctx.user_id',uid::text,true);
-  INSERT INTO context.circles(name) VALUES('agent_selected'),('agent_hidden');
+  PERFORM pg_temp.console(uid);
+  INSERT INTO context.circles (name) VALUES ('agent_selected'), ('agent_hidden');
   direct := context.add_record('document', 'limit_owner', 'Direct');
   shared := context.add_record('document', 'limit_owner', 'Group note');
   hidden := context.add_record('document', 'limit_owner', 'Concealed');
-  INSERT INTO context.record_circles(record_id,circle,access) VALUES
-    (shared,'agent_selected','read'),(shared,'agent_hidden','read'),(hidden,'agent_hidden','read');
-  INSERT INTO context.record_links(from_id,to_id,relation) VALUES(direct,hidden,'evidence_for');
-  PERFORM pg_temp.field(direct,'pin','123'), pg_temp.field(direct,'sibling','abc'),
-    pg_temp.field(hidden,'pin','456'), pg_temp.field(shared,'pin','789');
-  PERFORM pg_temp.file(direct, 'visible.txt', 'text/plain', pg_temp.blob('visible')),
-    pg_temp.file(hidden, 'hidden.txt', 'text/plain', pg_temp.blob('hidden'));
+  scan := context.add_record('file', 'limit_owner', 'scan.txt', p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES
+    (shared, 'agent_selected', 'read'), (shared, 'agent_hidden', 'read'), (hidden, 'agent_hidden', 'read');
+  INSERT INTO context.record_links (from_id, to_id, relation) VALUES (direct, hidden, 'evidence_for');
 
-  -- Every transaction below names its assistant or is the console. Registering needs neither.
-  PERFORM set_config('myctx.caller','',true);
-  SET LOCAL ROLE myctx_user;
-  PERFORM set_config('myctx.scopes','context:read',true);
-  SELECT id INTO aid FROM context.observe_agent(client,extract(epoch FROM now())::bigint+600);
-  SELECT id INTO other FROM context.observe_agent(client || '{"client_id":"other"}',extract(epoch FROM now())::bigint+600);
-  PERFORM set_config('myctx.agent_id',aid,true);
-  PERFORM context.name_agent('pi');
-  IF aid IS NULL OR aid = other THEN RAISE EXCEPTION 'agent identity'; END IF;
-  SET LOCAL ROLE myctx_user;
-  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
-  IF context.set_agent_access(aid,0,true,false,'{}','{}') THEN RAISE EXCEPTION 'agent set own limits'; END IF;
-  PERFORM set_config('myctx.agent_id','',true);
-  PERFORM set_config('myctx.scopes','console:full',true);
-  IF context.set_agent_access(aid,0,true,false,ARRAY[foreign_doc],'{}') OR
-     NOT context.set_agent_access(aid,0,true,false,ARRAY[direct],ARRAY['agent_selected']) THEN
-    RAISE EXCEPTION 'invalid selection check'; END IF;
+  -- Every statement below names its assistant or is the console.
+  PERFORM set_config('myctx.caller', '', true);
+  PERFORM pg_temp.assistant(uid, 'sibling');
+  PERFORM pg_temp.assistant(uid, 'app');
+  aid := current_setting('myctx.agent_id');
+  PERFORM pg_temp.same('no limits', pg_temp.sees(), 'Concealed, Direct, Group note, scan.txt');
+  -- An assistant cannot set limits, also not with rights for the console, and sees no settings.
+  PERFORM pg_temp.same('an assistant sets limits', context.set_agent_access(aid, 0, true, 'edit', 'edit', '{}', '{}')::text, 'false');
+  PERFORM set_config('myctx.scopes', 'console:full', true);
+  PERFORM pg_temp.same('an assistant with rights for the console',
+    concat_ws(' ', context.set_agent_access(aid, 0, true, 'edit', 'edit', '{}', '{}'), context.limit_new_agents(true), context.forget_agent(aid),
+      context.agent_includes(aid, direct), context.new_agents_limited(), (SELECT count(*) FROM context.agents)), 'f f f f 0');
 
-  PERFORM set_config('myctx.agent_id',aid,true);
-  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
-  IF (SELECT count(*) FROM context.records) <> 2
-     OR context.my_record_access(hidden) <> 0 OR context.record_has_secret(hidden)
-     OR EXISTS (SELECT FROM context.search('Concealed')) OR EXISTS (SELECT FROM context.record_links)
-     OR EXISTS (SELECT FROM context.record_versions WHERE record_id = hidden)
+  -- The console takes only records and circles that the person has, and only on the settings that it showed.
+  PERFORM pg_temp.console(other_uid);
+  PERFORM pg_temp.same('the assistant of another person', context.set_agent_access(aid, 0, false, 'find', 'find', '{}', '{}')::text, 'false');
+  PERFORM pg_temp.console(uid);
+  PERFORM pg_temp.same('a record of another person',
+    context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[foreign_doc], '{}')::text, 'false');
+  PERFORM pg_temp.same('a selection',
+    context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[direct, scan], ARRAY['agent_selected'])::text, 'true');
+  PERFORM pg_temp.same('old settings', context.set_agent_access(aid, 0, false, 'edit', 'edit', '{}', '{}')::text, 'false');
+  PERFORM pg_temp.same('a level that is none',
+    pg_temp.refusal(format('SELECT context.set_agent_access(%L, 1, false, ''all'', ''edit'', ''{}'', ''{}'')', aid)), '23514');
+
+  PERFORM pg_temp.assistant(uid, 'app');
+  PERFORM pg_temp.same('selected records', pg_temp.sees(), 'Direct, Group note, scan.txt');
+  IF context.my_record_access(hidden) <> 0
+     OR EXISTS (SELECT FROM context.record_links) OR EXISTS (SELECT FROM context.record_versions WHERE record_id = hidden)
      OR EXISTS (SELECT FROM context.audit_log WHERE record_id = hidden)
-     OR EXISTS (SELECT FROM context.my_circles() WHERE circle='agent_hidden')
-     OR EXISTS (SELECT FROM context.record_circles WHERE circle='agent_hidden') THEN
-     RAISE EXCEPTION 'record or circle outside selection'; END IF;
-  -- The batch must match document RLS for direct and circle selections.
-  -- A link on a readable document cannot expose an unselected circle.
-  IF (SELECT array_agg(id ORDER BY id) FROM context.search_readable_records() d(id))
-     IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM context.records) THEN
-    RAISE EXCEPTION 'keyword search and document visibility disagree';
-  END IF;
-  IF (SELECT array_agg(id ORDER BY id) FROM context.embedding_search_records(false) d(id))
-     IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM context.records) THEN
-    RAISE EXCEPTION 'agent search and document visibility disagree';
-  END IF;
-  PERFORM set_config('myctx.embedding_search','{"space":"agent_hidden"}',true);
-  IF EXISTS (SELECT FROM context.embedding_search_records(true)) THEN
-    RAISE EXCEPTION 'agent search found an unselected circle link';
-  END IF;
-  PERFORM set_config('myctx.embedding_search','{"space":"agent_selected"}',true);
-  IF (SELECT array_agg(id) FROM context.embedding_search_records(false) d(id)) IS DISTINCT FROM ARRAY[shared] THEN
-    RAISE EXCEPTION 'agent search lost the selected circle';
-  END IF;
-  PERFORM set_config('myctx.embedding_search','',true);
-  IF context.has_scope('sharing:write') OR context.has_scope('sources:read')
-    OR context.has_scope('vault:read') OR context.has_scope('vault:write')
-    OR EXISTS (SELECT FROM pg_temp.files) OR EXISTS(SELECT FROM context.vault_parent_record_meta(direct,false))
-    THEN RAISE EXCEPTION 'agent exceeded scope limit'; END IF;
-  UPDATE context.circles SET archived_at=now() WHERE name='agent_selected';
-  IF FOUND THEN RAISE EXCEPTION 'limited agent archived a selected circle'; END IF;
-  BEGIN
-    PERFORM context.add_record('document', 'limit_owner', 'Unselected');
-    RAISE EXCEPTION 'limited agent created record';
-  EXCEPTION WHEN insufficient_privilege THEN NULL;
-  END;
-
-  PERFORM set_config('myctx.scopes','context:read',true);
-  PERFORM set_config('myctx.secret_client',(client || jsonb_build_object(
-     'binding','token','connection_until',extract(epoch FROM now())::bigint+600))::text,true);
-  IF EXISTS (SELECT FROM context.entries)
-     OR (SELECT count(*) FROM context.records) <> 2 OR context.has_scope('vault:read')
-     OR context.request_secret_key(hidden,'pin',NULL)->>'status' <> 'denied' THEN
-    RAISE EXCEPTION 'secret request widened access'; END IF;
-  PERFORM set_config('myctx.scopes','sources:read',true);
-  IF context.request_secret_key(direct,'pin',NULL)->>'status' <> 'denied' THEN
-    RAISE EXCEPTION 'source-only token requested a secret'; END IF;
-  PERFORM set_config('myctx.scopes','context:read',true);
-  pending := context.request_secret_key(direct,'pin',NULL);
-  PERFORM set_config('myctx.agent_id','',true);
-  PERFORM set_config('myctx.scopes','console:full',true);
-  IF pending->>'status' <> 'pending' OR NOT context.decide_secret_request((pending->>'review_id')::uuid,'always')
-     THEN RAISE EXCEPTION 'missing approval'; END IF;
-  PERFORM set_config('myctx.agent_id',aid,true);
-  PERFORM set_config('myctx.scopes','context:read',true);
-  answer := context.request_secret_key(direct,'pin',(pending->>'request_id')::uuid);
-  IF answer IS DISTINCT FROM '{"status":"approved","key":"pin","value":"v1:0000000000000000:123"}'::jsonb
-     OR context.request_secret_key(direct,'sibling',NULL)->>'status' <> 'pending' THEN
-    RAISE EXCEPTION 'approval did not release exactly one key'; END IF;
-
-  pending := context.request_secret_key(shared,'pin',NULL);
-  PERFORM set_config('myctx.agent_id','',true);
-  PERFORM set_config('myctx.scopes','console:full',true);
-  IF NOT context.decide_secret_request((pending->>'review_id')::uuid,'always') THEN
-    RAISE EXCEPTION 'circle grant'; END IF;
-  DELETE FROM context.record_circles WHERE circle='agent_selected' AND record_id=shared;
-  IF EXISTS (SELECT FROM context.record_grants WHERE agent_id=aid AND record_id=shared)
-    OR NOT EXISTS (SELECT FROM context.record_grants WHERE agent_id=aid AND record_id=direct)
-    THEN RAISE EXCEPTION 'lost circle did not retire precisely the affected grant'; END IF;
-  IF context.agent_includes(aid,shared) OR NOT context.set_agent_access(aid,1,true,true,'{}',ARRAY['agent_selected'])
-    THEN RAISE EXCEPTION 'selection ignored circle removal'; END IF;
-  IF EXISTS (SELECT FROM context.record_grants WHERE agent_id = aid) OR context.forget_agent(aid)
-    THEN RAISE EXCEPTION 'grants survived exclusion or limits forgotten'; END IF;
-  INSERT INTO context.record_circles(record_id,circle,access) VALUES(shared,'agent_selected','read');
-  PERFORM set_config('myctx.agent_id',aid,true);
-  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
-  IF (SELECT count(*) FROM context.records) <> 1 OR context.my_record_access(shared) < 1
-     OR EXISTS(SELECT FROM pg_temp.files) THEN RAISE EXCEPTION 'dynamic circle selection'; END IF;
-  IF (SELECT array_agg(id) FROM context.embedding_search_records(true) d(id)) IS DISTINCT FROM ARRAY[shared]
-     OR (SELECT array_agg(id) FROM context.search_readable_records() d(id)) IS DISTINCT FROM ARRAY[shared] THEN
-    RAISE EXCEPTION 'search retained a revoked direct grant';
-  END IF;
-  -- Files are enabled here, so the vault guard passes and only the sharing scope stops the move.
+     OR EXISTS (SELECT FROM context.my_circles() WHERE circle = 'agent_hidden')
+     OR EXISTS (SELECT FROM context.record_circles WHERE circle = 'agent_hidden') THEN
+    RAISE EXCEPTION 'FAIL: a record or circle outside the selection'; END IF;
+  IF context.may_read(scan) OR EXISTS (SELECT FROM context.record_versions WHERE record_id = scan) OR context.has_scope('sharing:write') THEN
+    RAISE EXCEPTION 'FAIL: more than the level Find for files'; END IF;
+  UPDATE context.circles SET archived_at = now() WHERE name = 'agent_selected';
+  IF FOUND THEN RAISE EXCEPTION 'FAIL: a limited assistant archived a selected circle'; END IF;
+  PERFORM pg_temp.same('a new record outside the selection',
+    pg_temp.refusal('SELECT context.add_record(''document'', ''limit_owner'', ''Unselected'')'), '42501');
   BEGIN
     UPDATE context.records SET space = 'agent_hidden' WHERE id = shared;
   EXCEPTION WHEN insufficient_privilege THEN
     GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
   END;
-  IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
-    RAISE EXCEPTION 'limited agent moved a record outside its selection (%)', detail; END IF;
-  PERFORM set_config('myctx.agent_id',other,true);
-  IF (SELECT count(*) FROM context.records) <> 3 OR (SELECT count(*) FROM pg_temp.files) <> 2
-     THEN RAISE EXCEPTION 'sibling registration restricted'; END IF;
+  PERFORM pg_temp.same('a move out of the selection', detail, 'sharing_scope_required');
+  -- A question cannot reach what is outside the selection either.
+  PERFORM pg_temp.same('asking', pg_temp.ask(ARRAY[direct, hidden, scan, foreign_doc]),
+    'Concealed not_found, Direct approved, Other not_found, scan.txt pending');
 
-  -- With files disabled the vault guard stops only a record with a secret or file.
-  PERFORM set_config('myctx.agent_id','',true);
-  PERFORM set_config('myctx.scopes','console:full',true);
-  plain := context.add_record('document', 'limit_owner', 'Plain');
-  IF NOT context.set_agent_access(aid,2,true,false,ARRAY[plain],'{}') THEN
-    RAISE EXCEPTION 'plain selection'; END IF;
-  PERFORM set_config('myctx.agent_id',aid,true);
-  PERFORM set_config('myctx.scopes',array_to_string(scopes,','),true);
-  detail := NULL;
-  BEGIN
-    UPDATE context.records SET space = 'agent_hidden' WHERE id = plain;
-  EXCEPTION WHEN insufficient_privilege THEN
-    GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
-  END;
-  IF detail IS DISTINCT FROM 'sharing_scope_required' THEN
-    RAISE EXCEPTION 'limited agent moved a plain record with files disabled (%)', detail; END IF;
+  -- An approval counts beside the level. It ends when the record leaves the selection, and does not come back.
+  SELECT question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], NULL);
+  PERFORM pg_temp.console(uid);
+  PERFORM context.answer_question(question, ARRAY[scan], '{read}', '{until_ended}');
+  PERFORM pg_temp.assistant(uid, 'app');
+  PERFORM pg_temp.same('approved', (SELECT count(*)::text FROM context.read_approved(scan)), '1');
+  PERFORM pg_temp.console(uid);
+  PERFORM context.set_agent_access(aid, 1, true, 'edit', 'find', ARRAY[scan], '{agent_selected}');
+  PERFORM pg_temp.same('still selected', (SELECT count(*)::text FROM context.record_grants), '1');
+  PERFORM context.set_agent_access(aid, 2, true, 'edit', 'find', '{}', '{agent_selected}');
+  PERFORM pg_temp.same('no longer selected', (SELECT count(*)::text FROM context.record_grants), '0');
+  PERFORM context.set_agent_access(aid, 3, true, 'edit', 'find', ARRAY[scan], '{agent_selected}');
+  PERFORM pg_temp.same('selected again', (SELECT count(*)::text FROM context.record_grants), '0');
+
+  -- A selected circle is what the circle holds now.
+  DELETE FROM context.record_circles WHERE circle = 'agent_selected' AND record_id = shared;
+  PERFORM pg_temp.same('includes', concat_ws(' ', context.agent_includes(aid, shared), context.agent_includes(aid, scan)), 'f t');
+  PERFORM pg_temp.assistant(uid, 'app');
+  PERFORM pg_temp.same('after the circle lost a record', pg_temp.sees(), 'scan.txt');
+  PERFORM pg_temp.console(uid);
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES (shared, 'agent_selected', 'read');
+  PERFORM pg_temp.assistant(uid, 'app');
+  PERFORM pg_temp.same('after the circle got it back', pg_temp.sees(), 'Group note, scan.txt');
+  PERFORM pg_temp.assistant(uid, 'sibling');
+  PERFORM pg_temp.same('another assistant', pg_temp.sees(), 'Concealed, Direct, Group note, scan.txt');
 
   -- A lost assistant ID must not lift the limits, even though the scopes are valid.
-  PERFORM set_config('myctx.agent_id','',true);
+  PERFORM set_config('myctx.agent_id', '', true);
   detail := NULL;
   BEGIN
     PERFORM count(*) FROM context.records;
   EXCEPTION WHEN raise_exception THEN detail := SQLERRM;
   END;
-  IF detail IS DISTINCT FROM 'Unidentified caller' THEN
-    RAISE EXCEPTION 'a missing assistant ID was accepted (%)', detail; END IF;
-  PERFORM set_config('myctx.caller','background',true);
-  IF (SELECT count(*) FROM context.records) <> 4 THEN
-    RAISE EXCEPTION 'background work was limited'; END IF;
+  PERFORM pg_temp.same('a missing assistant ID', detail, 'Unidentified caller');
+  PERFORM set_config('myctx.caller', 'background', true);
+  PERFORM pg_temp.same('background work', (SELECT count(*)::text FROM context.records), '4');
+
+  -- An assistant with limits, a live token, an approval or a denial cannot be forgotten.
+  PERFORM pg_temp.console(uid);
+  PERFORM pg_temp.same('forget one with limits', context.forget_agent(aid)::text, 'false');
+  PERFORM context.set_agent_access(aid, 4, false, 'edit', 'edit', '{}', '{}');
+  PERFORM pg_temp.same('forget one with a live token', context.forget_agent(aid)::text, 'false');
+  RESET ROLE;
+  UPDATE context.agent_scopes SET expires_at = now() - interval '1 second';
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.sensitive(scan);
+  PERFORM set_config('myctx.agent_id', aid, true), set_config('myctx.scopes', 'vault:read', true);
+  SELECT question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], NULL);
+  PERFORM pg_temp.console(uid);
+  PERFORM context.answer_question(question);
+  PERFORM pg_temp.same('forget one with a denial', context.forget_agent(aid)::text, 'false');
+  PERFORM context.end_approvals(ARRAY(SELECT id FROM context.record_grants));
+  PERFORM pg_temp.same('forget it', context.forget_agent(aid)::text, 'true');
+  -- New assistants can start with nothing.
+  PERFORM pg_temp.same('limit new ones', context.limit_new_agents(true)::text, 'true');
+  PERFORM pg_temp.assistant(uid, 'newcomer');
+  PERFORM pg_temp.same('a new assistant', pg_temp.sees(), NULL);
 END;
 $$;
 ROLLBACK;

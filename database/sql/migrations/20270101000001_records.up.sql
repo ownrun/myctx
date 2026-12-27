@@ -195,7 +195,6 @@ CREATE TABLE context.record_grants (
   ends_at timestamptz,
   last_read_at timestamptz,
   binding text CHECK (binding <> ''),
-  audit_id uuid DEFAULT gen_random_uuid() NOT NULL,
   CONSTRAINT record_grants_agent FOREIGN KEY (user_id, agent_id)
   REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,
   CONSTRAINT record_grants_level CHECK (asked <> 'find' AND level <> 'find'),
@@ -381,7 +380,9 @@ CREATE INDEX record_versions_checksum ON context.record_versions (checksum) WHER
 CREATE INDEX record_versions_due ON context.record_versions (purge_at) WHERE purge_at IS NOT null;
 CREATE INDEX record_pages_record ON context.record_pages (record_id);
 CREATE INDEX record_pages_terms ON context.record_pages USING gin (terms);
-CREATE UNIQUE INDEX record_grants_one ON context.record_grants (user_id, agent_id, record_id, coalesce(binding, ''));
+CREATE UNIQUE INDEX record_grants_one ON context.record_grants (
+  user_id, agent_id, record_id, coalesce(binding, ''), (level IS null)
+);
 CREATE INDEX record_grants_record ON context.record_grants (record_id, user_id);
 CREATE INDEX record_grants_question ON context.record_grants (question_id);
 CREATE INDEX record_chunks_record ON context.record_chunks (record_id);

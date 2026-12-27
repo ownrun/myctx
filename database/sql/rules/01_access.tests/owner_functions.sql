@@ -58,8 +58,7 @@ INSERT INTO allowed VALUES
 -- It writes the audit log.
 INSERT INTO allowed VALUES
   ('context.log_change(uuid,text,text[],uuid,jsonb,jsonb)'),
-  ('context.log_opened(uuid[])'),
-  ('context.log_secret_read(uuid[])'),
+  ('context.log_opened(uuid)'),
   ('context.trg_audit_acl()'),
   ('context.trg_audit_record_links()'),
   ('context.trg_audit_records()'),
@@ -73,12 +72,14 @@ INSERT INTO allowed VALUES
 INSERT INTO allowed VALUES
   ('context.active_embedding_model()'),
   ('context.add_blob(text,bigint,text)'),
+  ('context.answer_question(uuid,uuid[],text[],text[])'),
+  ('context.ask_access(uuid[],uuid[],text)'),
   ('context.assert_upload_publishable(uuid,text)'),
   ('context.circle_has_sensitive(text)'),
   ('context.clear_archived_pages()'),
   ('context.clear_record_chunks()'),
-  ('context.decide_secret_request(uuid,text)'),
   ('context.embedding_cutoff(text)'),
+  ('context.end_approvals(uuid[])'),
   ('context.find_record_by_key(text,text)'),
   ('context.forget_agent(text)'),
   ('context.guard_embedding_publication()'),
@@ -95,10 +96,10 @@ INSERT INTO allowed VALUES
   ('context.new_agents_limited()'),
   ('context.observe_agent(jsonb,bigint)'),
   ('context.queue_embedding()'),
-  ('context.redeem_secret_file(uuid,uuid)'),
+  ('context.read_approved(uuid,integer)'),
+  ('context.record_reads(uuid)'),
   ('context.refresh_preview_passages()'),
   ('context.remember_agent_name(text)'),
-  ('context.request_secret_target(uuid,text,uuid,uuid)'),
   ('context.reserve_embedding_bytes(bigint,uuid)'),
   ('context.reset_embedding_queue()'),
   ('context.retire_changed_access()'),
@@ -108,7 +109,6 @@ INSERT INTO allowed VALUES
   (
     'context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)' -- noqa: LT05
   ),
-  ('context.secret_reads(uuid,text)'),
   ('context.set_agent_access(text,bigint,boolean,text,text,uuid[],text[])'),
   ('context.set_record_key(uuid,text)'),
   ('context.spend_file_link(uuid,uuid,bytea)'),
@@ -153,7 +153,6 @@ INSERT INTO allowed VALUES
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES
   ('context.agent_includes(text,uuid)'),
-  ('context.forget_inactive_agent(text)'),
   ('context.my_record_access_name(uuid)'),
   ('context.resolve_user_id(text)'),
   ('context.set_page_sections()'),
