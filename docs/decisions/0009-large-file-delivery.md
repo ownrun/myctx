@@ -39,7 +39,7 @@ useful that way.
 | Anything else | Never | Download |
 
 Downloads have no limit of their own. The
-[upload limit](../../examples/config/config.toml) decides how large a file can be.
+[upload limit](../../self-hosting/config.toml) decides how large a file can be.
 
 A browser needs a whole image, and often most of a PDF, before the file is
 useful. PDFs saved for web viewing can show their first page early. At

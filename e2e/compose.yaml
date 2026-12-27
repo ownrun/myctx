@@ -8,7 +8,7 @@ x-image: &image
 services:
   postgres:
     extends:
-      file: ../examples/compose.postgres.yaml
+      file: ../database/compose.postgres.yaml
       service: postgres
     environment:
       POSTGRES_DB: context

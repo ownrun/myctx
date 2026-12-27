@@ -1,6 +1,6 @@
 # Limit storage and embedding usage
 
-[Operations hub](../operations.md) | [Configuration template](../../examples/config/config.toml)
+[Operations hub](../operations.md) | [Configuration template](../../self-hosting/config.toml)
 
 Limit retained records and files or set a recurring budget for text sent to the encoder. All limits are optional.
 
@@ -9,7 +9,7 @@ Limit retained records and files or set a recurring budget for text sent to the 
 ## 1. Set limits
 
 1. On an existing installation, [upgrade](../operations.md#upgrade) and [inspect current usage](#inspect-usage) before choosing limits.
-2. In your `config.toml`, enable the quota sections you need from the [configuration template](../../examples/config/config.toml) and adjust the example values.
+2. In your `config.toml`, enable the quota sections you need from the [configuration template](../../self-hosting/config.toml) and adjust the example values.
 3. Restart every myctx process using this database with the same configuration.
 
 - `[quotas.server]` sets the total across the database, including shared records.
@@ -31,7 +31,7 @@ An omitted limit is unlimited unless inherited. Zero blocks any increase. Loweri
 
 **Storage.** Archiving a document or replacing a file retains the old data and its charge. So does deleting it: what lies in the [trash](../using.md#delete-and-restore) counts until the [daily clean-up](../operations.md#background-jobs) removes it. Restoring an earlier file version charges its full size again, to the person restoring it. Sharing or moving a document does not create another charge. A link without a stored copy uses no file bytes. Files with the same contents each count in full, although they share [one stored copy](../decisions/0015-shared-contents.md). Quotas exclude the earlier versions of documents, names and descriptions of files, metadata, indexes, extracted text, encryption overhead, staging and backups. Monitor free disk space separately.
 
-Over-limit writes return `QUOTA_EXCEEDED`. Uploads also have [per-file limits](../../examples/config/config.toml). A concurrent upload may consume remaining capacity between the initial check and the final database write. The final write checks again and rolls back on failure. Unreferenced staged blobs may need [garbage collection](storage.md#migrate-verify-and-collect-blobs).
+Over-limit writes return `QUOTA_EXCEEDED`. Uploads also have [per-file limits](../../self-hosting/config.toml). A concurrent upload may consume remaining capacity between the initial check and the final database write. The final write checks again and rolls back on failure. Unreferenced staged blobs may need [garbage collection](storage.md#migrate-verify-and-collect-blobs).
 
 **Embeddings.** Choose a calendar `hour`, `day` or `month` in UTC with `quotas.period`. Only embeddings reset. For each step of a text, the worker reserves all passages of the step before it sends the first one, including repeated titles and overlapping text. A failed request can still incur provider charges, so reservations remain spent after failures and retries need a new reservation. Bytes are independent of provider token prices.
 

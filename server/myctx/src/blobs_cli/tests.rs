@@ -1465,9 +1465,9 @@ fn restic_backup_script_smoke_and_sanity_guards() -> Result<()> {
     use std::process::Command;
 
     let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/integrations/restic/backup.sh")
+        .join("../../self-hosting/restic/backup.sh")
         .canonicalize()
-        .context("failed locating examples/integrations/restic/backup.sh")?;
+        .context("failed locating self-hosting/restic/backup.sh")?;
 
     let base = TestTempDir::new("lc-backup-sh")?;
     let bin_dir = base.join("bin");

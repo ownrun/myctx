@@ -1,6 +1,6 @@
 # Using myctx
 
-[Connect your agent](agent-setup.md) to a server or [try the local demo](../examples/demo/README.md). These examples use fictional data.
+[Connect your agent](agent-setup.md) to a server or [try the local demo](../demo/README.md). These examples use fictional data.
 
 <a name="save-a-note"></a>
 <a name="3-multi-agent-continuity-and-conflict-safety"></a>
@@ -40,7 +40,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 3. Add a file
 
-On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console, open **Files** and choose **Upload file**. Leave **On its own** selected, keep the filename and upload it. Open the file and check under **Access and sharing** that only you have access.
+On your own server, try the fictional [home-policy.pdf](../demo/home-policy.pdf). In the web console, open **Files** and choose **Upload file**. Leave **On its own** selected, keep the filename and upload it. Open the file and check under **Access and sharing** that only you have access.
 
 A file can stand on its own or be **attached** to documents, one or several. To attach one, open a document's **Attached files** and choose **Upload file** or **Attach existing file**, or open the file and choose **Attach to a document**. **Detach** only removes it from the document. A file has its own name, description, prefix, tags, dates and [readers](sharing.md#files). A new one is private until you share it.
 

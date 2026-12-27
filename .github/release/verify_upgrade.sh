@@ -25,7 +25,9 @@ old="$scratch/${binary##*/}"
 gh release download "$tag" --pattern "${binary##*/}" --pattern SHA256SUMS --dir "$scratch"
 (cd "$scratch" && sha256sum --ignore-missing -c SHA256SUMS)
 chmod 755 "$scratch" "$old"
-gh api "repos/{owner}/{repo}/contents/examples/config/config.toml?ref=$tag" \
+config=self-hosting/config.toml
+if [[ "$tag" == v0.1.10 ]]; then config=examples/config/config.toml; fi
+gh api "repos/{owner}/{repo}/contents/$config?ref=$tag" \
   -H 'Accept: application/vnd.github.raw+json' > "$scratch/config.toml"
 # The changelog tells people to delete this setting of v0.1.10 before the upgrade.
 sed -i '/^allow_secrets = /d' "$scratch/config.toml"

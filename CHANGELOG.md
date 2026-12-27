@@ -155,6 +155,14 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 - Delete `allow_secrets` from your configuration. In the standalone stack, it is in `compose.yaml`. myctx does not start with a setting it does not know.
 - If you use the PDF service, remove `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`.
 - If you start `myctx` by hand in a folder with a `.env` file, load that file in your shell first. `myctx` no longer reads it. Docker Compose and systemd still pass on their settings as before.
+- If you run Docker Compose from a checkout, its folder is now `self-hosting/docker` instead of `examples/integrations/docker`. Move your own files after you check out the new version. From the top of the checkout:
+
+  ```sh
+  mv examples/integrations/docker/{.env,config.toml,secrets} self-hosting/docker/
+  ```
+
+  Move your `Caddyfile` and override files too, if you have any, and change the path in your own scripts, such as backups. The database and the files stay, because Docker finds them by the name `docker` of the folder. To go back to v0.1.10, move the files back.
+- The installer without a checkout moved from `one-click-deploy/` to `self-hosting/installer/`. Its old address and copies of the old `install.py` or `cloud-init.yaml` no longer work.
 - Get the new Compose or systemd files. There are two new services:
 
   | Setup | [Worker](docs/operations.md#background-jobs) | [Daily clean-up](docs/operations.md#daily-clean-up) |

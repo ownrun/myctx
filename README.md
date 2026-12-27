@@ -39,7 +39,7 @@ Mark a note with the Wi-Fi password or a passport scan as **sensitive**. Your as
 
 ## Install on your own server
 
-[Choose a deployment template](one-click-deploy/README.md) with bundled sign-in or your own provider. A free hostname works.
+[Choose a deployment template](self-hosting/installer/README.md) with bundled sign-in or your own provider. A free hostname works.
 
 Give this to a coding agent with access to your server.
 
@@ -62,4 +62,4 @@ Connect my agent and verify my permissions.
 
 ## Quick Docker Compose demo
 
-Use public test accounts and fictional data. [Start the demo](examples/demo/README.md), [share the directions](examples/demo/README.md#share-the-note) or [try a one-time approval](examples/demo/README.md#23-approve-one-secret-read-optional).
+Use public test accounts and fictional data. [Start the demo](demo/README.md), [share the directions](demo/README.md#share-the-note) or [try a one-time approval](demo/README.md#23-approve-one-secret-read-optional).

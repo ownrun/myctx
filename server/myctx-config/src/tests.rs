@@ -492,7 +492,7 @@ required_scopes = ["context:read", "context:write"]
 fn inline_config_overrides_the_image_path_without_falling_back_on_invalid_input() -> Result<()> {
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/config/config.toml"
+        "/../../self-hosting/config.toml"
     );
     let from_file = Config::read_config_from(Err(std::env::VarError::NotPresent), file.into())?;
     assert_eq!(from_file.source, file);
@@ -607,8 +607,8 @@ fn parse_32_byte_key_accepts_hex_and_base64() -> Result<()> {
 fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-    // 1. Primary example config (`examples/config/config.toml`) must parse unconditionally.
-    let main_example_path = repo_root.join("examples/config/config.toml");
+    // 1. Primary example config (`self-hosting/config.toml`) must parse unconditionally.
+    let main_example_path = repo_root.join("self-hosting/config.toml");
     let main_toml = fs::read_to_string(&main_example_path)
         .with_context(|| format!("missing {}", main_example_path.display()))?;
     let main_cfg = Config::from_toml_and_secrets(&main_toml, minimal_secrets())?;
@@ -627,7 +627,7 @@ fn shipped_example_configs_and_rauthy_bootstrap_are_valid() -> Result<()> {
     );
 
     // 2. Rauthy external-AS integration config + bootstrap JSON files must parse and cross-check.
-    let rauthy_dir = repo_root.join("examples/demo");
+    let rauthy_dir = repo_root.join("demo");
     let rauthy_toml_path = rauthy_dir.join("myctx.toml");
     let rauthy_toml = fs::read_to_string(&rauthy_toml_path)
         .with_context(|| format!("missing {}", rauthy_toml_path.display()))?;

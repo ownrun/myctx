@@ -31,7 +31,7 @@ Up to v0.1.10 a document could have secret fields, encrypted with a key of their
 `myctx db migrate`, or the setup job `myctx db bootstrap`, needs the key that your server used until now. Follow the [upgrade guide](../operations.md#upgrade) and use the command for your setup instead of the plain one.
 
 ```sh
-# Docker Compose, from examples/integrations/docker/
+# Docker Compose, from self-hosting/docker/
 MYCTX_SECRETS_KEY=$(sudo cat secrets/secrets_key) docker compose run --rm admin db migrate
 
 # Host. The database owner may not read the key file, so root passes the key on.

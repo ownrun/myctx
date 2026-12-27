@@ -10,14 +10,14 @@
 
 `healthcheck` probes local HTTP; `doctor` validates live config, keys, database roles, blob stores, and OIDC.
 
-Docker Compose (from `examples/integrations/docker/`):
+Docker Compose (from `self-hosting/docker/`):
 
 ```sh
 docker compose exec myctx myctx healthcheck
 docker compose exec myctx myctx doctor
 ```
 
-Host ([systemd unit](../examples/integrations/systemd/myctx.service)):
+Host ([systemd unit](../self-hosting/systemd/myctx.service)):
 
 ```sh
 sudo systemctl status myctx myctx-worker myctx-gc.timer
@@ -87,9 +87,9 @@ You can run several workers. They share the work through PostgreSQL. Together, a
 
 - **Compose, also one-click:** the service `gc` runs `myctx gc --daily`. It repeats after a day, and an hour after an error.
 - **systemd:** `myctx-gc.timer` starts it once a day. [Install both units](setup.md#systemd-gc).
-- **Railway:** see [deleted records](../one-click-deploy/providers/railway/README.md#1-how-the-native-template-works).
+- **Railway:** see [deleted records](../self-hosting/installer/providers/railway/README.md#1-how-the-native-template-works).
 
-Without it, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../examples/config/config.toml). A change is for what people delete from then on.
+Without it, nobody can open what was deleted, but it stays on your disk and counts against the quotas. The **Trash** page then tells people that their deleted records wait for the operator. Set the number of days with `trash_days` in [`config.toml`](../self-hosting/config.toml). A change is for what people delete from then on.
 
 ```sh
 myctx gc --dry-run     # Say what would go
@@ -109,7 +109,7 @@ myctx users add bob --display-name "Bob"
 myctx users invite bob --public-base-url https://ctx.example.com
 ```
 
-More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../examples/config/config.toml) (JIT provisioning).
+More: `myctx users --help`, `myctx ownership --help`, [`config.toml`](../self-hosting/config.toml) (JIT provisioning).
 
 - In **Settings > Account > Sessions**, use **Sign out** for one browser. With multiple sessions, select **Sign out all** and confirm **Sign out all browsers** to invalidate issued tokens too. If the option is hidden, use the account-wide command below.
 - AI client: revoke at the Authorization Server; issued tokens last until expiry.
