@@ -27,7 +27,9 @@ ctx.example.com {
 		reverse_proxy http://127.0.0.1:8090
 	}
 
-	handle /mcp {
+	# Tool calls of agents, and saving a long text in the console.
+	@texts path_regexp text ^/(mcp|api/content/records/[^/]+)$
+	handle @texts {
 		request_body {
 			max_size 2MB
 		}
