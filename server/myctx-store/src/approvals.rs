@@ -16,6 +16,17 @@ use sqlx::{Postgres, Row, Transaction};
 
 use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
+/// The most that an approval can give the assistant `g` for the record `r`, as a number like that of
+/// `context.my_level`. The rights of the sign-in count only while a token is valid, because the next one can have others.
+macro_rules! most_level {
+    () => {
+        "(SELECT least(CASE WHEN context.my_record_access(r.id) >= 2 THEN 3 ELSE 2 END, max(CASE
+            WHEN CASE r.kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END = ANY(s.scopes) THEN 3
+            WHEN CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END = ANY(s.scopes) THEN 2 ELSE 1 END))
+          FROM context.agent_scopes s WHERE s.user_id = g.user_id AND s.agent_id = g.agent_id AND s.expires_at > now())"
+    };
+}
+
 /// The answer for one record that an assistant asked for.
 #[derive(Debug, Clone)]
 pub struct AskedRecord {
@@ -213,6 +224,8 @@ pub struct QuestionRecord {
     pub prefix: RecordPrefix,
     pub sensitive: bool,
     pub asked: RecordLevel,
+    /// An approval for more than this would have no effect.
+    pub most: RecordLevel,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
 }
@@ -224,15 +237,20 @@ pub async fn question(
     id: QuestionUuid,
 ) -> Result<Option<Question>, AppError> {
     let rows = sqlx::query(
-        "SELECT g.agent_id, coalesce(a.custom_name, a.default_name, 'Unidentified app') AS agent_name,
-                g.reported_name, a.client_id, a.issuer, a.client_id = 'external-as' AS unidentified,
-                g.why, g.asked_at, g.answer_until,
-                r.id, r.kind, r.title, r.space, r.prefix, r.sensitive, g.asked
-         FROM context.record_grants g
-         JOIN context.agents a USING (user_id, agent_id)
-         JOIN context.records r ON r.id = g.record_id
-         WHERE g.question_id = $1 AND g.level IS NULL AND g.denied_at IS NULL AND r.archived_at IS NULL
-         ORDER BY r.kind, lower(r.title), r.id",
+        concat!(
+            "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified app') AS agent_name,
+                q.reported_name, g.client_id, g.issuer, g.client_id = 'external-as' AS unidentified,
+                q.why, q.asked_at, q.answer_until,
+                r.id, r.kind, r.title, r.space, r.prefix, r.sensitive, q.asked,
+                CASE WHEN ",
+            most_level!(),
+            " >= 3 THEN 'edit' ELSE 'read' END AS most
+             FROM context.record_grants q
+             JOIN context.agents g USING (user_id, agent_id)
+             JOIN context.records r ON r.id = q.record_id
+             WHERE q.question_id = $1 AND q.level IS NULL AND q.denied_at IS NULL AND r.archived_at IS NULL
+             ORDER BY r.kind, lower(r.title), r.id"
+        ),
     )
     .bind(id.as_uuid())
     .fetch_all(&mut **tx)
@@ -254,6 +272,7 @@ pub async fn question(
             prefix: row.validated("prefix")?,
             sensitive: row.get("sensitive"),
             asked: row.validated("asked")?,
+            most: row.validated("most")?,
             members,
             circles,
         });
@@ -421,7 +440,7 @@ pub struct RecordAgent {
 }
 
 /// Which of the person's assistants can read or edit a record now, for the console. `None` if the person cannot see
-/// the record. The rights of the sign-in count only while a token is valid, because an assistant gets a new one.
+/// the record.
 pub async fn record_agents(
     tx: &mut Transaction<'_, Postgres>,
     record: RecordUuid,
@@ -435,31 +454,28 @@ pub async fn record_agents(
         return Ok(None);
     }
     sqlx::query(
-        "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified apps') AS name,
+        concat!(
+            "SELECT g.agent_id, coalesce(g.custom_name, g.default_name, 'Unidentified apps') AS name,
                 (ARRAY['read', 'edit'])[can.level - 1] AS level, can.level > can.standing AS approved,
                 CASE WHEN can.level > can.standing THEN p.ends_at END AS ends_at
-         FROM context.records r JOIN context.agents g ON context.agent_includes(g.agent_id, r.id)
-         CROSS JOIN LATERAL (
-           SELECT least(CASE WHEN context.my_record_access(r.id) >= 2 THEN 3 ELSE 2 END, max(CASE
-             WHEN CASE r.kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END = ANY(s.scopes) THEN 3
-             WHEN CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END = ANY(s.scopes) THEN 2 ELSE 1 END)) AS level
-           FROM context.agent_scopes s WHERE s.user_id = g.user_id AND s.agent_id = g.agent_id AND s.expires_at > now()
-         ) most
-         LEFT JOIN LATERAL (
-           SELECT x.level, x.ends_at FROM context.record_grants x
-           WHERE x.record_id = r.id AND x.agent_id = g.agent_id AND x.level IS NOT NULL AND r.archived_at IS NULL
-           ORDER BY x.level = 'edit' DESC, x.ends_at DESC NULLS FIRST LIMIT 1
-         ) p ON true
-         CROSS JOIN LATERAL (
-           SELECT CASE WHEN r.sensitive THEN 1 ELSE array_position(
-             '{find,read,edit}', (CASE r.kind WHEN 'file' THEN g.files_level ELSE g.documents_level END)::text) END AS level
-         ) set_level
-         CROSS JOIN LATERAL (
-           SELECT least(most.level, set_level.level) AS standing,
-             least(most.level, greatest(set_level.level, array_position('{find,read,edit}', p.level::text))) AS level
-         ) can
-         WHERE r.id = $1 AND g.last_seen IS NOT NULL AND can.level >= 2
-         ORDER BY g.last_seen DESC, g.agent_id",
+             FROM context.records r JOIN context.agents g ON context.agent_includes(g.agent_id, r.id)
+             LEFT JOIN LATERAL (
+               SELECT array_position('{find,read,edit}', x.level::text) AS level, x.ends_at FROM context.record_grants x
+               WHERE x.record_id = r.id AND x.agent_id = g.agent_id AND x.level IS NOT NULL AND r.archived_at IS NULL
+               ORDER BY x.level = 'edit' DESC, x.ends_at DESC NULLS FIRST LIMIT 1
+             ) p ON true
+             CROSS JOIN LATERAL (
+               SELECT ",
+            most_level!(),
+            " AS most, CASE WHEN r.sensitive THEN 1 ELSE array_position(
+                 '{find,read,edit}', (CASE r.kind WHEN 'file' THEN g.files_level ELSE g.documents_level END)::text) END AS chosen
+             ) l
+             CROSS JOIN LATERAL (
+               SELECT least(l.most, l.chosen) AS standing, least(l.most, greatest(l.chosen, p.level)) AS level
+             ) can
+             WHERE r.id = $1 AND g.last_seen IS NOT NULL AND can.level >= 2
+             ORDER BY g.last_seen DESC, g.agent_id"
+        ),
     )
     .bind(record.as_uuid())
     .fetch_all(&mut **tx)

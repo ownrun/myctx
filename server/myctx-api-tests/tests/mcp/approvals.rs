@@ -93,6 +93,7 @@ pub async fn questions_and_approvals(env: &TestServer) -> Result<()> {
     assert_eq!(question["unidentified"], false);
     let rows = json_arr(&question, "records")?;
     assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["most"] == "edit"), "{question}");
     let asked_level = |id: RecordUuid| {
         rows.iter()
             .find(|row| row["id"] == json!(id))
@@ -274,6 +275,16 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
         .await?;
     let approved = ask(env, &first, &[document], &[]).await?;
     assert_eq!(status(&approved, document)?, "approved");
+    let get = json!({ "id": document });
+    let read = env.tool_ok(&first, "get_document", get.clone()).await?;
+    assert_eq!(read["body"], "Bank login");
+    let withheld = env.tool_ok(&second, "get_document", get).await?;
+    assert!(withheld.get("body").is_none(), "{withheld}");
+    let reads = alice
+        .get_json(&format!("/api/content/records/{document}/reads"))
+        .await?;
+    assert_eq!(reads.as_array().map(Vec::len), Some(1), "{reads}");
+    assert_eq!(reads[0]["reader"], "unidentified_app");
     let waiting = ask(env, &second, &[document], &[]).await?;
     assert_eq!(status(&waiting, document)?, "pending");
     // A new token is no way around a denial.
@@ -377,18 +388,29 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         });
         alice.put_status(&path, limits, StatusCode::OK).await
     };
-    // What the assistant can do with the document and the file: find, read or edit.
+    // What the assistant can do with the document and the file: find, read or edit. Search and reading agree.
     let can = async || -> Result<[&str; 2]> {
         let found = env
             .tool_ok(&jwt, "search_documents", json!({ "query": "boiler" }))
             .await?;
         assert_eq!(json_arr(&found, "documents")?.len(), 2, "{found}");
         let edit = ask(env, &jwt, &[], &[document, file]).await?;
+        let (text, contents) = tokio::try_join!(
+            env.tool_ok(&jwt, "get_document", json!({ "id": document })),
+            env.tool_ok(&jwt, "get_file", json!({ "file_id": file }))
+        )?;
+        let opened = |id: RecordUuid| if id == document { &text } else { &contents };
+        assert_eq!(text["needs_approval"], json!(text.get("body").is_none()));
+        assert_eq!(
+            contents["needs_approval"],
+            json!(contents.get("raw_download_header").is_none())
+        );
         let level = |id: RecordUuid| {
             let hit = json_arr(&found, "documents")?
                 .iter()
                 .find(|hit| hit["id"] == json!(id))
                 .context("hit")?;
+            assert_eq!(hit["needs_approval"], opened(id)["needs_approval"], "{hit}");
             Ok::<_, anyhow::Error>(match (status(&edit, id)?, &hit["needs_approval"]) {
                 ("approved", _) => "edit",
                 (_, Value::Bool(false)) => "read",
@@ -424,6 +446,43 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// The sign-in limits what an assistant can ask for, for each kind of record. One question holds 20 records.
+pub async fn asking_needs_a_scope(env: &TestServer) -> Result<()> {
+    let Records { document, alone, .. } = sensitive_records(env).await?;
+    let expected = [
+        ("context:read", ["pending", "not_allowed"], ["not_allowed"; 2]),
+        ("context:read vault:read", ["pending"; 2], ["not_allowed"; 2]),
+        ("context:read vault:read vault:write", ["pending"; 2], ["not_allowed", "pending"]),
+        ("context:read context:write", ["pending", "not_allowed"], ["pending", "not_allowed"]),
+    ];
+    for (scopes, read, edit) in expected {
+        let jwt = alice_with(env, &scopes.replace([' ', ':'], "-"), scopes)?;
+        let answer = async |read: &[RecordUuid], edit: &[RecordUuid]| {
+            let asked = ask(env, &jwt, read, edit).await?;
+            anyhow::Ok([
+                status(&asked, document)?.to_owned(),
+                status(&asked, alone)?.to_owned(),
+            ])
+        };
+        assert_eq!(answer(&[document, alone], &[]).await?, read, "{scopes}");
+        assert_eq!(answer(&[], &[document, alone]).await?, edit, "{scopes}");
+    }
+    let jwt = env.alice_jwt()?;
+    let ids = |count: usize| {
+        std::iter::repeat_with(RecordUuid::now_v7)
+            .take(count)
+            .collect::<Vec<_>>()
+    };
+    for count in [0, 21] {
+        let args = json!({ "read_ids": ids(count), "reason": "test" });
+        env.tool_err(&jwt, "create_approval_link", args, "INVALID_INPUT")
+            .await?;
+    }
+    let asked = ask(env, &jwt, &ids(10), &ids(10)).await?;
+    assert_eq!(json_arr(&asked, "records")?.len(), 20);
+    Ok(())
+}
+
 /// A record that the person cannot see looks like one that does not exist, and an approval goes with the access.
 pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
     let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
@@ -450,6 +509,7 @@ pub async fn approvals_need_access(env: &TestServer) -> Result<()> {
     assert_eq!(status(&asked, alone)?, "not_allowed");
     let asked = ask(env, &bob_jwt, &[document, alone], &[]).await?;
     let question = bob.get_json(&question_path(&asked)?).await?;
+    assert_eq!(question["records"][0]["most"], "read");
     let access = &question["records"][0]["access"];
     assert!(access.to_string().contains(env.alice_role.as_str()), "{access}");
     bob.answer(&asked, Some(ApprovalTime::OneDay)).await?;
@@ -546,12 +606,21 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     let document = env
         .add_document(env.alice_id, &env.alice_space, "Boiler manual", false)
         .await?;
+    let scan = NewFile {
+        space: &env.alice_space,
+        filename: "boiler.txt",
+        mime_type: "text/plain",
+        sensitive: false,
+        attach_to: Some(document.into_uuid()),
+    };
+    let file = env.add_file(env.alice_id, scan, b"warranty").await?;
+    let open = json!({ "file_id": file });
     let search = async || -> Result<Vec<Value>> {
         let args = json!({ "query": "boiler" });
         let found = env.tool_ok(&jwt, "search_documents", args).await?;
         Ok(json_arr(&found, "documents")?.clone())
     };
-    assert_eq!(search().await?.len(), 1);
+    assert_eq!(search().await?.len(), 2);
     let id = json_str(&agent(&alice).await?, "id")?.to_owned();
     assert!(!bob.get_json("/api/agents").await?.to_string().contains(&id));
 
@@ -582,6 +651,8 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     assert!(search().await?.is_empty());
     let one = limits(1, true, json!([document]), json!([]));
     alice.put_status(&path, one, StatusCode::OK).await?;
+    env.tool_err(&jwt, "get_file", open.clone(), "NOT_FOUND")
+        .await?;
     assert_eq!(alice.get_json(&path).await?["records"][0]["id"], json!(document));
     assert_eq!(search().await?[0]["id"], json!(document));
     env.tool_err(
@@ -594,7 +665,17 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         "INSUFFICIENT_SCOPE",
     )
     .await?;
-    let family = limits(2, true, json!([]), json!(["family"]));
+    let both = limits(2, true, json!([document, file]), json!([]));
+    alice.put_status(&path, both, StatusCode::OK).await?;
+    assert_eq!(
+        env.tool_ok(&jwt, "get_file", open).await?["filename"],
+        "boiler.txt"
+    );
+    let picker = alice
+        .get_json(&format!("{path}?q=boiler&edit=true"))
+        .await?;
+    assert_eq!(json_arr(&picker, "records")?.len(), 2);
+    let family = limits(3, true, json!([]), json!(["family"]));
     alice.put_status(&path, family, StatusCode::OK).await?;
     env.tool_err(
         &jwt,
@@ -606,7 +687,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         "INSUFFICIENT_SCOPE",
     )
     .await?;
-    let mut all = limits(3, false, json!([]), json!([]));
+    let mut all = limits(4, false, json!([]), json!([]));
     all["files"] = json!("edit");
     alice.put_status(&path, all, StatusCode::OK).await?;
 

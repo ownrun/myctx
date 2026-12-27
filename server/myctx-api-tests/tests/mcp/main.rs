@@ -86,6 +86,11 @@ async fn levels_without_asking() -> Result<()> {
 }
 
 #[tokio::test]
+async fn asking_needs_a_scope() -> Result<()> {
+    with_server(async |env| approvals::asking_needs_a_scope(env).await).await
+}
+
+#[tokio::test]
 async fn approvals_need_access() -> Result<()> {
     with_server(async |env| approvals::approvals_need_access(env).await).await
 }

@@ -253,6 +253,7 @@ pub fn question_view(row: approvals::Question) -> QuestionView {
                 prefix: record.prefix,
                 sensitive: record.sensitive,
                 asked: record.asked,
+                most: record.most,
                 access: access_summary(record.members, record.circles),
             })
             .collect(),

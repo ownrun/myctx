@@ -258,6 +258,7 @@ fn wire_nutype_fields_sanitize_and_reject_invalid_values() -> TestResult {
             "prefix": "Home",
             "sensitive": true,
             "asked": "read",
+            "most": "edit",
             "access": { "members": [], "circles": [] }
         }]
     });

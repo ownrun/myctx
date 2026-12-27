@@ -99,6 +99,8 @@ pub struct QuestionRecordView {
     pub prefix: RecordPrefix,
     pub sensitive: bool,
     pub asked: RecordLevel,
+    /// Read if nothing more would have an effect, because the person or the sign-in may not change it.
+    pub most: RecordLevel,
     /// Who else can see it.
     pub access: DocumentAccessSummary,
 }
