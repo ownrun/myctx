@@ -13,7 +13,7 @@ document. This does not fit how people use files:
 | A file cannot be shared or moved alone | Mom keeps all scans of the house in one document. She wants to give Harvey only the lease |
 | Using a file twice needs a copy | The scan of a passport belongs to "Dad's passport" and to "Visa application" |
 | There is no place to sort things into | A document with hundreds of scans is used as a folder |
-| Protection covers a part, not the whole | The passport number is locked, and the scan beside it shows it |
+| Protection covers a part, not the whole | The passport number is locked in a field, and the scan beside it shows it. An assistant that needs three fields asks three times |
 | Nothing can be deleted | A password saved in the wrong document stays in the history |
 | A file cannot be renamed | It needs a new upload |
 
@@ -100,14 +100,13 @@ Sharing is offered, and never done or preselected:
 
 ### 2.2 Versions and names
 
-Documents, files and secret fields each have their own versions. A version never changes. A new one is
+Documents and files each have their own versions. A version never changes. A new one is
 added, and the one before it stays in the history.
 
 | | Makes a new version | Makes none |
 | --- | --- | --- |
 | **Document** | Saving another title, text, tag or date | Sharing, attaching, marking, archiving or moving it. Today archiving and moving to another space make one |
 | **File** | An explicit Replace, or restoring an earlier version | Renaming, a new description, sharing, attaching, moving or marking it |
-| **Secret field** | Saving another value | Saving the same value again |
 
 For example, Mom replaces a lease with the signed one, and later goes back to the first:
 
@@ -145,13 +144,24 @@ reads the content. Each read is recorded. People with access see it in the conso
 - Each mark stands for itself. Marking a document covers its text, and offers to mark its files.
 - Marked content is not in the search results or previews of assistants. It is not sent to another
   service for search by meaning.
-- **The mark is not encryption.** It does not protect against someone with a copy of the database.
-  Files are encrypted by their store, as in [decision 0003](0003-blob-encryption.md).
+- The contents of files are encrypted by their store, as in
+  [decision 0003](0003-blob-encryption.md), marked or not. The words read from a file for search are
+  not encrypted, so they are not kept for a marked file.
 
-**Secret fields stay as they are, and nothing is added to them.** A field locks and encrypts one
-value, such as a password, while the text around it stays open. An assistant asks for that value
-only. Nobody has to use fields: details go in the text, the expiry goes in the end date, and a whole
-document can be marked. In the tables a field belongs to an item, so it is not tied to documents.
+**Secret fields go away.** A passport or a login is a document: the number is in its text, the expiry
+is its end date, the scans are attached, and the whole document is marked. An assistant asks once and
+reads what it needs.
+
+- **The text of a marked document is encrypted in the database**, with the key that fields use today,
+  also its earlier versions. This is the only case in which a stored version is rewritten. Otherwise passwords that are encrypted now would be readable in every
+  backup. So search finds a marked document by its title and tags, not by its text. Titles and tags
+  must not hold secrets.
+- An approval is for one version of the document, as for a file today. **Always allow** ends when the
+  text changes.
+- **The upgrade moves the fields of a document into a new marked document**, linked to the old one. It
+  has the same place, people and circles. The text that is open today stays open, and the values stay
+  locked. Earlier values become earlier versions. People can merge the two later. The values must be
+  decrypted for this, so a command with the key does it, not a migration.
 
 ### 2.4 Archive and delete
 
@@ -180,7 +190,7 @@ stateDiagram-v2
     Due --> [*]: Next run of myctx gc
 ```
 
-- A document, a file, a field, or one earlier version of a file or field can be deleted.
+- A document, a file, or one earlier version of either can be deleted.
 - Only owners delete and restore, and only in the console. Assistants cannot.
 - Approvals end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
@@ -223,18 +233,16 @@ The picture shows the important columns, not all of them.
 ```mermaid
 erDiagram
     accTitle: Tables for items, folders, versions and contents
-    accDescr: An item is a document or a file and holds place, access, mark, archive and trash. It can be in a folder, and a folder can be in a folder. Documents have earlier versions. Attachments join documents and files. Files have versions that point to stored contents. An item can have secret fields, and their versions hold an encrypted value.
+    accDescr: An item is a document or a file and holds place, access, mark, archive and trash. It can be in a folder, and a folder can be in a folder. Documents have earlier versions. Attachments join documents and files. Files have versions that point to stored contents.
     items ||--o{ item_members : "shared with"
     items ||--o{ item_circles : "shared with"
     items ||--o| documents : "is a"
     items ||--o| files : "is a"
     folders |o--o{ items : "place of"
     folders |o--o{ folders : "is in"
-    items ||--o{ fields : "secret values"
     documents ||--o{ attachments : has
     files ||--o{ attachments : "is on"
-    documents ||--o{ document_versions : "earlier texts"
-    fields ||--|{ field_versions : "all values"
+    documents ||--|{ document_versions : "all versions"
     files ||--|{ file_versions : "all versions"
     blobs |o--o{ file_versions : "contents of"
     items {
@@ -267,7 +275,7 @@ erDiagram
     documents {
         uuid item_id PK
         text title
-        text body
+        text body "encrypted if marked"
         text tags
         timestamp ends_on "for example expiry"
         integer version
@@ -283,19 +291,14 @@ erDiagram
         uuid attached_by
         timestamp attached_at
     }
-    fields {
-        uuid id PK
-        uuid item_id FK
-        text name
-        timestamp archived_at
-        timestamp deleted_at
-    }
     document_versions {
+        uuid id PK "exact version"
         uuid document_id FK
-        integer version
+        integer version "1, 2, 3"
         text title
-        text body
+        text body "encrypted if marked"
         uuid created_by
+        timestamp deleted_at
     }
     file_versions {
         uuid id PK "exact version"
@@ -303,14 +306,6 @@ erDiagram
         integer revision "1, 2, 3"
         text checksum FK
         text mime_type
-        timestamp replaced_at "empty means current"
-        timestamp deleted_at
-    }
-    field_versions {
-        uuid id PK "exact version"
-        uuid field_id FK
-        integer revision "1, 2, 3"
-        text value "always encrypted"
         timestamp replaced_at "empty means current"
         timestamp deleted_at
     }
@@ -324,7 +319,7 @@ erDiagram
 | --- | --- |
 | `items.id` | Sharing, place, the mark, archive and trash belong to it. They apply to all versions |
 | `items.folder_id` | The place. The folder must be in the same space, and the database checks it. Renaming a folder changes one row |
-| `file_versions.id`, `field_versions.id` | One exact version. An approval of an assistant points to it, so it ends with the next version |
+| `file_versions.id`, `document_versions.id` | One exact version. An approval of an assistant points to it, so it ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
 | `checksum` | Finds the stored contents. Files with the same contents share them |
@@ -337,13 +332,13 @@ Compared with today:
 | `items`, `folders`, `attachments` | New |
 | `item_members`, `item_circles` | The sharing tables of documents, now also for files |
 | `documents` | Space and archive move to `items`. The current text stays here, so search reads one table |
-| `document_versions` | New. Earlier texts are in the change log today |
-| `files`, `fields` | `vault.entries`, split in two |
-| `file_versions`, `field_versions` | Stay. The file name and description move to `files` |
+| `document_versions` | New. One row for each version, also the current one. Earlier texts are in the change log today |
+| `files` | The files of `vault.entries` |
+| `file_versions` | Stays. The file name and description move to `files` |
+| `vault.entries`, `field_versions` | Go away, after the upgrade moved their values |
 
-`vault.entries` was right while a file and a field both lived in a document. When this decision is
-accepted, decision 0016 gets a note: the name of a file no longer belongs to the version, and files
-and fields get separate tables.
+When this decision is accepted, decision 0016 gets a note: the name of a file no longer belongs to
+the version, and fields and `vault.entries` go away.
 
 ## 3. Steps
 
@@ -356,7 +351,9 @@ Each step is its own pull request:
    too.
 4. Files without a document, attaching and sharing one file, in the console and in MCP tools.
 5. Folders.
-6. Document versions in their own table, then the mark for a whole document.
+6. Document versions in their own table.
+7. The mark for a whole document, with its text encrypted.
+8. Move the fields into marked documents and remove them, also from the console and the MCP tools.
 
 ## 4. Alternatives
 
@@ -371,12 +368,11 @@ Each step is its own pull request:
   ID ([decision 0014](0014-ids-not-names.md)).
 - **Folders that give access.** Familiar from cloud drives, but moving an item would silently change
   who sees it. [Decision 0001](0001-access-model.md) rejected this too. A circle does it openly.
-- **Fields that are not secret.** The text, the end date and tags already hold such details. They can
-  be added later with one column.
-- **No fields at all.** A whole document would be locked to protect one number, an assistant would
-  get all of it, and encrypting its text would have to be built.
-- **Make every field its own encrypted document.** Its context would be in another document, and
-  each search would need an exception for it.
+- **Keep secret fields.** An assistant would get one number instead of the whole text, and the text
+  around it could stay open. But they are a second way to do the same thing, with their own tables,
+  screens, history and approvals. Who wants the split can use two linked documents.
+- **Mark a document without encrypting its text.** Less to build, and its text could be searched. But
+  passwords would be readable in every copy of the database.
 - **Use a password manager for secrets.** An assistant works when nobody is there to unlock it.
 - **Delete at once.** Simple, but a mistake could only be undone from a backup.
 - **Let the worker empty the trash.** Runs everywhere without a schedule, but gives a process that
@@ -396,7 +392,10 @@ Each step is its own pull request:
 - `myctx db revert` cannot bring back what was deleted. After a file is on no document or on
   several, a revert of step 3 must stop.
 - The trash replaces Erase, proposed in [#322](https://github.com/ownrun/myctx/pull/322). Replacing
-  the key for fields is left for later.
+  the key for secrets is left for later.
+- An approval gives the assistant, and the service it runs on, the whole text and not one value.
+- Step 8 cannot be reverted exactly after people changed the new documents, so a revert must stop.
+  MCP tools that ask for a field by name stop working.
 
 ## 6. Open questions
 
