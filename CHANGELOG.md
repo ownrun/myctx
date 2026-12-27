@@ -20,6 +20,7 @@ Documents and files are now managed the same way. A file has its own readers and
 - Only owners can archive or restore a file. Before, everyone who could edit the document could.
 - New pages: **Trash**, **Shared with me**, and for each person in **Circles** what they can see through you.
 - The console no longer moves, archives, restores, deletes or marks anything that somebody else changed after you opened the question. That also counts for each file that you tick.
+- **Done** in the editor also works while the document is being saved. Before, that click could be lost.
 - **Copy link** of a file copies the address of its page. Old links to files still work.
 - File names can have up to 1024 characters. Before, the limit was 200. A download shortens the name to 255 bytes, which common file systems allow, and keeps the extension.
 

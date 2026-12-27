@@ -155,7 +155,6 @@ pub(super) fn ReaderDocActionBar(
                         <button
                             type="button"
                             class="reader-mode-toggle reader-mode-toggle-editing"
-                            disabled=move || edit.is_busy.get()
                             title="Finish editing (Esc)"
                             on:click=move |_| edit.finish_edit_now()
                         >
