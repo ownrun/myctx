@@ -163,7 +163,8 @@ async fn check_link_rights(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    let files = relation == "attachment" || row.validated::<RecordKind>("kind")? == RecordKind::File;
+    let files =
+        relation == "attachment" || row.validated::<RecordKind>("kind")? == RecordKind::File;
     if files && !row.get::<bool, _>("may_write_files") {
         return Err(AppError::insufficient_scope(&[AuthScope::VaultWrite]));
     }

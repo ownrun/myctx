@@ -420,7 +420,10 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
 /// A save under a key waits for a change that takes the key away. Then it must not end in that document.
 pub async fn a_key_removed_during_a_save(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
-    let key = format!("thread:{}:0123456789abcdef01234567", Uuid::now_v7().simple());
+    let key = format!(
+        "thread:{}:0123456789abcdef01234567",
+        Uuid::now_v7().simple()
+    );
     let id = env
         .add_document(env.alice_id, &env.alice_space, "Lease", false)
         .await?;
@@ -458,8 +461,7 @@ pub async fn a_key_removed_during_a_save(env: &TestServer) -> Result<()> {
         tx.commit().await?;
         anyhow::Ok(())
     };
-    let save =
-        json!({ "title": "Import", "body": "Mail", "external_key": key, "reason": "test" });
+    let save = json!({ "title": "Import", "body": "Mail", "external_key": key, "reason": "test" });
     let refused = env.tool_err(&jwt, "save_document", save, "EXTERNAL_KEY_CONFLICT");
     tokio::time::timeout(Duration::from_secs(20), async {
         tokio::try_join!(refused, release)
@@ -752,7 +754,8 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
 
     // The tags and dates belong to the file, everything else to the version.
     let jwt = env.alice_jwt()?;
-    let tags = json!({ "expected_revision": 2, "tags": ["home"], "ends_on": "2030-01-01T00:00:00Z" });
+    let tags =
+        json!({ "expected_revision": 2, "tags": ["home"], "ends_on": "2030-01-01T00:00:00Z" });
     alice
         .req_status(Method::PATCH, &path, Some(tags), StatusCode::OK)
         .await?;

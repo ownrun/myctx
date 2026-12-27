@@ -139,7 +139,12 @@ pub fn attached() -> Result<Vec<AttachedRecordView>> {
     };
     Ok(vec![
         view(codes, 2, Vec::new(), Vec::new()),
-        view(policy, 5, vec!["Claims".to_string()], vec!["dad".to_string()]),
+        view(
+            policy,
+            5,
+            vec!["Claims".to_string()],
+            vec!["dad".to_string()],
+        ),
     ])
 }
 

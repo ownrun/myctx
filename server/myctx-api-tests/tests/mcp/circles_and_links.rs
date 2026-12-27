@@ -246,21 +246,14 @@ pub async fn circles_and_acls(
     for missing in ["context:write", "vault:write"] {
         let scopes = "context:read context:write vault:read vault:write sharing:write";
         let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", &scopes.replace(missing, ""))?;
-        env.tool_err(
-            &jwt,
-            "manage_circle",
-            archive.clone(),
-            "INSUFFICIENT_SCOPE",
-        )
-        .await?;
+        env.tool_err(&jwt, "manage_circle", archive.clone(), "INSUFFICIENT_SCOPE")
+            .await?;
     }
     let sharing_jwt = &env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
         "context:read context:write vault:read vault:write sharing:write",
     )?;
-    let parents_arch = env
-        .tool_ok(sharing_jwt, "manage_circle", archive)
-        .await?;
+    let parents_arch = env.tool_ok(sharing_jwt, "manage_circle", archive).await?;
     assert!(parents_arch["archived_at"].is_string());
 
     env.tool_err(

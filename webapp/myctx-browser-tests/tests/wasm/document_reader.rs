@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, body_page, content_file_view,
-    document_detail, empty_circles_response, empty_documents_response, empty_overview,
-    empty_relations_response, owner_member, signed_in_me, version_conflict,
+    ALICE_USER_UUID, api_error, api_error_with_code, body_page, content_file_view, document_detail,
+    empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
+    owner_member, signed_in_me, version_conflict,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::RecordUuid;
@@ -566,7 +566,12 @@ async fn one_document(
 async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let mut doc = document_detail(RecordUuid::now_v7(), "alice", "Long log", "Day. ".repeat(11_000))?;
+    let mut doc = document_detail(
+        RecordUuid::now_v7(),
+        "alice",
+        "Long log",
+        "Day. ".repeat(11_000),
+    )?;
     doc.revision = 2;
     doc.members = vec![owner_member("alice")?];
     let id = doc.id;
@@ -580,9 +585,7 @@ async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
     let server = Arc::clone(&shared);
     page.route(format!("**/api/content/records/{id}*"), move |req| {
         let server = Arc::clone(&server);
-        async move {
-            RouteAction::from_result(one_document(server, &req).await)
-        }
+        async move { RouteAction::from_result(one_document(server, &req).await) }
     })
     .await?;
     page.route_json(

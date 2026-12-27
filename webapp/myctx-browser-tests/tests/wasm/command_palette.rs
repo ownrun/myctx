@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, content_file_view, document_summary, empty_documents_response,
-    empty_overview, file_detail, signed_in_me, space_summary,
+    api_error, content_file_view, document_summary, empty_documents_response, empty_overview,
+    file_detail, signed_in_me, space_summary,
 };
 use myctx_browser_tests::{NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{PageNumber, RecordKind, RecordUuid};

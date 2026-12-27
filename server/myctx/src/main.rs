@@ -882,8 +882,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     );
 
     let drain = Arc::new(Notify::new());
-    let server =
-        axum::serve(listener, app).with_graceful_shutdown(drain.clone().notified_owned());
+    let server = axum::serve(listener, app).with_graceful_shutdown(drain.clone().notified_owned());
     let (served, outcome) = tokio::join!(server.into_future(), async {
         let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
         drain.notify_one();

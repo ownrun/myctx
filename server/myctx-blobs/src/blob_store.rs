@@ -919,7 +919,11 @@ mod tests {
     async fn a_new_copy_stays_in_its_place() -> anyhow::Result<()> {
         let root = temp_root("new-copy");
         let store = LocalPlaintextBlobStore::open(root.path().to_path_buf())?;
-        let put = async || store.put(Box::pin(Cursor::new(b"scan".to_vec())), 1024).await;
+        let put = async || {
+            store
+                .put(Box::pin(Cursor::new(b"scan".to_vec())), 1024)
+                .await
+        };
         let blob_ref = put().await?.blob_ref;
         let listed = store.list_page(None, 10).await?.entries;
         let file = store.blob_path(LocalPlaintextBlobStore::extract_local_sha256(&blob_ref)?)?;
@@ -930,7 +934,10 @@ mod tests {
         // Without this folder every move fails.
         fs::remove_dir_all(root.join(".tmp"))?;
         let done = store.delete_batch(&listed).await?;
-        assert!(done.deleted.is_empty() && done.failed.is_empty(), "{done:?}");
+        assert!(
+            done.deleted.is_empty() && done.failed.is_empty(),
+            "{done:?}"
+        );
         assert!(file.exists());
         Ok(())
     }

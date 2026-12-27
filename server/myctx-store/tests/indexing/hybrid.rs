@@ -246,10 +246,12 @@ async fn files_are_found_by_a_page_or_their_name() -> Result<()> {
 
         // The person finds the sensitive file too, but opens it to read it, so that its log says so. The closest
         // page of a file counts.
-        sqlx::query("UPDATE context.records SET ends_on = now() + interval '2 days 1 hour' WHERE id = $1")
-            .bind(report)
-            .execute(&env.ephemeral_admin_pool)
-            .await?;
+        sqlx::query(
+            "UPDATE context.records SET ends_on = now() + interval '2 days 1 hour' WHERE id = $1",
+        )
+        .bind(report)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
         let hits = search("nebula").await?;
         assert_eq!(ids(&hits), files);
         assert_eq!(hits[0].days_left, Some(2));

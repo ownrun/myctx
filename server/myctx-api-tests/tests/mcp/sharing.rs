@@ -395,7 +395,10 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
         .collect();
     assert_eq!(
         shown,
-        [(json!("photo.txt"), json!(1)), (json!("title.txt"), json!(1))]
+        [
+            (json!("photo.txt"), json!(1)),
+            (json!("title.txt"), json!(1))
+        ]
     );
     let newer = json!({
         "replace_file_id": title, "expected_revision": 1, "filename": "title.txt",

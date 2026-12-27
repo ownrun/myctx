@@ -323,10 +323,7 @@ pub async fn search_documents(
             &deps.config,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
-                kind: (query.is_none()
-                    && prefix.is_none()
-                    && tags.is_none()
-                    && !expiring_only)
+                kind: (query.is_none() && prefix.is_none() && tags.is_none() && !expiring_only)
                     .then_some(RecordKind::Document),
                 query,
                 space,

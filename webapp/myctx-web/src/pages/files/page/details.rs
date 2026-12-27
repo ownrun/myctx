@@ -131,7 +131,9 @@ pub(super) fn DetailsForm(
         let (id, revision) = file
             .record
             .with_untracked(|record| (record.id, record.revision));
-        match typed.with_untracked(|typed| before.with_untracked(|old| typed.changes(old, revision))) {
+        match typed
+            .with_untracked(|typed| before.with_untracked(|old| typed.changes(old, revision)))
+        {
             Err(err) => problem.set(Some(err.to_string())),
             Ok(req) => {
                 problem.set(None);

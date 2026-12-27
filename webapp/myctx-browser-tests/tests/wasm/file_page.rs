@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, body_page, content_file_view,
-    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
-    empty_overview, file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file,
-    utc_ts, version_conflict,
+    DEFAULT_TIMESTAMP, api_error, body_page, content_file_view, document_summary,
+    empty_circles_response, empty_documents_response, empty_files_response, empty_overview,
+    file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
+    version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
@@ -343,7 +343,9 @@ async fn details_that_somebody_else_changed_are_not_overwritten_unseen() -> Resu
     show.wait_for_detached().await?;
     assert_eq!(description.input_value().await?, "Bob: ends in June");
 
-    description.fill("Bob: ends in June. Signed in January").await?;
+    description
+        .fill("Bob: ends in June. Signed in January")
+        .await?;
     save.click().await?;
     page.get_by_text("Saved.").wait_for().await?;
     let sent = server.lock().await.sent.clone();
@@ -486,20 +488,18 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
                             }));
                         }
                         server.file.attached_to = vec![record_ref(document, "Summer trip")];
-                        Ok(RouteAction::json(
-                            ContentDocumentLinkMutationResponse {
-                                from_id: document,
-                                to_id: id,
-                                relation: LinkRelation::try_new("attachment")?,
-                                note: String::new(),
-                                created_by: "alice".to_string(),
-                                created_at: DEFAULT_TIMESTAMP,
-                                cannot_see: Some(CannotSee {
-                                    members: vec![Username::try_new("bob")?],
-                                    circles: vec![CircleName::try_new("family")?],
-                                }),
-                            },
-                        ))
+                        Ok(RouteAction::json(ContentDocumentLinkMutationResponse {
+                            from_id: document,
+                            to_id: id,
+                            relation: LinkRelation::try_new("attachment")?,
+                            note: String::new(),
+                            created_by: "alice".to_string(),
+                            created_at: DEFAULT_TIMESTAMP,
+                            cannot_see: Some(CannotSee {
+                                members: vec![Username::try_new("bob")?],
+                                circles: vec![CircleName::try_new("family")?],
+                            }),
+                        }))
                     }
                     .await,
                 )

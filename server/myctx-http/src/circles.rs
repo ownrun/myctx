@@ -991,9 +991,10 @@ mod tests {
             assert_eq!(json["error"]["code"], "invalid_input");
         }
 
-        let minimal = MoveDocumentSpaceRequest::try_from(serde_json::from_str::<
-            RawMoveDocumentSpaceInput,
-        >(r#"{"space":"alice","expected_revision":1}"#)?)?;
+        let minimal =
+            MoveDocumentSpaceRequest::try_from(serde_json::from_str::<RawMoveDocumentSpaceInput>(
+                r#"{"space":"alice","expected_revision":1}"#,
+            )?)?;
         assert_eq!(minimal.space.as_str(), "alice");
         assert_eq!(minimal.confirm_share_sensitive, None);
         assert_eq!(minimal.reason, None);

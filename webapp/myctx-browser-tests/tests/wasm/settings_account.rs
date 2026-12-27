@@ -3,9 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, auth_info_response, auth_provider_view,
-    auth_providers_response, empty_documents_response, empty_overview, fresh_auth_required_error,
-    signed_in_me,
+    ALICE_USER_UUID, api_error, auth_info_response, auth_provider_view, auth_providers_response,
+    empty_documents_response, empty_overview, fresh_auth_required_error, signed_in_me,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::SessionUuid;
