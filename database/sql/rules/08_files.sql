@@ -89,7 +89,7 @@ END;
 $$;
 
 -- Go back to an earlier version by adding a new one like it. A file keeps its description, and also its name
--- if p_title is NULL. Returns the new revision.
+-- if p_title is NULL. Only a person in the console does it. Returns the new revision.
 CREATE FUNCTION context.restore_version(
   p_id uuid, p_revision integer, p_version uuid, p_title text DEFAULT null
 ) RETURNS integer
@@ -99,6 +99,9 @@ DECLARE
   after uuid := uuidv7();
   revision integer;
 BEGIN
+  IF NOT context.is_console() THEN
+    RAISE EXCEPTION 'Only a person in the console can go back to an earlier version' USING ERRCODE = '42501';
+  END IF;
   PERFORM context._lock_for_edit(p_id, p_revision);
   SELECT * INTO v FROM context.record_versions x
   WHERE x.id = p_version AND x.record_id = p_id AND x.purge_at IS NULL
