@@ -4,4 +4,5 @@
 //! crate must not depend on the crates of the server, so that the tests reach it only over HTTP.
 
 pub mod agent;
+pub mod console;
 pub mod stack;

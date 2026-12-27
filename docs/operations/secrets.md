@@ -129,7 +129,14 @@ An encrypted file store has sealed keys of its own, also if it uses the same two
 
 3. Restart the server. When it runs, delete the old key.
 
-**The server key is lost,** for example after a restore on a new server. Make a new one as above and run the same command, but with `--recovery-key-file` and the file of the recovery key instead of `--old-server-key-file`. The file needs the same owner and mode as the old key above: `65532:65532` in Docker Compose, `context` on a host, and `0600`. The recovery key opens everything, so use a computer that you trust, and delete the file afterwards.
+<a name="lost-server-key"></a>
+
+**The server key is lost,** for example after a restore on a new server. Make a new one as above. Then run the same command, but with the file of the recovery key and `--recovery-key-file` instead of `--old-server-key-file`. On a host, that file needs the same owner and mode as the old key above. The recovery key opens everything, so use a computer that you trust, and delete the file afterwards.
+
+```sh
+# Docker Compose. In the standalone stack: bootstrap instead of admin
+docker compose run --rm -T admin db key reseal --recovery-key-file /dev/stdin < recovery_key
+```
 
 **The recovery key is lost.** Make a new one and set its public part as `MYCTX_RECOVERY_RECIPIENT`. Then [replace the server key](#replace-the-server-key) too, with the new public part, and make a new backup. With the old server key, somebody who can write to the database could put back the row for the old recovery key, and the server would not notice. Older backups open only with the server key of their time.
 

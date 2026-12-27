@@ -113,7 +113,7 @@ jobs:
           path: dist
       - name: Load the image
         run: docker load --input dist/myctx-image-linux-amd64.tar.gz
-      - name: Sign in, save, share and search over MCP
+      - name: Sign in, save, share, search and restore a backup
         run: |
           tag=$(python3 .github/release/release.py version)
           MYCTX_IMAGE="myctx:$tag" cargo test --locked -p myctx-e2e-tests

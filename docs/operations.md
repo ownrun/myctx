@@ -41,7 +41,7 @@ Probes skip DNS, TLS, and the proxy; also [verify an MCP connection](agent-setup
 
 Run these commands as the database owner (`context`). See `myctx db --help` for database operations. Existing scripts using the older top-level spellings still work.
 
-With Compose, run `docker compose run --rm admin users list` to list accounts. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
+With Compose, run `docker compose run --rm admin users list` to list accounts. The [standalone stack](../self-hosting/installer/README.md) has no `admin`. Use `bootstrap` instead, also in the other guides. Commands that also need `config.toml` or store credentials use a one-off service container. For example, to check encrypted file headers, run
 
 ```sh
 docker compose run --rm \
@@ -146,8 +146,8 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 | `the access rules in the database are not the ones of this myctx version` | Run `myctx db migrate` of the version that you want to start. |
 | `the database has migration ..., which this myctx version does not know` | Start the newer version, or use it to [undo the upgrade](#undo-an-upgrade). |
 | `myctx db migrate` stops at a secret field, a source or a key | See [if the upgrade stops](operations/secrets.md#if-the-server-does-not-start). |
-| `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#test-the-recovery-key). |
-| `the database key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#test-the-recovery-key). |
+| `MYCTX_SERVER_KEY_FILE and MYCTX_SERVER_KEY are missing` | Give the server its [key](operations/secrets.md#keys). If it is lost, use the [recovery key](operations/secrets.md#lost-server-key). |
+| `the database key was not sealed by a server with this server key` | This is another server key, or somebody changed the key in the database. Find the right one, or use the [recovery key](operations/secrets.md#lost-server-key). |
 
 `docker compose exec` does not work while the container restarts. Run `docker compose run --rm myctx doctor` instead.
 

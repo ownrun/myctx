@@ -74,7 +74,7 @@ pub async fn sign_in(person: Person, more_scopes: &[&str]) -> Result<Authorizati
 }
 
 /// What the page of Rauthy does in the browser. Returns the address it opens next.
-async fn fill_in_sign_in_page(page: &Url, person: Person) -> Result<String> {
+pub(crate) async fn fill_in_sign_in_page(page: &Url, person: Person) -> Result<String> {
     // Rauthy refuses to sign in a browser without a name.
     let http = Client::builder().user_agent("Test browser").build()?;
     let response = http.get(page.clone()).send().await?.error_for_status()?;
@@ -116,7 +116,7 @@ async fn fill_in_sign_in_page(page: &Url, person: Person) -> Result<String> {
     Ok(next.to_str()?.to_owned())
 }
 
-fn cookies(response: &Response) -> Result<String> {
+pub(crate) fn cookies(response: &Response) -> Result<String> {
     let cookies = response
         .headers()
         .get_all(header::SET_COOKIE)
@@ -124,4 +124,21 @@ fn cookies(response: &Response) -> Result<String> {
         .map(|cookie| Ok(cookie.to_str()?.split(';').next().unwrap_or_default()))
         .collect::<Result<Vec<_>>>()?;
     Ok(cookies.join("; "))
+}
+
+/// Upload a text file through a link and attach it to the document. Returns the ID of the file.
+pub async fn upload(agent: &Agent, document: &Value, name: &str, contents: &str) -> Result<Value> {
+    let link = json!({"document_id": document, "reason": "test"});
+    let link = agent.call("create_upload_link", link).await?;
+    let request = Client::new()
+        .put(text(&link, "raw_upload_url")?)
+        .header("x-filename", name)
+        .header(header::CONTENT_TYPE, "text/plain")
+        .body(contents.to_owned());
+    let mut uploaded: Value = request.send().await?.error_for_status()?.json().await?;
+    Ok(uploaded["file_id"].take())
+}
+
+pub fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
+    value[name].as_str().with_context(|| format!("no {name}"))
 }

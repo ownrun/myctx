@@ -64,6 +64,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
+      # For other commands of the database owner, such as: docker compose run --rm bootstrap db key show
+      DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:?required}@postgres:5432/context
       # Both turn on sensitive records.
       MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
       MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
