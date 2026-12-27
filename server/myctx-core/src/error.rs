@@ -562,7 +562,162 @@ impl_from_validation_error!(
 
 #[cfg(test)]
 mod tests {
-    use super::ErrorCode;
+    use myctx_types::UsernameError;
+
+    use super::{AppError, ErrorCode};
+
+    #[test]
+    fn app_error_neutral_accessors_cover_all_variants_and_hide_internal_causes() {
+        let details = serde_json::json!({ "field": "title" });
+        let cases: Vec<(AppError, ErrorCode, &str, Option<serde_json::Value>)> = vec![
+            (
+                AppError::tool_with_details(
+                    ErrorCode::VersionConflict,
+                    "stale revision",
+                    details.clone(),
+                ),
+                ErrorCode::VersionConflict,
+                "stale revision",
+                Some(details),
+            ),
+            (
+                AppError::from(UsernameError::InvalidCharacters),
+                ErrorCode::InvalidInput,
+                "username",
+                None,
+            ),
+            (
+                AppError::BadRequest("bad input".into()),
+                ErrorCode::InvalidInput,
+                "bad input",
+                None,
+            ),
+            (
+                AppError::Unauthorized("missing token".into()),
+                ErrorCode::SpaceAccessDenied,
+                "missing token",
+                None,
+            ),
+            (
+                AppError::Forbidden("denied".into()),
+                ErrorCode::SpaceAccessDenied,
+                "denied",
+                None,
+            ),
+            (
+                AppError::NotFound("gone record".into()),
+                ErrorCode::NotFound,
+                "gone record",
+                None,
+            ),
+            (
+                AppError::Gone("expired".into()),
+                ErrorCode::NotFound,
+                "expired",
+                None,
+            ),
+            (
+                AppError::Conflict("duplicate".into()),
+                ErrorCode::ExternalKeyConflict,
+                "duplicate",
+                None,
+            ),
+            (
+                AppError::PayloadTooLarge("too big".into()),
+                ErrorCode::InvalidInput,
+                "too big",
+                None,
+            ),
+            (
+                AppError::UnsupportedMediaType("wrong mime".into()),
+                ErrorCode::InvalidInput,
+                "wrong mime",
+                None,
+            ),
+            (
+                AppError::UnprocessableEntity("checksum mismatch".into()),
+                ErrorCode::InvalidInput,
+                "checksum mismatch",
+                None,
+            ),
+            (
+                AppError::TooManyRequests("slow down".into()),
+                ErrorCode::LockTimeout,
+                "slow down",
+                None,
+            ),
+            (
+                AppError::ServiceUnavailable("busy".into()),
+                ErrorCode::QueryTimeout,
+                "busy",
+                None,
+            ),
+            (
+                AppError::BadGateway("upstream timeout".into()),
+                ErrorCode::QueryTimeout,
+                "upstream timeout",
+                None,
+            ),
+            (
+                AppError::Database(sqlx::Error::Protocol("secret pg detail".into())),
+                ErrorCode::InternalError,
+                "An internal server error occurred.",
+                None,
+            ),
+            (
+                AppError::Io(std::io::Error::other("secret disk path")),
+                ErrorCode::InternalError,
+                "An internal server error occurred.",
+                None,
+            ),
+            (
+                AppError::Internal(anyhow::anyhow!("secret internal trace")),
+                ErrorCode::InternalError,
+                "An internal server error occurred.",
+                None,
+            ),
+        ];
+
+        // Exhaustiveness guard: adding a new `AppError` variant fails compilation here.
+        let verify_variant = |err: &AppError| match err {
+            AppError::Tool { .. }
+            | AppError::Validation(_)
+            | AppError::BadRequest(_)
+            | AppError::Unauthorized(_)
+            | AppError::Forbidden(_)
+            | AppError::NotFound(_)
+            | AppError::Gone(_)
+            | AppError::Conflict(_)
+            | AppError::PayloadTooLarge(_)
+            | AppError::UnsupportedMediaType(_)
+            | AppError::UnprocessableEntity(_)
+            | AppError::TooManyRequests(_)
+            | AppError::ServiceUnavailable(_)
+            | AppError::BadGateway(_)
+            | AppError::Database(_)
+            | AppError::Io(_)
+            | AppError::Internal(_) => {}
+        };
+
+        assert_eq!(cases.len(), 17);
+        cases
+            .into_iter()
+            .for_each(|(err, expected_code, expected_msg, expected_details)| {
+                verify_variant(&err);
+                assert_eq!(err.code(), expected_code);
+                let msg = err.public_message();
+                if matches!(err, AppError::Validation(_)) {
+                    assert!(msg.contains(expected_msg), "got {msg:?}");
+                } else {
+                    assert_eq!(msg.as_ref(), expected_msg);
+                }
+                assert!(
+                    !msg.contains("secret"),
+                    "hidden internal cause leaked: {msg:?}"
+                );
+                assert_eq!(err.details(), expected_details.as_ref());
+            });
+    }
 
     #[test]
     fn error_code_slugs_and_mcp_json_match_expected_wire_values() -> anyhow::Result<()> {

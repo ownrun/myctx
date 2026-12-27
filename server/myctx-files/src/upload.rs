@@ -3,7 +3,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use myctx_blobs::BlobStore;
 use myctx_config::FilesConfig;
-use myctx_core::db::{DbPools, TxContext, add_blob, roll_back};
+use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
@@ -324,29 +324,27 @@ pub struct CommitUploadParams {
 ///
 /// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
 /// contents while they are published.
-pub async fn commit_staged_upload(
+pub async fn commit_direct_upload(
     pools: &DbPools,
     write_ctx: &TxContext,
     params: CommitUploadParams,
     staged: BlobPutResult,
-    reserved: Option<VersionUuid>,
+) -> Result<UploadedFileResult, AppError> {
+    commit_upload(pools, write_ctx, params, staged, UploadOrigin::Direct).await
+}
+
+pub async fn commit_multipart_upload(
+    pools: &DbPools,
+    write_ctx: &TxContext,
+    params: CommitUploadParams,
+    staged: BlobPutResult,
+    version: VersionUuid,
 ) -> Result<UploadedFileResult, UploadError> {
-    let Some(version) = reserved else {
-        return commit_upload(pools, write_ctx, params, staged, UploadOrigin::Direct)
-            .await
-            .map_err(UploadError::App);
-    };
-    let mut tx = pools.begin_user_tx(write_ctx).await?;
-    let published = match publish_multipart_upload(&mut tx, params, staged, version).await {
-        Ok(val) => {
-            tx.commit().await.map_err(AppError::from_sqlx)?;
-            val
-        }
-        Err(err) => {
-            roll_back(tx).await;
-            return Err(err);
-        }
-    };
+    let published = pools
+        .with_user_tx_err(write_ctx, move |tx| {
+            Box::pin(publish_multipart_upload(tx, params, staged, version))
+        })
+        .await?;
     pools.wake_file_indexing();
     Ok(published)
 }
@@ -383,8 +381,7 @@ async fn publish_multipart_upload(
         .bind(version.as_uuid())
         .bind(staged.blob_ref.to_uri())
         .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
+        .await?;
     if !publishable {
         return Err(UploadError::coded(
             UploadErrorCode::UploadAborted,
@@ -587,7 +584,7 @@ pub async fn store_direct_upload(
     )
     .with_credential_id(auth.credential_id.clone());
     write_ctx.secret_client.clone_from(&auth.secret_client);
-    let result = commit_upload(
+    let result = commit_direct_upload(
         pools,
         &write_ctx,
         CommitUploadParams {
@@ -597,7 +594,6 @@ pub async fn store_direct_upload(
             mime_type,
         },
         staged,
-        UploadOrigin::Direct,
     )
     .await?;
 

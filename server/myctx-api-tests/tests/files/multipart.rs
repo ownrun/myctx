@@ -14,7 +14,7 @@ use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller, UploadError, UploadErrorCode,
-    commit_staged_upload, run_keys_drain_uploads,
+    commit_multipart_upload, run_keys_drain_uploads,
 };
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
@@ -1603,7 +1603,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .await?;
 
     // 5b. Sweeper commits `abort_requested` on expired `object_committed` -> late publisher calling
-    // `commit_staged_upload` sees `context.assert_upload_publishable == false` -> rolls back
+    // `commit_multipart_upload` sees `context.assert_upload_publishable == false` -> rolls back
     // INSERT with `409 UPLOAD_ABORTED` -> sweeper deletes S3 object cleanly!
     let payload_5b = make_pdf_payload(5 * MIB, 0x82);
     let init_5b: Value = env
@@ -1720,7 +1720,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         Some("late publisher race test".to_string()),
         env.pools.default_statement_timeout(),
     );
-    let late_res = commit_staged_upload(
+    let late_res = commit_multipart_upload(
         &env.pools,
         &write_ctx,
         CommitUploadParams {
@@ -1740,7 +1740,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
             size_bytes: payload_5b.len() as u64,
             stored_size_bytes: None,
         },
-        Some(myctx_types::VersionUuid::from_non_nil(file_5b_id)?),
+        myctx_types::VersionUuid::from_non_nil(file_5b_id)?,
     )
     .await;
     match late_res {

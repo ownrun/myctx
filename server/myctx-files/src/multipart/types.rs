@@ -635,7 +635,7 @@ pub fn map_s3_upload_part_error(err: S3Error) -> UploadError {
     }
 }
 
-/// Classify whether a `commit_staged_upload` error is a definite business rejection
+/// Classify whether a `commit_multipart_upload` error is a definite business rejection
 /// (safe to transition `object_committed -> abort_requested` under advisory lock after verifying
 /// `mcp.check_file_published == false`) vs an uncertain/transient DB error (MUST preserve
 /// `object_committed` and NEVER delete the S3 object!). An approval that ended is not definite: the person can give

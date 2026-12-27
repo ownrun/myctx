@@ -226,7 +226,7 @@ pub struct MultipartUploadOpts<'a> {
     pub delete_staged_blob_on_error: bool,
 }
 
-/// Parsed and staged upload, ready for [`commit_staged_upload`].
+/// Parsed and staged upload, ready for [`commit_direct_upload`].
 pub struct ParsedUpload {
     pub filename: String,
     pub mime_type: String,

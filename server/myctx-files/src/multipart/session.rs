@@ -32,7 +32,7 @@ use crate::capability::FileLinks;
 use crate::error::{UploadError, UploadErrorCode};
 use crate::security::extract_and_validate_filename;
 use crate::upload::{
-    CommitUploadParams, UploadPlace, UploadedFileResult, commit_staged_upload, uploaded_file,
+    CommitUploadParams, UploadPlace, UploadedFileResult, commit_multipart_upload, uploaded_file,
 };
 
 impl FileTransfers {
@@ -529,12 +529,7 @@ impl FileTransfers {
         }
         .await;
         let (result, commit_sent) = match opening {
-            Ok(tx) => (
-                tx.commit()
-                    .await
-                    .map_err(|err| UploadError::App(AppError::from_sqlx(err))),
-                true,
-            ),
+            Ok(tx) => (tx.commit().await.map_err(UploadError::from), true),
             Err(err) => (Err(err), false),
         };
         if let Err(error) = result {
@@ -1299,7 +1294,7 @@ impl FileTransfers {
 
         write_ctx.secret_client.clone_from(&caller.client);
 
-        let commit_res = commit_staged_upload(
+        let commit_res = commit_multipart_upload(
             &self.pools,
             &write_ctx,
             CommitUploadParams {
@@ -1317,7 +1312,7 @@ impl FileTransfers {
                 size_bytes: total_size_bytes,
                 stored_size_bytes: None,
             },
-            Some(session.file_id),
+            session.file_id,
         )
         .await;
 

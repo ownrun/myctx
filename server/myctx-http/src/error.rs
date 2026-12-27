@@ -108,18 +108,13 @@ impl HttpError for UploadError {
     }
 
     fn into_response(self) -> Response {
+        let status = self.status_code();
         match self {
             Self::Coded {
                 code,
                 message,
                 details,
             } => {
-                let status = match code.kind() {
-                    UploadErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
-                    UploadErrorKind::Conflict => StatusCode::CONFLICT,
-                    UploadErrorKind::LimitExceeded => StatusCode::TOO_MANY_REQUESTS,
-                    UploadErrorKind::ChecksumMismatch => StatusCode::UNPROCESSABLE_ENTITY,
-                };
                 let code = serde_json::json!(code);
                 let mut err_obj = serde_json::Map::new();
                 err_obj.insert("code".to_string(), code.clone());
@@ -159,6 +154,7 @@ mod tests {
         let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
         for respond in [
             HttpError::into_response as fn(AppError) -> Response,
+            |err: AppError| UploadError::App(err).into_response(),
             crate::http::app_error_response,
         ] {
             let (mut logs, writer) = std::io::pipe()?;
@@ -168,6 +164,7 @@ mod tests {
                 .finish();
             let err = AppError::Internal(anyhow::anyhow!("disk 7 offline").context("blob write"));
             let resp = tracing::subscriber::with_default(subscriber, || respond(err));
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
             let mut logged = String::new();
             logs.read_to_string(&mut logged)?;
             assert_eq!(
@@ -181,6 +178,40 @@ mod tests {
             assert!(!body.contains("disk 7"), "{body}");
             assert!(!body.contains("blob write"), "{body}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upload_details_flattening_never_overwrites_code_or_error() -> anyhow::Result<()> {
+        let err = UploadError::coded_with_details(
+            UploadErrorCode::PartAlreadyUploaded,
+            "Part has already been uploaded.",
+            serde_json::json!({
+                "code": "spoof",
+                "error": "spoof",
+                "next_part_number": 3,
+            }),
+        );
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await?;
+        let json: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(json["code"].as_str(), Some("PART_ALREADY_UPLOADED"));
+        assert_eq!(json["next_part_number"].as_u64(), Some(3));
+        assert_eq!(
+            json["error"]["code"].as_str(),
+            Some("PART_ALREADY_UPLOADED")
+        );
+        assert_eq!(
+            json["error"]["message"].as_str(),
+            Some("Part has already been uploaded.")
+        );
+        assert_eq!(json["error"]["details"]["code"].as_str(), Some("spoof"));
+        assert_eq!(json["error"]["details"]["error"].as_str(), Some("spoof"));
+        assert_eq!(
+            json["error"]["details"]["next_part_number"].as_u64(),
+            Some(3)
+        );
         Ok(())
     }
 

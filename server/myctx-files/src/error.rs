@@ -145,3 +145,135 @@ impl_from_validation_error!(
     ShortDescriptionError,
     UploadFilenameError,
 );
+
+#[cfg(test)]
+mod tests {
+    use myctx_core::error::AppError;
+
+    use super::{UploadError, UploadErrorCode, UploadErrorKind};
+
+    #[test]
+    fn upload_error_codes_map_to_expected_kinds_and_wire_names() -> anyhow::Result<()> {
+        use UploadErrorCode::*;
+
+        let cases = [
+            (
+                AlreadyCommitted,
+                UploadErrorKind::Conflict,
+                "ALREADY_COMMITTED",
+            ),
+            (
+                ChecksumMismatch,
+                UploadErrorKind::ChecksumMismatch,
+                "CHECKSUM_MISMATCH",
+            ),
+            (
+                CompletionInProgress,
+                UploadErrorKind::Conflict,
+                "COMPLETION_IN_PROGRESS",
+            ),
+            (
+                GenerationRevoked,
+                UploadErrorKind::Conflict,
+                "GENERATION_REVOKED",
+            ),
+            (
+                IncompleteUpload,
+                UploadErrorKind::InvalidInput,
+                "INCOMPLETE_UPLOAD",
+            ),
+            (
+                InvalidPartLength,
+                UploadErrorKind::InvalidInput,
+                "INVALID_PART_LENGTH",
+            ),
+            (
+                InvalidPartNumber,
+                UploadErrorKind::InvalidInput,
+                "INVALID_PART_NUMBER",
+            ),
+            (LeaseExpired, UploadErrorKind::Conflict, "LEASE_EXPIRED"),
+            (
+                MultipartUnsupportedStore,
+                UploadErrorKind::InvalidInput,
+                "MULTIPART_UNSUPPORTED_STORE",
+            ),
+            (
+                OutOfOrderPart,
+                UploadErrorKind::Conflict,
+                "OUT_OF_ORDER_PART",
+            ),
+            (
+                PartAlreadyUploaded,
+                UploadErrorKind::Conflict,
+                "PART_ALREADY_UPLOADED",
+            ),
+            (PartInFlight, UploadErrorKind::Conflict, "PART_IN_FLIGHT"),
+            (
+                TooManyOpenUploads,
+                UploadErrorKind::LimitExceeded,
+                "TOO_MANY_OPEN_UPLOADS",
+            ),
+            (UploadAborted, UploadErrorKind::Conflict, "UPLOAD_ABORTED"),
+            (UploadConflict, UploadErrorKind::Conflict, "UPLOAD_CONFLICT"),
+            (
+                UploadInitializing,
+                UploadErrorKind::Conflict,
+                "UPLOAD_INITIALIZING",
+            ),
+        ];
+
+        // Exhaustiveness guard: adding a new `UploadErrorCode` variant fails compilation here.
+        let verify_code = |code: UploadErrorCode| match code {
+            AlreadyCommitted
+            | ChecksumMismatch
+            | CompletionInProgress
+            | GenerationRevoked
+            | IncompleteUpload
+            | InvalidPartLength
+            | InvalidPartNumber
+            | LeaseExpired
+            | MultipartUnsupportedStore
+            | OutOfOrderPart
+            | PartAlreadyUploaded
+            | PartInFlight
+            | TooManyOpenUploads
+            | UploadAborted
+            | UploadConflict
+            | UploadInitializing => {}
+        };
+
+        assert_eq!(cases.len(), 16);
+        cases.into_iter().try_for_each(|(code, kind, wire)| {
+            verify_code(code);
+            assert_eq!(code.kind(), kind);
+            assert_eq!(serde_json::to_string(&code)?, format!("\"{wire}\""));
+            anyhow::Ok(())
+        })
+    }
+
+    #[test]
+    fn upload_error_display_and_app_conversion_preserve_messages() {
+        let coded = UploadError::coded(UploadErrorCode::UploadAborted, "Session aborted.");
+        assert_eq!(coded.to_string(), "Session aborted.");
+
+        let detailed = UploadError::coded_with_details(
+            UploadErrorCode::OutOfOrderPart,
+            "Expected part 2.",
+            serde_json::json!({ "next_part_number": 2 }),
+        );
+        assert_eq!(detailed.to_string(), "Expected part 2.");
+        assert!(matches!(
+            detailed,
+            UploadError::Coded {
+                code: UploadErrorCode::OutOfOrderPart,
+                details: Some(_),
+                ..
+            }
+        ));
+
+        let wrapped = UploadError::from(AppError::NotFound("Missing upload.".into()));
+        assert_eq!(wrapped.to_string(), "Missing upload.");
+        assert!(matches!(wrapped, UploadError::App(AppError::NotFound(_))));
+    }
+}

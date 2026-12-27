@@ -41,19 +41,19 @@ use crate::schema::uploads::{CreateUploadLinkInput, UploadFileInput};
 use crate::tools::ToolDeps;
 
 #[derive(Debug, Serialize)]
-pub struct McpErrorEnvelope {
-    pub error: McpErrorPayload,
+pub(crate) struct McpErrorEnvelope {
+    pub(crate) error: McpErrorPayload,
 }
 
 #[derive(Debug, Serialize)]
-pub struct McpErrorPayload {
-    pub code: ErrorCode,
-    pub message: String,
+pub(crate) struct McpErrorPayload {
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<Value>,
+    pub(crate) details: Option<Value>,
 }
 
-pub fn mcp_error_payload(err: &AppError) -> McpErrorEnvelope {
+pub(crate) fn mcp_error_payload(err: &AppError) -> McpErrorEnvelope {
     McpErrorEnvelope {
         error: McpErrorPayload {
             code: err.code(),

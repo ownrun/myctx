@@ -222,6 +222,13 @@ fn is_chargeable_app_error(err: &AppError) -> bool {
     )
 }
 
+fn is_chargeable_upload_error(err: &UploadError) -> bool {
+    match err {
+        UploadError::Coded { .. } => false,
+        UploadError::App(app_err) => is_chargeable_app_error(app_err),
+    }
+}
+
 impl ReservedUpload<'_> {
     /// Cancellation leaves a bounded database lease. No asynchronous work in Drop.
     pub fn run<T>(
@@ -243,14 +250,7 @@ impl ReservedUpload<'_> {
         &self,
         action: impl Future<Output = Result<T, UploadError>>,
     ) -> impl Future<Output = Result<T, UploadError>> {
-        self.run_with_progress_inner(
-            action,
-            || false,
-            |err| match err {
-                UploadError::Coded { .. } => false,
-                UploadError::App(app_err) => is_chargeable_app_error(app_err),
-            },
-        )
+        self.run_with_progress_inner(action, || false, is_chargeable_upload_error)
     }
 
     #[expect(clippy::disallowed_methods, reason = "upload claims live in mcp.*")]
@@ -357,5 +357,45 @@ impl ReservedUpload<'_> {
             "uploaded file"
         );
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use myctx_core::error::{AppError, ErrorCode};
+    use myctx_types::UsernameError;
+
+    use super::is_chargeable_upload_error;
+    use crate::error::{UploadError, UploadErrorCode};
+
+    #[test]
+    fn multipart_link_charging_excludes_coded_errors_and_charges_client_app_errors() {
+        let non_chargeable = [
+            UploadError::coded(UploadErrorCode::MultipartUnsupportedStore, "local"),
+            UploadError::coded(UploadErrorCode::TooManyOpenUploads, "limit"),
+            UploadError::coded(UploadErrorCode::UploadAborted, "aborted"),
+            UploadError::coded(UploadErrorCode::ChecksumMismatch, "mismatch"),
+            UploadError::App(AppError::Conflict("conflict".into())),
+            UploadError::App(AppError::Forbidden("forbidden".into())),
+            UploadError::App(AppError::NotFound("missing".into())),
+            UploadError::App(AppError::Gone("expired".into())),
+            UploadError::App(AppError::ServiceUnavailable("busy".into())),
+            UploadError::App(AppError::Internal(anyhow::anyhow!("boom"))),
+            UploadError::App(AppError::tool(ErrorCode::QuotaExceeded, "quota")),
+        ];
+        non_chargeable.into_iter().for_each(|err| {
+            assert!(!is_chargeable_upload_error(&err), "{err:?}");
+        });
+
+        let chargeable = [
+            UploadError::App(AppError::BadRequest("bad".into())),
+            UploadError::App(AppError::from(UsernameError::InvalidCharacters)),
+            UploadError::App(AppError::PayloadTooLarge("big".into())),
+            UploadError::App(AppError::UnsupportedMediaType("mime".into())),
+            UploadError::App(AppError::UnprocessableEntity("invalid".into())),
+        ];
+        chargeable.into_iter().for_each(|err| {
+            assert!(is_chargeable_upload_error(&err), "{err:?}");
+        });
     }
 }

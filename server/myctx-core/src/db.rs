@@ -109,6 +109,13 @@ pub struct UploadBudget {
 }
 
 impl UploadBudget {
+    pub const fn with_limits(file_bytes: Option<i64>, content_bytes: Option<i64>) -> Self {
+        Self {
+            file_bytes,
+            content_bytes,
+        }
+    }
+
     pub fn check_content(&self, title: &str, body: &str) -> Result<(), AppError> {
         if self
             .content_bytes
@@ -258,11 +265,29 @@ impl DbPools {
     }
 
     /// Execute a closure inside an explicit RLS-isolated, scope-gated user transaction on the main pool.
-    pub async fn with_user_tx<T, F>(&self, ctx: &TxContext, f: F) -> Result<T, AppError>
+    pub fn with_user_tx<T, F>(
+        &self,
+        ctx: &TxContext,
+        f: F,
+    ) -> impl Future<Output = Result<T, AppError>>
     where
         F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        run_user_tx(&self.main, ctx, self.write_policy(ctx), f).await
+        self.with_user_tx_err(ctx, f)
+    }
+
+    /// Like [`Self::with_user_tx`], allowing the transaction body to return a typed error that
+    /// converts from [`AppError`].
+    pub fn with_user_tx_err<T, E, F>(
+        &self,
+        ctx: &TxContext,
+        f: F,
+    ) -> impl Future<Output = Result<T, E>>
+    where
+        E: From<AppError>,
+        F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, E>>,
+    {
+        run_user_tx_err(&self.main, ctx, self.write_policy(ctx), f)
     }
 
     /// Like `with_user_tx`, for work that borrows from its caller. Dropping the transaction rolls back.
@@ -574,14 +599,27 @@ async fn begin_user_tx(
     }
 }
 
-async fn run_user_tx<T, F>(
+fn run_user_tx<T, F>(
     pool: &PgPool,
     ctx: &TxContext,
     quota_policy: &str,
     f: F,
-) -> Result<T, AppError>
+) -> impl Future<Output = Result<T, AppError>>
 where
     F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, AppError>>,
+{
+    run_user_tx_err(pool, ctx, quota_policy, f)
+}
+
+async fn run_user_tx_err<T, E, F>(
+    pool: &PgPool,
+    ctx: &TxContext,
+    quota_policy: &str,
+    f: F,
+) -> Result<T, E>
+where
+    E: From<AppError>,
+    F: for<'c> FnOnce(&'c mut Transaction<'_, Postgres>) -> BoxFuture<'c, Result<T, E>>,
 {
     let mut tx = begin_user_tx(pool, ctx, quota_policy).await?;
     let result = f(&mut tx).await;
