@@ -200,12 +200,15 @@ impl SourceSyncEngine {
     }
 
     fn read_ctx(&self, auth: &AuthUser) -> TxContext {
-        TxContext::read_only(
-            auth.user_id,
-            auth.scopes.clone(),
-            auth.actor.clone(),
-            self.pools.default_statement_timeout(),
-        )
+        TxContext {
+            secret_client: auth.secret_client.clone(),
+            ..TxContext::read_only(
+                auth.user_id,
+                auth.scopes.clone(),
+                auth.actor.clone(),
+                self.pools.default_statement_timeout(),
+            )
+        }
         .with_credential_id(auth.credential_id.clone())
     }
 
@@ -254,22 +257,17 @@ impl SourceSyncEngine {
             &'c mut sqlx::Transaction<'_, sqlx::Postgres>,
         ) -> BoxFuture<'c, Result<T, AppError>>,
     {
-        let statement_timeout = self.pools.default_statement_timeout();
         let ctx = match actor {
-            SyncActor::User(auth) => TxContext::read_write(
-                auth.user_id,
-                auth.scopes.clone(),
-                auth.actor.clone(),
-                Some(reason),
-                statement_timeout,
-            )
-            .with_credential_id(auth.credential_id.clone()),
+            SyncActor::User(auth) => TxContext {
+                reason: Some(reason),
+                ..self.write_ctx(auth)
+            },
             SyncActor::Scheduler { owner, scopes } => TxContext::read_write(
                 owner,
                 scopes,
                 "email-sync".into(),
                 Some(reason),
-                statement_timeout,
+                self.pools.default_statement_timeout(),
             ),
         };
         self.pools.with_user_tx(&ctx, f).await

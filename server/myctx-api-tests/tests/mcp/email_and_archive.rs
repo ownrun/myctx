@@ -197,7 +197,7 @@ pub async fn on_demand_email(
     assert_eq!(imp1["kind"], "imap");
     assert_eq!(imp1["outcome"], "created");
     assert_eq!(imp1["space"], env.alice_space);
-    assert_eq!(imp1["attachments_saved"], 1);
+    assert_eq!(json_arr(&imp1, "file_ids")?.len(), 1);
     assert_eq!(imp1["link_added"], true);
     let imported_email_document_id = json_str(&imp1, "document_id")?.to_string();
 
@@ -249,16 +249,13 @@ pub async fn on_demand_email(
             .starts_with("thread:")
     );
 
-    // A reply imports the thread again. The attachment that became secret must not come back
+    // A reply imports the thread again. The attachment that became sensitive must not come back
     // as an ordinary file, which any assistant could open.
     let thread_id = json_str(&imp_thread, "document_id")?;
     let thread_url = format!("/api/content/records/{thread_id}");
     let detail = alice_web.get_json(&thread_url).await?;
     let receipt = json_str(&json_arr(&detail, "files")?[0], "id")?.to_string();
-    let protection = format!("/api/content/files/{receipt}/protection");
-    alice_web
-        .put_status(&protection, json!({"is_secret":true}), StatusCode::OK)
-        .await?;
+    alice_web.set_sensitive(&receipt, true).await?;
     let reply = env
         .tool_ok(
             alice_jwt,
@@ -275,16 +272,14 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(reply["document_id"], thread_id);
-    assert_eq!(reply["attachments_saved"], 0);
+    assert_eq!(json_arr(&reply, "file_ids")?.len(), 0);
     let detail = alice_web.get_json(&thread_url).await?;
     assert!(json_str(&detail, "body")?.contains("REPLY-204"));
     let files = json_arr(&detail, "files")?;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["id"], receipt);
-    assert_eq!(files[0]["is_secret"], true);
-    alice_web
-        .put_status(&protection, json!({"is_secret":false}), StatusCode::OK)
-        .await?;
+    assert_eq!(files[0]["sensitive"], true);
+    alice_web.set_sensitive(&receipt, false).await?;
 
     // 13.4 Idempotent re-import
     let searched2 = env
@@ -319,7 +314,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(imp2["outcome"], "existing");
     assert_eq!(imp2["document_id"], imported_email_document_id);
-    assert_eq!(imp2["attachments_saved"], 0);
+    assert_eq!(json_arr(&imp2, "file_ids")?.len(), 0);
     assert_eq!(imp2["link_added"], true);
 
     let imp_got2 = env
@@ -373,7 +368,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(imp_arch["outcome"], "archived_skip");
     assert_eq!(imp_arch["document_id"], imported_email_document_id);
-    assert_eq!(imp_arch["attachments_saved"], 0);
+    assert_eq!(json_arr(&imp_arch, "file_ids")?.len(), 0);
 
     // 13.6 UIDVALIDITY mismatch returns clean conflict error
     let bad_uv_get = env
@@ -621,7 +616,7 @@ pub async fn on_demand_email(
         .await?;
     assert_eq!(reference["outcome"], "created");
     assert_eq!(reference["pdf_saved"], false);
-    assert_eq!(reference["attachments_saved"], 1);
+    assert_eq!(json_arr(&reference, "file_ids")?.len(), 1);
     env.tool_ok(
         alice_jwt,
         "manage_source",
@@ -1192,7 +1187,7 @@ pub async fn on_demand_email(
             let got = env
                 .tool_ok(&jwt, "get_document", json!({ "id": id }))
                 .await?;
-            Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["version"].clone()))
+            Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["revision"].clone()))
         }
     };
 
@@ -1229,11 +1224,14 @@ pub async fn on_demand_email(
     assert_eq!(thread_body(alice_jwt).await?, before);
 
     // An import that waits for someone's edit must not overwrite it.
-    let mut edit = env.ephemeral_admin_pool.begin().await?;
-    sqlx::query("UPDATE context.records SET body = body || ' EDITED' WHERE id = $1::uuid")
-        .bind(&thread_id)
-        .execute(&mut *edit)
-        .await?;
+    let mut edit = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.save_record(id, revision, starts_on, ends_on, p_body => body || ' EDITED')
+         FROM context.active_documents WHERE id = $1::uuid",
+    )
+    .bind(&thread_id)
+    .execute(&mut *edit)
+    .await?;
     let commit_once_blocked = async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT FROM pg_stat_activity
@@ -1255,7 +1253,7 @@ pub async fn on_demand_email(
                     "thread_messages": thread_msgs(&[202, 203, 204, 205]),
                     "reason": "add a reply while the record is edited"
                 }),
-                "EXTERNAL_KEY_CONFLICT",
+                "VERSION_CONFLICT",
             )
         )
     })
@@ -1276,7 +1274,7 @@ pub async fn on_demand_email(
         }),
     )
     .await?;
-    let (_, version_before) = thread_body(alice_jwt).await?;
+    let (_, revision_before) = thread_body(alice_jwt).await?;
     let refused = env
         .tool_err(
             alice_jwt,
@@ -1290,9 +1288,9 @@ pub async fn on_demand_email(
         )
         .await?;
     assert!(json_str(&refused["error"], "message")?.contains("Confirm with the user"));
-    let (bob_body, version_after) = thread_body(bob_jwt).await?;
+    let (bob_body, revision_after) = thread_body(bob_jwt).await?;
     assert!(!bob_body.contains("PRIVATE-REPLY-205"));
-    assert_eq!(version_after, version_before);
+    assert_eq!(revision_after, revision_before);
 
     env.tool_ok(
         alice_jwt,
@@ -1305,14 +1303,14 @@ pub async fn on_demand_email(
         }),
     )
     .await?;
-    let (_, version_unshared) = thread_body(alice_jwt).await?;
+    let (_, revision_unshared) = thread_body(alice_jwt).await?;
     env.tool_ok(
         alice_jwt,
         "manage_document",
         json!({
             "action": "move_space",
             "id": thread_id,
-            "expected_revision": version_unshared,
+            "expected_revision": revision_unshared,
             "target_space": "family",
             "reason": "keep the thread in the family circle"
         }),
@@ -1343,7 +1341,7 @@ pub async fn on_demand_email(
         )
         .await?;
     assert_eq!(merged_family["outcome"], "existing");
-    let (bob_body, version_family) = thread_body(bob_jwt).await?;
+    let (bob_body, revision_family) = thread_body(bob_jwt).await?;
     assert!(bob_body.contains("PRIVATE-REPLY-205"));
 
     // Restore the thread to Alice's space for later flows.
@@ -1353,7 +1351,7 @@ pub async fn on_demand_email(
         json!({
             "action": "move_space",
             "id": thread_id,
-            "expected_revision": version_family,
+            "expected_revision": revision_family,
             "target_space": env.alice_space,
             "reason": "restore the thread for later flows"
         }),

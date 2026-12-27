@@ -158,7 +158,6 @@ impl SourceSyncEngine {
             auth,
             &prepared.external_key,
             &common,
-            true,
             "document",
             None,
         )
@@ -174,6 +173,7 @@ impl SourceSyncEngine {
                 external_uri: prepared.external_uri,
                 pdf_saved: false,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added: false,
             }),
             ImportPreflight::Existing { id, space, title } => {
@@ -201,14 +201,15 @@ impl SourceSyncEngine {
                     external_uri: prepared.external_uri,
                     pdf_saved: false,
                     file_ids: Vec::new(),
+                    attachments_not_allowed: 0,
                     link_added,
                 })
             }
-            ImportPreflight::ReadyToCreate { can_access_vault }
+            ImportPreflight::ReadyToCreate { can_add_files }
             | ImportPreflight::ReadyToUpdate {
-                can_access_vault, ..
+                can_add_files, ..
             } => {
-                let (pdf, filename) = if can_access_vault && effective_save_pdf {
+                let (pdf, filename) = if can_add_files && effective_save_pdf {
                     let downloaded = self
                         .paperless
                         .download_document_pdf(
@@ -241,7 +242,7 @@ impl SourceSyncEngine {
                     external_key: prepared.external_key,
                     external_uri: prepared.external_uri,
                     filename,
-                    can_access_vault,
+                    can_add_files,
                     pdf,
                     link: common.link_spec,
                 };
@@ -305,7 +306,7 @@ struct OnDemandPaperlessInsert {
     external_key: ExternalKey,
     external_uri: String,
     filename: String,
-    can_access_vault: bool,
+    can_add_files: bool,
     pdf: Option<BlobPutResult>,
     link: Option<ImportLink>,
 }
@@ -337,6 +338,7 @@ async fn insert_on_demand_paperless_in_tx(
                 external_uri: payload.external_uri,
                 pdf_saved: false,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added: false,
             });
         }
@@ -355,6 +357,7 @@ async fn insert_on_demand_paperless_in_tx(
                 external_uri: payload.external_uri,
                 pdf_saved: false,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added,
             });
         }
@@ -363,7 +366,7 @@ async fn insert_on_demand_paperless_in_tx(
 
     let mut file_ids = Vec::new();
     let mut pdf_saved = false;
-    if payload.can_access_vault {
+    if payload.can_add_files {
         if let Some(pdf) = &payload.pdf {
             add_blob(tx, pdf).await?;
         }
@@ -421,6 +424,7 @@ async fn insert_on_demand_paperless_in_tx(
         external_uri: payload.external_uri,
         pdf_saved,
         file_ids,
+        attachments_not_allowed: usize::from(!payload.can_add_files),
         link_added,
     })
 }

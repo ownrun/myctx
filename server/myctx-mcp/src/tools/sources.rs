@@ -585,6 +585,7 @@ pub async fn import_source_document(
                     external_uri: None,
                     pdf_saved: None,
                     file_ids: outcome.file_ids,
+                    attachments_not_allowed: outcome.attachments_not_allowed,
                     link_added: outcome.link_added,
                     messages_imported: Some(outcome.messages_imported),
                 })
@@ -634,6 +635,7 @@ pub async fn import_source_document(
                     external_uri: None,
                     pdf_saved: None,
                     file_ids: outcome.file_ids,
+                    attachments_not_allowed: outcome.attachments_not_allowed,
                     link_added: outcome.link_added,
                     messages_imported: None,
                 })
@@ -682,6 +684,7 @@ pub async fn import_source_document(
                 external_uri: Some(outcome.external_uri),
                 pdf_saved: Some(outcome.pdf_saved),
                 file_ids: outcome.file_ids,
+                attachments_not_allowed: outcome.attachments_not_allowed,
                 link_added: outcome.link_added,
                 messages_imported: None,
             })

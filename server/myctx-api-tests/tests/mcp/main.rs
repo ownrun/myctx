@@ -4,6 +4,7 @@ mod console_circles_api;
 mod console_reads;
 mod core_flows;
 mod email_and_archive;
+mod imports;
 mod protocol;
 mod reading;
 mod saving;
@@ -236,6 +237,21 @@ async fn on_demand_imports() -> Result<()> {
         email_and_archive::on_demand_email(env, &alice, &env.bob_jwt()?, &dossier, &exhibit).await
     })
     .await
+}
+
+#[tokio::test]
+async fn sync_after_deleting() -> Result<()> {
+    with_server(async |env| imports::sync_after_deleting(env).await).await
+}
+
+#[tokio::test]
+async fn known_conversations() -> Result<()> {
+    with_server(async |env| imports::known_conversations(env).await).await
+}
+
+#[tokio::test]
+async fn assistants_that_import() -> Result<()> {
+    with_server(async |env| imports::assistants_that_import(env).await).await
 }
 
 #[tokio::test]

@@ -8,8 +8,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuditReason, AuthScope, BlobPutResult, ExternalKey, ImapFolder, ImapUid, RecordPrefix,
-    RecordUuid, SourceUuid, SpaceName, Username,
+    AuditReason, AuthScope, BlobPutResult, ExternalKey, ImapFolder, ImapUid, RecordLevel,
+    RecordPrefix, RecordUuid, SourceUuid, SpaceName,
 };
 use sqlx::Row;
 use sqlx::types::Uuid;
@@ -78,10 +78,6 @@ impl SourceSyncEngine {
             .as_deref()
             .map(normalize_attachment_indices)
             .transpose()?;
-        let effective_save_attachments = match normalized_attachment_indices.as_deref() {
-            Some(indices) => !indices.is_empty(),
-            None => req.save_attachments.unwrap_or(true),
-        };
 
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
         let fetched = self
@@ -127,7 +123,6 @@ impl SourceSyncEngine {
             auth,
             &prepared.external_key,
             &common,
-            !prepared.attachments.is_empty(),
             "email",
             None,
         )
@@ -141,6 +136,7 @@ impl SourceSyncEngine {
                 title,
                 external_key: prepared.external_key,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added: false,
             }),
             ImportPreflight::Existing { id, space, title } => {
@@ -166,12 +162,13 @@ impl SourceSyncEngine {
                     title,
                     external_key: prepared.external_key,
                     file_ids: Vec::new(),
+                    attachments_not_allowed: 0,
                     link_added,
                 })
             }
-            ImportPreflight::ReadyToCreate { can_access_vault }
+            ImportPreflight::ReadyToCreate { can_add_files }
             | ImportPreflight::ReadyToUpdate {
-                can_access_vault, ..
+                can_add_files, ..
             } => {
                 // Stage attachments AFTER preflight succeeds (zero orphan blobs on denied/existing imports)
                 let clear_key = prepared.external_key.clone();
@@ -181,7 +178,7 @@ impl SourceSyncEngine {
                         source.id,
                         common,
                         prepared,
-                        can_access_vault && effective_save_attachments,
+                        can_add_files,
                         std::slice::from_ref(&clear_key),
                     )
                     .await?;
@@ -246,7 +243,6 @@ impl SourceSyncEngine {
             reason,
         } = req.options;
         let common = CommonImportParams::new(auth, space, prefix, link, reason)?;
-        let effective_save_attachments = req.save_attachments.unwrap_or(true);
 
         let (source, imap_cfg, creds) = self.load_enabled_user_source(auth, req.source_id).await?;
         let fetched_messages = self
@@ -302,7 +298,6 @@ impl SourceSyncEngine {
             auth,
             &prepared.document.external_key,
             &common,
-            !prepared.document.attachments.is_empty(),
             "email thread",
             Some(prepared.member_external_keys.clone()),
         )
@@ -319,6 +314,7 @@ impl SourceSyncEngine {
                 title,
                 external_key: prepared.document.external_key,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added: false,
                 messages_imported: 0,
             }),
@@ -345,6 +341,7 @@ impl SourceSyncEngine {
                     title,
                     external_key: prepared.document.external_key,
                     file_ids: Vec::new(),
+                    attachments_not_allowed: 0,
                     link_added,
                     messages_imported: 0,
                 })
@@ -352,14 +349,15 @@ impl SourceSyncEngine {
             ImportPreflight::ReadyToUpdate {
                 id,
                 revision,
-                can_access_vault,
+                can_add_files,
             } => {
+                let attachments_not_allowed = refused(can_add_files, &prepared.document);
                 let staged = stage_attachments_for_import(
                     self,
                     &self.read_ctx(auth),
                     &mut prepared.document,
                     UploadTarget::Edit(id),
-                    can_access_vault && effective_save_attachments,
+                    can_add_files,
                 )
                 .await?;
                 let payload = ExistingThreadUpdate {
@@ -371,6 +369,7 @@ impl SourceSyncEngine {
                     starts_on: prepared.document.starts_on,
                     external_key: prepared.document.external_key,
                     attachments: staged,
+                    attachments_not_allowed,
                     link: common.link_spec,
                     messages_imported: message_count,
                 };
@@ -408,14 +407,14 @@ impl SourceSyncEngine {
                 .await;
                 Ok(outcome)
             }
-            ImportPreflight::ReadyToCreate { can_access_vault } => {
+            ImportPreflight::ReadyToCreate { can_add_files } => {
                 let base_outcome = self
                     .stage_and_insert_on_demand_email(
                         auth,
                         source.id,
                         common,
                         prepared.document,
-                        can_access_vault && effective_save_attachments,
+                        can_add_files,
                         &member_keys,
                     )
                     .await?;
@@ -432,6 +431,7 @@ impl SourceSyncEngine {
                     title: base_outcome.title,
                     external_key: base_outcome.external_key,
                     file_ids: base_outcome.file_ids,
+                    attachments_not_allowed: base_outcome.attachments_not_allowed,
                     link_added: base_outcome.link_added,
                     messages_imported,
                 };
@@ -466,15 +466,16 @@ impl SourceSyncEngine {
         source_id: SourceUuid,
         common: CommonImportParams,
         mut document: PreparedEmailDocument,
-        should_stage: bool,
+        can_add_files: bool,
         clear_keys: &[S],
     ) -> Result<ImportEmailOutcome, AppError> {
+        let attachments_not_allowed = refused(can_add_files, &document);
         let staged = stage_attachments_for_import(
             self,
             &self.read_ctx(auth),
             &mut document,
             UploadTarget::NewDocument,
-            should_stage,
+            can_add_files,
         )
         .await?;
         let payload = OnDemandEmailInsert {
@@ -486,6 +487,7 @@ impl SourceSyncEngine {
             starts_on: document.starts_on,
             external_key: document.external_key,
             attachments: staged,
+            attachments_not_allowed,
             link: common.link_spec,
         };
         let outcome = self
@@ -515,20 +517,32 @@ impl SourceSyncEngine {
     }
 }
 
+/// How many attachments an import leaves out because the caller may not add files there.
+fn refused(can_add_files: bool, document: &PreparedEmailDocument) -> usize {
+    if can_add_files {
+        0
+    } else {
+        document.attachments.len()
+    }
+}
+
 pub async fn preflight_import(
     engine: &SourceSyncEngine,
     auth: &AuthUser,
     external_key: &ExternalKey,
     common: &CommonImportParams,
-    check_vault: bool,
     document_label: &'static str,
     thread_member_keys: Option<Vec<String>>,
 ) -> Result<ImportPreflight, AppError> {
-    let preflight_ctx = engine.read_ctx(auth);
+    // An approved read of a sensitive thread is logged.
+    let preflight_ctx = if thread_member_keys.is_some() {
+        engine.write_ctx(auth)
+    } else {
+        engine.read_ctx(auth)
+    };
     let pf_key = external_key.clone();
     let pf_space = common.target_space.clone();
     let link_to_id = common.link_spec.as_ref().map(|link| link.to_id);
-    let pf_role = auth.db_role.clone();
     engine.pools
         .with_user_tx(&preflight_ctx, move |tx| {
             Box::pin(async move {
@@ -543,30 +557,28 @@ pub async fn preflight_import(
                         });
                     }
                     if let Some(to_id) = link_to_id {
-                        verify_existing_document_link_in_tx(
-                            tx,
-                            existing.id,
-                            existing.my_access,
-                            to_id,
-                            document_label,
-                        )
-                        .await?;
+                        existing.check_edit(document_label)?;
+                        if to_id == existing.id {
+                            return Err(AppError::tool(
+                                ErrorCode::InvalidInput,
+                                "Cannot link a document to itself.",
+                            ));
+                        }
+                        verify_link_target_exists_in_tx(tx, to_id).await?;
                     }
                     if let Some(member_keys) = thread_member_keys {
-                        let covered = existing
-                            .thread_header
-                            .as_deref()
-                            .map(parse_thread_message_keys_from_header)
-                            .unwrap_or_default();
+                        // Without the text nobody knows which messages are new.
+                        let Some(header) = existing.thread_header.as_deref() else {
+                            return Err(AppError::approval_required(
+                                &[existing.id],
+                                RecordLevel::Edit,
+                            ));
+                        };
+                        let covered = parse_thread_message_keys_from_header(header);
                         let has_new_members = !covered.is_empty()
                             && member_keys.iter().any(|k| !covered.contains(k));
                         if has_new_members {
-                            if existing.my_access < 2 {
-                                return Err(AppError::tool(
-                                    ErrorCode::WriteAccessDenied,
-                                    "You have read-only access to the existing imported email thread and cannot update it with new replies.",
-                                ));
-                            }
+                            existing.check_edit(document_label)?;
                             // A sender can steer a new conversation onto an old thread key, so
                             // only merge when every reader of the record can read the destination.
                             if document_has_readers_outside_space_in_tx(tx, existing.id, &pf_space)
@@ -584,15 +596,11 @@ pub async fn preflight_import(
                                     existing.title, existing.space
                                 )));
                             }
-                            let can_access_vault = if check_vault {
-                                can_add_files_in_tx(tx).await?
-                            } else {
-                                false
-                            };
+                            let can_add_files = may_add_files(tx, &existing.space).await?;
                             return Ok(ImportPreflight::ReadyToUpdate {
                                 id: existing.id,
                                 revision: existing.revision,
-                                can_access_vault,
+                                can_add_files,
                             });
                         }
                     }
@@ -602,15 +610,17 @@ pub async fn preflight_import(
                         title: existing.title,
                     });
                 }
-                let can_access_vault = verify_new_document_preflight_in_tx(
-                    tx,
-                    &pf_space,
-                    &pf_role,
-                    link_to_id,
-                    check_vault,
-                )
-                .await?;
-                Ok(ImportPreflight::ReadyToCreate { can_access_vault })
+                // Ask before anything is stored.
+                sqlx::query("SELECT context.check_may_add('document', $1, false)")
+                    .bind(pf_space.as_str())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                if let Some(to_id) = link_to_id {
+                    verify_link_target_exists_in_tx(tx, to_id).await?;
+                }
+                let can_add_files = may_add_files(tx, &pf_space).await?;
+                Ok(ImportPreflight::ReadyToCreate { can_add_files })
             })
         })
         .await
@@ -621,10 +631,10 @@ pub async fn stage_attachments_for_import(
     ctx: &TxContext,
     document: &mut PreparedEmailDocument,
     target: UploadTarget,
-    should_stage: bool,
+    can_add_files: bool,
 ) -> Result<Vec<StagedAttachment>, AppError> {
     let attachments = std::mem::take(&mut document.attachments);
-    if !should_stage || attachments.is_empty() {
+    if !can_add_files || attachments.is_empty() {
         return Ok(Vec::new());
     }
     let bytes = attachments.iter().map(|a| a.bytes.len() as u64).sum();
@@ -796,10 +806,10 @@ pub enum ImportPreflight {
     ReadyToUpdate {
         id: RecordUuid,
         revision: i32,
-        can_access_vault: bool,
+        can_add_files: bool,
     },
     ReadyToCreate {
-        can_access_vault: bool,
+        can_add_files: bool,
     },
 }
 
@@ -810,7 +820,26 @@ struct ExistingDocumentRow {
     title: String,
     archived: bool,
     my_access: i16,
+    may_edit: bool,
+    /// The start of the text of a thread, or `None` if the caller may not read it.
     thread_header: Option<String>,
+}
+
+impl ExistingDocumentRow {
+    fn check_edit(&self, document_label: &str) -> Result<(), AppError> {
+        if self.my_access < 2 {
+            return Err(AppError::tool(
+                ErrorCode::WriteAccessDenied,
+                format!(
+                    "You have read-only access to the existing imported {document_label} and cannot change it."
+                ),
+            ));
+        }
+        if !self.may_edit {
+            return Err(AppError::approval_required(&[self.id], RecordLevel::Edit));
+        }
+        Ok(())
+    }
 }
 
 pub struct OnDemandDocumentMeta<'a> {
@@ -868,7 +897,7 @@ impl CommonImportParams {
 }
 
 // Not scoped by space on purpose: a record moved to a circle must still be found. Safe because
-// only the source owner can set a source-shaped key (context.trg_documents_source_key_guard).
+// only the source owner can set a source-shaped key (context.trg_records_source_key_guard).
 async fn query_existing_document_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     external_key: &ExternalKey,
@@ -882,7 +911,10 @@ async fn query_existing_document_in_tx(
            r.title,
            (r.archived_at IS NOT NULL) AS archived,
            context.my_record_access(r.id) AS my_access,
-           CASE WHEN $2 THEN left(t.body, 4096) ELSE NULL END AS thread_header
+           context.may_edit(r.id) AS may_edit,
+           CASE WHEN $2 THEN
+             coalesce(left(t.body, 4096), (SELECT left(a.body, 4096) FROM context.read_approved(r.id) a))
+           END AS thread_header
          FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
          WHERE r.external_key = $1
          ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC
@@ -902,6 +934,7 @@ async fn query_existing_document_in_tx(
             title: r.get("title"),
             archived: r.get("archived"),
             my_access: r.get("my_access"),
+            may_edit: r.get("may_edit"),
             thread_header: r.get("thread_header"),
         })
     })
@@ -955,80 +988,24 @@ async fn verify_link_target_exists_in_tx(
     Ok(())
 }
 
-async fn verify_existing_document_link_in_tx(
+async fn existing_with_link(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: RecordUuid,
-    my_access: i16,
-    to_id: RecordUuid,
-    document_label: &'static str,
-) -> Result<(), AppError> {
-    if to_id == document_id {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            "Cannot link a document to itself.",
-        ));
-    }
-    if my_access < 2 {
-        return Err(AppError::tool(
-            ErrorCode::WriteAccessDenied,
-            format!(
-                "You have read-only access to the existing imported {document_label} and cannot add links from it."
-            ),
-        ));
-    }
-    verify_link_target_exists_in_tx(tx, to_id).await
-}
-
-async fn verify_new_document_preflight_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    target_space: &SpaceName,
-    caller_role: &Username,
-    link_to_id: Option<RecordUuid>,
-    check_vault: bool,
-) -> Result<bool, AppError> {
-    // Verify write permission in target space/circle BEFORE touching BlobStore.
-    if target_space.as_str() != caller_role.as_str() {
-        let circle_access: i16 = sqlx::query_scalar("SELECT context.my_circle_access($1)")
-            .bind(target_space.as_str())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-        if circle_access < 2 {
-            return Err(AppError::tool(
-                ErrorCode::SpaceAccessDenied,
-                "Target space does not exist or you do not have write access to it.",
-            ));
+    existing: ExistingDocumentRow,
+    meta: &OnDemandDocumentMeta<'_>,
+) -> Result<OnDemandDocumentUpsert, AppError> {
+    let link_added = match meta.link {
+        Some(link) => {
+            existing.check_edit(meta.existing_document_label)?;
+            upsert_document_link_in_tx(tx, existing.id, link).await?
         }
-    }
-    if let Some(to_id) = link_to_id {
-        verify_link_target_exists_in_tx(tx, to_id).await?;
-    }
-    if check_vault {
-        can_add_files_in_tx(tx).await
-    } else {
-        Ok(false)
-    }
-}
-
-pub async fn apply_link_to_existing_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: RecordUuid,
-    my_access: i16,
-    link: Option<&ImportLink>,
-    document_label: &'static str,
-) -> Result<bool, AppError> {
-    let Some(link) = link else {
-        return Ok(false);
+        None => false,
     };
-    if my_access < 2 {
-        return Err(AppError::tool(
-            ErrorCode::WriteAccessDenied,
-            format!(
-                "You have read-only access to the existing imported {document_label} and cannot add links from it."
-            ),
-        ));
-    }
-    upsert_document_link_in_tx(tx, document_id, link).await
+    Ok(OnDemandDocumentUpsert::Existing {
+        id: existing.id,
+        space: existing.space,
+        title: existing.title,
+        link_added,
+    })
 }
 
 pub async fn upsert_on_demand_document_in_tx(
@@ -1044,20 +1021,7 @@ pub async fn upsert_on_demand_document_in_tx(
                 title: existing.title,
             });
         }
-        let link_added = apply_link_to_existing_in_tx(
-            tx,
-            existing.id,
-            existing.my_access,
-            meta.link,
-            meta.existing_document_label,
-        )
-        .await?;
-        return Ok(OnDemandDocumentUpsert::Existing {
-            id: existing.id,
-            space: existing.space,
-            title: existing.title,
-            link_added,
-        });
+        return existing_with_link(tx, existing, meta).await;
     }
 
     let inserted: Option<Uuid> = sqlx::query_scalar(
@@ -1075,41 +1039,11 @@ pub async fn upsert_on_demand_document_in_tx(
     .map_err(AppError::from_sqlx)?;
 
     let Some(inserted) = inserted else {
-        // Concurrent import or background sync won the unique active (space, external_key) race.
-        // Re-select the winning visible active row and return idempotent `existing`.
-        let winner = sqlx::query(
-            "SELECT id, space, title, context.my_record_access(id) AS my_access
-             FROM context.records
-             WHERE external_key = $1 AND archived_at IS NULL
-             ORDER BY updated_at DESC
-             LIMIT 1",
-        )
-        .bind(meta.external_key.as_str())
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-
-        let Some(row) = winner else {
-            return Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string()));
+        // A concurrent import or the background sync was first. Use its document.
+        return match query_existing_document_in_tx(tx, meta.external_key, false).await? {
+            Some(existing) if !existing.archived => existing_with_link(tx, existing, meta).await,
+            _ => Err(AppError::Conflict(meta.concurrent_conflict_msg.to_string())),
         };
-        let id: RecordUuid = row.entity_uuid("id")?;
-        let space: SpaceName = row.validated("space")?;
-        let title: String = row.get("title");
-        let my_access: i16 = row.get("my_access");
-        let link_added = apply_link_to_existing_in_tx(
-            tx,
-            id,
-            my_access,
-            meta.link,
-            meta.existing_document_label,
-        )
-        .await?;
-        return Ok(OnDemandDocumentUpsert::Existing {
-            id,
-            space,
-            title,
-            link_added,
-        });
     };
 
     Ok(OnDemandDocumentUpsert::Created {
@@ -1128,6 +1062,7 @@ struct OnDemandEmailInsert {
     pub starts_on: Option<Timestamp>,
     external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
+    attachments_not_allowed: usize,
     link: Option<ImportLink>,
 }
 
@@ -1193,6 +1128,7 @@ async fn insert_on_demand_email_in_tx(
                 title,
                 external_key: payload.external_key,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added: false,
             });
         }
@@ -1209,6 +1145,7 @@ async fn insert_on_demand_email_in_tx(
                 title,
                 external_key: payload.external_key,
                 file_ids: Vec::new(),
+                attachments_not_allowed: 0,
                 link_added,
             });
         }
@@ -1231,6 +1168,7 @@ async fn insert_on_demand_email_in_tx(
         title,
         external_key: payload.external_key,
         file_ids,
+        attachments_not_allowed: payload.attachments_not_allowed,
         link_added,
     })
 }
@@ -1244,14 +1182,18 @@ struct ExistingThreadUpdate {
     pub starts_on: Option<Timestamp>,
     external_key: ExternalKey,
     attachments: Vec<StagedAttachment>,
+    attachments_not_allowed: usize,
     link: Option<ImportLink>,
     messages_imported: usize,
 }
 
-pub async fn can_add_files_in_tx(
+/// Whether the caller may add the attachments of an imported document to the space where it is.
+pub async fn may_add_files(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    space: &SpaceName,
 ) -> Result<bool, AppError> {
-    sqlx::query_scalar("SELECT context.has_scope('vault:write')")
+    sqlx::query_scalar("SELECT context.may_add('file', $1, true)")
+        .bind(space.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)
@@ -1334,6 +1276,7 @@ async fn update_existing_thread_in_tx(
         title,
         external_key: payload.external_key,
         file_ids,
+        attachments_not_allowed: payload.attachments_not_allowed,
         link_added,
         messages_imported: payload.messages_imported,
     })
