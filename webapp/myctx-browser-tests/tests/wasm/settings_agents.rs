@@ -12,7 +12,7 @@ use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, Re
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
     AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
-    InactiveAgentView, NewAgentDefaults,
+    InactiveAgentView, NewAgentDefaults, OpenQuestionView,
 };
 use tokio::sync::{Mutex, watch};
 use url::Url;
@@ -67,6 +67,8 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     let force_browse_mismatch = Arc::new(AtomicBool::new(false));
 
     page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
+    page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
         .await?;
 
     let agent_list = Arc::clone(&agent);
@@ -194,6 +196,8 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     let (release_delayed_refresh, delayed_refresh_rx) = watch::channel(false);
 
     page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
+    page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
         .await?;
 
     let agents_get_count_route = Arc::clone(&agents_get_count);
@@ -507,6 +511,8 @@ async fn settings_agents_tab_shows_what_the_sign_in_leaves_of_a_level_and_connec
     .await?;
     page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
         .await?;
+    page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
+        .await?;
 
     page.route_json("**/api/agents/*/approvals*", approvals_response(Vec::new()))
         .await?;
@@ -544,6 +550,8 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
     page.route_json("**/api/agents", Vec::<AgentView>::new())
         .await?;
     page.route_json("**/api/agents/inactive", Vec::<InactiveAgentView>::new())
+        .await?;
+    page.route_json("**/api/questions", Vec::<OpenQuestionView>::new())
         .await?;
     let saved = Arc::new(AtomicBool::new(false));
     let saved_route = Arc::clone(&saved);

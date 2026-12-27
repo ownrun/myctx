@@ -123,7 +123,9 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             .await?;
         seen.push(relations["related"].clone());
         let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
-        seen.extend(["catalog", "recent_documents", "expiring_soon"].map(|key| orient[key].clone()));
+        seen.extend(
+            ["catalog", "recent_documents", "expiring_soon"].map(|key| orient[key].clone()),
+        );
         for args in [
             json!({}),
             json!({ "tags": ["car"] }),
