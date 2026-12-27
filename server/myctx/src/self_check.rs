@@ -56,21 +56,53 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
         }
 
         // Leave out context.audit_log: its policies run per row and it only grows, so
-        // reading it would eventually hit the role's statement timeout.
-        let found: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM (VALUES
-               ('a person', context.acting_user_id() IS NOT NULL OR context.acting_user() IS NOT NULL),
-               ('the scope context:read', context.has_scope('context:read')),
-               ('context.user_directory', EXISTS (SELECT FROM context.user_directory)),
-               ('context.records', EXISTS (SELECT FROM context.records)),
-               ('context.record_texts', EXISTS (SELECT FROM context.record_texts)),
-               ('context.record_versions', EXISTS (SELECT FROM context.record_versions)),
-               ('context.circles', EXISTS (SELECT FROM context.circles))
-             ) AS checks (name, found) WHERE found IS NOT FALSE",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .context("failed to check what a request without a person can read")?;
+        // reading it would eventually hit the role's statement timeout. The rules have two forms, one for
+        // single records and one for all at once. Large tables are only checked in the second one.
+        let mut found: Vec<String> = Vec::new();
+        for (all_at_once, checks) in [
+            (
+                "off",
+                "SELECT name FROM (VALUES
+                   ('a person', context.acting_user_id() IS NOT NULL OR context.acting_user() IS NOT NULL),
+                   ('the scope context:read', context.has_scope('context:read')),
+                   ('context.user_directory', EXISTS (SELECT FROM context.user_directory)),
+                   ('context.records', EXISTS (SELECT FROM context.records)),
+                   ('context.record_texts', EXISTS (SELECT FROM context.record_texts)),
+                   ('context.record_versions', EXISTS (SELECT FROM context.record_versions)),
+                   ('context.record_members', EXISTS (SELECT FROM context.record_members)),
+                   ('context.record_circles', EXISTS (SELECT FROM context.record_circles)),
+                   ('context.record_links', EXISTS (SELECT FROM context.record_links)),
+                   ('context.record_grants', EXISTS (SELECT FROM context.record_grants)),
+                   ('context.agents', EXISTS (SELECT FROM context.agents)),
+                   ('context.circles', EXISTS (SELECT FROM context.circles))
+                 ) AS checks (name, found) WHERE found IS NOT FALSE",
+            ),
+            (
+                "on",
+                "SELECT name FROM (VALUES
+                   ('context.records', EXISTS (SELECT FROM context.records)),
+                   ('context.record_texts', EXISTS (SELECT FROM context.record_texts)),
+                   ('context.record_titles', EXISTS (SELECT FROM context.record_titles)),
+                   ('context.record_versions', EXISTS (SELECT FROM context.record_versions)),
+                   ('context.record_history', EXISTS (SELECT FROM context.record_history)),
+                   ('context.record_pages', EXISTS (SELECT FROM context.record_pages)),
+                   ('context.record_chunks', EXISTS (SELECT FROM context.record_chunks)),
+                   ('context.preview_passages', EXISTS (SELECT FROM context.preview_passages)),
+                   ('context.blobs', EXISTS (SELECT FROM context.blobs))
+                 ) AS checks (name, found) WHERE found IS NOT FALSE",
+            ),
+        ] {
+            sqlx::query("SELECT pg_catalog.set_config('myctx.keyword_search', $1, true)")
+                .bind(all_at_once)
+                .execute(&mut *tx)
+                .await?;
+            found.extend(
+                sqlx::query_scalar::<_, String>(checks)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .context("failed to check what a request without a person can read")?,
+            );
+        }
         anyhow::ensure!(
             found.is_empty(),
             "a request without a person (user and scopes {settings:?}) can read {}",
@@ -79,6 +111,7 @@ async fn refuse_unknown_caller(pools: &DbPools) -> Result<()> {
 
         for insert in [
             "SELECT context.add_record('document', 'probe_empty_guc', 'probe')",
+            "SELECT context.add_record('file', 'probe_empty_guc', 'probe', p_uri => 'paperless:doc/1')",
             "INSERT INTO context.circles (name) VALUES ('probe_empty_guc')",
         ] {
             let mut attempt = tx.begin().await?;

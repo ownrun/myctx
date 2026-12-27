@@ -89,7 +89,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
 
     sqlx::query(
         "INSERT INTO mcp.blob_uploads (
-           id, file_id, user_id, actor, document_id,
+           id, file_id, user_id, actor, document_id, space,
            store_name, store_id, blob_id, s3_key, s3_upload_id,
            chunks_per_part,
            gen_id, gen_commitment, encrypted_dek,
@@ -97,7 +97,7 @@ async fn insert_blob_upload_row(pool: &sqlx::PgPool, row: UploadRow<'_>) -> Resu
            total_size_bytes, part_size_bytes, total_parts,
            next_part_number, computed_sha256, status, expires_at
          ) VALUES (
-           $1, $2, $3, 'e2e-phase3', $4,
+           $1, $2, $3, 'e2e-phase3', $4, (SELECT space FROM context.records WHERE id = $4),
            $5, $6, $7, $8, $9,
            5,
            $10, $11, $12,
@@ -1175,8 +1175,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
     assert!(!is_err, "local upload 3 failed: {up_m_arch}");
     let f_loc_arch = Uuid::parse_str(up_m_arch["id"].as_str().context("missing id")?)?;
-    sqlx::query("UPDATE vault.entries SET archived_at = now()
-                 WHERE id = (SELECT entry_id FROM context.record_versions WHERE id = $1)")
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
         .bind(f_loc_arch)
         .execute(&context_pool)
         .await?;
@@ -1257,17 +1256,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
     // Two files with the same contents share one copy.
     let uri_m1_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(f_loc_1)
             .fetch_one(&context_pool)
             .await?;
     let uri_m2_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(f_loc_2)
             .fetch_one(&context_pool)
             .await?;
     let uri_arch_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(f_loc_arch)
             .fetch_one(&context_pool)
             .await?;

@@ -7,7 +7,7 @@ use myctx_database_tests::store_blob;
 use myctx_files::{
     GcBlobsOptions, MigrateBlobsOptions, run_gc_blobs, run_gc_blobs_with_options, run_migrate_blobs,
 };
-use myctx_test_support::fixtures::{TestServer, json_arr, json_str, json_uuid};
+use myctx_test_support::fixtures::{TestServer, json_arr, json_str};
 use myctx_types::StoreName;
 use serde_json::json;
 use sqlx::PgPool;
@@ -43,7 +43,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .tool_ok(
             &jwt,
             "manage_document",
-            json!({"action":"archive","file_id":archived["id"],"reason":"retain archived file"}),
+            json!({"action":"archive","id":archived["id"],"expected_revision":1,"reason":"retain archived file"}),
         )
         .await?;
     assert_eq!(result["id"], archived["id"]);
@@ -56,8 +56,8 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         &jwt,
         "upload_file",
         json!({
-            "document_id":id, "filename":"new.txt", "content_text":"new",
-            "replace_file_id":replaced["id"], "reason":"replace a file"
+            "filename":"new.txt", "content_text":"new",
+            "replace_file_id":replaced["id"], "expected_revision":1, "reason":"replace a file"
         }),
     )
     .await?;
@@ -147,11 +147,14 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .bind(&old)
         .execute(&owner)
         .await?;
-    sqlx::query("SELECT vault.save_file($1, 'old.txt', 'text/plain', $2)")
-        .bind(json_uuid(&saved, "id")?)
-        .bind(&old)
-        .execute(&env.ephemeral_admin_pool)
-        .await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.add_record('file', context.acting_user(), 'old.txt', p_mime => 'text/plain', p_checksum => $1)",
+    )
+    .bind(&old)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
     let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
     let options = MigrateBlobsOptions::new(
         StoreName::parse_strict("database")?,
