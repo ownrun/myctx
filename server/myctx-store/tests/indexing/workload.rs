@@ -3,13 +3,17 @@ use anyhow::Result;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_database_tests::{enroll_embeddings, store_blob};
+use myctx_store::circles::{CircleDetailOptions, load_circle_detail};
 use myctx_store::documents::{
     DocumentSortOrder, SEARCH_CANDIDATES, SearchDocumentsQuery, load_file_counts,
     load_search_previews, query_lexical_in_tx, relations,
 };
 use myctx_store::files::{FileFilter, FileSearch, browse_files};
+use myctx_store::sharing::shared_with;
+use myctx_store::{MemberOrder, load_my_circles, set_sensitive};
 use myctx_types::{
-    EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber, RecordUuid,
+    CircleName, EffectiveScopes, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION, PageNumber,
+    RecordUuid, SpaceName,
 };
 use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
@@ -26,9 +30,10 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     let mut tx = env.begin_vault_tx().await?;
     sqlx::query(
         "SELECT context.add_record('document',context.acting_user(),'Review '||n,'abcdefgh',
-                p_tags=>CASE WHEN n=2 THEN ARRAY['needle'] ELSE '{}'::text[] END),
+                p_tags=>CASE WHEN n=2 THEN ARRAY['needle'] ELSE '{}'::text[] END,
+                p_prefix=>'House/Room '||n%20),
                 context.add_record('file',context.acting_user(),'Scan '||n,
-                p_mime=>'application/pdf',p_checksum=>$2)
+                p_mime=>'application/pdf',p_checksum=>$2,p_prefix=>'House/Room '||n%20)
          FROM generate_series(1,$1) n",
     )
     .bind(DOCUMENTS)
@@ -54,8 +59,10 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     page_search(env).await?;
     files_list(env).await?;
     one_document(env).await?;
+    circle_lists(env).await?;
     passage_search(env).await?;
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
+    searchable_records(env).await?;
     queue_work(env).await?;
 
     // Same records and top hits, with eight times as many chunks.
@@ -562,6 +569,107 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
         "{} checks for one document",
         after.0 - found.0
     );
+    tx.rollback().await?;
+    Ok(())
+}
+
+// Search by meaning never compares each record with all others, whatever the filters of the plan promise.
+async fn searchable_records(env: &StoreFixture) -> Result<()> {
+    fn compared(plan: &Value) -> f64 {
+        let below = plan["Plans"].as_array().into_iter().flatten();
+        plan["Rows Removed by Join Filter"].as_f64().unwrap_or(0.0) + below.map(compared).sum::<f64>()
+    }
+    let mut tx = env.begin_vault_tx().await?;
+    // The plan inside of a function is not visible, so run its text. With many records the wrong plan looks as cheap as
+    // a hash join. Without hash joins, these few are enough to see it.
+    tx.execute("RESET ROLE; SET LOCAL enable_hashjoin=off")
+        .await?;
+    let body: String = sqlx::query_scalar(
+        "SELECT prosrc FROM pg_proc WHERE oid='context.embedding_search_records()'::regprocedure",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) {body}"
+    )))
+    .fetch_one(&mut *tx)
+    .await?;
+    let plan = &plan[0]["Plan"];
+    assert_eq!(
+        plan["Actual Rows"].as_f64(),
+        Some(2.0 * f64::from(DOCUMENTS))
+    );
+    let compared = compared(plan);
+    assert!(
+        compared < 10.0 * f64::from(DOCUMENTS),
+        "threw away {compared} pairs of records"
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+// Lists and counts of a circle with all records check the access in batches. Changing a document with its files reads
+// the words of all texts once.
+async fn circle_lists(env: &StoreFixture) -> Result<()> {
+    let mut tx = env.begin_vault_tx().await?;
+    tx.execute(
+        "INSERT INTO context.circles(name) VALUES ('big_circle');
+         INSERT INTO context.record_circles(record_id,circle,access) SELECT id,'big_circle','read' FROM context.records;
+         RESET ROLE; ANALYZE context.record_circles; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+    )
+    .await?;
+    let circle = CircleName::try_new("big_circle")?;
+    let all = i64::from(DOCUMENTS);
+    let start = checks(&mut tx).await?;
+    let mine = load_my_circles(&mut tx).await?;
+    assert_eq!((mine[0].document_count, mine[0].file_count), (all, all));
+    let lists = checks(&mut tx).await?;
+    tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
+    let options = CircleDetailOptions::new(MemberOrder::UsernameAsc, true);
+    load_circle_detail(&mut tx, &circle, env.alice_id, options).await?;
+    let detail = checks(&mut tx).await?;
+    tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
+    let shared = shared_with(&mut tx, Some(&SpaceName::try_new("big_circle")?), 10, 0).await?;
+    assert_eq!(shared.len(), 10);
+    let page = checks(&mut tx).await?;
+    [
+        ("my circles", start, lists),
+        ("one circle", lists, detail),
+        ("what a circle can see", detail, page),
+    ]
+    .into_iter()
+    .for_each(|(what, before, after)| {
+        let single = after.0 - before.0;
+        assert!(single <= 50, "{what}: {single} checks of single records");
+    });
+
+    tx.execute(
+        "SET LOCAL myctx.keyword_search='off'; SET LOCAL myctx.scopes='console:full';
+         INSERT INTO context.record_links(from_id,to_id,relation) SELECT d.id,f.id,'attachment'
+         FROM context.records d, context.records f WHERE d.title='Review 3' AND f.title IN ('Scan 1','Scan 2','Scan 3')",
+    )
+    .await?;
+    let (document, revision): (Uuid, i32) =
+        sqlx::query_as("SELECT id,revision FROM context.records WHERE title='Review 3'")
+            .fetch_one(&mut *tx)
+            .await?;
+    let files: Vec<Uuid> =
+        sqlx::query_scalar("SELECT to_id FROM context.record_links WHERE from_id=$1")
+            .bind(document)
+            .fetch_all(&mut *tx)
+            .await?;
+    let files = files
+        .into_iter()
+        .map(RecordUuid::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    set_sensitive(&mut tx, document.try_into()?, revision, true, &files).await?;
+    let (marked, rebuilt): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM context.records WHERE sensitive),
+                pg_stat_get_xact_function_calls('context.rebuild_vocabulary()'::regprocedure)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!((marked, rebuilt), (4, 1));
     tx.rollback().await?;
     Ok(())
 }

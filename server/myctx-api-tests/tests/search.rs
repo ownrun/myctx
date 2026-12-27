@@ -13,7 +13,7 @@ use myctx_blobs::{BlobStore, LocalPlaintextBlobStore};
 use myctx_config::EmbeddingBackend;
 use myctx_core::db::DbPools;
 use myctx_database_tests::enroll_embeddings;
-use myctx_files::text::{Extractor, UnreadableFiles};
+use myctx_files::text::{Extractor, UnreadableFiles, next_candidate};
 use myctx_store::embeddings::{model_identity, run_indexer};
 use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
 use myctx_types::{ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
@@ -1020,6 +1020,33 @@ async fn unreadable_files(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// The worker looks for new files all the time. It checks the access to all of them once.
+async fn text_worker_checks_once(env: &TestServer) -> Result<()> {
+    let contents = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "words").await?;
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query(
+        "SELECT context.add_record('file',context.acting_user(),'Note '||n,p_mime=>'text/plain',p_checksum=>$1)
+         FROM generate_series(1,300) n",
+    )
+    .bind(contents)
+    .execute(&mut *tx)
+    .await?;
+    tx.execute(
+        "INSERT INTO context.record_pages(version_id,record_id,extractor,page_no,body)
+         SELECT id,record_id,1,1,'words' FROM context.record_versions;
+         RESET ROLE; SET LOCAL track_functions='all'; SET LOCAL ROLE myctx_user",
+    )
+    .await?;
+    let calls = "SELECT coalesce(sum(calls),0)::bigint FROM pg_stat_xact_user_functions
+                 WHERE funcname IN ('my_record_access','my_records','may_read')";
+    let before: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    let next = next_candidate(&mut tx, false, None, &UnreadableFiles::new()).await?;
+    assert!(next.is_none());
+    let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
+    assert!((1..10).contains(&(after - before)), "{} calls", after - before);
+    Ok(())
+}
+
 async fn readable_text_files(env: &TestServer) -> Result<()> {
     let admin = &env.ephemeral_admin_pool;
     let blobs: Arc<dyn BlobStore> = Arc::new(LocalPlaintextBlobStore::open(env.blob_dir.clone())?);
@@ -1091,6 +1118,11 @@ async fn readable_text_files(env: &TestServer) -> Result<()> {
 #[tokio::test]
 async fn only_unencrypted_text_is_read_without_other_services() -> Result<()> {
     with_server(readable_text_files).await
+}
+
+#[tokio::test]
+async fn text_worker_checks_access_once() -> Result<()> {
+    with_server(text_worker_checks_once).await
 }
 
 #[tokio::test]

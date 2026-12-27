@@ -3082,6 +3082,7 @@ dependencies = [
  "myctx-config",
  "myctx-core",
  "myctx-database-tests",
+ "myctx-store",
  "myctx-types",
  "rand 0.10.5",
  "reqwest",

@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
+use myctx_store::check_access_once;
 use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId, VersionUuid};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -22,7 +24,8 @@ const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Not stored as an empty page, because that would delete text imported from Paperless.
 pub type UnreadableFiles = HashSet<(VersionUuid, String)>;
 
-type FileCandidate = (Uuid, Uuid, String, String);
+/// The version, the file, the checksum and the MIME type.
+pub type FileCandidate = (Uuid, Uuid, String, String);
 
 /// Whether the worker may read the version `f` of the file `r`. The text is saved unencrypted, so the
 /// contents of an encrypted store and sensitive files are read only for semantic search ($1) with files.
@@ -47,6 +50,48 @@ fn readable_text(bytes: &[u8]) -> Option<String> {
     (!bytes.contains(&0)).then_some(text)
 }
 
+/// The next file after `after` that has no text yet.
+pub async fn next_candidate(
+    tx: &mut Transaction<'_, Postgres>,
+    embeddings: bool,
+    after: Option<VersionUuid>,
+    unreadable: &UnreadableFiles,
+) -> Result<Option<FileCandidate>, AppError> {
+    // The worker asks for each person again and again, and mostly finds nothing.
+    check_access_once(tx).await?;
+    let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<&str>) = unreadable
+        .iter()
+        .map(|(id, checksum)| (id.into_uuid(), checksum.as_str()))
+        .unzip();
+    sqlx::query_as(concat!(
+        "SELECT f.id, r.id, f.checksum, f.mime_type
+         FROM context.my_records() m JOIN context.records r ON r.id = m.record_id
+         JOIN context.record_versions f ON f.record_id = r.id
+         WHERE r.kind = 'file' AND r.archived_at IS NULL AND f.replaced_at IS NULL
+           AND m.access_level >= 2
+           AND (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
+           AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum IS NOT NULL
+           AND ",
+        may_read_text!(),
+        "
+           AND ($3::uuid IS NULL OR f.id > $3)
+           AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id = f.id
+               AND p.extractor = $4)
+           AND NOT EXISTS (SELECT FROM unnest($5::uuid[], $6::text[]) AS skip(id, checksum)
+               WHERE skip.id = f.id AND skip.checksum = f.checksum)
+         ORDER BY f.id LIMIT 1",
+    ))
+    .bind(embeddings)
+    .bind(MAX_TEXT as i64)
+    .bind(after.map(VersionUuid::into_uuid))
+    .bind(FILE_EXTRACTOR_VERSION)
+    .bind(skip_ids)
+    .bind(skip_checksums)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)
+}
+
 impl Extractor {
     /// Index the next file after `cursor`. Returns false at the end of the list.
     pub async fn index_one(
@@ -65,43 +110,10 @@ impl Extractor {
             "file-worker".into(),
             pools.file_statement_timeout(),
         );
-        let after = cursor.map(VersionUuid::into_uuid);
-        let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<String>) = unreadable
-            .iter()
-            .map(|(id, checksum)| (id.into_uuid(), checksum.clone()))
-            .unzip();
+        let (after, skip) = (*cursor, unreadable.clone());
         let candidate = pools
             .with_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    sqlx::query_as::<_, FileCandidate>(
-                        concat!(
-                            "SELECT f.id, r.id, f.checksum, f.mime_type
-                     FROM context.records r JOIN context.record_versions f ON f.record_id = r.id
-                     WHERE r.kind = 'file' AND r.archived_at IS NULL AND f.replaced_at IS NULL
-                       AND context.my_record_access(r.id) >= 2
-                       AND (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
-                       AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum IS NOT NULL
-                       AND ",
-                            may_read_text!(),
-                            "
-                       AND ($3::uuid IS NULL OR f.id > $3)
-                       AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id = f.id
-                           AND p.extractor = $4)
-                       AND NOT EXISTS (SELECT FROM unnest($5::uuid[], $6::text[]) AS skip(id, checksum)
-                           WHERE skip.id = f.id AND skip.checksum = f.checksum)
-                     ORDER BY f.id LIMIT 1",
-                        ),
-                    )
-                    .bind(embeddings)
-                    .bind(MAX_TEXT as i64)
-                    .bind(after)
-                    .bind(FILE_EXTRACTOR_VERSION)
-                    .bind(skip_ids)
-                    .bind(skip_checksums)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)
-                })
+                Box::pin(async move { next_candidate(tx, embeddings, after, &skip).await })
             })
             .await?;
         let Some((raw_id, record, checksum, mime)) = candidate else {

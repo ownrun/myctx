@@ -860,17 +860,6 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   INSERT INTO context.search_vocab (word)
   SELECT w.word FROM words w WHERE NOT EXISTS (SELECT FROM context.search_vocab v WHERE v.word = w.word)
 $$;
-CREATE FUNCTION context.trg_records_search_vocab() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-  PERFORM context.rebuild_vocabulary();
-  RETURN NULL;
-END;
-$$;
-CREATE TRIGGER trg_records_search_vocab AFTER UPDATE ON context.records
-FOR EACH ROW
-WHEN (old.sensitive IS DISTINCT FROM new.sensitive)
-EXECUTE FUNCTION context.trg_records_search_vocab();
 
 -- Body changes and the explicit SET search_tsv in search_set_languages
 -- maintain the same derived data.
