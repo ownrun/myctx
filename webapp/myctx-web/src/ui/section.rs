@@ -1,6 +1,19 @@
 use leptos::prelude::*;
+use myctx_wire::content::ContentOverviewResponse;
 
 use crate::ui::mascot::{FolderMascot, MascotScene};
+
+/// Under a search, so that nobody thinks a sensitive note is gone. Only for people who can find a sensitive record.
+#[component]
+pub fn SensitiveSearchNote(overview: Signal<Option<ContentOverviewResponse>>) -> impl IntoView {
+    view! {
+        <Show when=move || overview.with(|o| o.as_ref().is_some_and(|o| o.has_sensitive))>
+            <p class="hint">
+                "The texts of sensitive documents and files are not searched. Look for their title or tags."
+            </p>
+        </Show>
+    }
+}
 
 /// Inline status loading box (`<div class="loading-box" role="status">`).
 #[component]

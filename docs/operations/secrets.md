@@ -129,7 +129,7 @@ These commands need the [connection of the database owner](../operations.md#run-
 
 **The recovery key is lost.** Make a new one, set its public part as `MYCTX_RECOVERY_RECIPIENT`, run `reseal` and then make a new backup. Older backups open only with the server key of their time.
 
-**Somebody else has one of the keys.** `reseal` is not enough, because the key opens every copy of the database that they already have. Replace the key, change the passwords that are in sensitive notes and connected sources, and delete the old backups. This version cannot replace the key of the database itself.
+**Somebody else has one of the keys.** **Making a new one does not lock them out.** Whoever opened the key of the database once can open every copy of the database, also a later one with the changed passwords in it. This version cannot replace that key. So keep every copy and backup away from them, replace the server key or recovery key with `reseal`, change the passwords that are in sensitive notes and connected sources, and delete the old backups.
 
 <a name="secret-fields"></a>
 

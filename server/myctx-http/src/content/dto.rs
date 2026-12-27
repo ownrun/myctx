@@ -43,6 +43,7 @@ pub fn overview_view(row: catalog::DocumentOverview) -> ContentOverviewResponse 
         archived_count: row.archived_count,
         archived_file_count: row.archived_file_count,
         expiring_soon_count: row.expiring_soon_count,
+        has_sensitive: row.has_sensitive,
         circles: row.circles.into_iter().map(circle_summary).collect(),
         spaces: row.spaces.into_iter().map(space_summary).collect(),
         prefixes: row.prefixes.into_iter().map(prefix_summary).collect(),

@@ -295,6 +295,7 @@ async fn verify_preview_overview_documents_and_detail(
             .context("total_documents")?
             >= 2
     );
+    assert_eq!(alice_ov["has_sensitive"], true);
     assert!(alice_ov["email_count"].as_i64().context("email_count")? >= 1);
     assert!(
         alice_ov["archived_count"]

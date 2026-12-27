@@ -54,10 +54,7 @@ SELECT version_id,record_id,current_setting('bench.extractor')::int,1,
        CASE WHEN n<=400 THEN 'Expedition log. ' ELSE '' END
        ||repeat('Field notes for the winter survey. ',chunks*41)
        ||CASE WHEN n=1 AND j=1 THEN 'moonquartz' ELSE '' END
-FROM pages
-UNION ALL
-SELECT f.id,f.record_id,current_setting('bench.extractor')::int,1,'Boarding pass. '||repeat('Travel notes. ',100)
-FROM docs d JOIN context.record_versions f ON f.id=md5('safe'||n)::uuid;
+FROM pages;
 
 -- Unit vectors. Most queries point along the first axis. The second axis
 -- matches hundreds of passages of the files of document 1 alone.
@@ -73,7 +70,7 @@ SELECT v.id,v.record_id,current_setting('bench.model'),0,0,k,k*1440,k*1440+800,
 FROM docs JOIN context.record_versions v ON v.record_id=docs.id CROSS JOIN LATERAL generate_series(0,chunks-1) k
 UNION ALL
 SELECT id,record_id,current_setting('bench.model'),0,0,0,0,0,pg_temp.embedding(0.05)
-FROM context.record_versions WHERE kind='file'
+FROM context.record_versions WHERE kind='file' AND sealed IS NULL
 UNION ALL
 SELECT version_id,record_id,current_setting('bench.model'),current_setting('bench.extractor')::int,1,
        k,k*1440,k*1440+800,

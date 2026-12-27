@@ -12,9 +12,9 @@ use crate::routes::{
 };
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
-    AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
-    clean_browse_snippet, format_place, format_relative_past_ts, restore_focus_deferred,
-    trap_dialog_tab,
+    AliveGuard, Icon, IconName, IconSize, ModalShell, SensitiveSearchNote, TimerSlot,
+    capture_active_element, clean_browse_snippet, format_place, format_relative_past_ts,
+    restore_focus_deferred, trap_dialog_tab,
 };
 
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(180);
@@ -776,6 +776,7 @@ pub fn CommandPalette(
                             return view! {
                                 <div class="palette-status" role="status" aria-live="polite">
                                     {format!("No matches for \"{trimmed}\".")}
+                                    <SensitiveSearchNote overview=overview />
                                 </div>
                             }.into_any();
                         }
@@ -1072,6 +1073,7 @@ mod tests {
             archived_count: 2,
             archived_file_count: 0,
             expiring_soon_count: 1,
+            has_sensitive: false,
             circles: vec![CircleSummary {
                 circle: myctx_types::CircleName::try_new("family")?,
                 role: AclRole::Owner,

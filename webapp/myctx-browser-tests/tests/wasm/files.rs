@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
@@ -478,7 +479,13 @@ async fn an_upload_shows_where_it_goes_and_attaching_moves_it_nowhere() -> Resul
     offer.wait_for_detached().await?;
     attach.click().await?;
     page.locator(".upload-picker").wait_for_detached().await?;
-    page.get_by_text("Attached lease.txt").wait_for().await?;
+    // The message of the first upload can still be there, so wait for the request itself.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while posted.lock().await.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
 
     let on = document.to_string();
     let places: Vec<_> = posted

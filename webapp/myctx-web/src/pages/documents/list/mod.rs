@@ -34,8 +34,8 @@ use crate::components::ResolvedShellTopbar;
 use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute};
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
-    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, TimerSlot,
-    has_blocking_dialog, is_typing_target,
+    AliveGuard, EmptyState, FlashError, GenCounter, LoadingBox, MascotScene, SensitiveSearchNote,
+    TimerSlot, has_blocking_dialog, is_typing_target,
 };
 
 #[component]
@@ -751,6 +751,10 @@ pub fn DocumentsView(
                         on_retry=Callback::new(move |()| set_retry_nonce.update(|n| *n = n.saturating_add(1)))
                     />
                 })}
+
+                <Show when=move || query.get().is_some()>
+                    <SensitiveSearchNote overview=overview />
+                </Show>
 
                 <Show
                     when=move || !loading.get() || !items.get().is_empty()

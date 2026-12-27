@@ -29,6 +29,7 @@ pub struct DocumentOverview {
     pub archived_count: i64,
     pub archived_file_count: i64,
     pub expiring_soon_count: i64,
+    pub has_sensitive: bool,
     pub circles: Vec<MyCircleRow>,
     pub spaces: Vec<SpaceSummary>,
     pub tags: Vec<TagSummary>,
@@ -99,7 +100,8 @@ pub async fn overview(
                AND starts_with(external_key, 'email:')
            )::bigint AS email_count,
            COUNT(*) FILTER (WHERE kind = 'document' AND archived_at IS NOT NULL)::bigint AS archived_count,
-           COUNT(*) FILTER (WHERE kind = 'file' AND archived_at IS NOT NULL)::bigint AS archived_file_count
+           COUNT(*) FILTER (WHERE kind = 'file' AND archived_at IS NOT NULL)::bigint AS archived_file_count,
+           coalesce(bool_or(sensitive), false) AS has_sensitive
          FROM context.records",
     )
     .fetch_one(&mut **tx)
@@ -111,6 +113,7 @@ pub async fn overview(
     let archived_count: i64 = counts_row.get("archived_count");
     let total_files: i64 = counts_row.get("total_files");
     let archived_file_count: i64 = counts_row.get("archived_file_count");
+    let has_sensitive: bool = counts_row.get("has_sensitive");
 
     // Count each record in its own space and in the circles it is shared with.
     let space_rows = sqlx::query(
@@ -250,6 +253,7 @@ pub async fn overview(
         archived_count,
         archived_file_count,
         expiring_soon_count,
+        has_sensitive,
         circles,
         spaces,
         tags,

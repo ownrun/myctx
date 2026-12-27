@@ -52,7 +52,7 @@ pub(crate) use modal::{InspectorDrawerShell, ModalShell};
 pub(crate) use quiet_controls::{
     FlushRadioRow, QuietCheckbox, RadioLine, SensitiveFileOption, ToggleSwitch,
 };
-pub(crate) use section::{EmptyState, LoadingBox, SectionHead};
+pub(crate) use section::{EmptyState, LoadingBox, SectionHead, SensitiveSearchNote};
 pub(crate) use tick_list::{TickList, TickRow};
 
 /// Best-effort browser effects must not log user data or JavaScript exceptions.

@@ -96,7 +96,7 @@ pub(crate) fn SensitiveDialog(
             } else {
                 ConfirmDialogSpec {
                     title: format!("Mark {} as sensitive?", record.title),
-                    body: "Assistants then have to ask you before they read it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags.".to_string(),
+                    body: "Assistants then have to ask you before they read it. People it is shared with can still open it. The database keeps the text encrypted, so nobody finds it by its text any more, only by its title and tags. Whoever runs this server can read it.".to_string(),
                     confirm_label: "Mark as sensitive".to_string(),
                     danger: false,
                 }
