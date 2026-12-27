@@ -392,8 +392,6 @@ async fn publish_upload(
             version
         }
     };
-    // shortcut: imports lock a document before its contents. The same contents for the same document at the same
-    // moment can deadlock, and then PostgreSQL refuses one of the two. Lock the document here if that happens.
     add_blob(tx, &staged).await?;
     let document_id = place.attach_to();
     match place {

@@ -447,8 +447,8 @@ impl DbPools {
     }
 }
 
-/// Record contents that a store has just written, before the files that use them. Lock the
-/// record first. With several blobs, go in the order of their checksums.
+/// Record contents that a store has just written. Do this before anything that locks or saves a record, or two
+/// transactions can wait for each other. With several blobs, go in the order of their checksums.
 pub async fn add_blob(
     tx: &mut Transaction<'_, Postgres>,
     blob: &BlobPutResult,

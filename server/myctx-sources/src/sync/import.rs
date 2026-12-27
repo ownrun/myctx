@@ -1098,6 +1098,7 @@ async fn insert_on_demand_email_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandEmailInsert,
 ) -> Result<ImportEmailOutcome, AppError> {
+    add_attachment_blobs(tx, &payload.attachments).await?;
     let meta = OnDemandDocumentMeta {
         target_space: &payload.target_space,
         prefix: &payload.prefix,
@@ -1189,17 +1190,27 @@ pub async fn may_add_files(
         .map_err(AppError::from_sqlx)
 }
 
-pub async fn insert_staged_attachments_in_tx(
+/// Record the contents of the attachments. This comes before the document, as in an upload. Otherwise the two can
+/// wait for each other, because a saved document holds the counters of the quota.
+pub async fn add_attachment_blobs(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: RecordUuid,
-    attachments: Vec<StagedAttachment>,
-) -> Result<Vec<RecordUuid>, AppError> {
+    attachments: &[StagedAttachment],
+) -> Result<(), AppError> {
     // Two imports with the same attachments must lock them in the same order.
     let mut blobs: Vec<_> = attachments.iter().map(|att| &att.blob).collect();
     blobs.sort_by(|a, b| a.sha256_hex.as_str().cmp(b.sha256_hex.as_str()));
     for blob in blobs {
         add_blob(tx, blob).await?;
     }
+    Ok(())
+}
+
+/// Attach files whose contents [`add_attachment_blobs`] has recorded.
+pub async fn insert_staged_attachments_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    document_id: RecordUuid,
+    attachments: Vec<StagedAttachment>,
+) -> Result<Vec<RecordUuid>, AppError> {
     let mut file_ids = Vec::with_capacity(attachments.len());
     for att in attachments {
         // The document may be an older one that was moved or made sensitive since.
@@ -1227,6 +1238,7 @@ async fn update_existing_thread_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: ExistingThreadUpdate,
 ) -> Result<ImportEmailThreadOutcome, AppError> {
+    add_attachment_blobs(tx, &payload.attachments).await?;
     // The end date and the prefix stay as they are.
     let row = sqlx::query(
         "SELECT r.id, r.space, context.save_record(r.id, $6, $5, r.ends_on, $2, $3, $4) AS revision
@@ -1310,5 +1322,92 @@ pub fn parse_email_for_import(
                 format!("Invalid attachment index {index}: email has {count} attachment(s)."),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use anyhow::Context as _;
+    use myctx_database_tests::{begin_role_tx, isolated};
+    use myctx_types::{BlobRef, Sha256Hex};
+
+    use super::*;
+
+    /// Both record the contents first. The document of a mail holds the counters of the quota, which the upload
+    /// needs next.
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL 18"]
+    async fn an_import_and_an_upload_of_the_same_contents_do_not_deadlock() -> anyhow::Result<()> {
+        isolated(async |db| {
+            db.prepare().await?;
+            let mom = db.create_user("mom").await?;
+            let dad = db.create_user("dad").await?;
+            let source: Uuid = sqlx::query_scalar(
+                "INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
+                 VALUES ($1, 'dad', 'Mail', 'imap', '{}', 'x', '012345678901') RETURNING id",
+            )
+            .bind(dad)
+            .fetch_one(&db.admin)
+            .await?;
+            let checksum = Sha256Hex::try_new("a".repeat(64))?;
+            let blob = BlobPutResult {
+                blob_ref: BlobRef::LocalSha256(checksum.clone()),
+                sha256_hex: checksum,
+                size_bytes: 5,
+                stored_size_bytes: None,
+            };
+            let mail = OnDemandEmailInsert {
+                target_space: SpaceName::try_new("dad")?,
+                prefix: RecordPrefix::default(),
+                title: "Invoice".into(),
+                body: "Paid".into(),
+                tags: Vec::new(),
+                starts_on: None,
+                external_key: ExternalKey::try_new(format!("email:{}:{}", source.simple(), "0".repeat(24)))?,
+                attachments: vec![StagedAttachment {
+                    filename: "scan.pdf".into(),
+                    mime_type: "application/pdf",
+                    blob: blob.clone(),
+                }],
+                attachments_not_allowed: 0,
+                link: None,
+            };
+
+            let mut upload = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+            add_blob(&mut upload, &blob).await?;
+            let mut import = begin_role_tx(&db.admin, "myctx_user", dad).await?;
+            let (uploaded, imported) = tokio::time::timeout(Duration::from_secs(20), async {
+                tokio::join!(
+                    async {
+                        let waits = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                                     AND cardinality(pg_blocking_pids(pid)) > 0)";
+                        while !sqlx::query_scalar::<_, bool>(waits)
+                            .fetch_one(&db.admin)
+                            .await? {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        sqlx::query("SELECT context.add_record('file', 'mom', 'scan.pdf', p_mime => 'application/pdf',
+                                       p_checksum => repeat('a', 64))")
+                            .execute(&mut *upload)
+                            .await?;
+                        upload.commit().await?;
+                        anyhow::Ok(())
+                    },
+                    async {
+                        let done = insert_on_demand_email_in_tx(&mut import, mail).await?;
+                        import.commit().await?;
+                        anyhow::Ok(done.file_ids.len())
+                    }
+                )
+            })
+            .await
+            .context("the import never waited for the upload")?;
+            uploaded?;
+            assert_eq!(imported?, 1);
+            Ok(())
+        })
+        .await
     }
 }

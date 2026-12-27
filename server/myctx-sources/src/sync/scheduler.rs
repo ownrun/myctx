@@ -13,7 +13,8 @@ use sqlx::types::Uuid;
 use tokio::sync::watch;
 
 use super::import::{
-    StagedAttachment, insert_staged_attachments_in_tx, may_add_files, stage_attachments_for_import,
+    StagedAttachment, add_attachment_blobs, insert_staged_attachments_in_tx, may_add_files,
+    stage_attachments_for_import,
 };
 use super::locks::{InFlightGuard, PgAdvisoryLockGuard};
 use super::types::{SyncAuditContext, SyncOutcome};
@@ -769,6 +770,7 @@ async fn insert_email_and_attachments_in_tx(
         });
     }
 
+    add_attachment_blobs(tx, &payload.attachments).await?;
     let inserted: Option<Uuid> = sqlx::query_scalar(
         "SELECT context.add_record('document', $1, $2, $3, $4, p_starts => $5, p_key => $6)",
     )

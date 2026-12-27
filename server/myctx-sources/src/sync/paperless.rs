@@ -313,6 +313,10 @@ async fn insert_on_demand_paperless_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     payload: OnDemandPaperlessInsert,
 ) -> Result<ImportPaperlessOutcome, AppError> {
+    // Before the document, as in an upload. See `add_attachment_blobs`.
+    if let Some(pdf) = payload.pdf.as_ref().filter(|_| payload.can_add_files) {
+        add_blob(tx, pdf).await?;
+    }
     let meta = OnDemandDocumentMeta {
         target_space: &payload.target_space,
         prefix: &payload.prefix,
@@ -365,9 +369,6 @@ async fn insert_on_demand_paperless_in_tx(
     let mut file_ids = Vec::new();
     let mut pdf_saved = false;
     if payload.can_add_files {
-        if let Some(pdf) = &payload.pdf {
-            add_blob(tx, pdf).await?;
-        }
         let description = if payload.pdf.is_some() {
             "Paperless-ngx PDF copy"
         } else {
