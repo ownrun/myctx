@@ -53,7 +53,7 @@ USING (CASE
     )
     AND (
       table_name NOT IN ('context.document_links', 'context.record_links')
-      OR context.my_record_access(COALESCE(new_data ->> 'to_id', old_data ->> 'to_id')::uuid) >= 1
+      OR context.may_read(COALESCE(new_data ->> 'to_id', old_data ->> 'to_id')::uuid)
       AND changed_at >= context.my_record_added_at(COALESCE(new_data ->> 'to_id', old_data ->> 'to_id')::uuid)
     )
 END);
