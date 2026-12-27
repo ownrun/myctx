@@ -1,4 +1,5 @@
 mod multipart;
+mod records;
 mod s3;
 mod shared;
 
@@ -13,4 +14,34 @@ async fn s3_files() -> Result<()> {
 #[tokio::test]
 async fn one_copy_serves_everyone() -> Result<()> {
     with_server(shared::one_copy_serves_everyone).await
+}
+
+#[tokio::test]
+async fn new_files_have_a_place() -> Result<()> {
+    with_server(records::new_files_have_a_place).await
+}
+
+#[tokio::test]
+async fn versions_of_a_file() -> Result<()> {
+    with_server(records::versions_of_a_file).await
+}
+
+#[tokio::test]
+async fn approved_replacements() -> Result<()> {
+    with_server(records::approved_replacements).await
+}
+
+#[tokio::test]
+async fn unidentified_apps() -> Result<()> {
+    with_server(records::unidentified_apps).await
+}
+
+#[tokio::test]
+async fn download_links_stop() -> Result<()> {
+    with_server(records::download_links_stop).await
+}
+
+#[tokio::test]
+async fn who_may_upload() -> Result<()> {
+    with_server(records::who_may_upload).await
 }
