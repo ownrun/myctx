@@ -7,7 +7,7 @@
 Use fictional data and keep the demos on loopback.
 
 - [MCP agent demo (Rauthy)](integrations/rauthy-external-as/README.md): Compose stack for real agents over OAuth 2.1.
-- [Offline preview](demo/README.md#read-only-preview) with sharing examples and a simulated secret approval.
+- [Offline preview](demo/README.md#read-only-preview) with sharing examples and a simulated approval of a sensitive note.
 - [Browser demo (Dex)](demo/README.md#browser-demo): Web Console, PDFs, semantic search; no MCP clients.
 - [Database-only runner](demo/README.md#database-only): [stories.sql](demo/stories.sql) RLS stories on temporary PostgreSQL 18.
 
@@ -19,7 +19,7 @@ Start with the [installation guide](../docs/setup.md). Use templates from your r
 
 - [Docker Compose](../docs/setup.md#generate-the-local-files) (recommended): [prepare.py](integrations/docker/prepare.py), [docker-compose.yml](integrations/docker/docker-compose.yml), [init-db.sh](integrations/docker/init-db.sh), [Dockerfile](integrations/docker/Dockerfile)
 - [NixOS with Compose](../docs/setup.md#nixos-host): [host.nix](integrations/nixos/host.nix)
-- [Linux with systemd](../docs/setup.md#linux-with-systemd): [config.toml](config/config.toml), [myctx.service](integrations/systemd/myctx.service)
+- [Linux with systemd](../docs/setup.md#linux-with-systemd): [config.toml](config/config.toml), [myctx.service](integrations/systemd/myctx.service), daily [myctx-gc.service](integrations/systemd/myctx-gc.service) and [timer](integrations/systemd/myctx-gc.timer)
 
 <a name="connect-the-surrounding-services"></a>
 

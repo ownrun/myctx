@@ -24,7 +24,7 @@ rp_initiated_logout = true
 [auth.external_as]
 provider = "rauthy"
 scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
-# Start with notes only. You approve secret fields and files in the console.
+# Start with notes only. An agent asks for file access when it needs it.
 required_scopes = ["context:read", "context:write"]
 
 [auth.sessions]
