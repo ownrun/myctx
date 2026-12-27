@@ -336,24 +336,13 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
     let registry = Arc::new(Box::pin(StoreRegistry::open_from_config(&full_cfg)).await?);
 
     // Create a parent document in `alice` space
-    let document_id = Uuid::now_v7();
-    {
-        let mut tx = context_pool.begin().await?;
-        sqlx::query("SELECT pg_catalog.set_config('myctx.actor', 'e2e-local-enc', true)")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("SELECT pg_catalog.set_config('myctx.reason', 'seed document', true)")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO context.records (id, space, title, body, tags)
-             VALUES ($1, 'alice', 'Local Enc E2E Document', 'body', ARRAY['test'])",
-        )
-        .bind(document_id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-    }
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    let document_id = sqlx::query_scalar(
+        "SELECT context.add_record('document', context.acting_user(), 'Local Enc E2E Document')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     let local_enc_store = registry
         .encrypted_store(&local_enc_name)
@@ -759,7 +748,8 @@ async fn check_attachment(
 ) -> Result<()> {
     let uri: String = sqlx::query_scalar(
         "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
-         JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = $1 AND e.document_id = $2",
+         JOIN context.record_links l ON l.to_id = f.record_id AND l.relation = 'attachment'
+         WHERE f.id = $1 AND l.from_id = $2",
     )
     .bind(file)
     .bind(document)
