@@ -377,8 +377,12 @@ pub fn serialize_stored_sessions(sessions: &[StoredMultipartSession]) -> Option<
 
 pub fn upsert_session(
     mut sessions: Vec<StoredMultipartSession>,
-    session: StoredMultipartSession,
+    mut session: StoredMultipartSession,
 ) -> Vec<StoredMultipartSession> {
+    // The browser stores no text of a sensitive file. The server has it since the upload began.
+    if session.target.sensitive() {
+        session.description.clear();
+    }
     sessions.retain(|s| {
         s.upload_id != session.upload_id
             && !(s.user_id == session.user_id
@@ -794,6 +798,16 @@ mod tests {
         // Entries with a nil UUID are dropped cleanly.
         let nil_raw = raw.replace(&upload_id.to_string(), &uuid::Uuid::nil().to_string());
         assert!(parse_stored_sessions_json(&nil_raw).is_empty());
+
+        // The browser keeps the description of an ordinary file only.
+        let described = |sensitive| -> anyhow::Result<String> {
+            let mut session = sessions[0].clone();
+            session.target = attached(doc_id, sensitive)?;
+            session.description = "PIN 4711".to_string();
+            Ok(upsert_session(Vec::new(), session)[0].description.clone())
+        };
+        assert_eq!(described(false)?, "PIN 4711");
+        assert_eq!(described(true)?, "");
 
         let match_id = SessionIdentity {
             user_id: user_1,

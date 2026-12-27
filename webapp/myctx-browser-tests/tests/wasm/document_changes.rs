@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, empty_documents_response, file_list_entry, signed_in_me_builder,
-    uploaded_file, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, empty_documents_response, file_list_entry,
+    signed_in_me_builder, uploaded_file, utc_ts,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
@@ -606,6 +606,94 @@ async fn a_refused_change_loads_the_document_again() -> Result<()> {
         .await?;
     page.get_by_text("Somebody else changed this.")
         .wait_for()
+        .await?;
+    page.close().await
+}
+
+/// Answers each save with a refusal, and a load with the document as it is on the server.
+async fn refuse_saves(
+    page: &Page,
+    status: u16,
+    code: &'static str,
+    message: &'static str,
+    now: ContentDocumentDetailResponse,
+) -> Result<()> {
+    page.route(
+        format!("**/api/content/records/{DOC}{{,?include_archived=*}}"),
+        move |req| {
+            let action = if req.method == "PATCH" {
+                RouteAction::json_status(status, api_error_with_code(message, code))
+            } else {
+                RouteAction::json(&now)
+            };
+            async move { action }
+        },
+    )
+    .await
+}
+
+async fn stored(page: &Page) -> Result<String> {
+    let all = page
+        .eval_json("JSON.stringify({...sessionStorage})")
+        .await?;
+    Ok(all.to_string())
+}
+
+/// Another owner changed the document and marked it as sensitive while Alice types.
+#[tokio::test]
+async fn text_for_a_document_that_became_sensitive_does_not_stay_in_the_browser() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    open_document(&env, &page, &doc, "reader").await?;
+    doc.revision += 1;
+    refuse_saves(&page, 409, "version_conflict", "It was changed.", doc.clone()).await?;
+    page.locator(".reader-mode-toggle").click().await?;
+    let text = page.get_by_label("Document Markdown body");
+    text.fill("The policy moved.").await?;
+    let copy = button(&page, "Copy draft");
+    copy.wait_for().await?;
+    // The draft of an ordinary document stays.
+    assert!(stored(&page).await?.contains("The policy moved."));
+
+    doc.sensitive = true;
+    refuse_saves(&page, 409, "version_conflict", "It was changed.", doc).await?;
+    text.fill("safe code 8842").await?;
+    // The banner goes away while the page saves again.
+    copy.wait_for_detached().await?;
+    copy.wait_for().await?;
+    assert!(!stored(&page).await?.contains("lc_doc_draft"));
+    text.fill("safe code 8842 9").await?;
+    assert!(!stored(&page).await?.contains("safe code"));
+    assert_eq!(text.input_value().await?, "safe code 8842 9");
+    page.close().await
+}
+
+/// Alice changes Bob to "read" while he types.
+#[tokio::test]
+async fn somebody_who_loses_the_right_to_write_can_copy_the_text_and_leave() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.my_access = AclRole::Write;
+    open_document(&env, &page, &doc, "reader").await?;
+    doc.my_access = AclRole::Read;
+    let refusal = "You only have read access and cannot edit it.";
+    refuse_saves(&page, 403, "write_access_required", refusal, doc).await?;
+    page.locator(".reader-mode-toggle").click().await?;
+    page.get_by_label("Document Markdown body")
+        .fill("A new sentence.")
+        .await?;
+    page.get_by_text(refusal).wait_for().await?;
+    button(&page, "Copy draft").wait_for().await?;
+    assert_eq!(button(&page, "Retry").count().await?, 0);
+    button(&page, "Reload latest").click().await?;
+    button(&page, "Discard & reload").click().await?;
+    page.get_by_text("The policy and the codes.")
+        .wait_for()
+        .await?;
+    button(&page, "Trash").click().await?;
+    page.wait_for_url(|url| url.query() == Some("tab=trash"))
         .await?;
     page.close().await
 }

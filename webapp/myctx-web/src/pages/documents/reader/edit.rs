@@ -5,7 +5,9 @@ use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
-use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, DocumentDetailQuery, UpdateContentDocumentRequest,
+};
 
 use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
@@ -184,6 +186,7 @@ impl EditorController {
 
     fn back_up_draft(self, editor: &EditorState) {
         let Some(backup) = editor.to_backup(js_sys::Date::now()) else {
+            self.clear_draft();
             return;
         };
         let failed = !save_local_draft(self.user_id, self.id, &backup);
@@ -247,7 +250,28 @@ impl EditorController {
                             self.forget(err);
                             break;
                         }
-                        let is_conflict = err.status == 409 || err.is_version_conflict();
+                        // Without the right to write, a second try cannot work either.
+                        let is_conflict = matches!(err.status, 403 | 409);
+                        // Whoever changed it may have marked it as sensitive. Unknown counts as sensitive.
+                        let sensitive = if is_conflict {
+                            let query = DocumentDetailQuery {
+                                include_archived: Some(true),
+                                ..DocumentDetailQuery::default()
+                            };
+                            let now = client.document(self.id, &query).await;
+                            if !alive_tok.load(Ordering::Acquire) {
+                                return;
+                            }
+                            match now {
+                                Err(gone) if gone.status == 404 => {
+                                    self.forget(gone);
+                                    break;
+                                }
+                                now => Some(now.map_or(true, |doc| doc.sensitive)),
+                            }
+                        } else {
+                            None
+                        };
                         let ambiguous = err.ambiguous;
                         let msg = if is_conflict {
                             format_save_conflict_message(&err)
@@ -256,6 +280,7 @@ impl EditorController {
                         };
                         let _ = self.set_editor.try_update(|slot| {
                             if let Some(ed) = slot.as_mut() {
+                                ed.sensitive = sensitive.unwrap_or(ed.sensitive);
                                 ed.on_save_err(is_conflict, msg, ambiguous);
                                 self.back_up_draft(ed);
                             }

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    api_error, api_error_with_code, content_file_view, document_detail, empty_circles_response,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_detail, empty_circles_response,
     empty_overview, empty_relations_response, owner_member, shared_household_doc, signed_in_me,
     signed_in_me_builder, uploaded_file,
 };
@@ -12,7 +12,8 @@ use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentMutationResponse, ContentFileTextResponse,
-    ContentFileView, MultipartInitResponse, MultipartPartResponse, SetSensitiveRequest,
+    ContentFileView, MultipartInitResponse, MultipartPartResponse,
+    MultipartStatusResponse, MultipartUploadStatus, SetSensitiveRequest,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -614,5 +615,124 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
         .await?;
     page.keyboard().press("Escape").await?;
 
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_browser()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = RecordUuid::now_v7();
+    let upload_id = UploadUuid::now_v7();
+    let me = signed_in_me_builder()
+        .with_uploads(UploadCapabilitiesView {
+            multipart_enabled: true,
+            single_shot_enabled: false,
+            upload_cutoff_bytes: 4,
+            max_blob_bytes: 26_214_400,
+        })
+        .build()?;
+    page.route_json("**/api/me", me).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/circles", empty_circles_response()?)
+        .await?;
+    page.route_json(
+        format!("**/api/content/records/{doc_id}*"),
+        receipts_doc(doc_id, Vec::new())?,
+    )
+    .await?;
+    let init = MultipartInitResponse {
+        upload_id,
+        version_id: VersionUuid::now_v7(),
+        document_id: Some(doc_id),
+        store_name: StoreName::parse_strict("primary")?,
+        filename: "safe.txt".to_string(),
+        total_size_bytes: 10,
+        part_size_bytes: 10,
+        total_parts: 1,
+        chunks_per_part: 1,
+        next_part_number: 1,
+        expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+    };
+    let started = page
+        .record_json("**/api/content/files/multipart/init", "POST", init)
+        .await?;
+    page.route_json(
+        "**/api/content/files/multipart/*/status",
+        MultipartStatusResponse {
+            upload_id,
+            version_id: VersionUuid::now_v7(),
+            document_id: Some(doc_id),
+            store_name: StoreName::parse_strict("primary")?,
+            filename: "safe.txt".to_string(),
+            status: MultipartUploadStatus::Open,
+            total_size_bytes: 10,
+            part_size_bytes: 10,
+            total_parts: 1,
+            next_part_number: 1,
+            uploaded_bytes: 0,
+            in_flight_part: None,
+            complete_ready: false,
+            resolved_mime_type: None,
+            computed_sha256: None,
+            created_at: DEFAULT_TIMESTAMP,
+            updated_at: DEFAULT_TIMESTAMP,
+            expires_at: myctx_browser_tests::fixtures::utc_ts(2099, 1, 1, 0, 0, 0),
+        },
+    )
+    .await?;
+    // The connection is slow, so the person can pause.
+    page.route("**/api/content/files/multipart/*/parts/*", |_| async {
+        std::future::pending::<RouteAction>().await
+    })
+    .await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}&view=files")))
+        .await?;
+    page.get_by_label("Choose file to attach")
+        .set_input_files(&[FilePayload::new(
+            "safe.txt",
+            "text/plain",
+            b"0123456789".to_vec(),
+        )])
+        .await?;
+    page.get_by_label("File description (optional)")
+        .fill("PIN of the safe is 4711")
+        .await?;
+    page.get_by_role("checkbox", Some(NameMatch::exact("Sensitive")))
+        .check()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Upload sensitive file")))
+        .click()
+        .await?;
+    page.get_by_text("Part 1 / 1").wait_for().await?;
+    let pause = page.get_by_role("button", Some(NameMatch::exact("Pause")));
+    pause.click().await?;
+    page.get_by_text("Paused.").wait_for().await?;
+    assert_eq!(
+        started.lock().await[0]["description"],
+        "PIN of the safe is 4711"
+    );
+    let stored = page
+        .eval_json("JSON.stringify({...sessionStorage})")
+        .await?
+        .to_string();
+    assert!(stored.contains("safe.txt"), "{stored}");
+    assert!(!stored.contains("4711"), "{stored}");
+
+    // The upload goes on, it does not start again.
+    let part = page.watch_request(|url, _| url.path().ends_with("/parts/1"));
+    page.get_by_role("button", Some(NameMatch::exact("Resume")))
+        .click()
+        .await?;
+    part.await?;
+    pause.click().await?;
+    page.get_by_text("Paused.").wait_for().await?;
+    page.reload().await?;
+    page.get_by_text("Unfinished upload:").wait_for().await?;
+    assert_eq!(page.get_by_text("4711").count().await?, 0);
+    assert_eq!(started.lock().await.len(), 1);
     page.close().await
 }
