@@ -12,7 +12,7 @@ approval = rows.pop()
 if approval != {
     "pending": True,
     "allowed": True,
-    "answer": "The guest network is Maple. Password: DEMO-maple-42",
+    "read": True,
     "ended": True,
 }:
     raise SystemExit("Unexpected approval of the sensitive document")
@@ -26,7 +26,8 @@ if views["Dad"][0]["files"] != ["home-policy.pdf"]:
     raise SystemExit("Missing household PDF")
 if not any("滤芯" in doc["aliases"] for doc in views["Dad after sharing"]):
     raise SystemExit("Missing shared alias")
-views["approval"] = approval["answer"]
+# The database has such a text only encrypted.
+views["approval"] = "The guest network is Maple. Password: DEMO-maple-42"
 data = json.dumps(views, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
 pdf = base64.b64encode((root.parent / "home-policy.pdf").read_bytes()).decode()
 template = (root / "template.html").read_text()

@@ -32,9 +32,9 @@ BEGIN
   INSERT INTO context.circle_members (circle, user_id, role) VALUES
     ('la_circle', reader_id, 'read'), ('la_other', reader_id, 'read');
   ids := ARRAY[
-    context.add_record('document', 'la_owner', 'direct', p_sensitive => true), context.add_record('document', 'la_owner', 'linked'),
-    context.add_record('document', 'la_owner', 'both', p_sensitive => true),
-    context.add_record('file', 'la_owner', 'file', p_sensitive => true, p_mime => 'text/plain', p_checksum => pg_temp.blob('x'))];
+    context.add_record('document', 'la_owner', 'direct', p_sensitive => true, p_sealed => pg_temp.seal('')), context.add_record('document', 'la_owner', 'linked'),
+    context.add_record('document', 'la_owner', 'both', p_sensitive => true, p_sealed => pg_temp.seal('')),
+    context.add_record('file', 'la_owner', 'file', p_sensitive => true, p_sealed => pg_temp.seal(''), p_mime => 'text/plain', p_checksum => pg_temp.blob('x'))];
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (ids[1], reader_id, 'read'), (ids[3], reader_id, 'read'), (ids[4], reader_id, 'read');
   INSERT INTO context.record_circles (record_id, circle, access) VALUES (ids[2], 'la_circle', 'read'), (ids[3], 'la_circle', 'read');
 

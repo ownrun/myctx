@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::RowTimestamp;
 use crate::error::{AppError, ErrorCode};
+use crate::keys::Keys;
 
 /// Validated flat peer user record loaded from PostgreSQL `mcp.users_ro`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +164,7 @@ pub struct DbPools {
     limit_files: bool,
     default_statement_timeout: Duration,
     file_statement_timeout: Duration,
+    keys: Keys,
 }
 
 impl DbPools {
@@ -191,6 +193,9 @@ impl DbPools {
             .await
             .context("failed to connect legacy BYTEA PostgreSQL pool")?;
 
+        let keys = Keys::load(&main, config.secrets.server_key.as_ref())
+            .await
+            .context("failed to open the database key")?;
         let quotas = &config.quotas;
         let quota_policy = if quotas == &Default::default() {
             Arc::from("")
@@ -207,6 +212,7 @@ impl DbPools {
             limit_files: quotas.any_limit(|l| l.file_bytes),
             default_statement_timeout: config.server.db_statement_timeout,
             file_statement_timeout: config.server.db_file_statement_timeout,
+            keys,
         })
     }
 
@@ -227,7 +233,17 @@ impl DbPools {
             limit_files: false,
             default_statement_timeout,
             file_statement_timeout,
+            keys: Keys::default(),
         }
+    }
+
+    pub fn with_keys(mut self, keys: Keys) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    pub fn keys(&self) -> &Keys {
+        &self.keys
     }
 
     /// Every profile observes its own pending change, including commits

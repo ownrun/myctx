@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
+use myctx_core::{
+    Keys, RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids,
+};
 use myctx_types::{
     AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, QuestionUuid, RecordKind,
     RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
@@ -148,6 +150,7 @@ pub async fn read_approved(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordOrVersionUuid,
     version: Option<i32>,
+    keys: &Keys,
 ) -> Result<Option<ApprovedRecord>, AppError> {
     let approved: Option<ApprovedRecord> =
         sqlx::query("SELECT * FROM context.read_approved($1, $2)")
@@ -157,12 +160,13 @@ pub async fn read_approved(
             .await
             .map_err(AppError::from_sqlx)?
             .map(|row| {
+                let record_id = row.entity_uuid("record_id")?;
                 Ok::<_, AppError>(ApprovedRecord {
-                    record_id: row.entity_uuid("record_id")?,
+                    record_id,
                     version_id: row.entity_uuid("version_id")?,
                     version: row.get("version"),
                     title: row.get("title"),
-                    body: row.get("body"),
+                    body: keys.text(record_id, &row)?.unwrap_or_default(),
                     tags: row.get("tags"),
                     starts_on: row.opt_timestamp("starts_on"),
                     ends_on: row.opt_timestamp("ends_on"),

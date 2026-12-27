@@ -5,7 +5,7 @@
 # External MCP-capable OAuth 2.1 Authorization Server + OIDC IdP mode (RFC 9728).
 # Secrets NEVER live in TOML. Pass runtime env vars (inline or `*_FILE`):
 #   MYCTX_DB_URL=postgresql:///context?host=/run/postgresql   # or MYCTX_DB_URL_FILE=...
-#   MYCTX_SOURCES_KEY_FILE=/etc/myctx/sources_key       # only when [sources] enabled = true
+#   MYCTX_SERVER_KEY_FILE=/etc/myctx/server_key         # for sensitive records and [sources]
 #   RUST_LOG=info,myctx=info,sqlx=warn
 
 [server]
@@ -111,7 +111,7 @@ fresh_auth_ttl = "10m"               # fresh-auth window for sensitive Account a
 # # ]
 
 # [sources]
-# enabled = true                     # per-user IMAP & Paperless-ngx (requires MYCTX_SOURCES_KEY_FILE)
+# enabled = true                     # per-user IMAP & Paperless-ngx (requires MYCTX_SERVER_KEY_FILE)
 # default_poll_interval = "5m"
 # allowed_private_hosts = ["paperless.example"] # hosts every user may connect to on a private address, on any port
 

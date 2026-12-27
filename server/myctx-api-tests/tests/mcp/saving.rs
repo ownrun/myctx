@@ -352,8 +352,8 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     let source = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO ingest.sources (id, owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-         VALUES ($1, $2, $2::text, 'Mail', 'imap', '{}', '\\x00', '\\x000102030405060708090a0b')",
+        "INSERT INTO ingest.sources (id, owner_user_id, name, kind, config, login)
+         VALUES ($1, $2, 'Mail', 'imap', '{}', '\\x02' || decode(repeat('00', 48), 'hex'))",
     )
     .bind(source)
     .bind(env.alice_id.as_uuid())

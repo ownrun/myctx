@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use myctx::admin_cli::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
-use myctx_database::check_version;
+use myctx_database::{MIGRATOR, check_version};
 use myctx_database_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
@@ -470,10 +470,11 @@ async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> R
                              (SELECT string_agg(coalesce(uidvalidity::text, 'none') || '/'
                                 || coalesce(last_uid::text, 'none'), ',' ORDER BY folder)
                               FROM ingest.imap_cursors)";
-        cmd_migrate(&owner, &Default::default()).await?;
+        // The login of this source is no real one, so stop before the logins are encrypted.
+        MIGRATOR.run_to(20270101000001, &owner).await?;
         let after: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
         assert_eq!(after, "none,Alice@example.com 5/12,none/none");
-        cmd_revert(&owner, &to_text).await?;
+        MIGRATOR.undo(&owner, 20261230000001).await?;
         let before: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
         assert_eq!(before, ",Alice@example.com 5/12,0/0");
         owner.close().await;
@@ -701,7 +702,8 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
         let before = "SELECT string_agg(to_jsonb(f)::text, E'\\n' ORDER BY f.id) FROM vault.files f";
         let old: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
 
-        cmd_migrate(&owner, &Default::default()).await?;
+        // The next migration encrypts the sensitive ones, and then nothing can go back.
+        MIGRATOR.run_to(20270101000001, &owner).await?;
         let files: Vec<String> = sqlx::query_scalar(
             "SELECT concat_ws(' ', right(v.id::text,1), right(r.id::text,1), v.version, v.title,
                       CASE WHEN r.sensitive THEN 'sensitive' END, coalesce(v.external_uri, v.size_bytes::text),
@@ -735,7 +737,7 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
             .await?;
         assert_eq!(links, 0, "the new program cannot read the links of the old one");
 
-        cmd_revert(&owner, &to_one_table).await?;
+        MIGRATOR.undo(&owner, 20261230000001).await?;
         let back: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
         assert_eq!(back, old);
         let linked: bool = sqlx::query_scalar(

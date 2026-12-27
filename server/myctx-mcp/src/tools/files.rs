@@ -83,23 +83,27 @@ pub async fn get_file(
     let id: RecordOrVersionUuid = parse_uuid(&input.file_id, "file_id")?;
     let version = input.version;
     let ctx = ro_ctx(deps, auth);
+    let keys = deps.pools.keys().clone();
     let found = deps
         .pools
-        .with_user_tx(&ctx, move |tx| Box::pin(load_file(tx, id, version)))
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move { load_file(tx, id, version, &keys).await })
+        })
         .await?;
     let found = if found.as_ref().is_some_and(|file| file.contents.is_some()) {
         found
     } else {
         let ctx = rw_ctx(deps, auth, "Read an approved file".to_string());
+        let keys = deps.pools.keys().clone();
         deps.pools
             .with_user_tx(&ctx, move |tx| {
                 Box::pin(async move {
                     // An assistant that can only find a file does not see which file an earlier version is of.
-                    let Some(approved) = read_approved(tx, id, version).await? else {
+                    let Some(approved) = read_approved(tx, id, version, &keys).await? else {
                         return Ok(found);
                     };
                     // For a document this ends in an error, so that the log does not say that somebody read it.
-                    let file = load_file(tx, approved.record_id.into(), None)
+                    let file = load_file(tx, approved.record_id.into(), None, &keys)
                         .await?
                         .ok_or_else(not_found)?;
                     Ok(Some(FileRow {

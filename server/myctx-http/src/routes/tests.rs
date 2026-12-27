@@ -15,7 +15,6 @@ use crate::test_support::*;
 async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
 -> anyhow::Result<()> {
     use axum::body::Body;
-    use myctx_sources::crypto::SourceCipher;
     use tower::ServiceExt as _;
 
     let mut state = test_state(test_config()?)?;
@@ -56,13 +55,11 @@ async fn email_routes_return_404_when_sources_disabled_and_401_when_signed_out()
     }
 
     // 2. Enabled sources, unauthenticated -> fail-fast 401 before body parsing
-    let cipher = Arc::new(SourceCipher::new(&[0x42u8; 32])?);
     state.sources = Some(myctx_sources::SourcesHandle {
         sync: Arc::new(SourceSyncEngine::new(
             state.config.clone(),
             state.pools.clone(),
             state.blobs.clone(),
-            cipher,
         )),
     });
     let enabled_app = router(Arc::new(state));

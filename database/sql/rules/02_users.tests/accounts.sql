@@ -401,11 +401,11 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
   INSERT INTO mcp.user_identities (issuer, subject, user_id, email, email_verified)
   VALUES ('https://id.example.com', 'sub-rename', v_rename_uid, 'rename@example.com', TRUE);
-  INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
+  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
   VALUES (
-    v_rename_uid, 'u7_rename_src', 'Rename Mailbox', 'imap',
+    v_rename_uid, 'Rename Mailbox', 'imap',
     '{"host":"imap.example.com","port":993,"folders":["INBOX"]}'::jsonb,
-    '\x01020304'::bytea, '\x000102030405060708090a0b'::bytea
+    decode('02' || repeat('00', 48), 'hex')
   )
   RETURNING id INTO v_rename_src_id;
   v_rename_triage := 'email:' || replace(v_rename_src_id::text, '-', '') || ':0123456789abcdef01234567';
@@ -452,8 +452,8 @@ BEGIN
 
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
-  SELECT count(*) INTO v_cnt FROM ingest.sources WHERE id = v_rename_src_id AND owner_user_id = v_rename_uid AND aad_owner = 'u7_rename_src';
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.sources owner_user_id or aad_owner corrupted after rename'; END IF;
+  SELECT count(*) INTO v_cnt FROM ingest.sources WHERE id = v_rename_src_id AND owner_user_id = v_rename_uid;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.sources owner_user_id corrupted after rename'; END IF;
   SELECT count(*) INTO v_cnt FROM ingest.email_triage WHERE owner_user_id = v_rename_uid AND source_id = v_rename_src_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: ingest.email_triage row lost after rename'; END IF;
 

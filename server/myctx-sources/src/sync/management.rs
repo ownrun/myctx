@@ -3,6 +3,7 @@ use myctx_core::types::AuthUser;
 use myctx_types::{ExternalKey, SourceUuid};
 
 use super::{EmailImportStatus, SourceSyncEngine};
+use crate::crypto::{ImapCredentials, PaperlessCredentials};
 use crate::paperless::PaperlessTestResult;
 use crate::store::{
     self, AuditEvent, SourceAuditAction, SourceAuditMeta, SourceChange, SourceConfig, SourceKind,
@@ -31,12 +32,11 @@ impl SourceSyncEngine {
         let created = store::create_source_with_limit(
             &self.pools,
             &self.write_ctx(auth),
-            &self.cipher,
             SourceOwner::from(auth),
             self.config.sources.max_sources_per_user,
             change,
             SourceAuditMeta {
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 ..audit
             },
         )
@@ -55,12 +55,12 @@ impl SourceSyncEngine {
     ) -> Result<(SourceRecord, String), AppError> {
         let updated = store::update_source_tx(
             self.pools.begin_user_tx(&self.write_ctx(auth)).await?,
-            &self.cipher,
+            self.pools.keys(),
             SourceOwner::from(auth),
             source_id,
             change,
             SourceAuditMeta {
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 ..audit
             },
             preserve_sync_mode,
@@ -99,7 +99,8 @@ impl SourceSyncEngine {
         if source.imap_config().is_none() {
             return Ok(String::new());
         }
-        Ok(self.imap_credentials(source)?.username.clone())
+        let login: ImapCredentials = source.open_login(self.pools.keys())?;
+        Ok(login.username.clone())
     }
 
     /// A disabled source may still be tested before it is re-enabled.
@@ -114,7 +115,7 @@ impl SourceSyncEngine {
             .ok_or_else(|| AppError::NotFound("Source not found.".into()))?;
         let result = match &source.config {
             SourceConfig::Imap(cfg) => {
-                let creds = self.imap_credentials(&source)?;
+                let creds: ImapCredentials = source.open_login(self.pools.keys())?;
                 self.transport
                     .test_and_list_folders(cfg, &creds, &self.config.sources.allowed_private_hosts)
                     .await
@@ -127,7 +128,7 @@ impl SourceSyncEngine {
                     })
             }
             SourceConfig::Paperless(cfg) => {
-                let creds = self.paperless_credentials(&source)?;
+                let creds: PaperlessCredentials = source.open_login(self.pools.keys())?;
                 self.paperless
                     .test_connection(cfg, &creds, &self.config.sources.allowed_private_hosts)
                     .await
@@ -154,7 +155,7 @@ impl SourceSyncEngine {
                 actor: audit.actor,
                 auth_key_id: audit.auth_key_id,
                 session_jti: audit.session_jti,
-                enc_key_id: Some(self.cipher.key_id()),
+                enc_key_id: self.key_id().as_deref(),
                 details,
             },
         )

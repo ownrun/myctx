@@ -33,10 +33,7 @@ ingest.audit_log.auth_key_id
 ingest.audit_log.enc_key_id
 ingest.audit_log.owner_role
 ingest.audit_log.session_jti
-ingest.sources.aad_owner
 ingest.sources.consecutive_errors
-ingest.sources.credentials_enc
-ingest.sources.credentials_nonce
 ingest.sources.last_error
 ingest.sources.last_sync_count
 mcp.approval_binding_key.key_bytes

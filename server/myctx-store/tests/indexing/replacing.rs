@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::StoreFixture;
 
 const TRASH: &str = "SELECT context.move_to_trash($1, $2, 30)";
-const PROTECT: &str = "SELECT context.set_sensitive($1, $2, true)";
+const PROTECT: &str = "SELECT context.texts_to_convert(ARRAY[$1], ARRAY[$2], true)";
 const REPLACE: &str =
     "SELECT context.replace_file($1, $2, 'application/pdf', NULL, 'paperless:doc/1')";
 

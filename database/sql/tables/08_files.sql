@@ -38,6 +38,8 @@ CREATE TABLE context.record_versions (
   created_at timestamptz DEFAULT now() NOT NULL,
   replaced_at timestamptz,
   purge_at timestamptz,
+  -- The text or description of a sensitive record, encrypted. Then body is empty.
+  sealed context.sealed_value,
   CONSTRAINT record_versions_record FOREIGN KEY (record_id, kind) REFERENCES context.records (id, kind)
   ON DELETE CASCADE,
   CONSTRAINT record_versions_number UNIQUE (record_id, version),
@@ -52,7 +54,8 @@ CREATE TABLE context.record_versions (
     END
   ),
   -- The current version cannot go to the trash alone.
-  CONSTRAINT record_versions_trash CHECK (purge_at IS NULL OR replaced_at IS NOT NULL)
+  CONSTRAINT record_versions_trash CHECK (purge_at IS NULL OR replaced_at IS NOT NULL),
+  CONSTRAINT record_versions_sealed CHECK (sealed IS NULL OR body = '')
 );
 CREATE UNIQUE INDEX record_versions_current ON context.record_versions (record_id) WHERE replaced_at IS NULL;
 CREATE INDEX record_versions_checksum ON context.record_versions (checksum) WHERE checksum IS NOT NULL;

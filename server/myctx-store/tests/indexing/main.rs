@@ -7,12 +7,26 @@ mod workload;
 use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
+use myctx_core::Keys;
 use myctx_core::db::DbPools;
 use myctx_database_tests::{begin_role_tx, isolated, store_blob};
+use myctx_keys::DatabaseKey;
+use myctx_store::set_sensitive;
 use myctx_types::{FILE_EXTRACTOR_VERSION, UserId};
 use rstest::rstest;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
+
+fn test_keys() -> Result<Keys> {
+    Ok(DatabaseKey::new(&[7; 32])?.into())
+}
+
+async fn protect(tx: &mut Transaction<'_, Postgres>, record: Uuid, revision: i32) -> Result<()> {
+    set_sensitive(tx, record.try_into()?, revision, true, &[], &test_keys()?)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(())
+}
 
 struct StoreFixture {
     proxy_url: String,
@@ -100,7 +114,7 @@ async fn embedding_publication() -> Result<()> {
 #[case::outside(false)]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
-async fn only_a_local_model_gets_sensitive_records(#[case] local: bool) -> Result<()> {
+async fn no_model_gets_sensitive_records(#[case] local: bool) -> Result<()> {
     with_store(async |env| publication::sensitive_records(env, local).await).await
 }
 

@@ -241,9 +241,8 @@ circle, both the user and the circle must be enrolled. Files need an
 enrollment that includes files. The `no-embed` tag excludes one document or
 file.
 
-A sensitive record goes only to an encoder that the operator has marked as
-local. A loopback address alone is insufficient. Assistants get no matches
-from its vectors.
+No encoder gets a sensitive record, also not one on the same server. The
+database has its text only encrypted.
 
 **Which vectors may this caller use now?** The searching user needs
 enrollment covering the source and read access through the requesting
@@ -301,8 +300,7 @@ flowchart LR
 
 Register the existing provider first to keep serving its vectors. The
 worker fills each new model in the background. Edits invalidate affected
-vectors across models. Each encoder must independently qualify for the
-source, including sensitive records. Maintaining extra models consumes
+vectors across models. Maintaining extra models consumes
 additional inference budget and storage.
 
 Coverage counts each eligible text, description and extracted page once. A
@@ -592,7 +590,7 @@ of loading them, so a scan of every page or part looks cheaper than the index.
 The lookup [declares a read cost](../../database/sql/rules/11_search.sql)
 to correct the estimate.
 
-The physical indexes cover all texts and pages, including sensitive ones.
+The physical indexes cover all texts and pages, except sensitive ones.
 PostgreSQL can build a bitmap and recheck rows outside the caller's
 readable set. Only records that the caller may read can enter the results, but
 scan time can depend on matches in other accounts.

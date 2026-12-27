@@ -2,18 +2,18 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use myctx_core::Keys;
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_types::{
-    CredentialKeyVersion, ImapFolder, ImapUid, ImapUidValidity, SourceName, SourceUuid, Tag,
-    UserId, Username,
+    ImapFolder, ImapUid, ImapUidValidity, SealedValue, SourceName, SourceUuid, Tag, UserId,
+    Username,
 };
 pub use myctx_types::{ImapTlsMode, SourceKind, SyncMode};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{
-    EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
-};
+use crate::crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 use crate::paperless::validate_and_normalize_base_url;
 
 pub const MAX_PAPERLESS_DOC_ID: u64 = 999_999_999_999;
@@ -430,6 +430,21 @@ impl SourceConfig {
         }
     }
 
+    /// The server that gets the login. Every stored login names it, so this text must stay the same.
+    pub fn login_endpoint(&self) -> String {
+        match self {
+            Self::Imap(cfg) => format!(
+                "imap:{}:{}:{}",
+                cfg.host.trim().to_ascii_lowercase(),
+                cfg.port,
+                cfg.tls_mode.as_str()
+            ),
+            Self::Paperless(cfg) => {
+                format!("paperless:{}", cfg.base_url.trim().trim_end_matches('/'))
+            }
+        }
+    }
+
     pub fn endpoint_changed(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Imap(a), Self::Imap(b)) => a.endpoint_changed(b),
@@ -474,16 +489,10 @@ pub struct SourceRecord {
     pub id: SourceUuid,
     /// Immutable owner user UUID (`ingest.sources.owner_user_id -> context.users(id)`).
     pub owner_user_id: UserId,
-    /// Immutable AES-256-GCM AAD owner identifier (`ingest.sources.aad_owner`):
-    /// preserves legacy pre-migration username slugs (e.g. `'alice'`) or `owner_user_id.to_string()`
-    /// for newly created sources so ciphertexts decrypt seamlessly across username renames.
-    pub aad_owner: String,
     pub name: SourceName,
     pub kind: SourceKind,
     pub config: SourceConfig,
-    pub credentials_enc: Vec<u8>,
-    pub credentials_nonce: Vec<u8>,
-    pub key_version: CredentialKeyVersion,
+    pub login: SealedValue,
     pub enabled: bool,
     pub last_sync_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
@@ -504,62 +513,13 @@ impl SourceRecord {
         self.config.as_paperless()
     }
 
-    /// Typed IMAP endpoint binding used for v2 AES-256-GCM AAD verification.
-    /// Uses `self.aad_owner` verbatim so legacy pre-migration rows decrypt seamlessly.
-    pub fn endpoint_binding(&self) -> Option<EndpointBinding<'_>> {
-        self.config.as_imap().map(|cfg| EndpointBinding {
-            owner_role: self.aad_owner.as_str(),
-            source_id: self.id,
-            host: &cfg.host,
-            port: cfg.port,
-            tls_mode: cfg.tls_mode,
-        })
+    pub fn login_binding(&self) -> LoginBinding {
+        LoginBinding::new(self.id, self.owner_user_id, &self.config)
     }
 
-    /// Typed Paperless endpoint binding used for v2 AES-256-GCM AAD verification.
-    /// Uses `self.aad_owner` verbatim so legacy pre-migration rows decrypt seamlessly.
-    pub fn paperless_endpoint_binding(&self) -> Option<PaperlessEndpointBinding<'_>> {
-        self.config
-            .as_paperless()
-            .map(|cfg| PaperlessEndpointBinding {
-                owner_role: self.aad_owner.as_str(),
-                source_id: self.id,
-                base_url: &cfg.base_url,
-            })
-    }
-
-    /// Verify that this source's stored AES-256-GCM credentials decrypt cleanly using `self.aad_owner`
-    /// without returning plaintext secrets (used by offline `users merge` preflight/verification).
-    pub fn verify_credentials_decryptable(&self, cipher: &SourceCipher) -> anyhow::Result<()> {
-        match self.kind {
-            SourceKind::Imap => {
-                let binding = self.endpoint_binding().ok_or_else(|| {
-                    anyhow::anyhow!("source {} has kind=imap but non-IMAP config", self.id)
-                })?;
-                let _creds = cipher.decrypt_for_endpoint(
-                    &binding,
-                    self.key_version,
-                    &self.credentials_enc,
-                    &self.credentials_nonce,
-                )?;
-                Ok(())
-            }
-            SourceKind::Paperless => {
-                let binding = self.paperless_endpoint_binding().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "source {} has kind=paperless but non-Paperless config",
-                        self.id
-                    )
-                })?;
-                let _creds = cipher.decrypt_paperless_for_endpoint(
-                    &binding,
-                    self.key_version,
-                    &self.credentials_enc,
-                    &self.credentials_nonce,
-                )?;
-                Ok(())
-            }
-        }
+    /// Fails if the login was saved for another kind of service.
+    pub fn open_login<T: DeserializeOwned>(&self, keys: &Keys) -> Result<T, AppError> {
+        self.login_binding().open(keys, &self.login)
     }
 }
 

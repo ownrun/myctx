@@ -31,9 +31,9 @@ pub type FileCandidate = (Uuid, Uuid, String, String);
 /// contents of an encrypted store and sensitive files are read only for semantic search ($1) with files.
 macro_rules! may_read_text {
     () => {
-        "(($1 AND context.file_embedding_access(r.space)>=2 AND NOT ('no-embed'=ANY(r.tags)))
-          OR (NOT r.sensitive AND EXISTS (SELECT FROM context.blobs b WHERE b.sha256=f.checksum
-            AND (b.uri IS NULL OR b.uri LIKE 'blob:%'))))"
+        "NOT r.sensitive AND (($1 AND context.file_embedding_access(r.space)>=2 AND NOT ('no-embed'=ANY(r.tags)))
+          OR EXISTS (SELECT FROM context.blobs b WHERE b.sha256=f.checksum
+            AND (b.uri IS NULL OR b.uri LIKE 'blob:%')))"
     };
 }
 

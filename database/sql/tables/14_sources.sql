@@ -3,13 +3,9 @@
 -- The server works on sources as the person who owns them. Its own login has no direct access.
 CREATE TABLE ingest.sources (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
-  aad_owner text NOT NULL,
   name context.source_name NOT NULL,
   kind context.source_kind NOT NULL,
   config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
-  credentials_enc bytea NOT NULL CHECK (octet_length(credentials_enc) > 0),
-  credentials_nonce bytea NOT NULL CHECK (octet_length(credentials_nonce) = 12),
-  key_version context.credential_key_version DEFAULT 1 NOT NULL,
   enabled boolean DEFAULT true NOT NULL,
   last_sync_at timestamptz,
   last_success_at timestamptz,
@@ -20,13 +16,14 @@ CREATE TABLE ingest.sources (
   created_at timestamptz DEFAULT now() NOT NULL,
   updated_at timestamptz DEFAULT now() NOT NULL,
   owner_user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE RESTRICT,
-  CONSTRAINT chk_ingest_sources_aad_owner_non_empty CHECK (btrim(aad_owner) <> '')
+  -- The password or token, encrypted for this source, its owner and its server.
+  login context.sealed_value NOT NULL
 );
 CREATE INDEX idx_ingest_sources_due ON ingest.sources (next_sync_at NULLS FIRST) WHERE enabled;
 CREATE UNIQUE INDEX uq_ingest_sources_owner_name ON ingest.sources (owner_user_id, lower(name));
 ALTER TABLE ingest.sources ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE ingest.sources IS
-'Per-user connected ingestion sources (IMAP, Paperless) with AES-256-GCM encrypted credentials. Keyed by owner_user_id -> context.users(id); aad_owner stores immutable AAD owner string (legacy slug or owner_user_id::text) so ciphertexts survive username renames with zero re-encryption. Row rules limit access to the owner.';
+'Mailboxes and Paperless servers of a person. Row rules limit access to the owner.';
 
 CREATE TABLE ingest.imap_cursors (
   source_id uuid NOT NULL REFERENCES ingest.sources (id) ON DELETE CASCADE,

@@ -26,19 +26,20 @@ BEGIN
     report := context.add_record('file', 'window_owner', 'Report.pdf', 'receipt', p_mime=>'application/pdf',
         p_checksum=>pg_temp.blob('file'));
     private := context.add_record('file', 'window_owner', 'protected.pdf', p_mime=>'application/pdf',
-        p_checksum=>pg_temp.blob('private'), p_sensitive=>true);
+        p_checksum=>pg_temp.blob('private'), p_sensitive=>true, p_sealed=>pg_temp.seal('protectedwords'));
     INSERT INTO context.record_circles(record_id,circle,access) VALUES
         (selected,'window_circle','write'),(selected,'window_unselected','read'),(report,'window_circle','write');
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('window_circle',reader,'write');
     INSERT INTO context.record_members(record_id,user_id,role) VALUES (selected,reader,'read');
-    PERFORM pg_temp.page(report,n,'needle '||n),pg_temp.page(private,n,'protectedwords') FROM generate_series(1,2) n;
+    PERFORM pg_temp.page(report,n,'needle '||n) FROM generate_series(1,2) n;
     -- Ensure the page probe runs, including with the forced generic plan.
     PERFORM context.add_record('document','window_owner','Memo '||n) FROM generate_series(1,80) n;
     SELECT * INTO STRICT hit FROM pg_temp.hits('needle');
     IF hit.id IS DISTINCT FROM report OR hit.page IS DISTINCT FROM 1 OR hit.excerpt IS DISTINCT FROM 'needle 1'
         THEN RAISE EXCEPTION 'wrong first page: %',hit; END IF;
-    IF NOT EXISTS (SELECT FROM pg_temp.hits('protectedwords') WHERE id=private AND excerpt='protectedwords')
-        THEN RAISE EXCEPTION 'a person cannot search their sensitive file'; END IF;
+    -- PostgreSQL cannot read a sensitive text, so a person finds it by its name.
+    IF EXISTS (SELECT FROM pg_temp.hits('protectedwords')) OR NOT EXISTS (SELECT FROM pg_temp.hits('protected.pdf') WHERE id=private)
+        THEN RAISE EXCEPTION 'a person finds a sensitive file by its name only'; END IF;
 
     SET LOCAL myctx.scopes='context:read,vault:read';
     SELECT id INTO STRICT aid FROM context.observe_agent(

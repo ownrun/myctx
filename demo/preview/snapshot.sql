@@ -30,11 +30,11 @@ SELECT id, :'dad'::uuid, 'read' FROM context.records WHERE title = 'Kitchen filt
 SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad after sharing');
 
--- Dad's home agent asks for a sensitive document. The preview shows the text that the agent reads
--- after Dad allows it, and that this ends.
+-- Dad's home agent asks for a sensitive document. Check that the agent can read it after Dad
+-- allows it, and that this ends. The value stands for the encrypted text.
 SET LOCAL myctx.actor = 'demo-console';
-SELECT context.add_record('document', 'demo_dad', 'Home Wi-Fi', 'The guest network is Maple. Password: DEMO-maple-42',
-  p_sensitive => true) AS wifi \gset
+SELECT context.add_record('document', 'demo_dad', 'Home Wi-Fi', '', p_sensitive => true,
+  p_sealed => '\x02' || decode(repeat('00', 48), 'hex')) AS wifi \gset
 SET LOCAL myctx.actor = 'home-agent';
 SET LOCAL myctx.scopes = 'context:read';
 SELECT id AS agent_id FROM context.observe_agent(
@@ -48,7 +48,7 @@ SET LOCAL myctx.scopes = 'console:full';
 SELECT context.answer_question(:'question', ARRAY[:'wifi'::uuid], '{read}', '{until_ended}') = ARRAY[:'wifi'::uuid] AS allowed \gset
 SET LOCAL myctx.agent_id = :'agent_id';
 SET LOCAL myctx.scopes = 'context:read';
-SELECT body AS answer FROM context.read_approved(:'wifi') \gset
+SELECT count(sealed) = 1 AS read FROM context.read_approved(:'wifi') \gset
 SET LOCAL myctx.agent_id = '';
 SET LOCAL myctx.scopes = 'console:full';
 SELECT context.end_approvals(ARRAY(SELECT id FROM context.record_grants WHERE record_id = :'wifi')) AS ended \gset
@@ -57,7 +57,7 @@ SET LOCAL myctx.scopes = 'context:read';
 SELECT json_build_object(
     'pending', :'status' = 'pending' AND :'unread'::boolean,
     'allowed', :'allowed'::boolean,
-    'answer', :'answer',
+    'read', :'read'::boolean,
     'ended', :'ended' = '1' AND NOT EXISTS (SELECT FROM context.read_approved(:'wifi'))
 );
 ROLLBACK;

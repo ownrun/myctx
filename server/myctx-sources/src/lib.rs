@@ -2,15 +2,13 @@ pub mod crypto;
 pub mod draft;
 pub mod email;
 pub mod imap;
+mod old_login;
 pub mod paperless;
 mod resolve;
 pub mod store;
 pub mod sync;
 
-pub use crypto::{
-    EncryptedCredentials, EndpointBinding, ImapCredentials, PaperlessCredentials,
-    PaperlessEndpointBinding, SourceCipher,
-};
+pub use crypto::{ImapCredentials, LoginBinding, PaperlessCredentials};
 pub use draft::SourceDraft;
 pub use email::{
     AttachmentSelection, EmailAttachment, EmailAttachmentMeta, EmailHeaderPreview,
@@ -28,6 +26,7 @@ pub use imap::{
     ImapSearchRequest, ImapSearchResult, ImapTransport, LiveImapTransport, build_imap_search_query,
     format_imap_date, normalize_imap_folder,
 };
+pub use old_login::OldLogin;
 pub use paperless::{
     LivePaperlessTransport, MAX_PAPERLESS_JSON_BYTES, MAX_PAPERLESS_PDF_BYTES,
     PaperlessDocumentDetail, PaperlessDocumentSummary, PaperlessDownloadedPdf, PaperlessListResult,

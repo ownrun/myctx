@@ -18,8 +18,8 @@ WITH moments AS (
       (SELECT t.new_data ->> 'body' FROM test.log t WHERE t.table_name = 'context.documents' AND t.document_id = m.document_id ORDER BY t.id LIMIT 1)) AS body
   FROM (SELECT document_id, at, min(id) AS id FROM moments GROUP BY 1, 2) m JOIN test.log l ON l.id = m.id
 ), got AS (
-  SELECT v.*, test.body(v.body) AS own_text, ARRAY(SELECT f.name || f.value FROM (SELECT DISTINCT name, value FROM test.fields WHERE document_id = v.record_id) f
-    WHERE strpos(v.body, '### ' || f.name || E'\n\n~~~') > 0 AND strpos(v.body, E'~\n' || f.value || E'\n~~~') > 0 ORDER BY 1) AS fields
+  SELECT v.*, test.body(test.text(v.body, v.sealed)) AS own_text, ARRAY(SELECT f.name || f.value FROM (SELECT DISTINCT name, value FROM test.fields WHERE document_id = v.record_id) f
+    WHERE strpos(test.text(v.body, v.sealed), '### ' || f.name || E'\n\n~~~') > 0 AND strpos(test.text(v.body, v.sealed), E'~\n' || f.value || E'\n~~~') > 0 ORDER BY 1) AS fields
   FROM context.record_versions v WHERE v.record_id IN (SELECT document_id FROM test.fields)
 )
 SELECT format('%s %s: %s %s %s %s %s %s, expected %s %s %s %s %s %s', test.name(coalesce(e.document_id, g.record_id)), coalesce(e.version, g.version),

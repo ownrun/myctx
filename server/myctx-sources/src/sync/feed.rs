@@ -22,6 +22,7 @@ use super::types::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, SearchEmailHit, SearchEmailsOutcome,
 };
+use crate::crypto::{ImapCredentials, PaperlessCredentials};
 use crate::email::{
     ThreadIdMember, compute_external_key, compute_external_key_from_message_id,
     compute_thread_id_for_sorted_members, normalize_message_id_token, normalize_thread_subject,
@@ -127,6 +128,7 @@ pub async fn resolve_email_statuses(
     let tx_ctx = engine.read_ctx(auth);
     let existing_map = if auth.scopes.has(AuthScope::ContextRead) {
         let keys_for_tx = unique_keys.to_vec();
+        let keys = engine.pools.keys().clone();
         engine.pools
             .with_user_tx(&tx_ctx, move |tx| {
                 Box::pin(async move {
@@ -138,7 +140,8 @@ pub async fn resolve_email_statuses(
                            r.space,
                            r.external_key,
                            (r.archived_at IS NOT NULL) AS archived,
-                           CASE WHEN r.external_key LIKE 'thread:%' THEN left(t.body, 4096) ELSE NULL END AS thread_header
+                           CASE WHEN r.external_key LIKE 'thread:%' THEN left(t.body, 4096) END AS body,
+                           CASE WHEN r.external_key LIKE 'thread:%' THEN t.sealed END AS sealed
                          FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
                          WHERE r.external_key = ANY($1)
                          ORDER BY r.archived_at NULLS FIRST, r.updated_at DESC",
@@ -152,7 +155,7 @@ pub async fn resolve_email_statuses(
                     rows.into_iter().try_for_each(|row| -> Result<(), AppError> {
                         let ek: String = row.get("external_key");
                         if let std::collections::hash_map::Entry::Vacant(e) = map.entry(ek) {
-                            let thread_header: Option<String> = row.get("thread_header");
+                            let thread_header = keys.text(row.entity_uuid("id")?, &row)?;
                             let covered_keys = thread_header
                                 .as_deref()
                                 .map(parse_thread_message_keys_from_header)
@@ -439,17 +442,7 @@ impl SourceSyncEngine {
         per_source_limit: usize,
     ) -> (EmailFeedSourceStatus, Vec<RawFeedHit>, bool) {
         let folder = resolve_search_folder(filters.folder.as_ref(), &imap_cfg.folders);
-        let creds = match src
-            .endpoint_binding()
-            .ok_or_else(|| anyhow::anyhow!("missing binding"))
-            .and_then(|binding| {
-                self.cipher.decrypt_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-            }) {
+        let creds: ImapCredentials = match src.open_login(self.pools.keys()) {
             Ok(c) => c,
             Err(err) => {
                 tracing::warn!(
@@ -553,17 +546,7 @@ impl SourceSyncEngine {
         filters: &FeedFilterParams,
         per_source_limit: usize,
     ) -> (EmailFeedSourceStatus, Vec<RawFeedHit>, bool) {
-        let creds = match src
-            .paperless_endpoint_binding()
-            .ok_or_else(|| anyhow::anyhow!("missing binding"))
-            .and_then(|binding| {
-                self.cipher.decrypt_paperless_for_endpoint(
-                    &binding,
-                    src.key_version,
-                    &src.credentials_enc,
-                    &src.credentials_nonce,
-                )
-            }) {
+        let creds: PaperlessCredentials = match src.open_login(self.pools.keys()) {
             Ok(c) => c,
             Err(err) => {
                 tracing::warn!(

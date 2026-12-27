@@ -234,6 +234,14 @@ impl ParsedIdentities {
         Ok(Self { pq, classical })
     }
 
+    /// The public parts of the post-quantum identities.
+    pub fn recipients(&self) -> Result<Vec<AgeRecipient>> {
+        self.pq
+            .iter()
+            .map(|identity| Ok(AgeRecipient::try_new_pq(identity.to_public().to_string())?))
+            .collect()
+    }
+
     /// Read an owner-only (`mode & 0o077 == 0`) age identities file bounded to 64 KiB via a
     /// single opened file descriptor (`fstat` + bounded read, eliminating stat/read TOCTOU).
     pub fn read_secret_file(path: &Path) -> Result<SecretString> {
@@ -297,7 +305,12 @@ impl ParsedIdentities {
         self.classical.len()
     }
 
-    fn as_dyn_identities(&self) -> Vec<&dyn age::Identity> {
+    /// The post-quantum private keys as text, in the order of the file.
+    pub fn secrets(&self) -> Vec<SecretString> {
+        self.pq.iter().map(age::pq::Identity::to_string).collect()
+    }
+
+    pub fn as_dyn_identities(&self) -> Vec<&dyn age::Identity> {
         self.pq
             .iter()
             .map(|id| id as &dyn age::Identity)

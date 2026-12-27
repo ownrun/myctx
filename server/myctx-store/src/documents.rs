@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use myctx_config::{Config, EmbeddingMode};
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
     AclRole, OriginFilter, PageNumber, RecordKind, RecordPrefix, RecordUuid, SourcePrefix,
@@ -755,6 +755,7 @@ pub async fn load_document_version_detail(
     version: i32,
     body_offset: i32,
     max_body_chars: i32,
+    keys: &Keys,
 ) -> Result<Option<DocumentVersionDetailRow>, AppError> {
     let row = sqlx::query(
         "SELECT
@@ -762,7 +763,7 @@ pub async fn load_document_version_detail(
            COALESCE(changed_fields, '{}') AS changed_fields,
            title,
            substring(body FROM ($3::integer + 1) FOR $4::integer) AS body,
-           char_length(body)::integer AS body_total_chars,
+           char_length(body)::integer AS body_total_chars, sealed,
            COALESCE(tags, '{}') AS tags, mime_type, external_uri, size_bytes, checksum,
            starts_on, ends_on,
            CASE WHEN ends_on IS NOT NULL
@@ -781,6 +782,8 @@ pub async fn load_document_version_detail(
     .map_err(AppError::from_sqlx)?;
 
     row.map(|r| {
+        let (body, body_total_chars) =
+            keys.text_part(document_id, &r, body_offset, max_body_chars)?;
         Ok(DocumentVersionDetailRow {
             version_id: r.entity_uuid("version_id")?,
             contents: VersionContents::from_row(&r)?,
@@ -791,8 +794,8 @@ pub async fn load_document_version_detail(
             change_reason: r.get("change_reason"),
             changed_fields: r.get("changed_fields"),
             title: r.get("title"),
-            body: r.get("body"),
-            body_total_chars: r.get("body_total_chars"),
+            body,
+            body_total_chars,
             tags: r.get("tags"),
             starts_on: r.opt_timestamp("starts_on"),
             ends_on: r.opt_timestamp("ends_on"),
@@ -832,9 +835,10 @@ pub async fn get_document_detail(
     ctx: &TxContext,
     params: GetDocumentParams,
 ) -> Result<DocumentDetailRecord, AppError> {
+    let keys = pools.keys().clone();
     pools
         .with_user_tx(ctx, move |tx| {
-            Box::pin(get_document_detail_in_tx(tx, params))
+            Box::pin(async move { get_document_detail_in_tx(tx, params, &keys).await })
         })
         .await
 }
@@ -843,6 +847,7 @@ pub async fn get_document_detail(
 pub async fn get_document_detail_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     params: GetDocumentParams,
+    keys: &Keys,
 ) -> Result<DocumentDetailRecord, AppError> {
     macro_rules! document_select {
         ($offset_param:literal, $len_param:literal, $where:literal) => {
@@ -854,7 +859,7 @@ pub async fn get_document_detail_in_tx(
                 "::integer + 1) FOR $",
                 $len_param,
                 "::integer) AS body,
-                   char_length(t.body)::integer AS body_total_chars,
+                   char_length(t.body)::integer AS body_total_chars, t.sealed,
                    r.tags, context.record_key(r.id, r.space, r.external_key) AS external_key,
                    r.starts_on, r.ends_on,
                    CASE WHEN r.ends_on IS NOT NULL
@@ -911,14 +916,19 @@ pub async fn get_document_detail_in_tx(
     let document_id: RecordUuid = row.entity_uuid("id")?;
     let text = row
         .opt_entity_uuid("version_id")?
-        .map(|version_id| RecordText {
-            version_id,
-            version: row.get("version"),
-            latest_version: row.get("version"),
-            body: row.get("body"),
-            body_total_chars: row.get("body_total_chars"),
-            change: None,
-        });
+        .map(|version_id| {
+            let (body, body_total_chars) =
+                keys.text_part(document_id, &row, params.body_offset, params.max_body_chars)?;
+            Ok::<_, AppError>(RecordText {
+                version_id,
+                version: row.get("version"),
+                latest_version: row.get("version"),
+                body,
+                body_total_chars,
+                change: None,
+            })
+        })
+        .transpose()?;
     let my_access = access_role(row.get("my_access_level"));
 
     let (members, circles) = load_document_acl_rows(tx, document_id, params.member_order).await?;
@@ -931,7 +941,10 @@ pub async fn get_document_detail_in_tx(
     let kind: RecordKind = row.validated("kind")?;
     let (files, file) = match kind {
         RecordKind::Document => (load_document_files(tx, document_id).await?, None),
-        RecordKind::File => (Vec::new(), load_file(tx, document_id.into(), None).await?),
+        RecordKind::File => (
+            Vec::new(),
+            load_file(tx, document_id.into(), None, keys).await?,
+        ),
     };
 
     let mut rec = DocumentDetailRecord {
@@ -969,6 +982,7 @@ pub async fn get_document_detail_in_tx(
             req_ver,
             params.body_offset,
             params.max_body_chars,
+            keys,
         )
         .await?
         .ok_or_else(|| {
@@ -1007,8 +1021,9 @@ pub async fn get_document_detail_in_tx(
 pub async fn open_document(
     tx: &mut Transaction<'_, Postgres>,
     params: GetDocumentParams,
+    keys: &Keys,
 ) -> Result<(DocumentDetailRecord, RecordText), AppError> {
-    let mut record = get_document_detail_in_tx(tx, params).await?;
+    let mut record = get_document_detail_in_tx(tx, params, keys).await?;
     let text = record
         .text
         .take()

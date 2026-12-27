@@ -44,10 +44,11 @@ BEGIN
   INSERT INTO context.circles(name) VALUES ('scope_circle');
   doc := context.add_record('document','scope_owner','Notes','sample',p_tags=>ARRAY['red'],p_prefix=>'trips/2026');
   plain := context.add_record('file','scope_owner','Plain','sample',p_mime=>'text/plain',p_checksum=>pg_temp.blob('a'));
-  private := context.add_record('file','scope_owner','Private','sample',p_mime=>'text/plain',p_checksum=>pg_temp.blob('b'),
-      p_sensitive=>true);
+  private := context.add_record('file','scope_owner','Private',p_mime=>'text/plain',p_checksum=>pg_temp.blob('b'),
+      p_sensitive=>true, p_sealed=>pg_temp.seal('sample'));
   INSERT INTO context.record_circles(record_id,circle,access) VALUES (plain,'scope_circle','read');
-  PERFORM pg_temp.page(f,p,'sample') FROM unnest(ARRAY[plain,private]) f,generate_series(1,2) p;
+  PERFORM pg_temp.page(plain,p,'sample') FROM generate_series(1,2) p;
+  -- This stores nothing for the sensitive file.
   PERFORM pg_temp.chunk(id,6) FROM context.records;
   PERFORM pg_temp.chunk(f,6,p,c) FROM unnest(ARRAY[plain,private]) f,generate_series(1,2) p,generate_series(0,1) c;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
@@ -55,14 +56,14 @@ BEGIN
     '{"client_id":"app","issuer":"https://example.test","subject":"user"}',extract(epoch FROM now())::bigint+600);
 
   FOR request IN SELECT * FROM (VALUES
-    (owner_id,'console:full',           '',   'Notes 1, Plain 5, Private 5'),
+    (owner_id,'console:full',           '',   'Notes 1, Plain 5'),
     (owner_id,'context:read',           '',   'Notes 1'),
-    (owner_id,'vault:read',             '',   'Plain 5, Private 5'),
+    (owner_id,'vault:read',             '',   'Plain 5'),
     (owner_id,'context:read,vault:read',agent,'Notes 1, Plain 5'),
     (owner_id,'context:read',           agent,'Notes 1'),
     (owner_id,'context:read,vault:read','unknown',NULL),
     (other_id,'console:full',           '',   NULL),
-    (owner_id,'console:full',           '',   'Notes 1, Plain 5, Private 5')
+    (owner_id,'console:full',           '',   'Notes 1, Plain 5')
   ) AS cases(uid,scopes,agent,expected)
   CROSS JOIN (VALUES (''),('on')) AS modes(mode) LOOP
     PERFORM set_config('myctx.keyword_search',request.mode,true);
@@ -92,8 +93,8 @@ BEGIN
 
   -- The filters of a search take records away and never add one.
   SELECT string_agg(f::text,E'\n') INTO seen FROM (VALUES
-    ('{}'::jsonb,'Notes 1, Plain 5, Private 5'),('{"tags":["red"]}','Notes 1'),('{"tags":["absent"]}',NULL),
-    ('{"kind":"file"}','Plain 5, Private 5'),('{"prefix":"Trips/"}','Notes 1'),('{"prefix":"trip"}',NULL),
+    ('{}'::jsonb,'Notes 1, Plain 5'),('{"tags":["red"]}','Notes 1'),('{"tags":["absent"]}',NULL),
+    ('{"kind":"file"}','Plain 5'),('{"prefix":"Trips/"}','Notes 1'),('{"prefix":"trip"}',NULL),
     ('{"space":"scope_owner","kind":"document"}','Notes 1'),('{"space":"scope_circle"}','Plain 5'),('{"space":"scope_other"}',NULL)
   ) c(f,wanted) WHERE pg_temp.filtered(f) IS DISTINCT FROM wanted;
   IF seen IS NOT NULL THEN RAISE EXCEPTION 'wrong chunks for the filters: %',seen; END IF;

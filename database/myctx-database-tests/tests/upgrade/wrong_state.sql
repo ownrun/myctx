@@ -3,7 +3,7 @@ SELECT format('quota of %s for %s: %s, expected %s', test.person(u.user_id), u.r
   SELECT a.user_id, x.resource, sum(x.used)::bigint AS used FROM context.quota_objects q
   JOIN context.records r ON r.id = q.object_id JOIN context.record_texts t ON t.record_id = r.id
   CROSS JOIN LATERAL (SELECT q.user_id UNION SELECT NULL) a
-  CROSS JOIN LATERAL (VALUES ('documents', 1), ('content_bytes', octet_length(r.title) + octet_length(t.body))) x (resource, used)
+  CROSS JOIN LATERAL (VALUES ('documents', 1), ('content_bytes', octet_length(r.title) + octet_length(test.text(t.body, t.sealed)))) x (resource, used)
   WHERE q.kind = 'content_bytes' GROUP BY 1, 2
 ) x FULL JOIN (SELECT user_id, resource::text AS resource, used FROM context.quota_usage WHERE resource IN ('documents', 'content_bytes')) u
   ON u.user_id IS NOT DISTINCT FROM x.user_id AND u.resource = x.resource
@@ -24,6 +24,8 @@ UNION ALL SELECT 'the revision did not grow: ' || title FROM context.records r W
 AND revision <= (SELECT max(document_version) FROM test.log WHERE document_id = r.id)
 UNION ALL SELECT 'still ordinary: ' || title FROM context.records WHERE id IN (SELECT document_id FROM test.fields) AND NOT sensitive
 UNION ALL SELECT 'other spellings of ' || title FROM context.records JOIN context.record_texts ON record_id = id WHERE sensitive AND search_aliases <> '{}'
+UNION ALL SELECT 'PostgreSQL saw a secret value in ' || place FROM test.leaks
+UNION ALL SELECT 'the upgrade did not look for secret values' WHERE (SELECT count(*) FROM test.traps) <> 3
 UNION ALL SELECT 'no title words: ' || title FROM context.records r WHERE NOT EXISTS (SELECT FROM context.record_titles t WHERE t.record_id = r.id)
-UNION ALL SELECT 'no work for the vectors of ' || title FROM context.records r WHERE sensitive AND archived_at IS NULL AND tags <> '{no-embed}'
-  AND NOT EXISTS (SELECT FROM context.embedding_work w WHERE w.record_id = r.id)
+UNION ALL SELECT 'work for the vectors of ' || title FROM context.records r WHERE sensitive
+  AND EXISTS (SELECT FROM context.embedding_work w WHERE w.record_id = r.id)

@@ -72,7 +72,7 @@ BEGIN
   -- It can add an ordinary record and not a sensitive one.
   PERFORM context.add_record('document', 'fp_owner', 'Mine');
   BEGIN
-    PERFORM context.add_record('document', 'fp_owner', 'Mine', p_sensitive => true);
+    PERFORM context.add_record('document', 'fp_owner', 'Mine', p_sensitive => true, p_sealed => pg_temp.seal(''));
     problems := problems || E'\nan assistant added a sensitive record';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
@@ -93,7 +93,7 @@ BEGIN
   UPDATE context.records SET archived_at = now() WHERE id = file;
   PERFORM pg_temp.sensitive(file);
   BEGIN
-    PERFORM context.set_sensitive(file, 1, false);
+    PERFORM pg_temp.sensitive(file, 1, false);
     problems := problems || E'\nan old revision was accepted';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
@@ -105,20 +105,20 @@ BEGIN
   SELECT revision INTO of_file FROM context.records WHERE id = file;
   FOREACH seen SLICE 1 IN ARRAY ARRAY[[n - 1, of_file], [n, of_file - 1], [n, NULL]] LOOP
     BEGIN
-      PERFORM context.set_sensitive(doc, seen[1], true, ARRAY[file], ARRAY[seen[2]]);
+      PERFORM pg_temp.sensitive(doc, seen[1], true, ARRAY[file], ARRAY[seen[2]]);
       problems := problems || E'\nan old revision was accepted with a file: ' || seen::text;
     EXCEPTION WHEN check_violation THEN NULL;
     END;
   END LOOP;
-  n := context.set_sensitive(doc, n, true, ARRAY[file], ARRAY[of_file]);
+  n := pg_temp.sensitive(doc, n, true, ARRAY[file], ARRAY[of_file]);
   IF n IS DISTINCT FROM (SELECT revision FROM context.records WHERE id = doc)
      OR EXISTS (SELECT FROM context.records WHERE id IN (doc, file) AND NOT sensitive) THEN
     problems := problems || E'\na document and its file did not become sensitive together';
   END IF;
   PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_writer')::text, true);
-  n := context.set_sensitive(context.add_record('document', 'fp_writer', 'Mine'), 1, true);
+  n := pg_temp.sensitive(context.add_record('document', 'fp_writer', 'Mine'), 1, true);
   BEGIN
-    PERFORM context.set_sensitive(r.id, r.revision, false, ARRAY[file], ARRAY[of_file + 1]) FROM context.records r WHERE r.space = 'fp_writer';
+    PERFORM pg_temp.sensitive(r.id, r.revision, false, ARRAY[file], ARRAY[of_file + 1]) FROM context.records r WHERE r.space = 'fp_writer';
     problems := problems || E'\na writer changed a file together with his own document';
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;

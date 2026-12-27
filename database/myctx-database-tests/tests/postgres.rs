@@ -498,10 +498,7 @@ async fn no_vector_survives_a_record_that_becomes_sensitive() -> Result<()> {
                  SELECT v.id, r.id, 'compatible/v1/2/m', {page}, {page}, 0, 0, 0, '{{1,0}}' {find}"
             );
             let set_sensitive = |on: bool| {
-                format!(
-                    "SELECT context.set_sensitive(id, revision, {on}) FROM context.records
-                     WHERE kind = '{kind}'"
-                )
+                set_sensitive(&format!("kind = '{kind}'"), on)
             };
 
             // The worker is first.
@@ -967,7 +964,7 @@ async fn an_assistant_cannot_share_a_record_that_becomes_sensitive() -> Result<(
         ] {
             let mut person = begin_role_tx(&db.admin, "myctx_user", ana).await?;
             person
-                .execute("SELECT context.set_sensitive(id, revision, true) FROM context.records")
+                .execute(sqlx::AssertSqlSafe(set_sensitive("r.kind = 'document'", true)))
                 .await?;
             let mut assistant = begin_role_tx(&db.admin, "myctx_user", ana).await?;
             assistant
@@ -996,7 +993,7 @@ async fn an_assistant_cannot_share_a_record_that_becomes_sensitive() -> Result<(
 
             let mut person = begin_role_tx(&db.admin, "myctx_user", ana).await?;
             person
-                .execute("SELECT context.set_sensitive(id, revision, false) FROM context.records")
+                .execute(sqlx::AssertSqlSafe(set_sensitive("r.kind = 'document'", false)))
                 .await?;
             person.commit().await?;
         }
@@ -1012,7 +1009,8 @@ async fn asking_again_locks_questions_in_order() -> Result<()> {
         db.prepare().await?;
         let ana = db.create_user("ana").await?;
         let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
-        tx.execute("SELECT context.add_record('document', 'ana', 'Code ' || n, p_sensitive => true) FROM generate_series(1, 2) n")
+        tx.execute("SELECT context.add_record('document', 'ana', 'Code ' || n, p_sensitive => true,
+               p_sealed => decode('02' || repeat('00', 48), 'hex')) FROM generate_series(1, 2) n")
             .await?;
         tx.commit().await?;
         // The IDs of the questions are in the opposite order of the records.
@@ -1326,8 +1324,23 @@ async fn finish_in_turn(
 const LEAVE: &str =
     "DELETE FROM context.circle_members WHERE user_id = context.resolve_user_id('dad')";
 const ARCHIVE_CIRCLE: &str = "UPDATE context.circles SET archived_at = now()";
+/// Like the server, with a text that only looks encrypted.
 const MAKE_SENSITIVE: &str =
-    "SELECT context.set_sensitive(id, revision, true) FROM context.records WHERE title = 'Direct'";
+    "SELECT context.set_sensitive(r.id, r.revision, true, p_records => x.ids, p_bodies => x.bodies, p_sealed => x.sealed)
+     FROM context.records r, LATERAL (
+       SELECT coalesce(array_agg(t.record_id), '{}') AS ids,
+         coalesce(array_agg(coalesce(convert_from(substring(t.sealed FROM 34 FOR octet_length(t.sealed) - 49), 'UTF8'), t.body)), '{}')
+           AS bodies,
+         coalesce(array_agg(coalesce(t.sealed, decode('02' || repeat('00', 32), 'hex') || convert_to(t.body, 'UTF8')
+           || decode(repeat('00', 16), 'hex'))), '{}') AS sealed
+       FROM context.texts_to_convert(ARRAY[r.id], ARRAY[r.revision], true) t
+     ) x WHERE title = 'Direct'";
+
+fn set_sensitive(which: &str, on: bool) -> String {
+    MAKE_SENSITIVE
+        .replace("title = 'Direct'", which)
+        .replace("true", &on.to_string())
+}
 // Nobody may write these columns directly, so this one resets the role before it.
 const TRASH: &str =
     "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '30 days'

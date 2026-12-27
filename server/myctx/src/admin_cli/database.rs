@@ -4,14 +4,20 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_config::{load_old_secrets_key, normalize_database_url};
+use myctx_config::{load_old_secrets_key, load_old_sources_key, normalize_database_url};
 use myctx_core::owner::assert_owner;
 use myctx_database::{
-    MIGRATOR, SecretField, applied_migrations, check_access, check_version, up_migrations,
+    MIGRATOR, OldLogin, SecretField, Secrets, applied_migrations, check_access, check_version,
+    up_migrations,
 };
+use myctx_keys::DatabaseKey;
+use myctx_sources::store::SourceConfig;
+use myctx_sources::{LoginBinding, OldLogin as OpenOldLogin};
+use myctx_types::{SealedValue, SourceKind, SourceUuid, UserId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
+use super::database_key::{RecoveryRecipientArg, new_key};
 use super::secret_fields::SecretCipher;
 
 #[derive(Debug, Clone, Args)]
@@ -22,11 +28,17 @@ pub struct DatabaseUrlArg {
 }
 
 #[derive(Debug, Clone, Default, Args)]
-pub struct OldSecretsKeyArg {
+pub struct UpgradeKeyArgs {
     /// File with the key of the secret fields that older versions had. The upgrade adds them to
     /// the text of their documents and needs the key once (defaults to MYCTX_SECRETS_KEY_FILE or MYCTX_SECRETS_KEY)
     #[arg(long)]
     pub secrets_key_file: Option<String>,
+    /// File with the key of the logins of connected services that older versions had. The upgrade encrypts them with the
+    /// key of the database and needs the old key once (defaults to MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY)
+    #[arg(long)]
+    pub sources_key_file: Option<String>,
+    #[command(flatten)]
+    pub recovery: RecoveryRecipientArg,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -34,7 +46,7 @@ pub struct MigrateArgs {
     #[command(flatten)]
     pub database: DatabaseUrlArg,
     #[command(flatten)]
-    pub old_key: OldSecretsKeyArg,
+    pub keys: UpgradeKeyArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -127,10 +139,10 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
         })
 }
 
-pub async fn cmd_migrate(pool: &PgPool, old_key: &OldSecretsKeyArg) -> Result<()> {
+pub async fn cmd_migrate(pool: &PgPool, keys: &UpgradeKeyArgs) -> Result<()> {
     // Read the key only for a field. Later upgrades must not fail because the key is gone.
     let cipher = LazyLock::new(|| {
-        let key = load_old_secrets_key(old_key.secrets_key_file.as_deref())?;
+        let key = load_old_secrets_key(keys.secrets_key_file.as_deref())?;
         anyhow::Ok(key.map(|key| SecretCipher::new(&key)))
     });
     let open_field = |field: &SecretField| {
@@ -152,9 +164,42 @@ pub async fn cmd_migrate(pool: &PgPool, old_key: &OldSecretsKeyArg) -> Result<()
         );
         Ok(text)
     };
-    myctx_database::migrate(pool.acquire().await?.detach(), Some(&open_field)).await?;
+    let sources_key = LazyLock::new(|| load_old_sources_key(keys.sources_key_file.as_deref()));
+    let seal_login = |key: &DatabaseKey, old: &OldLogin| {
+        let old_key = match &*sources_key {
+            Ok(Some(old_key)) => old_key,
+            Ok(None) => anyhow::bail!(
+                "this version encrypts logins with another key, and needs the old one once. Run the command again with the key that the server used until now, in MYCTX_SOURCES_KEY_FILE, MYCTX_SOURCES_KEY or --sources-key-file"
+            ),
+            Err(error) => anyhow::bail!("{error:#}"),
+        };
+        reseal_login(key, old_key, old)
+    };
+    let secrets = Secrets {
+        open_field: Some(&open_field),
+        seal_login: Some(&seal_login),
+        new_key: new_key(pool, &keys.recovery).await?,
+    };
+    myctx_database::migrate(pool.acquire().await?.detach(), &secrets).await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
+}
+
+fn reseal_login(key: &DatabaseKey, old_key: &[u8; 32], old: &OldLogin) -> Result<SealedValue> {
+    let source = SourceUuid::try_from(old.id)?;
+    let config =
+        SourceConfig::from_kind_and_json(old.kind.parse::<SourceKind>()?, old.config.clone())?;
+    let login = OpenOldLogin {
+        source,
+        owner: &old.aad_owner,
+        config: &config,
+        version: old.key_version,
+        ciphertext: &old.credentials_enc,
+        nonce: &old.credentials_nonce,
+    }
+    .open(old_key)?;
+    let binding = LoginBinding::new(source, UserId::try_from(old.owner_user_id)?, &config);
+    Ok(key.seal_login(&binding.place(), &login)?)
 }
 
 /// Show the deployment's search languages, or with `--set` replace them and reindex every document.

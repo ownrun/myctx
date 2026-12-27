@@ -1,5 +1,6 @@
 //! Measure work in the caller's transaction. Wall time is diagnostic only.
 use anyhow::Result;
+use myctx_core::Keys;
 use myctx_core::db::TxContext;
 use myctx_core::error::AppError;
 use myctx_database_tests::{enroll_embeddings, store_blob};
@@ -19,7 +20,7 @@ use serde_json::Value;
 use sqlx::{Connection as _, Executor as _};
 use uuid::Uuid;
 
-use super::StoreFixture;
+use super::{StoreFixture, test_keys};
 
 /// So many documents, and as many files.
 const DOCUMENTS: i32 = 2048;
@@ -562,7 +563,11 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
         ids.len() as i64
     );
     tx.execute("SET LOCAL myctx.keyword_search='off'").await?;
-    assert!(relations::load(&mut tx, id).await?.is_some());
+    assert!(
+        relations::load(&mut tx, id, &Keys::default())
+            .await?
+            .is_some()
+    );
     let after = checks(&mut tx).await?;
     assert!(
         after.0 - found.0 < 50,
@@ -664,7 +669,15 @@ async fn circle_lists(env: &StoreFixture) -> Result<()> {
         .into_iter()
         .map(|(id, revision)| Ok((RecordUuid::try_from(id)?, revision)))
         .collect::<Result<Vec<_>>>()?;
-    set_sensitive(&mut tx, document.try_into()?, revision, true, &files).await?;
+    set_sensitive(
+        &mut tx,
+        document.try_into()?,
+        revision,
+        true,
+        &files,
+        &test_keys()?,
+    )
+    .await?;
     let (marked, rebuilt): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM context.records WHERE sensitive),
                 pg_stat_get_xact_function_calls('context.rebuild_vocabulary()'::regprocedure)",

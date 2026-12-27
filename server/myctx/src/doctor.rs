@@ -164,31 +164,19 @@ pub fn check_config_and_secrets(config: &Config) -> DoctorCheck {
             }
         }
 
-        // 3. Sources AEAD encryption key
-        if config.sources.enabled {
-            let key = config.secrets.parse_sources_key()?;
-            if key.is_none() {
-                anyhow::bail!(
-                    "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY"
-                );
-            }
-            if let Some(ref path) = config.secrets.sources_key_path {
-                let s_perm = check_key_file_permissions(path, "sources encryption key file")?;
-                parts.push(format!("sources AEAD key ok ({s_perm})"));
-            } else {
-                parts.push("sources AEAD key ok (env var)".to_string());
-            }
-        } else if config.secrets.sources_key.is_some() || config.secrets.sources_key_path.is_some()
-        {
-            let _ = config.secrets.parse_sources_key()?;
-            if let Some(ref path) = config.secrets.sources_key_path {
-                let s_perm = check_key_file_permissions(path, "sources encryption key file")?;
-                parts.push(format!(
-                    "sources AEAD key ok ({s_perm}; sources.enabled = false)"
-                ));
-            } else {
-                parts.push("sources AEAD key ok (env var; sources.enabled = false)".to_string());
-            }
+        // 3. The key that opens the key of the database
+        if let Some(key) = &config.secrets.server_key {
+            ParsedIdentities::parse(key.expose_secret(), false)
+                .context("invalid MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY")?;
+            let source = match &config.secrets.server_key_path {
+                Some(path) => check_key_file_permissions(path, "server key file")?,
+                None => "env var".to_string(),
+            };
+            parts.push(format!("server key ok ({source})"));
+        } else if config.sources.enabled {
+            anyhow::bail!(
+                "sources.enabled = true requires MYCTX_SERVER_KEY_FILE or MYCTX_SERVER_KEY"
+            );
         }
 
         if parts.is_empty() {
@@ -692,8 +680,8 @@ blob_dir = "{}"
             oidc_client_secret_paths: Default::default(),
             introspection_client_secret: None,
             introspection_client_secret_path: None,
-            sources_key: None,
-            sources_key_path: None,
+            server_key: None,
+            server_key_path: None,
             embedding_profiles: Default::default(),
             store_secrets: Default::default(),
         };
@@ -918,17 +906,18 @@ default_scopes = ["context:read", "context:write"]
 
     #[cfg(unix)]
     #[test]
-    fn check_1_validates_sources_key_and_secret_file_permissions() -> anyhow::Result<()> {
+    fn check_1_validates_the_server_key_and_its_file() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = myctx_blobs::test_helpers::TestTempDir::new("doc-sources")?;
-        let src_key_file = dir.join("sources_key");
-        let valid_hex = "0123456789abcdef".repeat(4);
-        fs::write(&src_key_file, &valid_hex)?;
+        let dir = myctx_blobs::test_helpers::TestTempDir::new("doc-server-key")?;
+        let key_file = dir.join("server_key");
+        let (private, _public) = myctx_keys::new_identity()?;
+        let private = private.expose_secret().to_owned();
+        fs::write(&key_file, &private)?;
 
         let make_cfg = |enabled: bool,
-                        sources_key: Option<String>,
-                        sources_key_path: Option<std::path::PathBuf>| {
+                        server_key: Option<String>,
+                        server_key_path: Option<std::path::PathBuf>| {
             let toml = format!(
                 r#"
 [server]
@@ -961,8 +950,8 @@ enabled = {enabled}
                 oidc_client_secret_paths: Default::default(),
                 introspection_client_secret: None,
                 introspection_client_secret_path: None,
-                sources_key: sources_key.map(SecretString::from),
-                sources_key_path,
+                server_key: server_key.map(SecretString::from),
+                server_key_path,
                 embedding_profiles: Default::default(),
                 store_secrets: Default::default(),
             };
@@ -972,43 +961,39 @@ enabled = {enabled}
         // 1. sources.enabled = true without key -> FAIL
         let c_missing = check_config_and_secrets(&make_cfg(true, None, None)?);
         assert!(!c_missing.passed);
-        assert!(c_missing.detail.contains("MYCTX_SOURCES_KEY"));
+        assert!(c_missing.detail.contains("MYCTX_SERVER_KEY"));
 
         // 2. sources.enabled = true with 0644 key file -> FAIL
-        fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
         let c_bad_perm = check_config_and_secrets(&make_cfg(
             true,
-            Some(valid_hex.clone()),
-            Some(src_key_file.clone()),
+            Some(private.clone()),
+            Some(key_file.clone()),
         )?);
         assert!(!c_bad_perm.passed);
-        assert!(c_bad_perm.detail.contains("sources encryption key file"));
+        assert!(c_bad_perm.detail.contains("server key file"));
 
         // 3. sources.enabled = true with 0600 key file -> PASS
-        fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
         let c_ok = check_config_and_secrets(&make_cfg(
             true,
-            Some(valid_hex.clone()),
-            Some(src_key_file.clone()),
+            Some(private.clone()),
+            Some(key_file.clone()),
         )?);
         assert!(c_ok.passed, "expected pass, got: {}", c_ok.detail);
-        assert!(c_ok.detail.contains("sources AEAD key ok"));
+        assert!(c_ok.detail.contains("server key ok"));
 
-        // 4. sources.enabled = false with INVALID sources_key -> FAIL
+        // 4. sources.enabled = false with an invalid server key -> FAIL
         let c_disabled_bad =
             check_config_and_secrets(&make_cfg(false, Some("not-a-valid-key".to_string()), None)?);
         assert!(!c_disabled_bad.passed);
 
-        // 5. sources.enabled = false with 0644 sources_key_path -> FAIL
-        fs::set_permissions(&src_key_file, fs::Permissions::from_mode(0o644))?;
+        // 5. sources.enabled = false with 0644 key file -> FAIL
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o644))?;
         let c_disabled_perm =
-            check_config_and_secrets(&make_cfg(false, Some(valid_hex), Some(src_key_file))?);
+            check_config_and_secrets(&make_cfg(false, Some(private), Some(key_file))?);
         assert!(!c_disabled_perm.passed);
-        assert!(
-            c_disabled_perm
-                .detail
-                .contains("sources encryption key file")
-        );
+        assert!(c_disabled_perm.detail.contains("server key file"));
 
         Ok(())
     }

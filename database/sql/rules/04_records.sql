@@ -97,6 +97,7 @@ SELECT
   r.prefix,
   r.title,
   t.body,
+  t.sealed,
   r.tags,
   r.external_key,
   r.starts_on,
@@ -353,20 +354,42 @@ END;
 $$;
 
 CREATE FUNCTION context._add_version(
-  r context.records, p_id uuid, p_number integer, p_body text, p_mime text, p_checksum text, p_uri text
+  r context.records, p_id uuid, p_number integer, p_body text, p_sealed bytea, p_mime text, p_checksum text, p_uri text
 ) RETURNS void
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   INSERT INTO context.record_versions (
-    id, record_id, kind, version, title, body, tags, starts_on, ends_on,
+    id, record_id, kind, version, title, body, sealed, tags, starts_on, ends_on,
     mime_type, checksum, external_uri, size_bytes, created_by, actor_app, change_reason
   )
-  SELECT p_id, r.id, r.kind, p_number, r.title, p_body,
+  SELECT p_id, r.id, r.kind, p_number, r.title, p_body, p_sealed,
     CASE r.kind WHEN 'document' THEN r.tags END,
     CASE r.kind WHEN 'document' THEN r.starts_on END,
     CASE r.kind WHEN 'document' THEN r.ends_on END,
     p_mime, p_checksum, nullif(btrim(p_uri), ''),
     (SELECT b.size_bytes FROM context.blobs b WHERE b.sha256 = p_checksum),
     context.acting_person(), context.acting_app(), nullif(btrim(current_setting('myctx.reason', true)), '')
+$$;
+
+-- Readable text never stays with a sensitive record, whatever the server sends.
+CREATE FUNCTION context.check_sealed() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF (NEW.sealed IS NOT NULL) IS DISTINCT FROM (SELECT r.sensitive FROM context.records r WHERE r.id = NEW.record_id) THEN
+    RAISE EXCEPTION 'The text of a sensitive record must be encrypted, and no other text'
+      USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER check_sealed BEFORE INSERT OR UPDATE OF body, sealed ON context.record_texts
+FOR EACH ROW EXECUTE FUNCTION context.check_sealed();
+CREATE TRIGGER check_sealed BEFORE INSERT OR UPDATE OF body, sealed ON context.record_versions
+FOR EACH ROW EXECUTE FUNCTION context.check_sealed();
+
+-- How long the readable text is, also for one that is encrypted.
+CREATE FUNCTION context.text_bytes(p_body text, p_sealed bytea) RETURNS bigint
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT octet_length(p_body)::bigint + coalesce(octet_length(p_sealed) - 49, 0)
 $$;
 
 -- End the current version. Returns its number.
@@ -407,13 +430,15 @@ TO myctx_user;
 
 -- Add a document or a file. A file has contents that add_blob recorded, a link to another system or both.
 -- p_version is the ID of the first version, which an upload reserves before. p_attach_to is the document that
--- the file belongs to. Returns the ID of the record, or NULL if another active one already has the import key.
+-- the file belongs to. The text of a sensitive record comes in p_sealed, and it is encrypted for p_id, so the server
+-- chooses that before. Returns the ID of the record, or NULL if another active one already has the import key.
 CREATE FUNCTION context.add_record(
   p_kind text, p_space text, p_title text, p_body text DEFAULT '', p_tags text[] DEFAULT '{}', p_prefix text DEFAULT '',
   p_sensitive boolean DEFAULT false, p_starts timestamptz DEFAULT null, p_ends timestamptz DEFAULT null,
   p_key text DEFAULT null, p_aliases text[] DEFAULT '{}',
   p_mime text DEFAULT null, p_checksum text DEFAULT null, p_uri text DEFAULT null,
-  p_version uuid DEFAULT uuidv7(), p_attach_to uuid DEFAULT null
+  p_version uuid DEFAULT uuidv7(), p_attach_to uuid DEFAULT null, p_id uuid DEFAULT uuidv7(),
+  p_sealed bytea DEFAULT null
 ) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -437,14 +462,14 @@ BEGIN
     RAISE EXCEPTION 'permission denied: cannot add a sensitive %', p_kind USING ERRCODE = '42501';
   END IF;
 
-  INSERT INTO context.records (kind, space, prefix, title, tags, sensitive, starts_on, ends_on, external_key)
-  VALUES (p_kind, p_space, context._known_prefix(p_space, p_prefix), p_title, p_tags, p_sensitive, p_starts, p_ends, p_key)
+  INSERT INTO context.records (id, kind, space, prefix, title, tags, sensitive, starts_on, ends_on, external_key)
+  VALUES (p_id, p_kind, p_space, context._known_prefix(p_space, p_prefix), p_title, p_tags, p_sensitive, p_starts, p_ends, p_key)
   ON CONFLICT (space, external_key) WHERE external_key IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL
   DO NOTHING RETURNING * INTO r;
   IF NOT FOUND THEN RETURN NULL; END IF;
-  INSERT INTO context.record_texts (record_id, body, search_aliases)
-  VALUES (r.id, p_body, CASE WHEN p_sensitive THEN '{}' ELSE p_aliases END);
-  PERFORM context._add_version(r, p_version, 1, p_body, p_mime, p_checksum, p_uri);
+  INSERT INTO context.record_texts (record_id, body, sealed, search_aliases)
+  VALUES (r.id, p_body, p_sealed, CASE WHEN p_sensitive THEN '{}' ELSE p_aliases END);
+  PERFORM context._add_version(r, p_version, 1, p_body, p_sealed, p_mime, p_checksum, p_uri);
   PERFORM context.log_change(r.id, 'INSERT', '{}', p_version);
 
   IF p_attach_to IS NOT NULL THEN
@@ -460,7 +485,8 @@ END;
 $$;
 
 -- Change the text, title, tags, dates and prefix of a record. NULL keeps the value. The dates have no
--- default, because NULL removes them. Returns the new revision, or the same one if nothing changed.
+-- default, because NULL removes them. A sensitive record gets its text in p_sealed. The same text looks the same when
+-- it is encrypted again, so this sees whether it changed. Returns the new revision, or the same one if nothing changed.
 CREATE FUNCTION context.save_record(
   p_id uuid,
   p_revision integer,
@@ -468,7 +494,8 @@ CREATE FUNCTION context.save_record(
   p_ends timestamptz,
   p_title text DEFAULT null,
   p_body text DEFAULT null,
-  p_tags text[] DEFAULT null, p_prefix text DEFAULT null, p_aliases text[] DEFAULT null
+  p_tags text[] DEFAULT null, p_prefix text DEFAULT null, p_aliases text[] DEFAULT null,
+  p_sealed bytea DEFAULT null
 ) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -476,30 +503,35 @@ DECLARE
   r context.records;
   old_text context.record_texts;
   new_body text;
+  new_sealed bytea;
+  new_text boolean;
   changed text[];
   before uuid;
   after uuid;
 BEGIN
   SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = p_id;
   new_body := coalesce(p_body, old_text.body);
+  new_sealed := coalesce(p_sealed, old_text.sealed);
+  new_text := new_body <> old_text.body OR new_sealed IS DISTINCT FROM old_text.sealed;
   -- The quota counts the title and the text one after the other. The one that gets shorter must be first.
-  IF octet_length(p_title) > octet_length(old.title) AND octet_length(new_body) < octet_length(old_text.body) THEN
-    UPDATE context.record_texts SET body = new_body WHERE record_id = p_id;
+  IF octet_length(p_title) > octet_length(old.title)
+     AND context.text_bytes(new_body, new_sealed) < context.text_bytes(old_text.body, old_text.sealed) THEN
+    UPDATE context.record_texts SET body = new_body, sealed = new_sealed WHERE record_id = p_id;
   END IF;
   UPDATE context.records SET
     title = coalesce(p_title, title), tags = coalesce(p_tags, tags), starts_on = p_starts, ends_on = p_ends,
     prefix = CASE WHEN p_prefix IS NULL THEN prefix ELSE context._known_prefix(space, p_prefix, p_id) END,
     -- The trigger counts it if anything changed. It cannot see the text.
-    revision = revision + (new_body <> old_text.body)::integer
+    revision = revision + new_text::integer
   WHERE id = p_id RETURNING * INTO r;
   changed := array_remove(ARRAY[
-    CASE WHEN new_body <> old_text.body THEN 'body' END, CASE WHEN r.title <> old.title THEN 'title' END,
+    CASE WHEN new_text THEN 'body' END, CASE WHEN r.title <> old.title THEN 'title' END,
     CASE WHEN r.tags <> old.tags THEN 'tags' END, CASE WHEN r.starts_on IS DISTINCT FROM old.starts_on THEN 'starts_on' END,
     CASE WHEN r.ends_on IS DISTINCT FROM old.ends_on THEN 'ends_on' END, CASE WHEN r.prefix <> old.prefix THEN 'prefix' END
   ], NULL);
 
   -- Aliases come from the title and text, so they go with them. Nobody can see that they changed.
-  UPDATE context.record_texts SET body = new_body, search_aliases = CASE
+  UPDATE context.record_texts SET body = new_body, sealed = new_sealed, search_aliases = CASE
     WHEN r.sensitive THEN '{}'
     WHEN changed && '{title,body}' THEN coalesce(p_aliases, '{}')
     ELSE coalesce(p_aliases, search_aliases) END
@@ -510,7 +542,7 @@ BEGIN
   IF r.kind = 'document' AND changed <> '{prefix}' THEN
     after := uuidv7();
     SELECT id INTO before FROM context.record_versions WHERE record_id = p_id AND replaced_at IS NULL;
-    PERFORM context._add_version(r, after, context._end_version(p_id) + 1, new_body, NULL, NULL, NULL);
+    PERFORM context._add_version(r, after, context._end_version(p_id) + 1, new_body, new_sealed, NULL, NULL, NULL);
     -- What is left are the chunks of a text that did not change.
     UPDATE context.record_chunks SET version_id = after WHERE version_id = before;
   END IF;
@@ -519,38 +551,80 @@ BEGIN
 END;
 $$;
 
--- Make a record sensitive or ordinary, and others with it. The revisions are those that the caller saw. Returns
--- the new revision of p_id.
+-- Lock records that an owner in the console wants to make sensitive or ordinary. The revisions are those that the
+-- caller saw.
+CREATE FUNCTION context._lock_to_convert(p_ids uuid[], p_revisions integer[]) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM FROM context.records WHERE id = ANY(p_ids) ORDER BY id FOR NO KEY UPDATE;
+  IF NOT context.is_console() OR EXISTS (SELECT FROM unnest(p_ids) x (id) WHERE context.my_record_access(x.id) < 3) THEN
+    RAISE EXCEPTION 'Only an owner in the console can make a record sensitive or ordinary' USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (
+    SELECT FROM unnest(p_ids, p_revisions) x (id, seen) LEFT JOIN context.records r ON r.id = x.id
+    WHERE r.revision IS DISTINCT FROM x.seen
+  ) THEN
+    RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
+  END IF;
+END;
+$$;
+
+-- What the server must encrypt or open before set_sensitive, each different text once. These are all versions, also
+-- ones in the trash and from before the owner got access, so the server never shows them to anybody.
+CREATE FUNCTION context.texts_to_convert(p_ids uuid[], p_revisions integer[], p_sensitive boolean)
+RETURNS TABLE (record_id uuid, body text, sealed bytea)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM context._lock_to_convert(p_ids, p_revisions);
+  RETURN QUERY
+    SELECT x.record_id, x.body, x.sealed FROM (
+      SELECT t.record_id, t.body::text, t.sealed::bytea FROM context.record_texts t WHERE t.record_id = ANY(p_ids)
+      UNION SELECT v.record_id, v.body, v.sealed::bytea FROM context.record_versions v WHERE v.record_id = ANY(p_ids)
+    ) x JOIN context.records r ON r.id = x.record_id WHERE r.sensitive <> p_sensitive;
+END;
+$$;
+
+-- Make a record sensitive or ordinary, and others with it. The last three lists have each text of
+-- texts_to_convert twice, readable and encrypted. Returns the new revision of p_id.
 CREATE FUNCTION context.set_sensitive(
   p_id uuid, p_revision integer, p_sensitive boolean, p_also uuid[] DEFAULT '{}',
-  p_also_revisions integer[] DEFAULT '{}'
+  p_also_revisions integer[] DEFAULT '{}',
+  p_records uuid[] DEFAULT '{}', p_bodies text[] DEFAULT '{}', p_sealed bytea[] DEFAULT '{}'
 ) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   ids uuid[] := p_also || p_id;
   now_at integer;
 BEGIN
-  PERFORM FROM context.records WHERE id = ANY(ids) ORDER BY id FOR NO KEY UPDATE;
-  IF NOT context.is_console() OR EXISTS (SELECT FROM unnest(ids) x (id) WHERE context.my_record_access(x.id) < 3) THEN
-    RAISE EXCEPTION 'Only an owner in the console can make a record sensitive or ordinary' USING ERRCODE = '42501';
-  END IF;
-  IF EXISTS (
-    SELECT FROM unnest(ids, p_also_revisions || p_revision) x (id, seen) LEFT JOIN context.records r ON r.id = x.id
-    WHERE r.revision IS DISTINCT FROM x.seen
-  ) THEN
-    RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
-  END IF;
+  PERFORM context._lock_to_convert(ids, p_also_revisions || p_revision);
   UPDATE context.records SET sensitive = p_sensitive WHERE id = ANY(ids) AND sensitive <> p_sensitive;
-  -- Once for all of them, because it reads the words of all texts.
-  IF FOUND THEN PERFORM context.rebuild_vocabulary(); END IF;
-  IF p_sensitive THEN
-    UPDATE context.record_texts SET search_aliases = '{}' WHERE record_id = ANY(ids) AND search_aliases <> '{}';
+  IF FOUND THEN
+    UPDATE context.record_texts t SET body = CASE WHEN p_sensitive THEN '' ELSE x.body END,
+      sealed = CASE WHEN p_sensitive THEN x.sealed END, search_aliases = '{}'
+    FROM unnest(p_records, p_bodies, p_sealed) x (record_id, body, sealed)
+    WHERE t.record_id = ANY(ids) AND t.record_id = x.record_id AND (t.sealed IS NULL) = p_sensitive
+      AND CASE WHEN p_sensitive THEN t.body = x.body ELSE t.sealed = x.sealed END;
+    UPDATE context.record_versions v SET body = CASE WHEN p_sensitive THEN '' ELSE x.body END,
+      sealed = CASE WHEN p_sensitive THEN x.sealed END
+    FROM unnest(p_records, p_bodies, p_sealed) x (record_id, body, sealed)
+    WHERE v.record_id = ANY(ids) AND v.record_id = x.record_id AND (v.sealed IS NULL) = p_sensitive
+      AND CASE WHEN p_sensitive THEN v.body = x.body ELSE v.sealed = x.sealed END;
+    IF EXISTS (SELECT FROM context.record_texts WHERE record_id = ANY(ids) AND (sealed IS NULL) = p_sensitive)
+       OR EXISTS (SELECT FROM context.record_versions WHERE record_id = ANY(ids) AND (sealed IS NULL) = p_sensitive) THEN
+      RAISE EXCEPTION 'A text of the record was not converted' USING ERRCODE = '23514', DETAIL = 'text_not_sealed';
+    END IF;
+    -- The text of the pages is readable. The server reads the files again when they are ordinary.
+    IF p_sensitive THEN DELETE FROM context.record_pages WHERE record_id = ANY(ids); END IF;
+    -- Once for all of them, because it reads the words of all texts.
+    PERFORM context.rebuild_vocabulary();
   END IF;
   SELECT revision INTO now_at FROM context.records WHERE id = p_id;
   RETURN now_at;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.add_record(
-  text, text, text, text, text[], text, boolean, timestamptz, timestamptz, text, text[], text, text, text, uuid, uuid
-), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[]),
-context.set_sensitive(uuid, integer, boolean, uuid[], integer[]) TO myctx_user;
+  text, text, text, text, text[], text, boolean, timestamptz, timestamptz, text, text[], text, text, text,
+  uuid, uuid, uuid, bytea
+), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[], bytea),
+context.texts_to_convert(uuid[], integer[], boolean),
+context.set_sensitive(uuid, integer, boolean, uuid[], integer[], uuid[], text[], bytea[]) TO myctx_user;

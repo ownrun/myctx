@@ -58,17 +58,20 @@ COMMENT ON COLUMN context.records.revision IS
 COMMENT ON COLUMN context.records.purge_at IS
 'The day in the trash is over. From then on nobody can open or restore the record.';
 
--- The current text of a document, and the description of a file.
+-- The current text of a document, and the description of a file. That of a sensitive record is encrypted: body is
+-- empty and sealed has it.
 CREATE TABLE context.record_texts (
   record_id uuid PRIMARY KEY REFERENCES context.records (id) ON DELETE CASCADE,
   body context.document_body DEFAULT '' NOT NULL,
   search_aliases text[] DEFAULT '{}' NOT NULL,
+  sealed context.sealed_value,
   CONSTRAINT record_texts_search_aliases CHECK (
     cardinality(search_aliases) <= 32
     AND coalesce(array_ndims(search_aliases), 1) = 1
     AND array_position(search_aliases, null::text) IS null
     AND length(array_to_string(search_aliases, ' ')) <= 2048
-  )
+  ),
+  CONSTRAINT record_texts_sealed CHECK (sealed IS null OR body = '' AND search_aliases = '{}')
 );
 ALTER TABLE context.record_texts ENABLE ROW LEVEL SECURITY;
 COMMENT ON COLUMN context.record_texts.search_aliases IS

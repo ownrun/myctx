@@ -965,7 +965,6 @@ mod tests {
 
     #[tokio::test]
     async fn server_info_exposes_brand_title_and_png_svg_icons() -> anyhow::Result<()> {
-        use secrecy::SecretString;
         use sqlx::postgres::PgPoolOptions;
 
         let toml = r#"
@@ -1040,23 +1039,16 @@ enabled = true
         let mut secrets_with_sources = myctx_config::RuntimeSecrets::empty_for_db_url(
             "postgres://myctx_mcp:pw@127.0.0.1/context",
         );
-        secrets_with_sources.sources_key = Some(SecretString::from("a5".repeat(32)));
+        secrets_with_sources.server_key = Some(myctx_keys::new_identity()?.0);
         let cfg_with_sources = Arc::new(Config::from_toml_and_secrets(
             &toml_with_sources,
             secrets_with_sources,
         )?);
         cfg_with_sources.verify_runtime_prereqs()?;
-        let cipher = Arc::new(myctx_sources::SourceCipher::new(
-            &*cfg_with_sources
-                .secrets
-                .parse_sources_key()?
-                .context("expected sources key")?,
-        )?);
         let sync = Arc::new(myctx_sources::SourceSyncEngine::new(
             cfg_with_sources,
             pools.clone(),
             blobs.clone(),
-            cipher,
         ));
         let sources_handle = SourcesHandle { sync };
 

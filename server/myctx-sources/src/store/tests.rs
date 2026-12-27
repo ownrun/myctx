@@ -1,12 +1,11 @@
-use jiff::Timestamp;
-use myctx_types::{ImapFolder, SourceName, SourceUuid, UserId};
+use myctx_core::Keys;
+use myctx_keys::DatabaseKey;
+use myctx_types::{ImapFolder, SourceUuid, UserId};
 use uuid::Uuid;
 
 use super::types::MAX_TAGS;
 use super::*;
-use crate::crypto::{
-    EndpointBinding, ImapCredentials, PaperlessCredentials, PaperlessEndpointBinding, SourceCipher,
-};
+use crate::crypto::{ImapCredentials, LoginBinding};
 
 #[test]
 fn parse_and_format_sender_rules_roundtrip() -> anyhow::Result<()> {
@@ -314,143 +313,47 @@ fn paperless_triage_table_defines_both_source_bound_check_patterns() {
 }
 
 #[test]
-fn source_record_endpoint_bindings_preserve_legacy_and_uuid_aad_owner() -> anyhow::Result<()> {
-    let cipher = SourceCipher::new(&[0x42u8; 32])?;
-    let owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    let now = Timestamp::now();
-
-    // 1. Legacy pre-migration IMAP row: owner_user_id is UUIDv7, aad_owner is legacy slug "alice".
-    let legacy_id = SourceUuid::now_v7();
-    let imap_cfg = ImapSourceConfig {
-        host: "imap.example.com".to_string(),
-        port: 993,
-        tls_mode: ImapTlsMode::Implicit,
-        folders: vec![ImapFolder::try_new("INBOX")?],
-        default_tags: vec!["email".to_string()],
-        sender_rules: Vec::new(),
-        only_matching_rules: false,
-        save_attachments: true,
-        max_initial_messages: 50,
-        poll_interval: std::time::Duration::from_secs(300),
-        sync_mode: SyncMode::Auto,
+fn a_login_opens_only_for_its_source_owner_and_server() -> anyhow::Result<()> {
+    let keys = Keys::from(DatabaseKey::new(&[7; 32])?);
+    let imap = |host: &str| {
+        SourceConfig::from_kind_and_json(
+            SourceKind::Imap,
+            serde_json::json!({ "host": host, "port": 993, "tls_mode": "implicit" }),
+        )
     };
-    let creds = ImapCredentials {
-        username: "alice@example.com".to_string(),
-        password: "legacy-app-password".to_string(),
-    };
-    let enc_legacy = cipher.encrypt_for_endpoint(
-        &EndpointBinding {
-            owner_role: "alice",
-            source_id: legacy_id,
-            host: &imap_cfg.host,
-            port: imap_cfg.port,
-            tls_mode: imap_cfg.tls_mode,
+    let (source, owner) = (SourceUuid::now_v7(), UserId::from_non_nil(Uuid::now_v7())?);
+    let binding = LoginBinding::new(source, owner, &imap("imap.example.com")?);
+    let login = binding.seal(
+        &keys,
+        &ImapCredentials {
+            username: "alice@example.com".to_string(),
+            password: "app-password".to_string(),
         },
-        &creds,
     )?;
-    let legacy_rec = SourceRecord {
-        id: legacy_id,
-        owner_user_id,
-        aad_owner: "alice".to_string(),
-        name: SourceName::try_new("Legacy Mailbox")?,
-        kind: SourceKind::Imap,
-        config: SourceConfig::Imap(imap_cfg),
-        credentials_enc: enc_legacy.ciphertext,
-        credentials_nonce: enc_legacy.nonce.to_vec(),
-        key_version: enc_legacy.key_version,
-        enabled: true,
-        last_sync_at: None,
-        last_success_at: None,
-        next_sync_at: None,
-        last_sync_count: 0,
-        consecutive_errors: 0,
-        last_error: None,
-        created_at: now,
-        updated_at: now,
+    let open = |source, owner, config: &SourceConfig| {
+        LoginBinding::new(source, owner, config).open::<ImapCredentials>(&keys, &login)
     };
-    let legacy_binding = legacy_rec
-        .endpoint_binding()
-        .ok_or_else(|| anyhow::anyhow!("missing IMAP binding"))?;
-    assert_eq!(legacy_binding.owner_role, "alice");
-    let dec_legacy = cipher.decrypt_for_endpoint(
-        &legacy_binding,
-        legacy_rec.key_version,
-        &legacy_rec.credentials_enc,
-        &legacy_rec.credentials_nonce,
-    )?;
-    assert_eq!(dec_legacy.password, "legacy-app-password");
-
-    // 2. Newly created Paperless row: aad_owner = owner_user_id.to_string().
-    let new_id = SourceUuid::now_v7();
-    let uuid_aad = owner_user_id.to_string();
-    let pl_cfg = PaperlessSourceConfig {
-        base_url: "https://paperless.example.com".to_string(),
-        default_tags: vec!["paperless".to_string()],
-        include_tags: Vec::new(),
-        save_pdf: true,
-        sync_mode: SyncMode::Manual,
-    };
-    let pl_creds = PaperlessCredentials {
-        api_token: "plx-token-uuid".to_string(),
-    };
-    let enc_pl = cipher.encrypt_paperless_for_endpoint(
-        &PaperlessEndpointBinding {
-            owner_role: uuid_aad.as_str(),
-            source_id: new_id,
-            base_url: &pl_cfg.base_url,
-        },
-        &pl_creds,
-    )?;
-    let pl_rec = SourceRecord {
-        id: new_id,
-        owner_user_id,
-        aad_owner: uuid_aad.clone(),
-        name: SourceName::try_new("Home Paperless")?,
-        kind: SourceKind::Paperless,
-        config: SourceConfig::Paperless(pl_cfg),
-        credentials_enc: enc_pl.ciphertext,
-        credentials_nonce: enc_pl.nonce.to_vec(),
-        key_version: enc_pl.key_version,
-        enabled: true,
-        last_sync_at: None,
-        last_success_at: None,
-        next_sync_at: None,
-        last_sync_count: 0,
-        consecutive_errors: 0,
-        last_error: None,
-        created_at: now,
-        updated_at: now,
-    };
-    let pl_binding = pl_rec
-        .paperless_endpoint_binding()
-        .ok_or_else(|| anyhow::anyhow!("missing Paperless binding"))?;
-    assert_eq!(pl_binding.owner_role, uuid_aad);
-    let dec_pl = cipher.decrypt_paperless_for_endpoint(
-        &pl_binding,
-        pl_rec.key_version,
-        &pl_rec.credentials_enc,
-        &pl_rec.credentials_nonce,
-    )?;
-    assert_eq!(dec_pl.api_token, "plx-token-uuid");
-
-    // 3. Reassigning owner_user_id (e.g. `users merge`) while preserving aad_owner keeps
-    // both IMAP and Paperless credentials decryptable, while changing aad_owner fails closed.
-    let mut merged_imap = legacy_rec.clone();
-    merged_imap.owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    merged_imap.verify_credentials_decryptable(&cipher)?;
-    let mut tampered_imap = merged_imap;
-    tampered_imap.aad_owner = tampered_imap.owner_user_id.to_string();
+    let opened = open(source, owner, &imap("IMAP.example.com ")?)?;
+    assert_eq!(opened.password, "app-password");
+    assert!(open(SourceUuid::now_v7(), owner, &imap("imap.example.com")?).is_err());
     assert!(
-        tampered_imap
-            .verify_credentials_decryptable(&cipher)
+        open(
+            source,
+            UserId::from_non_nil(Uuid::now_v7())?,
+            &imap("imap.example.com")?
+        )
+        .is_err()
+    );
+    assert!(open(source, owner, &imap("evil.example.com")?).is_err());
+    let paperless = SourceConfig::from_kind_and_json(
+        SourceKind::Paperless,
+        serde_json::json!({ "base_url": "https://imap.example.com" }),
+    )?;
+    assert!(open(source, owner, &paperless).is_err());
+    assert!(
+        binding
+            .open::<ImapCredentials>(&Keys::default(), &login)
             .is_err()
     );
-
-    let mut merged_pl = pl_rec.clone();
-    merged_pl.owner_user_id = UserId::from_non_nil(Uuid::now_v7())?;
-    merged_pl.verify_credentials_decryptable(&cipher)?;
-    let mut tampered_pl = merged_pl;
-    tampered_pl.aad_owner = tampered_pl.owner_user_id.to_string();
-    assert!(tampered_pl.verify_credentials_decryptable(&cipher).is_err());
     Ok(())
 }

@@ -10,8 +10,8 @@ DECLARE
   client jsonb := '{"client_id":"app","issuer":"https://example.test","subject":"user"}';
   mail uuid; foreign_mail uuid; hidden uuid; aid text; n bigint; tbl text; key text; other_key text; doc uuid;
 BEGIN
-  INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
-    VALUES (disabled,disabled::text,'Mail','imap','{}','x','012345678901') RETURNING id INTO hidden;
+  INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+    VALUES (disabled,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO hidden;
   UPDATE context.users SET enabled = false WHERE id = disabled;
 
   -- The server's login reaches no source, log or position directly.
@@ -24,15 +24,15 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.caller','',true), set_config('myctx.scopes','console:full',true),
     set_config('myctx.user_id',other::text,true);
-  INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
-    VALUES (other,other::text,'Mail','imap','{}','x','012345678901') RETURNING id INTO foreign_mail;
+  INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+    VALUES (other,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO foreign_mail;
   other_key := 'email:' || replace(foreign_mail::text,'-','') || ':0123456789abcdef01234567';
   INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid) VALUES (foreign_mail,'INBOX',1,1);
   INSERT INTO ingest.email_triage(owner_user_id,source_id,external_key) VALUES (other,foreign_mail,other_key);
 
   PERFORM set_config('myctx.user_id',owner::text,true);
-  INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
-    VALUES (owner,owner::text,'Mail','imap','{}','x','012345678901') RETURNING id INTO mail;
+  INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+    VALUES (owner,'Mail','imap','{}',decode('02' || repeat('00', 48), 'hex')) RETURNING id INTO mail;
   key := 'email:' || replace(mail::text,'-','') || ':0123456789abcdef01234567';
   INSERT INTO ingest.imap_cursors(source_id,folder,uidvalidity,last_uid) VALUES (mail,'INBOX',1,1);
   INSERT INTO ingest.email_triage(owner_user_id,source_id,external_key) VALUES (owner,mail,key);
@@ -56,8 +56,8 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'moved another position';
 
   BEGIN
-    INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
-      VALUES (other,other::text,'Planted','imap','{}','x','012345678901');
+    INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+      VALUES (other,'Planted','imap','{}',decode('02' || repeat('00', 48), 'hex'));
     RAISE EXCEPTION 'added a source for someone else' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN
@@ -112,8 +112,8 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; ASSERT n = 0, 'deleted without sources:write';
   ASSERT NOT EXISTS (SELECT FROM ingest.imap_cursors), 'positions without sources:write';
   BEGIN
-    INSERT INTO ingest.sources(owner_user_id,aad_owner,name,kind,config,credentials_enc,credentials_nonce)
-      VALUES (owner,owner::text,'More','imap','{}','x','012345678901');
+    INSERT INTO ingest.sources(owner_user_id,name,kind,config,login)
+      VALUES (owner,'More','imap','{}',decode('02' || repeat('00', 48), 'hex'));
     RAISE EXCEPTION 'added a source without sources:write' USING ERRCODE = 'P0002';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN

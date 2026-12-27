@@ -8,6 +8,8 @@ services:
 @PORTS@
     environment:
 @DOMAIN@      MYCTX_DB_URL: postgresql://myctx_mcp:${MYCTX_MCP_PASSWORD:?required}@postgres:5432/context
+      # Opens sensitive records. Without it, they are off.
+      MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
       MYCTX_CONFIG_TOML: &config |
         @CONFIG@
     volumes:
@@ -45,8 +47,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       CONTEXT_OWNER_PASSWORD: ${CONTEXT_OWNER_PASSWORD:?required}
       MYCTX_MCP_PASSWORD: ${MYCTX_MCP_PASSWORD:?required}
-      # Only for the upgrade of a version that still has secret fields.
+      # Both turn on sensitive records.
+      MYCTX_SERVER_KEY: ${MYCTX_SERVER_KEY:-}
+      MYCTX_RECOVERY_RECIPIENT: ${MYCTX_RECOVERY_RECIPIENT:-}
+      # Only for the upgrade of a version that still has secret fields or its own key for connected sources.
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-}
+      MYCTX_SOURCES_KEY: ${MYCTX_SOURCES_KEY:-}
 
   # Once a day, removes what is overdue in the trash, and stored contents that nothing uses.
   # It runs as the database owner. Stop it during a backup: docker compose stop gc

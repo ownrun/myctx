@@ -95,8 +95,8 @@ fn minimal_secrets() -> RuntimeSecrets {
         oidc_client_secret_paths: HashMap::new(),
         introspection_client_secret: None,
         introspection_client_secret_path: None,
-        sources_key: None,
-        sources_key_path: None,
+        server_key: None,
+        server_key_path: None,
         embedding_profiles: Default::default(),
         store_secrets: HashMap::new(),
     }

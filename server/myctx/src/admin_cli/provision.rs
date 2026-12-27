@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, Connection, PgConnection};
 
-use super::database::{OldSecretsKeyArg, cmd_check, cmd_migrate, owner_pool_options};
+use super::database::{UpgradeKeyArgs, cmd_check, cmd_migrate, owner_pool_options};
 
 #[derive(Debug, Clone, Args)]
 pub struct BootstrapArgs {
@@ -33,7 +33,7 @@ pub struct BootstrapArgs {
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=3600))]
     wait_for_db_secs: u32,
     #[command(flatten)]
-    old_key: OldSecretsKeyArg,
+    keys: UpgradeKeyArgs,
 }
 
 fn password(name: &str) -> Result<SecretString> {
@@ -234,7 +234,7 @@ pub async fn cmd_bootstrap(args: BootstrapArgs) -> Result<()> {
         .context("runtime login failed")?
         .close()
         .await?;
-    cmd_migrate(&pool, &args.old_key).await?;
+    cmd_migrate(&pool, &args.keys).await?;
     cmd_check(&pool).await?;
     pool.close().await;
     println!("Database bootstrap complete.");

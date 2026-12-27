@@ -28,6 +28,7 @@ pub struct VersionSummary {
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
+    /// Zero for a sensitive text, because PostgreSQL cannot count its characters.
     pub body_chars: i32,
     /// Only for a version of a file.
     pub contents: Option<VersionContents>,

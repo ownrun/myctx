@@ -6,7 +6,7 @@ INSERT INTO context.users (username, display_name, enabled)
 VALUES ('ci_alice', 'Alice', true), ('ci_bob', 'Bob', true);
 \endif
 -- v0.1.10 has other tables, a role of its own for files, and secret fields. The upgrade adds them to
--- the text. The value is encrypted for this document ID, with the public key of the demo.
+-- the text, and encrypts it. The value is encrypted for this document ID, with the public key of the old demo.
 SELECT to_regclass('context.records') IS NOT NULL AS records \gset
 SELECT context.resolve_user_id('ci_alice') AS alice, context.resolve_user_id('ci_bob') AS bob \gset
 SET LOCAL ROLE myctx_user;
@@ -15,7 +15,9 @@ SELECT set_config('myctx.user_id', :'alice', true),
        set_config('myctx.actor', 'ci-fixture', true);
 \if :seed
 \if :records
-SELECT context.add_record('document', 'ci_alice', 'Packing list', E'Pack the tent\n\n## Secret fields\n\nDEMO-maple-42', p_sensitive => true) AS doc \gset
+-- Has the form of an encrypted text. Nothing here opens it.
+SELECT context.add_record('document', 'ci_alice', 'Packing list', '', p_sensitive => true,
+  p_sealed => '\x02' || decode(repeat('00', 48), 'hex')) AS doc \gset
 RESET ROLE;
 INSERT INTO context.blobs (sha256, size_bytes, data)
 VALUES (encode(sha256('Tent and poles'), 'hex'), octet_length('Tent and poles'), 'Tent and poles');
@@ -35,7 +37,7 @@ INSERT INTO vault.secrets (document_id, data) VALUES (:'doc',
 RESET ROLE;
 \if :records
 CREATE TEMP VIEW stored WITH (security_invoker) AS
-SELECT d.space, d.title, split_part(t.body, E'\n\n## Secret fields', 1) AS body, f.title AS filename, b.data
+SELECT d.space, d.title, f.title AS filename, b.data
 FROM context.records d JOIN context.record_texts t ON t.record_id = d.id
 JOIN context.record_links l ON l.from_id = d.id AND l.relation = 'attachment'
 JOIN context.records f ON f.id = l.to_id
@@ -43,10 +45,10 @@ JOIN context.record_versions v ON v.record_id = f.id AND v.replaced_at IS NULL
 JOIN context.blobs b ON b.sha256 = v.checksum;
 CREATE TEMP VIEW secret WITH (security_invoker) AS
 SELECT FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
-WHERE r.title = 'Packing list' AND r.sensitive AND strpos(t.body, 'DEMO-maple-42') > 0;
+WHERE r.title = 'Packing list' AND r.sensitive AND t.sealed IS NOT NULL AND t.body = '';
 \else
 CREATE TEMP VIEW stored WITH (security_invoker) AS
-SELECT d.space, d.title, d.body, f.filename, f.data
+SELECT d.space, d.title, f.filename, f.data
 FROM context.documents d JOIN vault.files f ON f.document_id = d.id;
 CREATE TEMP VIEW secret WITH (security_invoker) AS
 SELECT FROM vault.secrets WHERE data ? 'wifi_password';
@@ -58,7 +60,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT FROM stored
-        WHERE space = 'ci_alice' AND title = 'Packing list' AND body = 'Pack the tent'
+        WHERE space = 'ci_alice' AND title = 'Packing list'
         AND filename = 'items.txt' AND data = convert_to('Tent and poles', 'UTF8')
     ) THEN
         RAISE EXCEPTION 'Owner lost the document or attachment';

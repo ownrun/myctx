@@ -117,10 +117,11 @@ async fn get_api_content_document(
         params.max_body_chars,
         params.include_archived,
     );
+    let keys = state.pools.keys().clone();
     let opened = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(documents_domain::open_document(tx, detail))
+            Box::pin(async move { documents_domain::open_document(tx, detail, &keys).await })
         })
         .await;
     let raw = match opened {
@@ -283,14 +284,15 @@ async fn patch_api_content_document(
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
     let params = detail_params(document_id, 0, i32::MAX, true);
+    let keys = state.pools.keys().clone();
     let raw = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
             Box::pin(async move {
                 let revision = validated.expected_revision;
-                patch_record_in_tx(tx, document_id, revision, validated.patch).await?;
+                patch_record_in_tx(tx, document_id, revision, validated.patch, &keys).await?;
                 // Return the exact version saved. A later writer may commit as soon as we release the row.
-                documents_domain::open_document(tx, params).await
+                documents_domain::open_document(tx, params, &keys).await
             })
         })
         .await

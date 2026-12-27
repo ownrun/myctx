@@ -25,8 +25,8 @@ BEGIN
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (dads, mom, 'read');
   PERFORM set_config('myctx.user_id', mom::text, true);
   INSERT INTO context.circles (name) VALUES ('a_home');
-  doc := context.add_record('document', 'a_mom', 'Bank', 'text', p_sensitive => true);
-  file := context.add_record('file', 'a_mom', 'Pass', p_sensitive => true, p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
+  doc := context.add_record('document', 'a_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('text'));
+  file := context.add_record('file', 'a_mom', 'Pass', p_sensitive => true, p_sealed => pg_temp.seal(''), p_mime => 'text/plain', p_checksum => pg_temp.blob('x'));
   RESET ROLE;
   INSERT INTO context.agents (user_id, agent_id, issuer, subject, client_id, default_name)
     VALUES (mom, aid, 'https://id.example.com', 'mom', 'known', 'Helper');

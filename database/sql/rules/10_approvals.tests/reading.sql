@@ -24,7 +24,7 @@ END $$;
 -- The text and contents that come back, or nothing.
 CREATE FUNCTION pg_temp.read(p_id uuid, p_version integer DEFAULT null) RETURNS text
 LANGUAGE sql AS $$
-  SELECT string_agg(concat_ws('|', version, title, body, convert_from(data, 'UTF8')), ' and ') FROM context.read_approved(p_id, p_version)
+  SELECT string_agg(concat_ws('|', version, title, body || coalesce(pg_temp.unseal(sealed), ''), convert_from(data, 'UTF8')), ' and ') FROM context.read_approved(p_id, p_version)
 $$;
 CREATE FUNCTION pg_temp.version_of(p_record uuid, p_version integer) RETURNS uuid
 LANGUAGE sql SECURITY DEFINER AS $$
@@ -42,9 +42,9 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(mom);
-  bank := context.add_record('document', 'r_mom', 'Bank', 'pin 1', p_sensitive => true);
-  scan := context.add_record('file', 'r_mom', 'scan.txt', 'front', p_sensitive => true, p_mime => 'text/plain', p_checksum => pg_temp.blob('blurred'));
-  other := context.add_record('document', 'r_mom', 'Other', 'pin 9', p_sensitive => true);
+  bank := context.add_record('document', 'r_mom', 'Bank', p_sensitive => true, p_sealed => pg_temp.seal('pin 1'));
+  scan := context.add_record('file', 'r_mom', 'scan.txt', p_sensitive => true, p_sealed => pg_temp.seal('front'), p_mime => 'text/plain', p_checksum => pg_temp.blob('blurred'));
+  other := context.add_record('document', 'r_mom', 'Other', p_sensitive => true, p_sealed => pg_temp.seal('pin 9'));
   plain := context.add_record('document', 'r_mom', 'Plain', 'text');
   PERFORM pg_temp.save(bank, p_body => 'pin 2');
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (bank, dad, 'write'), (scan, dad, 'write'), (other, dad, 'read');

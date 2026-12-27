@@ -12,10 +12,12 @@ use myctx::admin_cli::users::{
 };
 use myctx_core::db::TxContext;
 use myctx_database_tests::begin_role_tx;
-use myctx_sources::store::{SourceChange, SourceOwner, create_source_with_limit};
+use myctx_sources::store::{
+    SourceChange, SourceOwner, create_source_with_limit, list_user_sources,
+};
 use myctx_sources::{
     CredentialUpdate, ImapCredentials, ImapSourceConfig, ImapTlsMode, SourceAuditActor,
-    SourceAuditMeta, SourceCipher, SourceConfig, SyncMode,
+    SourceAuditMeta, SourceConfig, SyncMode,
 };
 use myctx_test_support::fixtures::TestServer;
 use myctx_types::{EffectiveScopes, RecordKind, TokenHash, UserId};
@@ -296,8 +298,6 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         .await?;
     tx.commit().await?;
 
-    let raw_key = [7u8; 32];
-    let cipher = SourceCipher::new(&raw_key)?;
     let imap_cfg = ImapSourceConfig {
         host: "imap.example.com".to_string(),
         port: 993,
@@ -319,7 +319,6 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     create_source_with_limit(
         &env.pools,
         &console_ctx(env, src_uid),
-        &cipher,
         SourceOwner {
             id: src_uid,
             username: &dave_old,
@@ -335,7 +334,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             actor: SourceAuditActor::Cli,
             auth_key_id: None,
             session_jti: None,
-            enc_key_id: Some(cipher.key_id()),
+            enc_key_id: None,
         },
     )
     .await
@@ -555,7 +554,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: false,
         },
-        Some(&cipher),
+        env.config.secrets.server_key.as_ref(),
     )
     .await;
     assert!(
@@ -626,11 +625,11 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: true,
         },
-        Some(&cipher),
+        env.config.secrets.server_key.as_ref(),
     )
     .await?;
     assert!(dry.dry_run);
-    assert_eq!(dry.sources_verified_decryptable, 1);
+    assert_eq!(dry.sources_reassigned, 1);
     assert_eq!(dry.identities_reparented, 1);
     assert_eq!(
         dry.web_sessions_revoked, 1,
@@ -663,12 +662,18 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
             personal_documents: MergePersonalDocumentsPolicy::Move,
             dry_run: false,
         },
-        Some(&cipher),
+        env.config.secrets.server_key.as_ref(),
     )
     .await?;
     assert!(!merged.dry_run);
     assert_eq!(merged.sources_reassigned, 1);
-    assert_eq!(merged.sources_verified_decryptable, 1);
+    let moved = list_user_sources(&env.pools, &console_ctx(env, dst_uid))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let login: ImapCredentials = moved[0]
+        .open_login(env.pools.keys())
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    assert_eq!(login.password, "app-password-secret");
     assert_eq!(merged.identities_reparented, 1);
     assert_eq!(merged.web_sessions_revoked, 1);
     assert_eq!(merged.invites_revoked, 1);

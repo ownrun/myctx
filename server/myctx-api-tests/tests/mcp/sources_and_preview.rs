@@ -931,8 +931,8 @@ pub async fn sources_ui_and_sync(
             "source.created" | "source.tested" | "source.synced" | "source.updated"
         ) {
             assert!(
-                enc_key_id.as_deref().is_some_and(|s| s.starts_with("v1:")),
-                "expected v1:* enc_key_id on {action}, got {enc_key_id:?}"
+                enc_key_id == env.pools.keys().id(),
+                "{action} names the key {enc_key_id:?}"
             );
         }
         assert!(

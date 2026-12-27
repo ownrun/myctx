@@ -34,12 +34,13 @@ Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-s
 | File | Found by its contents |
 | --- | --- |
 | Text and JSON, stored unencrypted and not [sensitive](../sharing.md#sensitive) | Always |
-| Text and JSON in an encrypted store, or sensitive | Only with [embeddings](#optional-semantic-search) for files |
+| Text and JSON in an encrypted store | Only with [embeddings](#optional-semantic-search) for files |
+| Everything sensitive | Never |
 | PDFs and scans | Only if [Paperless-ngx](../using.md#import) supplies their text |
 
-Every file is a search result of its own and can be found by its name and description. A document is not found by the text of its files. An assistant does not find sensitive files, or files it may not read, by their contents or description. Embeddings do not read PDFs. They work with the text that is already saved.
+Every file is a search result of its own and can be found by its name and description. A document is not found by the text of its files. A sensitive file or note is found only by its title, tags and prefix, also in the console. An assistant does not find files it may not read by their contents or description. Embeddings do not read PDFs. They work with the text that is already saved.
 
-The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, even for encrypted or sensitive files. Text that was saved before you encrypt a file or mark it as sensitive stays there ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
+The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, also for files in an encrypted store. Text that was saved before you encrypt a file stays there ([trust boundary](../architecture.md#trust-boundaries)). When you mark a file as sensitive, its text is deleted. If you make it ordinary again, the worker reads it again, but text that Paperless-ngx supplied does not come back. Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
 
 **Purge.** Stop the workers and run `TRUNCATE context.record_pages;` as the database owner. This also clears page vectors and imported OCR. The worker saves the text of the files above again when it starts. Paperless references without a stored file cannot rebuild their text automatically.
 
@@ -90,7 +91,7 @@ myctx embeddings models add green
 myctx embeddings models status
 ```
 
-The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. A long text counts when it has vectors to its end. Sensitive records count only for trusted local profiles. Moving to an ordinary encoder therefore removes their semantic matches. Verify the intended coverage before switching.
+The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. A long text counts when it has vectors to its end. Sensitive records do not count, because no model gets them. Verify the intended coverage before switching.
 
 ```sh
 myctx embeddings models activate green

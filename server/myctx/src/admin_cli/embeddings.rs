@@ -24,7 +24,7 @@ enum Action {
     /// Send fixed test sentences to each configured provider. Changes nothing.
     Check,
     /// Enroll new targets for documents, files and eligible queries.
-    /// Only a designated local encoder gets sensitive records.
+    /// No encoder gets sensitive records.
     Enable(Target),
     /// Stop processing without deleting cached vectors.
     Disable(Target),

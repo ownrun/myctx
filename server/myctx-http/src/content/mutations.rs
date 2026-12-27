@@ -347,11 +347,12 @@ async fn put_record_sensitive(
         reason_or_default(req.reason.as_ref(), default_reason),
     );
     let also = seen_by_caller(req.also);
+    let keys = state.pools.keys().clone();
     let revision = state
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
-                set_sensitive(tx, id, req.expected_revision, req.sensitive, &also).await
+                set_sensitive(tx, id, req.expected_revision, req.sensitive, &also, &keys).await
             })
         })
         .await?;

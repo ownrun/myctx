@@ -43,14 +43,14 @@ gained: search registration.pdf registration (dad, dad-home, dad-unknown, lee, m
 lost: change code-card.pdf (dad, mom)
 lost: change registration.pdf (dad, dad-home, mom, mom-home)
 
-# People search the text of what is sensitive, also the fields in it.
-gained: search front-sharp.pdf zqsharp (bob, dad, lee, mom)
-gained: search Car radio (dad, lee, mom)
-gained: search Car zqradio (dad, lee, mom)
-gained: search Codes zqalarmtwo (dad, lee, mom)
-gained: search Codes zqgarage (dad, lee, mom)
-gained: search Passport zqnote (bob, dad, lee, mom)
-gained: search Passport zqnumberthree (bob, dad, lee, mom)
+# PostgreSQL cannot read a sensitive text, so nobody finds or opens words of it there. The server opens it for people.
+lost: page front-sharp.pdf 1 1 (bob, dad, lee, mom)
+lost: search Car zqcar (dad, dad-home, dad-unknown, lee, mom, mom-home, mom-nofiles, mom-notes)
+lost: search Diary zqdiary (mom, mom-home, mom-nofiles, mom-notes)
+lost: search Passport zqtextthree (bob, bob-home, dad, dad-home, dad-unknown, lee, mom, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
+lost: search front-sharp.pdf passport (bob, dad, dad-home, lee, mom, mom-selected)
+lost: search front-sharp.pdf zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)
+lost: meaning front-sharp.pdf 1 (dad, dad-home)
 
 # An assistant with only vault:read did not search or read by meaning.
 gained: meaning insurance.pdf 0 (mom-files)
@@ -65,11 +65,6 @@ lost: meaning front-sharp.pdf 0 (dad, dad-home, dad-unknown)
 lost: meaning lease.pdf 0 (mom, mom-home, mom-selected)
 lost: meaning Old bank 0 (lee)
 lost: meaning Passport 0 (dad, dad-home, dad-unknown)
-
-# An assistant finds a sensitive file only by title, prefix, tags and dates.
-lost: meaning front-sharp.pdf 1 (dad-home)
-lost: search front-sharp.pdf passport (dad-home, mom-selected)
-lost: search front-sharp.pdf zqfrontpage (dad-home, mom-selected)
 
 # Approvals for fields end.
 lost: open with approval Passport (dad-home)
@@ -118,6 +113,3 @@ lost: read Codes (dad-home, dad-unknown, mom-circle, mom-home, mom-nofiles, mom-
 lost: read Diary (mom-home, mom-nofiles, mom-notes)
 lost: read Old bank (bob-home)
 lost: read Passport (bob-home, dad-home, dad-unknown, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
-lost: search Car zqcar (dad-home, dad-unknown, mom-home, mom-nofiles, mom-notes)
-lost: search Diary zqdiary (mom-home, mom-nofiles, mom-notes)
-lost: search Passport zqtextthree (bob-home, dad-home, dad-unknown, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)

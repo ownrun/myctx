@@ -26,6 +26,7 @@ macro_rules! session_select_sql {
                encrypted_dek,
                filename,
                description,
+               sealed_description AS sealed,
                declared_mime_type,
                resolved_mime_type,
                reason,

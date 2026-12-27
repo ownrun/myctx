@@ -92,7 +92,7 @@ BEGIN
     RAISE insufficient_privilege;
   END IF;
   IF edited_document IS NOT NULL THEN
-    SELECT o.user_id, octet_length(i.title)::bigint + octet_length(t.body) INTO creator, prior
+    SELECT o.user_id, octet_length(i.title) + context.text_bytes(t.body, t.sealed) INTO creator, prior
     FROM context.records i JOIN context.record_texts t ON t.record_id = i.id
     JOIN context.quota_objects o ON o.object_id = i.id AND o.kind = 'content_bytes'
     WHERE i.id = edited_document AND i.archived_at IS NULL AND context.may_edit(i.id);
@@ -133,7 +133,8 @@ BEGIN
   IF TG_TABLE_NAME = 'record_texts' THEN
     SELECT user_id INTO account FROM context.quota_objects WHERE kind = resource AND object_id = NEW.record_id;
     IF FOUND THEN
-      PERFORM context._quota_charge(account, resource, octet_length(NEW.body)::bigint - coalesce(octet_length(OLD.body), 0));
+      PERFORM context._quota_charge(account, resource, context.text_bytes(NEW.body, NEW.sealed)
+        - coalesce(context.text_bytes(OLD.body, OLD.sealed), 0));
     END IF;
     RETURN NULL;
   END IF;
@@ -155,7 +156,7 @@ BEGIN
     delta := coalesce(octet_length(NEW.title), 0)::bigint - coalesce(octet_length(OLD.title), 0);
     -- The text goes away with the record, so give both back here.
     IF TG_OP = 'DELETE' THEN
-      delta := delta - (SELECT octet_length(body) FROM context.record_texts WHERE record_id = OLD.id);
+      delta := delta - (SELECT context.text_bytes(body, sealed) FROM context.record_texts WHERE record_id = OLD.id);
     END IF;
   ELSE
     -- Everyone pays the full size, also for contents that someone else has.
@@ -174,7 +175,7 @@ CREATE TRIGGER track_removed_document_quota BEFORE DELETE ON context.records
 FOR EACH ROW
 WHEN (old.kind = 'document')
 EXECUTE FUNCTION context.track_storage_quota('content_bytes');
-CREATE TRIGGER track_text_quota AFTER INSERT OR UPDATE OF body ON context.record_texts
+CREATE TRIGGER track_text_quota AFTER INSERT OR UPDATE OF body, sealed ON context.record_texts
 FOR EACH ROW EXECUTE FUNCTION context.track_storage_quota('content_bytes');
 CREATE TRIGGER track_file_quota AFTER INSERT OR UPDATE OF size_bytes ON context.record_versions
 FOR EACH ROW

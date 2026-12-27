@@ -4,10 +4,10 @@ use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{Keys, RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     CircleAccess, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordKind, RecordLevel,
-    RecordPrefix, RecordTitle, RecordUuid, SpaceName, UserId, Username,
+    RecordPrefix, RecordTitle, RecordUuid, SealedValue, SpaceName, UserId, Username,
 };
 use serde_json::json;
 use sqlx::postgres::PgRow;
@@ -144,6 +144,7 @@ async fn save_fields(
     before: &PgRow,
     patch: &RecordPatch,
     aliases: Option<&[String]>,
+    keys: &Keys,
 ) -> Result<Changes, AppError> {
     let id: RecordUuid = before.entity_uuid("id")?;
     let revision: i32 = before.get("revision");
@@ -177,17 +178,25 @@ async fn save_fields(
         new.unwrap_or_else(|| before.opt_timestamp(column))
             .map(ToSqlx::to_sqlx)
     };
+    // The record is locked, so it stays sensitive or ordinary until the save.
+    let body = patch.body.as_ref().map(DocumentBody::as_str);
+    let (body, sealed) = body
+        .map(|body| keys.stored_text(id, before.get("sensitive"), body))
+        .transpose()?
+        .unzip();
+    let sealed = sealed.flatten();
     let saved: i32 =
-        sqlx::query_scalar("SELECT context.save_record($1, $2, $3, $4, $5, $6, $7, $8, $9)")
+        sqlx::query_scalar("SELECT context.save_record($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
             .bind(id.as_uuid())
             .bind(revision)
             .bind(date(patch.starts_on, "starts_on"))
             .bind(date(patch.ends_on, "ends_on"))
             .bind(title)
-            .bind(patch.body.as_ref().map(DocumentBody::as_str))
+            .bind(body)
             .bind(&patch.tags)
             .bind(patch.prefix.as_ref().map(RecordPrefix::as_str))
             .bind(aliases)
+            .bind(sealed.as_ref().map(SealedValue::as_bytes))
             .fetch_one(&mut **tx)
             .await
             .map_err(AppError::from_sqlx)?;
@@ -232,6 +241,7 @@ pub async fn update_document(
     ctx: &TxContext,
     params: UpdateDocumentParams,
 ) -> Result<SavedDocument, VersionedMutationError> {
+    let keys = pools.keys().clone();
     let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -251,7 +261,7 @@ pub async fn update_document(
                         "Nothing was saved. A file has no `external_key`.",
                     ));
                 }
-                let mut changes = save_fields(tx, &before, &patch, aliases.as_deref()).await?;
+                let mut changes = save_fields(tx, &before, &patch, aliases.as_deref(), &keys).await?;
 
                 if let Some(key) = external_key {
                     let (import_key, own_key) = split_key(key.as_ref());
@@ -422,6 +432,7 @@ pub async fn upsert_document(
     ctx: &TxContext,
     params: UpsertDocumentParams,
 ) -> Result<SavedDocument, AppError> {
+    let keys = pools.keys().clone();
     let out = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
@@ -450,7 +461,7 @@ pub async fn upsert_document(
                         ends_on: fields.ends_on.map(Some),
                     };
                     let changes =
-                        save_fields(tx, &before, &patch, fields.aliases.as_deref()).await?;
+                        save_fields(tx, &before, &patch, fields.aliases.as_deref(), &keys).await?;
                     return Ok(SavedRow {
                         document: load_saved(tx, id, false, changes.any).await?,
                         tags_before: before.get("tags"),
@@ -517,8 +528,9 @@ pub async fn patch_record_in_tx(
     id: RecordUuid,
     expected_revision: i32,
     patch: RecordPatch,
+    keys: &Keys,
 ) -> Result<(), AppError> {
     let before = check_edit(tx, id, expected_revision).await?;
-    save_fields(tx, &before, &patch, None).await?;
+    save_fields(tx, &before, &patch, None, keys).await?;
     Ok(())
 }

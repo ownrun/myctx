@@ -47,10 +47,9 @@ pub(super) async fn command(pool: &PgPool, action: &ModelAction) -> Result<()> {
     run_models(pool, action, &profiles).await
 }
 
-async fn coverage(conn: &mut PgConnection, key: &str, protected: bool) -> Result<(i64, i64)> {
+async fn coverage(conn: &mut PgConnection, key: &str) -> Result<(i64, i64)> {
     Ok(sqlx::query_as(include_str!("embedding_coverage.sql"))
         .bind(key)
-        .bind(protected)
         .bind(FILE_EXTRACTOR_VERSION)
         .bind(IMPORTED_OCR_VERSION)
         .fetch_one(conn)
@@ -82,7 +81,7 @@ async fn report(conn: &mut PgConnection, detailed: bool) -> Result<()> {
         );
         if detailed {
             let key = row.get::<String, _>("model");
-            let (total, pending) = coverage(conn, &key, trusted).await?;
+            let (total, pending) = coverage(conn, &key).await?;
             let bytes: i64 = sqlx::query_scalar(
                 "SELECT coalesce(sum(pg_column_size(embedding)),0)::bigint FROM context.record_chunks WHERE model=$1",
             )
@@ -153,7 +152,7 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
                     WHERE name=$1 AND model=$2 AND dimensions=$3 AND trusted_local=$4 AND state IN ('indexing','standby'))")
                     .bind(name.as_str()).bind(key.as_str()).bind(dimensions).bind(trusted).fetch_one(&mut *tx).await?,
                     "activation requires a matching indexing or standby profile");
-                let (_, pending) = coverage(&mut tx, &key, trusted).await?;
+                let (_, pending) = coverage(&mut tx, &key).await?;
                 anyhow::ensure!(
                     pending == 0,
                     "{pending} eligible sources still need embeddings"

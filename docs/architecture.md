@@ -249,9 +249,9 @@ The standalone [blob engine](../server/myctx-blobs/src/) encrypts local and S3 p
 | Access and revocation | Every request re-checks RLS, scopes, and session. | Delivered copies cannot be recalled. |
 | AI model providers | Scopes separate documents (`context:*`), files (`vault:*`) and sources (`sources:*`). No scope opens a [sensitive record](permissions.md#files-and-secrets). Each one needs an approval. | An assistant with `context:read` sees the titles, tags and prefixes of sensitive records and of files, and can ask for them. Providers may retain anything an MCP client receives. |
 | Encrypted blob storage | `LCB2` protects stolen disks, buckets, and backups if `age` identities are stored separately. | A running server, compromised host, or TLS-terminating proxy sees plaintext. Small files that older versions kept in PostgreSQL are not encrypted until you [move them](operations/storage.md#migrate-verify-and-collect-blobs). |
-| Sensitive notes and files | Assistants need the person's approval for each record, and each read is logged. | People with access read them without a question. [The text is not encrypted](operations/secrets.md#what-is-encrypted) in PostgreSQL and its backups. |
+| Sensitive notes and files | Assistants need the person's approval for each record, and each read is logged. | People with access read them without a question. [The text is encrypted](operations/secrets.md#what-is-encrypted) in PostgreSQL and its backups, but titles and tags are not. A compromised server can open every text. |
 | Text of files | Results obey file RLS. | Extracted text is plaintext in PostgreSQL, even for encrypted blobs. |
-| Semantic search encoder | Enrollment covers a space, and `no-embed` one document or file. Sensitive records go only to a [local encoder](setup.md#local-encoder). | Enrolled titles, passages, and queries go to the encoder. |
+| Semantic search encoder | Enrollment covers a space, and `no-embed` one document or file. Sensitive records go to no encoder. | Enrolled titles, passages, and queries go to the encoder. |
 | Capability and invite links | Single-purpose and short-lived. | Any holder can use one until expiry; keep URLs out of proxy logs. |
 
 Report vulnerabilities per [SECURITY.md](../SECURITY.md).

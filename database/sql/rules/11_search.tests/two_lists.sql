@@ -27,7 +27,7 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id',owner_id::text,true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  safe := context.add_record('document','list_owner','Bank codes','plain words',p_tags=>ARRAY['money'],p_sensitive=>true,p_prefix=>'family');
+  safe := context.add_record('document','list_owner','Bank codes',p_tags=>ARRAY['money'],p_sensitive=>true,p_sealed=>pg_temp.seal('plain words'),p_prefix=>'family');
   scan := context.add_record('file','list_owner','Bank letter.pdf','plain words',p_mime=>'application/pdf',
       p_checksum=>pg_temp.blob('scan'));
   PERFORM pg_temp.page(scan,1,'plain words');
@@ -63,7 +63,8 @@ BEGIN
   UPDATE context.record_pages SET body='zebra bank garden' WHERE record_id=scan;
   UPDATE context.records SET updated_at=now() WHERE space='list_owner';
   SET LOCAL ROLE myctx_user;
-  IF (SELECT count(*) FROM pg_temp.hits('zebra') WHERE id IN (safe,scan) AND can_read)<>2
+  -- PostgreSQL cannot read the text of the sensitive one.
+  IF ARRAY(SELECT id FROM pg_temp.hits('zebra') WHERE id IN (safe,scan) AND can_read) IS DISTINCT FROM ARRAY[scan]
      OR NOT EXISTS (SELECT FROM pg_temp.hits('zebra garden') WHERE id=scan AND page=1) THEN
     RAISE EXCEPTION 'a person cannot search their own text';
   END IF;

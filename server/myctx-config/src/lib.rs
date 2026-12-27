@@ -42,8 +42,8 @@ pub use prereqs::{check_owner_only_file_mode, verify_s3_credentials_file_modes};
 pub use quotas::{QuotaLimits, QuotaPeriod, QuotasConfig};
 use secrecy::ExposeSecret;
 pub use secrets::{
-    RuntimeSecrets, S3Credentials, StoreSecrets, load_old_secrets_key, normalize_database_url,
-    parse_32_byte_key,
+    RuntimeSecrets, S3Credentials, StoreSecrets, load_old_secrets_key, load_old_sources_key,
+    load_server_key, normalize_database_url, parse_32_byte_key,
 };
 use serde::Deserialize;
 pub use server::{

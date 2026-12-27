@@ -101,6 +101,9 @@ INSERT INTO allowed VALUES
   ('context.name_agent(text)'),
   ('context.new_agents_limited()'),
   ('context.observe_agent(jsonb,bigint)'),
+  ('context.check_sealed()'),
+  ('context.texts_to_convert(uuid[],integer[],boolean)'),
+  ('mcp.sealed_database_key()'),
   ('context.queue_embedding()'),
   ('context.read_approved(uuid,integer)'),
   ('context.record_reads(uuid)'),
@@ -146,7 +149,7 @@ INSERT INTO allowed VALUES
 -- Nobody can write these tables themselves. A record, its text, its version and its log entry change together.
 INSERT INTO allowed VALUES
   (
-    'context.add_record(text,text,text,text,text[],text,boolean,timestamp with time zone,timestamp with time zone,text,text[],text,text,text,uuid,uuid)' -- noqa: LT05
+    'context.add_record(text,text,text,text,text[],text,boolean,timestamp with time zone,timestamp with time zone,text,text[],text,text,text,uuid,uuid,uuid,bytea)' -- noqa: LT05
   ),
   ('context.delete_now(uuid,timestamp with time zone,uuid)'),
   ('context.move_to_trash(uuid,integer,integer,uuid)'),
@@ -154,9 +157,9 @@ INSERT INTO allowed VALUES
   ('context.restore_from_trash(uuid,uuid)'),
   ('context.restore_version(uuid,integer,uuid,text)'),
   (
-    'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[])' -- noqa: LT05
+    'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[],bytea)' -- noqa: LT05
   ),
-  ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[])');
+  ('context.set_sensitive(uuid,integer,boolean,uuid[],integer[],uuid[],text[],bytea[])');
 
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES

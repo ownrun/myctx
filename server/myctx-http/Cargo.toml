@@ -39,6 +39,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+myctx-keys = { workspace = true }
 age = { workspace = true }
 anyhow = { workspace = true }
 jsonwebtoken = { workspace = true }

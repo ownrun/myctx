@@ -190,10 +190,11 @@ pub(super) async fn open_file(
             return redirect_found(&format!("{reauth_url}&return_to=/f/{file_id}"));
         }
     };
+    let keys = state.pools.keys().clone();
     let found = state
         .pools
         .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-            Box::pin(load_file(tx, file_id, None))
+            Box::pin(async move { load_file(tx, file_id, None, &keys).await })
         })
         .await;
     match found {
@@ -247,11 +248,12 @@ async fn open_contents(
     shown: impl FnOnce(&FileContents) -> bool + Send + 'static,
 ) -> Result<(FileRow, FileContents), ApiErr> {
     let ctx = state.write_tx(session.user_id, "Opened file in web console".to_string());
+    let keys = state.pools.keys().clone();
     let found = state
         .pools
         .with_user_tx(&ctx, move |tx| {
             Box::pin(async move {
-                let Some(mut file) = load_file(tx, id, version).await? else {
+                let Some(mut file) = load_file(tx, id, version, &keys).await? else {
                     return Ok(None);
                 };
                 let Some(contents) = file.contents.take() else {

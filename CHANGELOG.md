@@ -26,7 +26,7 @@ Documents and files are now managed the same way. A file has its own readers and
 
 ### Sensitive documents, files and approvals
 
-- **You can mark a document or a file as sensitive.** Assistants still find it by its title, tags and prefix, but have to ask before they read or change it. For people nothing changes. Secret files became sensitive files. See [sensitive records](docs/sharing.md#sensitive).
+- **You can mark a document or a file as sensitive.** Its text is encrypted in the database. For that the server needs [two new keys](docs/operations/secrets.md#turn-on-encryption). Nobody finds a sensitive record by its text, also not in the console. Assistants still find it by its title, tags and prefix, but have to ask before they read or change it. For people nothing changes. Secret files became sensitive files. See [sensitive records](docs/sharing.md#sensitive).
 - **One question can cover all records of a task.** You choose for each one whether the assistant may only read or also edit, and whether for 10 minutes, one day or until you end it. After a denial it cannot ask for that record again for one day.
 - An approval covers the whole record, also after it changes. Before, each change ended it.
 - For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**. An assistant that could not use files before can now find them by name and ask for them, but not read them.
@@ -46,9 +46,10 @@ A password now goes into the text of a [sensitive document](docs/using.md#keep-a
 - Each time somebody saved the text or the fields is one version with its original date, so nobody sees older values than before. The versions of these documents are counted again from 1.
 - A sensitive document has no other spellings and translations for the search. Assistants can no longer save them for it.
 - If you import an email thread again that had secret fields, its text is replaced as before, and the fields are then only in its history.
-- **The values are readable text in the database and in its backups from then on.** Before, they were encrypted. See [what is encrypted](docs/operations/secrets.md#what-is-encrypted).
+- The whole text of these documents is encrypted from then on, with the new key of the database. Titles and tags are not. See [what is encrypted](docs/operations/secrets.md#what-is-encrypted).
 - **People who can read a document can now also see values that were current when they got access and were replaced later.** Before, they saw only the current value and those saved after. See [what new members can see](docs/sharing.md#what-new-members-can-see).
-- The server no longer needs a key for secrets. Only the upgrade does, once.
+- The server no longer uses the key for secrets. Only the upgrade does, once.
+- The logins of connected sources are encrypted with the new key too, so `MYCTX_SOURCES_KEY` is also needed only for the upgrade.
 - `server.allow_secrets` and `myctx db encrypt-secrets` are gone.
 
 ### For assistants and API clients
@@ -140,7 +141,7 @@ These steps go with the [upgrade commands](docs/operations.md#upgrade) for your 
 
 An assistant without **Allow ordinary files** also finds the names of all files that its person can open. To hide them, limit it to chosen documents or circles before the upgrade.
 
-**2. Back up.** Stop myctx, then back up the database, the file stores, the configuration and, separately, the key for secrets. [Test that you can restore it](docs/operations/backup-and-restore.md#restore-a-backup). This is usually the only [way back](#go-back-to-v0110).
+**2. Back up.** Stop myctx, then back up the database, the file stores, the configuration and, separately, the keys for secrets and sources. [Test that you can restore it](docs/operations/backup-and-restore.md#restore-a-backup). This is usually the only [way back](#go-back-to-v0110).
 
 **3. Check the free disk space.** The migration copies most of the database in one step. Have about as much free space as the database is large, and the same again for the write-ahead log of PostgreSQL if both are on one disk. This is an estimate. The query shows the size:
 
@@ -152,6 +153,7 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 **4. Change your setup.**
 
+- If your server has secret fields, secret files or connected sources, or if you want sensitive records, [make a server key and a recovery key](docs/operations/secrets.md#turn-on-encryption). The server no longer reads `MYCTX_SOURCES_KEY`. With `[sources]` enabled it does not start without `MYCTX_SERVER_KEY` or `MYCTX_SERVER_KEY_FILE`.
 - Delete `allow_secrets` from your configuration. In the standalone stack, it is in `compose.yaml`. myctx does not start with a setting it does not know.
 - If you use the PDF service, remove `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`.
 - If you start `myctx` by hand in a folder with a `.env` file, load that file in your shell first. `myctx` no longer reads it. Docker Compose and systemd still pass on their settings as before.
@@ -180,7 +182,7 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 `myctx gc-blobs` of v0.1.10 or earlier stops with an error on the upgraded database and deletes nothing. Remove old jobs that run it.
 
-**5. Migrate.** If your server has secret fields, `myctx db migrate` or the setup job needs their key this one time. See [give the key to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
+**5. Migrate.** If your server has secret fields or connected sources, `myctx db migrate` or the setup job needs their old keys this one time, besides the new ones. See [give the keys to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key for secret fields is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
 
 - A text has more than 250,000 characters, or would have with its secret fields: shorten it with the old version, or move a part of it to another document. After the upgrade there is no limit.
 - A value or its key cannot be read: see [if the upgrade stops](docs/operations/secrets.md#if-the-server-does-not-start).
@@ -225,7 +227,7 @@ Then start the service `gc` or the timer. The service cleans up at once, the tim
   myctx migrate-blobs --from database --to STORE
   ```
 
-- Once you are sure that you will not go back, run `DROP ROLE myctx_vault` as `postgres`, and [throw the key for secrets away](docs/operations/secrets.md#back-up-the-key). Keep the key as long as you keep a backup from before the upgrade.
+- Once you are sure that you will not go back, run `DROP ROLE myctx_vault` as `postgres`, and [throw the old keys away](docs/operations/secrets.md#back-up-the-key). Keep them as long as you keep a backup from before the upgrade.
 
 <a name="go-back-to-v0110"></a>
 

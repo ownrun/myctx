@@ -29,10 +29,12 @@ FROM docs CROSS JOIN LATERAL (
     SELECT id UNION ALL SELECT to_id FROM context.record_links WHERE from_id=id AND relation='attachment') x(r)
 WHERE direct AND NOT theirs;
 
--- One document in five has a sensitive document next to it, and one a sensitive file. No agent may match their text.
-SELECT count(context.add_record('document',context.acting_user(),'Door '||n,'The code is DEMO-'||n,p_sensitive=>true))
+-- One document in five has a sensitive document next to it, and one a sensitive file. Nobody opens their texts here.
+SELECT count(context.add_record('document',context.acting_user(),'Door '||n,p_sensitive=>true,
+       p_sealed=>'\x02'||decode(repeat('00',48),'hex')))
 FROM docs WHERE NOT theirs AND n%5=0;
-SELECT count(context.add_record('file',context.acting_user(),'safe-'||n||'.txt',p_sensitive=>true,p_mime=>'text/plain',
+SELECT count(context.add_record('file',context.acting_user(),'safe-'||n||'.txt',p_sensitive=>true,
+       p_sealed=>'\x02'||decode(repeat('00',48),'hex'),p_mime=>'text/plain',
        p_checksum=>encode(sha256('sample'),'hex'),p_version=>md5('safe'||n)::uuid))
 FROM docs WHERE NOT theirs AND n%5=2;
 SELECT set_config('myctx.user_id',current_setting('bench.other'),true);

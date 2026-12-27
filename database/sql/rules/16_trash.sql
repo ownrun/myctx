@@ -218,8 +218,8 @@ BEGIN
   DELETE FROM mcp.file_links WHERE target_id = ANY(recs || gone);
   DELETE FROM mcp.blob_uploads u WHERE u.file_id = ANY(gone)
     OR u.status = 'aborted' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone));
-  UPDATE mcp.blob_uploads u SET status = 'abort_requested', filename = 'deleted', description = '', reason = 'deleted',
-    in_flight_part = NULL, in_flight_attempt_id = NULL, in_flight_until = NULL, updated_at = now()
+  UPDATE mcp.blob_uploads u SET status = 'abort_requested', filename = 'deleted', description = '',
+    sealed_description = NULL, reason = 'deleted', in_flight_part = NULL, in_flight_attempt_id = NULL, in_flight_until = NULL, updated_at = now()
   WHERE u.status <> 'published' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone))
     AND NOT EXISTS (SELECT FROM context.record_versions v WHERE v.id = u.file_id);
 

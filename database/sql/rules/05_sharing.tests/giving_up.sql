@@ -27,9 +27,9 @@ DECLARE
   doc uuid;
   import_key text;
 BEGIN
-  INSERT INTO ingest.sources (owner_user_id, aad_owner, name, kind, config, credentials_enc, credentials_nonce)
-  VALUES (mom, 'gu_mom', 'Mailbox', 'imap', '{"host":"imap.example.com","port":993,"folders":["INBOX"]}',
-    '\x01020304', '\x000102030405060708090a0b')
+  INSERT INTO ingest.sources (owner_user_id, name, kind, config, login)
+  VALUES (mom, 'Mailbox', 'imap', '{"host":"imap.example.com","port":993,"folders":["INBOX"]}',
+    decode('02' || repeat('00', 48), 'hex'))
   RETURNING 'email:' || replace(id::text, '-', '') || ':0123456789abcdef01234567' INTO import_key;
   SET LOCAL ROLE myctx_user;
 

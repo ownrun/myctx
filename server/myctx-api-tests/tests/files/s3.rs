@@ -344,7 +344,7 @@ recipients = [{recipients_toml}]
             .store_identities(&store_name)
             .is_some()
     );
-    s3_config_mut.secrets.drop_store_identities();
+    s3_config_mut.secrets.drop_private_keys();
     assert!(
         s3_config_mut
             .secrets
