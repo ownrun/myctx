@@ -1,36 +1,16 @@
 [
   {
     "id": "myctx-console",
-    "name": "myctx Web Console",
-    "redirect_uris": [
-      "http://localhost:18090/oauth/callback"
-    ],
-    "allowed_origins": [
-      "http://localhost:18090"
-    ],
+    "redirect_uris": ["http://localhost:18090/oauth/callback"],
     "enabled": true,
-    "flows_enabled": [
-      "authorization_code"
-    ],
+    "flows_enabled": ["authorization_code"],
     "access_token_alg": "EdDSA",
     "id_token_alg": "EdDSA",
     "auth_code_lifetime": 60,
     "access_token_lifetime": 300,
-    "scopes": [
-      "openid",
-      "profile",
-      "email",
-      "groups"
-    ],
-    "default_scopes": [
-      "openid",
-      "profile",
-      "email",
-      "groups"
-    ],
-    "challenges": [
-      "S256"
-    ],
+    "scopes": ["openid", "profile", "email", "groups"],
+    "default_scopes": ["openid", "profile", "email", "groups"],
+    "challenges": ["S256"],
     "force_mfa": false
   }
 ]

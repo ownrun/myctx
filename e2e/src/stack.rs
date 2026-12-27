@@ -39,7 +39,7 @@ impl Stack {
 
     /// Replace all containers and keep the data. No other test may use the services meanwhile.
     pub async fn restart(&self) -> Result<()> {
-        compose(&Settings::new(), &["down"], b"")?;
+        compose(&Settings::new(), "down", b"")?;
         self.start_all(&Settings::new()).await
     }
 
@@ -92,31 +92,26 @@ async fn wait_until_agents_can_sign_in() -> Result<()> {
 }
 
 fn up(settings: &Settings) -> Result<()> {
-    let args = ["up", "-d", "--wait", "--wait-timeout", "120"];
-    let started = compose(settings, &args, b"");
+    let started = compose(settings, "up -d --wait --wait-timeout 120", b"");
     if started.is_err() {
-        let logs = compose(settings, &["logs", "--tail", "30"], b"")?;
+        let logs = compose(settings, "logs --tail 30", b"")?;
         std::io::stderr().write_all(&logs)?;
     }
     started.map(drop)
 }
 
 fn remove() -> Result<()> {
-    let args = ["down", "--volumes", "--remove-orphans"];
-    compose(&Settings::new(), &args, b"").map(drop)
+    compose(&Settings::new(), "down --volumes --remove-orphans", b"").map(drop)
 }
 
-/// Run `docker compose` with this input. Returns its output.
-pub fn compose(settings: &Settings, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
-    let args: Vec<_> = ["compose", "-f", "compose.yaml"]
-        .iter()
-        .chain(args)
-        .copied()
-        .collect();
-    run(Command::new("docker").args(args).envs(settings), input)
+/// Run `docker compose` with these arguments, separated by spaces. Returns its output.
+pub fn compose(settings: &Settings, args: &str, input: &[u8]) -> Result<Vec<u8>> {
+    let mut docker = Command::new("docker");
+    docker.args(["compose", "-f", "compose.yaml"]);
+    run(docker.args(args.split_whitespace()).envs(settings), input)
 }
 
-/// Run a command in this directory with this input. Returns its output.
+/// Run a command that reads all of its input before it prints much. Returns its output.
 pub fn run(command: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
     let mut child = command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -124,17 +119,11 @@ pub fn run(command: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
         .stdout(Stdio::piped())
         .spawn()
         .context("cannot run docker")?;
-    let mut stdin = child.stdin.take().context("no input")?;
-    let output = std::thread::scope(|scope| {
-        // A program that fails early closes its input. Its status says more than that error.
-        scope.spawn(move || stdin.write_all(input).ok());
-        child.wait_with_output()
-    })?;
+    // A command that fails early closes its input. Its status says more than that error.
+    let written = child.stdin.take().context("no input")?.write_all(input);
+    let output = child.wait_with_output()?;
     let args: Vec<_> = command.get_args().collect();
-    anyhow::ensure!(
-        output.status.success(),
-        "docker {args:?}: {}",
-        output.status
-    );
+    anyhow::ensure!(output.status.success(), "{args:?}: {}", output.status);
+    written?;
     Ok(output.stdout)
 }
