@@ -377,7 +377,6 @@ pub async fn parse_and_stage_multipart_upload(
                         &prefix,
                     )?;
 
-                    opts.budget.check_content(&filename, "")?;
                     let staged =
                         stage_multipart_file_field(opts.blobs, prefix, hit_eof, field, max_bytes)
                             .await?;
