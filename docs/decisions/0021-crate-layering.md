@@ -27,10 +27,9 @@ to tell where new code belongs.
   also fuses a reusable Chrome DevTools Protocol (CDP) driver, mocked-API
   WebAssembly UI tests that need no backend or PostgreSQL, and full-stack
   server-plus-database browser tests into one crate. Meanwhile, production
-  crates (`myctx-blobs`, `myctx-types`, `myctx-files`, `myctx-oauth`,
-  `myctx-http`) expose `feature = "test-util"` or public `test_support` modules
-  that pull test-only dependencies (including `axum` in `myctx-blobs`) into
-  production manifests.
+  crates (`myctx-blobs`, `myctx-types`, `myctx-files`, `myctx-oauth`) expose
+  `feature = "test-util"` or public `test_support` modules that pull test-only
+  dependencies (including `axum` in `myctx-blobs`) into production manifests.
 - **Four-way writes to `context.records*` and split SQL ownership.** After
   [decision 0019](0019-standalone-files.md), `myctx-store`, `myctx-files`,
   `myctx-sources`, and the `myctx` CLI binary all write directly to unified
@@ -305,7 +304,7 @@ transaction rather than issuing DML against another crate's tables.
 ```mermaid
 flowchart LR
     accTitle: Single-owner PostgreSQL schema and table write map
-    accDescr: Every PostgreSQL table group is written by exactly one Rust crate: myctx-schema owns DDL and rules, myctx-records owns core context tables, myctx-embeddings owns embedding models and chunks, myctx-auth owns auth and session mcp tables, myctx-files owns transfer mcp tables, and myctx-sources owns ingest tables and setup drafts. Transport crates, CLI, myctx-blobs, and myctx-storage-ops hold zero direct table writes.
+    accDescr: Every PostgreSQL table group is written by exactly one Rust crate: myctx-schema owns DDL and rules, myctx-records owns core context tables, myctx-embeddings owns context.embedding_* and context.record_chunks, myctx-auth owns auth and session mcp tables, myctx-files owns transfer mcp tables, and myctx-sources owns ingest tables and setup drafts. Transport crates, CLI, myctx-blobs, and myctx-storage-ops hold zero direct table writes.
 
     subgraph NoSql["Zero sqlx / Zero Direct DML"]
         TRANS["myctx-console, myctx-mcp,<br>myctx-server, myctx CLI"]
@@ -325,8 +324,8 @@ flowchart LR
     subgraph PG["PostgreSQL"]
         DDL["DDL, migrations, rules,<br>roles, self-check, ping"]
         CTX["context.records*, blobs,<br>circles*, agents*, grants,<br>users, quotas, audit, search"]
-        CTXEMB["context.embedding_models,<br>context.record_chunks"]
-        MCPAUTH["mcp.web_sessions, user_identities,<br>user_invites, auth_transactions,<br>logout_token_jtis, auth_audit_log,<br>approval_binding_key, users_ro"]
+        CTXEMB["context.embedding_*<br>(models, users, circles, queue_state, work)<br>+ context.record_chunks"]
+        MCPAUTH["mcp.web_sessions, user_identities,<br>user_invites, auth_transactions,<br>logout_token_jtis, auth_audit_log,<br>approval_binding_key, approval_audit_corrections,<br>users_ro"]
         MCPFILE["mcp.blob_uploads,<br>mcp.blob_upload_parts,<br>mcp.file_links, mcp.link_issues"]
         ING["ingest.*<br>+ mcp.setup_drafts"]
     end
@@ -432,7 +431,7 @@ within the layers below it.
 | 2 | `myctx-schema` (`database/myctx-schema`, renamed from `myctx-database`) | Embedded `database/sql/`, migrations, rules loader and version hash, `owner_pool_options`, `assert_owner`/`begin_owner_tx`, role bootstrap (`provision`), DB `check` and `self_check` driven from embedded SQL, readiness ping | HTTP, MCP, CLI parsing, domain service logic |
 | 2 | `myctx-db` (`server/myctx-db`, narrowed from `myctx-core`) | `DbPools`, `TxContext`, `TxMode`, `with_user_tx*`, `RowValidated` decoders, `AppError`, `JobSignals` (separate from `DbPools`), shared SSRF IP check helper (`net`) | Domain SQL (`add_blob`, upload budgets, embedding quota reservations, `DbUser` lookups), worker channels embedded on `DbPools` |
 | 3 | `myctx-records` (`server/myctx-records`, renamed from `myctx-store`) | Sole SQL owner of core `context.*` tables (records, versions, texts, pages, links, circles, sharing, approvals, agents, trash, quotas, blob metadata, search, users); coarse-grained workflows (`open_record_and_audit`, `load_file_with_approval`, `orient_snapshot`, import/attachment primitives, owner-role trash/user admin) | `reqwest` or external HTTP clients, Axum/MCP protocol types, `ingest.*` or `mcp.*` DML |
-| 3 | `myctx-embeddings` (`server/myctx-embeddings`, split from `myctx-store` and `myctx`) | Sole SQL owner of `context.embedding_models` and `context.record_chunks`; external embedding HTTP provider client (`reqwest`), vendor catalogue, chunk indexing worker, model enrollment/coverage admin | Core record CRUD, Axum/MCP handlers |
+| 3 | `myctx-embeddings` (`server/myctx-embeddings`, split from `myctx-store` and `myctx`) | Sole SQL owner of `context.embedding_*` (`embedding_models`, `embedding_users`, `embedding_circles`, `embedding_queue_state`, `embedding_work`) and `context.record_chunks`; external embedding HTTP provider client (`reqwest`), vendor catalogue, chunk indexing worker, model and enrollment admin | Core record CRUD, Axum/MCP handlers |
 | 3 | `myctx-auth` (`server/myctx-auth`, renamed from `myctx-oauth`) | Sole SQL owner of auth/session/identity/invite/audit `mcp.*` tables and `mcp.users_ro` lookups; OIDC/OAuth 2.1 broker, `sanitize_actor`, activity enrichment, admin invite/identity/session operations | Direct DML on `context.*` (calls `myctx-records` for agent observation and user/circle boundaries), Axum route handlers |
 | 3 | `myctx-files` (`server/myctx-files`) | Sole SQL owner of `mcp.{blob_uploads, blob_upload_parts, file_links, link_issues}`; online upload/download streaming, multipart coordinator, capability links, file text extraction; delegates record/blob metadata to `myctx-records` and object I/O to `myctx-blobs` | Offline owner-role maintenance (`gc`, `migrate`, `rotate`, `drain`), direct `reqwest` dependency, direct `context.*` writes |
 | 3 | `myctx-sources` (`server/myctx-sources`) | Sole SQL owner of `ingest.*` and `mcp.setup_drafts`; IMAP/Paperless connectors, email parsing, triage, source setup/update/upsert/filter validation, sync engine; writes records and attachments through `myctx-records` and `myctx-files` | Direct SQL on `context.records*`, `record_links`, `record_pages`, or `blobs` |
@@ -453,7 +452,11 @@ Architecture rules drift unless CI rejects regressions automatically.
    - Remove `myctx`, `myctx-console`, `myctx-mcp`, and `myctx-server` from the `sqlx` allowlist (including dev-dependencies, using a test helper in `myctx-db` / `myctx-test-support` so transport unit tests never import `sqlx`).
    - Keep `myctx-blobs` and `myctx-config` banned from `myctx-db` and `myctx-schema`, and ban `myctx-schema` from depending on `myctx-db` or any Layer 3/4 crate.
 2. **Preserve `dbtype-lint` as the SQL-to-Rust boundary check:**
-   - Continue running `dbtype-lint --sql database/sql/tables --rust domain/myctx-types --known database/unnamed-columns.txt` in CI. Every `CREATE DOMAIN` in `01_schemas.sql` stays in `domain/myctx-types` so one tool checks the whole contract.
+   - Keep the `SQL style and types` job in
+     [`.github/workflows/database.yml`](../../.github/workflows/database.yml)
+     comparing `database/sql/tables` against `domain/myctx-types`. Every
+     `CREATE DOMAIN` in `01_schemas.sql` stays in `domain/myctx-types` so one
+     check covers the whole contract.
 3. **Add a CI table-ownership guard:**
    - Add a lightweight lint (either as a script in [`.github/workflows/lint.yml`](../../.github/workflows/lint.yml) or an extension to `dbtype-lint`) that scans non-test Rust and embedded `.sql` files in `server/` and verifies each `INSERT`/`UPDATE`/`DELETE` (and privileged mutating SQL function call) targets only tables owned by that crate per Section 2.3.
 
@@ -539,9 +542,9 @@ established.
 1. Rename `server/myctx-store` to `server/myctx-records` and consolidate all
    `context.*` writes (`add_blob`, upload budgets, file publishing/pages,
    record links, trash GC, user/record admin primitives) inside it.
-2. Extract `server/myctx-embeddings` (`context.embedding_models`,
+2. Extract `server/myctx-embeddings` (`context.embedding_*`,
    `context.record_chunks`, provider HTTP client, vendor catalogue, worker, and
-   model enrollment admin) so `myctx-records` drops `reqwest`.
+   model/enrollment admin) so `myctx-records` drops `reqwest`.
 3. Rename `server/myctx-oauth` to `server/myctx-auth` and move `DbUser` lookups
    plus invite/identity/session CLI admin operations into it; route agent
    observation through `myctx-records`.
@@ -619,10 +622,11 @@ established.
 Before marking this decision accepted and starting Phase 1, review should
 settle these points:
 
-1. **Table ownership of `context.embedding_models` and `context.record_chunks`.**
-   Should `myctx-embeddings` write those two tables directly (partitioning the
-   `context` schema cleanly by table between `myctx-records` and
-   `myctx-embeddings`), or should `myctx-embeddings` write through a small
+1. **Table ownership of `context.embedding_*` and `context.record_chunks`.**
+   Should `myctx-embeddings` write the embedding tables in
+   [`12_embeddings.sql`](../../database/sql/tables/12_embeddings.sql) directly
+   (partitioning the `context` schema cleanly by table between `myctx-records`
+   and `myctx-embeddings`), or should `myctx-embeddings` write through a small
    persistence module in `myctx-records` so one crate owns the entire `context`
    schema?
 2. **Zero-workspace-dep `myctx-blobs` vs a tiny `myctx-blob-api` trait crate.**
