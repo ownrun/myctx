@@ -20,7 +20,8 @@ use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl
 /// `context.my_level`. The rights of the sign-in count only while a token is valid, because the next one can have others.
 macro_rules! most_level {
     () => {
-        "(SELECT least(CASE WHEN context.my_record_access(r.id) >= 2 THEN 3 ELSE 2 END, max(CASE
+        "(SELECT least(CASE WHEN context.my_record_access(r.id) >= CASE WHEN r.archived_at IS NULL THEN 2 ELSE 3 END
+              THEN 3 ELSE 2 END, max(CASE
             WHEN CASE r.kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END = ANY(s.scopes) THEN 3
             WHEN CASE r.kind WHEN 'file' THEN 'vault:read' ELSE 'context:read' END = ANY(s.scopes) THEN 2 ELSE 1 END))
           FROM context.agent_scopes s WHERE s.user_id = g.user_id AND s.agent_id = g.agent_id AND s.expires_at > now())"

@@ -116,6 +116,7 @@ pub async fn directory(
     pools
         .with_user_tx(ctx, |tx| {
             Box::pin(async move {
+                crate::check_access_once(tx).await?;
                 let rows: Vec<Json<AgentDirectoryEntry>> = sqlx::query_scalar(
             "SELECT jsonb_build_object(
               'id',g.agent_id,'name',coalesce(g.custom_name,g.default_name,'Unidentified apps'),

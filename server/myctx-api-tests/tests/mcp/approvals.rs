@@ -387,6 +387,28 @@ pub async fn assistants_of_a_record(env: &TestServer) -> Result<()> {
         )
         .await?;
     assert_eq!(bob.get_json(&path).await?, json!([]));
+
+    // Only an owner can restore an archived document, so the assistant of a writer can only read it.
+    let id = env
+        .add_document(env.alice_id, &env.alice_space, "Old notes", false)
+        .await?;
+    alice
+        .post_status(
+            &format!("/api/content/records/{id}/members"),
+            json!({ "member": env.bob_role, "role": "write" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    env.tool_ok(&env.bob_jwt()?, "orient", json!({})).await?;
+    let path = format!("/api/content/records/{id}/agents");
+    assert_eq!(bob.get_json(&path).await?[0]["level"], "edit");
+    let mut tx = env.begin_user_tx(env.alice_id).await?;
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1::uuid")
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    assert_eq!(bob.get_json(&path).await?[0]["level"], "read");
     Ok(())
 }
 
@@ -498,6 +520,10 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     invite["role"] = json!("owner");
     env.tool_ok(&bob, "manage_circle", invite).await?;
     env.tool_ok(&jwt, "manage_circle", circle("leave")).await?;
+    let mut create = circle("create");
+    create["circle"] = json!("orchard");
+    env.tool_err(&jwt, "manage_circle", create, "WRITE_ACCESS_DENIED")
+        .await?;
     set(5, "edit", "find").await?;
 
     // The question still holds the document from when it was needed.

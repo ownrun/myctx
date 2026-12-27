@@ -370,7 +370,23 @@ async fn require_circle_owner(
     Ok(row.opt_timestamp("archived_at"))
 }
 
-/// Plain SELECT owner pre-check + canonical `FOR UPDATE` lock on parent circle.
+/// Plain SELECT owner pre-check + canonical `FOR UPDATE` lock on parent circle. Tells whether it is archived.
+async fn lock_circle_as_owner(
+    tx: &mut Transaction<'_, Postgres>,
+    circle: &CircleName,
+    owner_err_msg: &'static str,
+) -> Result<bool, AppError> {
+    require_circle_owner(tx, circle, owner_err_msg).await?;
+    sqlx::query_scalar(
+        "SELECT archived_at IS NOT NULL FROM context.circles WHERE name = $1 FOR UPDATE",
+    )
+    .bind(circle.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))
+}
+
 async fn lock_active_circle_as_owner(
     tx: &mut Transaction<'_, Postgres>,
     circle: &CircleName,
@@ -378,15 +394,7 @@ async fn lock_active_circle_as_owner(
     archived_err_code: ErrorCode,
     archived_err_msg: &'static str,
 ) -> Result<(), AppError> {
-    require_circle_owner(tx, circle, owner_err_msg).await?;
-    let archived_at: Option<jiff_sqlx::Timestamp> =
-        sqlx::query_scalar("SELECT archived_at FROM context.circles WHERE name = $1 FOR UPDATE")
-            .bind(circle.as_str())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
-    if archived_at.is_some() {
+    if lock_circle_as_owner(tx, circle, owner_err_msg).await? {
         return Err(AppError::tool(archived_err_code, archived_err_msg));
     }
     Ok(())
@@ -611,15 +619,22 @@ pub async fn create_circle(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let selected_only: bool =
-                    sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
-                        .fetch_one(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
+                let (selected_only, may_write): (bool, bool) = sqlx::query_as(
+                    "SELECT NOT context.agent_allows_circle(NULL::text), context.my_level('document') >= 3",
+                )
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
                 if selected_only {
                     return Err(AppError::tool(
                         ErrorCode::WriteAccessDenied,
                         "The person lets this assistant use only some circles, so it cannot create one. They can change this in the console, on the page of the assistant.",
+                    ));
+                }
+                if !may_write {
+                    return Err(AppError::tool(
+                        ErrorCode::WriteAccessDenied,
+                        "You can create circles only if the person lets you change their documents. They can allow it in the console.",
                     ));
                 }
                 sqlx::query(
@@ -707,7 +722,7 @@ pub async fn set_circle_archived(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let archived_at = require_circle_owner(
+                let archived = lock_circle_as_owner(
                     tx,
                     &name,
                     if archive {
@@ -718,7 +733,7 @@ pub async fn set_circle_archived(
                 )
                 .await?;
                 if !archive
-                    && archived_at.is_some()
+                    && archived
                     && !confirm_share_sensitive
                     && circle_has_sensitive(tx, &name).await?
                 {

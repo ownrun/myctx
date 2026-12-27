@@ -112,6 +112,37 @@ async fn circle_with_secret_asks_before_opening(
     alice
         .post_json(&restore, confirmed(json!({})), StatusCode::OK)
         .await?;
+    // An owner archives the circle while another one restores it. The question still comes.
+    let mut archiving = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query("UPDATE context.circles SET archived_at = now() WHERE name = $1")
+        .bind(circle)
+        .execute(&mut *archiving)
+        .await?;
+    let archive_once_blocked = async {
+        let blocked = "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)";
+        while !sqlx::query_scalar::<_, bool>(blocked)
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        archiving.commit().await?;
+        anyhow::Ok(())
+    };
+    let (archived, asked) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            archive_once_blocked,
+            alice.expect_err(Method::POST, &restore, None, StatusCode::CONFLICT, ASK_WEB)
+        )
+    })
+    .await
+    .context("restoring did not wait")?;
+    archived?;
+    asked?;
+    alice
+        .post_json(&restore, confirmed(json!({})), StatusCode::OK)
+        .await?;
     // Nothing changes for an active circle, so there is nothing to ask.
     env.tool_ok(alice_jwt, "manage_circle", restore_tool)
         .await?;
