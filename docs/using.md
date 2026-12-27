@@ -21,7 +21,7 @@ The agent should find **CSV export** and explain why the importer still needs `i
 
 > The importer now uses invoice_id. Update "CSV export" in myctx so the next export drops id.
 
-Ask the question again. The answer should now be yes. If two agents edit the same version, the second agent must reread the note before retrying. The web console's **History** shows who changed it and why.
+Ask the question again. The answer should now be yes. If two agents edit the same version, the second agent must reread the note before retrying. The web console's **Version history** shows who changed it and why.
 
 <a name="share"></a>
 <a name="links"></a>
@@ -31,7 +31,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 2. Share only the decision
 
-[Give someone read access](sharing.md#share-one-note) to **CSV export**. They can ask their own agent about the current decision. Keep private evidence, such as a customer email, in a separate document. A [link between documents](sharing.md#links-and-visibility) leaves each document's permissions intact.
+[Give someone read access](sharing.md#share-one-note) to **CSV export**. They can ask their own agent about the current decision. Keep private evidence, such as a customer email, in a separate document or as a file. Neither a [link](sharing.md#links-and-visibility) nor an [attached file](sharing.md#files) gives them access to it.
 
 <a name="2-document-structured-context-and-renewals"></a>
 <a name="document-and-structured-context"></a>
@@ -40,17 +40,21 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 3. Add a file
 
-On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console, open **Files > Upload file > New private document**. Keep the filename and select **Save privately**. Open **Access** from the document menu and check that only you have access.
+On your own server, try the fictional [home-policy.pdf](../examples/demo/home-policy.pdf). In the web console, open **Files** and choose **Upload file**. Leave **On its own** selected, keep the filename and upload it. Open the file and check under **Access and sharing** that only you have access.
 
-Search for `policy` in the main search box or [ask an agent to find the title](agent-setup.md#read-only-search). Opening the file requires [vault access](sharing.md#vault-access-and-attachments). Search also finds words inside text files, unless they are encrypted or marked as secret and your server is not set up to read those. PDFs are found by their name and description. See [searching inside files](operations/search.md#index-pdf-text-and-scans).
+A file can stand on its own or be **attached** to documents, one or several. To attach one, open a document's **Attached files** and choose **Upload file** or **Attach existing file**, or open the file and choose **Attach to a document**. **Detach** only removes it from the document. A file has its own name, description, prefix, tags, dates and [readers](sharing.md#files). A new one is private until you share it.
+
+Search for `policy` in the main search box or [ask an agent to find the file](agent-setup.md#read-only-search). An assistant can find a file by its name without more rights. Opening it requires [file access](sharing.md#two-locks). Search also finds words inside text files, unless they are encrypted or sensitive and your server is not set up to read those. PDFs are found by their name and description. See [searching inside files](operations/search.md#index-pdf-text-and-scans).
+
+**Copy link** gives the address of the page of a document or file. Only people with access can open it.
 
 <a name="replace-or-restore-a-file"></a>
 
 ### 3.1 Replace or restore a file
 
-Open the document's **Files** view and choose **Replace** beside the attachment. Choose a file, check its name and protection, then select **Replace file**. The new file can have a different name. **Upload file** adds a separate attachment, even when the name or the contents match.
+Open the file, or the document's **Attached files**, and choose **Replace**. Choose the new contents and select **Replace file**. The file keeps its name, description, readers and links, also if the new contents had another name. To rename it, choose **Edit details**. **Upload file** adds a separate file, even when the name or the contents match.
 
-Choose **History** beside a replacement to download earlier versions you can see. Writers can choose **Restore** to make a new current version. For example, restoring v1 while v2 is current creates v3 and keeps v2. Restores use [file storage quota](operations/quotas.md#what-counts). [Protection and approval](sharing.md#protect-an-attachment) apply to the new version.
+Under **Versions** you can open the earlier versions you can see. Writers can choose **Restore** to make a new current version. For example, restoring v1 while v2 is current creates v3 and keeps v2. A restore uses [file storage quota](operations/quotas.md#what-counts). A sensitive file stays sensitive, and approvals stay in force.
 
 <a name="6-bring-a-document-from-a-cloud-drive"></a>
 <a name="move-one-document-from-a-drive"></a>
@@ -63,23 +67,57 @@ Choose **History** beside a replacement to download earlier versions you can see
 **From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
 
 <a name="find-a-source"></a>
+<a name="4-make-a-note-easier-to-find"></a>
 
-## 4. Make a note easier to find
+## 4. Find things again
 
-The main search box and the MCP tool `search_documents` search documents, filenames, file descriptions and [indexed file text](operations/search.md#index-pdf-text-and-scans). Expand a result to see all matching files and fields. Open a file match to jump to the attachment. The **Files** library also lets you filter by file type.
+The main search box looks for documents and files. It searches titles, filenames, tags, prefixes, the text of notes, descriptions of files and [indexed file text](operations/search.md#index-pdf-text-and-scans). Each file is a result of its own: a note is not found by the text of a file on it. Assistants use `search_documents` for both, and `search_files` to browse files.
 
 You can search by title or filename as soon as you save. With results sorted by relevance, `review repo` puts "Review repo" ahead of "How to review a repository", even while indexing is in progress. Searching inside files and finding matches by meaning can take longer. If you just uploaded a file, try its name first.
 
-Try `wifi` to find a note, a file named `wifi.pdf` or a secret field named `wifi_password`. Results show where the match came from. Opening a field takes you to the locked secret. [Your access](sharing.md#vault-access-and-attachments) determines which files can match by content.
+[Your access](sharing.md#two-locks) determines what can match by content. A [sensitive](sharing.md#sensitive) note or file matches an assistant's search only by title, tags and prefix.
+
+**Prefixes** sort the documents and files of a space, like folders: `Travel/2026/Rome`. Set one in the details of a document or file, or ask your assistant. The sidebar lists them, and a search or list can be limited to one and everything below it. A prefix gives no access. Everyone who can see the record sees it, so keep private names out of it.
+
+**Dates** say when something starts and ends to apply, such as an insurance. Set **Starts on** and **Ends on** when you edit. **Expiring soon** lists documents by their end. Nothing is hidden or deleted when a date passes.
 
 > Add "spreadsheet download" as a search alias for "CSV export" in myctx. Keep the existing aliases.
 
-Everyone with access can search the aliases. Keep sensitive details out of them. For exact matches, quote a phrase. For paraphrases, ask the operator about [semantic search](operations/search.md#optional-semantic-search).
+Everyone with access can search the aliases. Keep sensitive details out of them. They go away when the title or text changes, unless new ones come with the change, and a sensitive note cannot have any. For exact matches, quote a phrase. For paraphrases, ask the operator about [semantic search](operations/search.md#optional-semantic-search).
+
+<a name="keep-a-password"></a>
+
+## 5. Keep a password or a code
+
+Put it in the text of a note and mark the note as sensitive. Your assistants can then find the note by its title, but have to ask you before they read it. People you share it with can open it in the console.
+
+1. Ask your assistant to save an empty private note called "Studio key". Do not tell it the code.
+2. In the web console, open the note, choose **Access and sharing** and then **Mark as sensitive**.
+3. Choose **Edit** and type the code into the text. Keep it out of the title and tags.
+
+The code is stored readable in the database and its backups, so [protect both](../SECURITY.md#what-the-server-protects). [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](agent-setup.md#studio-vault).
+
+If a password was in an ordinary note before, assistants may have read it. Change the password, and [delete the earlier versions](#delete-and-restore) of the note if you like.
+
+<a name="delete-and-restore"></a>
+
+## 6. Archive, delete and restore
+
+**Archive** what you no longer use but want to keep. It leaves the normal lists, and everyone keeps their access.
+
+**Delete** what should go away. Only an owner can, and only in the web console. Nobody can open it any more, and it lies in the **Trash** for some days, where its owners can **Restore** it. After that it is gone for good, with its versions. The console says until when you can restore it. **Delete now** does not wait for the last day.
+
+- Deleting a document leaves its files where they are, unless you tick them in the dialog.
+- In **Version history**, or under **Versions** of a file, you can delete one earlier version. Use this for a text that should never have been saved.
+- To delete the current text, save a new one first. Then delete the earlier version.
+- Copies that others made, chats and [backups](operations/backup-and-restore.md) keep what was in them. A password that got out must still be changed.
+- What waits in the trash still counts against your [quota](operations/quotas.md#what-counts).
 
 <a name="1-record-anatomy-and-glossary"></a>
 <a name="record-anatomy"></a>
 <a name="glossary"></a>
+<a name="5-terms"></a>
 
-## 5. Terms
+## 7. Terms
 
-A **document** is a versioned note with optional files, dates, tags and secret fields. The console and MCP use the same document ID. Its **space** is your personal space or a shared group called a **circle**. The **vault** controls access to files and secrets. Try [a fictional door code](agent-setup.md#studio-vault) on a test server with secret tools enabled.
+A **document** is a versioned note with a title, text, tags, dates and a prefix. A **file** is a PDF, picture or any other file, with a name, a description and versions. It can be on several documents or on none. Both have an ID that never changes and that the console and MCP share. Their **space** is your personal space or a shared group called a **circle**. A document or file is **sensitive** if an assistant has to ask before it opens it.

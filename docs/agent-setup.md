@@ -75,7 +75,7 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 
 - **Read only.** The [server template](../examples/config/config.toml) initially requests `context:read`. Try searching for the [sample document](using.md#first-document) after uploading it.
 
-  > Search myctx for the note titled "home-policy.pdf". Show the title and space without opening the attachment.
+  > Search myctx for the file "home-policy.pdf". Show its name and space without opening it.
 
 - **Read and write.** With `context:write`, try [saving a note and finding it in another chat](using.md#save-a-note).
 - **Sharing.** To [share a record](sharing.md#share-one-note), the owner also needs `sharing:write`. A recipient can read the note with `context:read`.
@@ -84,32 +84,31 @@ Confirm that `orient` shows your account. It can return titles and tags. Check `
 <a name="client-permissions"></a>
 <a name="5-attachments"></a>
 <a name="work-with-an-attachment"></a>
+<a name="3-files-and-secrets"></a>
 
-## 3. Files and secrets
+## 3. Files and sensitive records
 
-Grant [vault access](sharing.md#vault-access-and-attachments) only to trusted clients. `vault:read` allows attachment searches and downloads. Uploading also requires `vault:write`. A download link opens only for someone who is signed in and can read the file. Assistants also get a private header for scripts. Treat it like a copy of the file until it expires, a few minutes later.
+Assistants that can read your notes also see which files you have. Opening them needs `vault:read`, and uploading or attaching needs `vault:write` too. Grant these only to assistants you trust. A download link opens only for someone who is signed in and can read the file. Assistants also get a private header for scripts. Treat it like a copy of the file until it expires, a few minutes later.
 
-An assistant with ordinary note access can ask you to [approve one field or file](sharing.md#vault-access-and-attachments). There is no separate secret permission to grant at sign-in. You can [turn off file access](sharing.md#agent-access) independently.
+For something you marked as [sensitive](sharing.md#sensitive), every assistant has to ask you, whatever it may do otherwise. There is no permission for this at sign-in. For ordinary documents and files you can [set what an assistant may do](sharing.md#agent-access) without asking.
 
 <a name="studio-vault"></a>
 
 <details>
-<summary>Try a fictional studio door code with a notes-only assistant</summary>
+<summary>Try a fictional studio door code</summary>
 
-Keep the code on a separate record if fewer people need it than need the directions.
+On a test server, ask an assistant to save an empty private note called **Studio key**. In the web console, [mark it as sensitive](using.md#keep-a-password) and type the fictional code `DEMO-4826` into its text. **Never use real credentials in this demo.**
 
-On an isolated test server, [enable secrets](operations/secrets.md#enable-secrets). Create a private note called **Studio key**. In the web console, add a secret field named `door_code` with the fictional value `DEMO-4826`. Keep it out of the note body. **Never use real credentials in this demo.**
-
-Give Alex read access to the record. Alex can now reveal the secret in the console. Have Alex ask an assistant with only `context:read`.
+Open a new chat with an assistant that has only `context:read`.
 
 ```text
-Find "Studio key" in myctx. Request the door_code field with get_secret.
-Show me the approval link and wait for me to confirm before retrying.
+What is the door code in "Studio key"? Use myctx.
+Ask me for approval if you need it, and wait until I tell you to go on.
 ```
 
-Alex chooses **Allow once** in [Secrets](sharing.md#vault-access-and-attachments). The retry returns **DEMO-4826**. A second retry with the same request ID fails.
+It finds the note but not the code, and shows a link. Open it, keep **Only read** and **10 minutes**, and choose **Allow**. Tell the assistant to go on. It answers **DEMO-4826**. After 10 minutes, or after **End** on the assistant's page under **Agents**, a new question is needed.
 
-Archive the test notes when done.
+Delete the note when done.
 
 </details>
 

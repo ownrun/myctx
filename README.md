@@ -4,7 +4,7 @@
 
 myctx is a self-hosted MCP server for sharing notes and files across AI assistants.
 
-Save a note with one assistant. Update it with another. Choose who can see the note and which secrets an assistant can read.
+Save a note with one assistant. Update it with another. Choose who can see the note, and what an assistant may open only after asking you.
 
 [Live preview](https://ownrun.github.io/myctx/) | [Try the demo](#run-the-demo) | [Install](#installation) | [Connect an assistant](docs/agent-setup.md)
 
@@ -23,13 +23,15 @@ Share the studio directions with Alex. When the entrance changes, update the not
 
 *Two agent sessions with fictional accounts. Replay edited for timing and branding.*
 
-Alex can open files attached to the shared note. Keep the lease on a [separate private document](docs/sharing.md#links-and-visibility). You can link the two without revealing the lease or the link to Alex.
+Attach the lease to the same note. [Sharing a note does not share its files](docs/sharing.md#files), so Alex sees neither the lease nor that it exists. When a file should go along, such as a floor plan, tick it when you share.
 
-## Let your assistant read one secret
+<a name="let-your-assistant-read-one-secret"></a>
 
-Keep the Wi-Fi password and router PIN in separate fields on a private note. [Approve one read](docs/sharing.md#vault-access-and-attachments) of the password. The PIN still needs its own approval. Mark a passport scan as a **secret file** to require the same decision for a download.
+## Let your assistant ask first
 
-[Limit each assistant](docs/sharing.md#agent-access) to selected notes or circles. You can let it request a password while keeping file downloads off.
+Mark a note with the Wi-Fi password or a passport scan as **sensitive**. Your assistants still find it by its title, but cannot read it. When one needs it, it sends you a link. [You decide](docs/sharing.md#vault-access-and-attachments) whether it may only read or also edit, and for 10 minutes, a day or until you end it.
+
+[Limit each assistant](docs/sharing.md#agent-access) to selected notes, files or circles, and choose whether it may find, read or edit the rest without asking. What you delete goes to the [trash](docs/using.md#delete-and-restore) first.
 
 <a name="installation"></a>
 <a name="documentation"></a>
