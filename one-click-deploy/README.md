@@ -85,7 +85,9 @@ Run commands inside the deployment directory. Check `docker compose ps -a` and `
 
 For bundled sign-in, retrieve the initial password privately from `RAUTHY_ADMIN_PASSWORD` in `.env`. Visit `https://auth.example.com/auth/v1/account` and enroll a passkey. Open `https://auth.example.com/auth/v1/admin`, change the initial password and assign the `myctx` group to the account you will use. The login site includes the admin UI. Keep admin MFA enabled. Configure mail delivery before relying on email recovery. No demo users are created.
 
-Secret fields are off at first. To store passwords or door codes, [give the server a key](../docs/operations/secrets.md#23-standalone-stack).
+Keep passwords and door codes in a sensitive document. No key is needed for this. A `MYCTX_SECRETS_KEY` in `.env` is only for the first upgrade of a stack with secret fields from an older version.
+
+The `gc` service deletes old records from the trash and their files once a day.
 
 [Verify the public endpoint](../docs/setup.md#42-verify-the-public-endpoint) and complete [first sign-in](../docs/setup.md#first-sign-in). Add rate limiting at the edge as described in setup. The supplied Caddy overlay handles certificates and readiness filtering.
 
