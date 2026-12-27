@@ -1,17 +1,20 @@
 //! PostgreSQL workload and worker tests. No application server is needed.
+mod hybrid;
 mod publication;
-// `hybrid`, `replacing` and `workload` still write to the old tables. They come back with the indexing of records.
+//rep
+//wor
 
 use std::ops::AsyncFnOnce;
 
 use anyhow::Result;
 use myctx_core::db::DbPools;
-use myctx_database_tests::{begin_role_tx, isolated};
-use myctx_types::UserId;
+use myctx_database_tests::{begin_role_tx, isolated, store_blob};
+use myctx_types::{FILE_EXTRACTOR_VERSION, UserId};
+use rstest::rstest;
 use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 struct StoreFixture {
-    #[expect(dead_code, reason = "`hybrid` needs it")]
     proxy_url: String,
     ephemeral_admin_pool: PgPool,
     pools: DbPools,
@@ -21,6 +24,45 @@ struct StoreFixture {
 impl StoreFixture {
     async fn begin_vault_tx(&self) -> Result<Transaction<'_, Postgres>> {
         begin_role_tx(&self.ephemeral_admin_pool, "myctx_user", self.alice_id).await
+    }
+
+    async fn add_document(&self, title: &str, body: &str) -> Result<Uuid> {
+        let mut tx = self.begin_vault_tx().await?;
+        let id = sqlx::query_scalar(
+            "SELECT context.add_record('document', context.acting_user(), $1, $2)",
+        )
+        .bind(title)
+        .bind(body)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    /// Add a file with the text of its first pages, as the worker reads them.
+    async fn add_file(&self, name: &str, pages: &[&str]) -> Result<Uuid> {
+        let contents = store_blob(&self.ephemeral_admin_pool, name).await?;
+        let mut tx = self.begin_vault_tx().await?;
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('file', context.acting_user(), $1, p_mime => 'application/pdf', p_checksum => $2)",
+        )
+        .bind(name)
+        .bind(contents)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+             SELECT v.id, v.record_id, $2, p.number, p.body
+             FROM context.record_versions v, unnest($3::text[]) WITH ORDINALITY p (body, number)
+             WHERE v.record_id = $1",
+        )
+        .bind(id)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .bind(pages)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(id)
     }
 }
 
@@ -52,3 +94,13 @@ async fn with_store(run: impl AsyncFnOnce(&StoreFixture) -> Result<()>) -> Resul
 async fn embedding_publication() -> Result<()> {
     with_store(publication::publication).await
 }
+
+#[rstest]
+#[case::local(true)]
+#[case::outside(false)]
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn only_a_local_model_gets_sensitive_records(#[case] local: bool) -> Result<()> {
+    with_store(async |env| publication::sensitive_records(env, local).await).await
+}
+
