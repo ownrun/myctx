@@ -5,7 +5,6 @@ on:
     paths:
       - ".github/workflows/examples.yml"
       # The demo Dockerfile copies the workspace members by name.
-      - ".dockerignore"
       - "Cargo.toml"
       - "examples/**"
       # The demos create their databases from these files.
@@ -17,7 +16,6 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/examples.yml"
-      - ".dockerignore"
       - "Cargo.toml"
       - "examples/**"
       - "database/sql/migrations/**"
