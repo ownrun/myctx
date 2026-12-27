@@ -15,6 +15,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::archive::{check_edit, lock_record};
+use crate::sharing::check_assistant;
 use crate::{MemberOrder, VersionedMutationError, load_document_acl_rows};
 
 /// Fields a save under a key may leave out. An omitted field keeps its stored value.
@@ -255,17 +256,27 @@ pub async fn update_document(
                 if let Some(key) = external_key {
                     let (import_key, own_key) = split_key(key.as_ref());
                     if key.is_none() || import_key.is_some() {
-                        changes.any |= sqlx::query(
-                            "UPDATE context.records SET external_key = $2
-                             WHERE id = $1 AND external_key IS DISTINCT FROM $2",
+                        let other: bool = sqlx::query_scalar(
+                            "SELECT external_key IS DISTINCT FROM $2 FROM context.records WHERE id = $1",
                         )
                         .bind(id.as_uuid())
                         .bind(import_key)
-                        .execute(&mut **tx)
+                        .fetch_one(&mut **tx)
                         .await
-                        .map_err(AppError::from_sqlx)?
-                        .rows_affected()
-                            > 0;
+                        .map_err(AppError::from_sqlx)?;
+                        if other {
+                            // An approval does not cover this key. PostgreSQL would only skip the row.
+                            check_assistant(tx, id, false).await?;
+                            sqlx::query(
+                                "UPDATE context.records SET external_key = $2 WHERE id = $1",
+                            )
+                            .bind(id.as_uuid())
+                            .bind(import_key)
+                            .execute(&mut **tx)
+                            .await
+                            .map_err(AppError::from_sqlx)?;
+                            changes.any = true;
+                        }
                     }
                     if key.is_none() || own_key.is_some() {
                         changes.any |= set_document_key(tx, id, own_key).await?;
@@ -426,10 +437,8 @@ pub async fn upsert_document(
                     && let Some(id) = document_to_update(tx, &space, key).await?
                 {
                     let before = lock_record(tx, id).await?;
-                    // A document that has just left the space must not receive this save.
-                    if before.get::<&str, _>("space") != space.as_str()
-                        || before.opt_timestamp("archived_at").is_some()
-                    {
+                    // A document that has just lost the key, left the space or was archived must not receive this save.
+                    if document_to_update(tx, &space, key).await? != Some(id) {
                         return Err(key_moved());
                     }
                     let patch = RecordPatch {

@@ -259,9 +259,16 @@ impl DocumentDetailRecord {
     pub fn show_approved(&mut self, approved: ApprovedRecord, page: Range<usize>, by_number: bool) {
         let is_current = approved.replaced_at.is_none();
         self.title = approved.title;
-        self.tags = approved.tags.unwrap_or_default();
-        self.starts_on = approved.starts_on;
-        self.ends_on = approved.ends_on;
+        // A file has the same tags and dates in all its versions.
+        if self.kind == RecordKind::Document {
+            self.tags = approved.tags.unwrap_or_default();
+            self.starts_on = approved.starts_on;
+            self.ends_on = approved.ends_on;
+        }
+        if by_number {
+            self.updated_by.clone_from(&approved.changed_by);
+            self.updated_at = approved.changed_at;
+        }
         self.text = Some(RecordText {
             version_id: approved.version_id,
             version: approved.version,
@@ -982,10 +989,13 @@ pub async fn get_document_detail_in_tx(
             }),
         };
         rec.title = ver.title;
-        rec.tags = ver.tags;
-        rec.starts_on = ver.starts_on;
-        rec.ends_on = ver.ends_on;
-        rec.days_left = ver.days_left;
+        // A file has the same tags and dates in all its versions.
+        if kind == RecordKind::Document {
+            rec.tags = ver.tags;
+            rec.starts_on = ver.starts_on;
+            rec.ends_on = ver.ends_on;
+            rec.days_left = ver.days_left;
+        }
         rec.updated_by = ver.changed_by;
         rec.updated_at = ver.changed_at;
     }

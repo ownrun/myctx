@@ -319,6 +319,19 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     let shared = env.tool_ok(&jwt, "manage_document_access", access).await?;
     assert!(shared.get("files_still_shared").is_none(), "{shared}");
 
+    // Bob is not in this circle, but sees that the document is.
+    let club = json!({ "action": "create", "circle": "club", "reason": "test" });
+    env.tool_ok(&jwt, "manage_circle", club).await?;
+    let to_club = json!({ "ids": [document], "circle": "club" });
+    alice
+        .post_json(ACCESS, to_club.clone(), StatusCode::OK)
+        .await?;
+    let of_club = bob.get_json("/api/content/records?with=club").await?;
+    assert_eq!(json_arr(&of_club, "records")?.len(), 1, "{of_club}");
+    alice
+        .delete_json(ACCESS, Some(to_club), StatusCode::OK)
+        .await?;
+
     let stop = json!({ "ids": everything, "member": env.bob_role });
     bob.req_status(
         Method::DELETE,
@@ -569,5 +582,23 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     env.tool_ok(&alice_jwt, LINKS, call("unlink", hidden))
         .await?;
+
+    // Asking the person helps only where an approval works: not without the scope, and not for an archived document.
+    let from_file = json!({
+        "action": "link", "from_id": bill, "to_id": document, "relation": "related", "reason": "test"
+    });
+    env.tool_err(&no_files, LINKS, from_file, "INSUFFICIENT_SCOPE")
+        .await?;
+    let revision = &record(&alice, document).await?["revision"];
+    let seen = json!({ "expected_revision": revision });
+    let archive = format!("{}/archive", path(document));
+    alice.post_json(&archive, seen, StatusCode::OK).await?;
+    env.tool_err(
+        &alice_jwt,
+        LINKS,
+        call("unlink", hidden),
+        "DOCUMENT_ARCHIVED",
+    )
+    .await?;
     Ok(())
 }

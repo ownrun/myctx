@@ -689,8 +689,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
         .for_each(|key| {
             assert!(withheld.get(key).is_none(), "{key} in {withheld}");
         });
-    let ask = json!({ "read_ids": [records.document, records.alone], "reason": "test" });
-    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    let asked = ask(env, &jwt, &[records.document, records.alone], &[]).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
     let opened = env.tool_ok(&jwt, "get_document", document.clone()).await?;
     assert_eq!(opened["needs_approval"], false);
@@ -713,6 +712,16 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let reads = alice.get_json(&reads).await?;
     assert_eq!(reads.as_array().map(Vec::len), Some(2), "{reads}");
     assert!(reads[0]["reader"]["agent"].is_string(), "{reads}");
+    // Asked for as a file, a document does not open, so nobody read it.
+    let third = env
+        .add_document(env.alice_id, &env.alice_space, "Tax login", true)
+        .await?;
+    let asked = ask(env, &jwt, &[third], &[]).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    env.tool_err(&jwt, "get_file", json!({ "file_id": third }), "NOT_FOUND")
+        .await?;
+    let reads = format!("/api/content/records/{third}/reads");
+    assert_eq!(alice.get_json(&reads).await?, json!([]));
     let other = env.rauthy.sign_client_token(
         &env.url("/mcp"),
         "rauthy-sub-alice",

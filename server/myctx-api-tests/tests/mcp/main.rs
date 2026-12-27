@@ -68,6 +68,11 @@ async fn import_keys() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_key_removed_during_a_save() -> Result<()> {
+    with_server(async |env| saving::a_key_removed_during_a_save(env).await).await
+}
+
+#[tokio::test]
 async fn console_edits() -> Result<()> {
     with_server(async |env| saving::console_edits(env).await).await
 }

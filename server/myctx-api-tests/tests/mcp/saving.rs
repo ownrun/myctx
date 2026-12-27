@@ -17,6 +17,7 @@ use myctx_test_support::fixtures::{
 use myctx_types::{ApprovalTime, RecordUuid};
 use reqwest::Method;
 use serde_json::{Value, json};
+use sqlx::Executor as _;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -387,12 +388,88 @@ pub async fn import_keys(env: &TestServer) -> Result<()> {
     assert_eq!(upserted["outcome"], "updated");
 
     // The person must allow a save under the key of a sensitive document too.
-    alice
-        .set_sensitive(json_str(&replacement, "id")?, true)
-        .await?;
+    let id = json_str(&replacement, "id")?;
+    alice.set_sensitive(id, true).await?;
     let again = json!({ "title": "Replacement", "external_key": thread_key, "reason": "test" });
     env.tool_err(&alice_jwt, "save_document", again, "APPROVAL_REQUIRED")
         .await?;
+    // That does not cover the key itself, and the assistant learns it.
+    let args = json!({ "edit_ids": [id], "reason": "test" });
+    let asked = env
+        .tool_ok(&alice_jwt, "create_approval_link", args)
+        .await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    let revision = &alice
+        .get_json(&format!("/api/content/records/{id}"))
+        .await?["revision"];
+    let mut detach = json!({
+        "id": id, "expected_revision": revision, "clear_fields": ["external_key"], "reason": "test"
+    });
+    env.tool_err(
+        &alice_jwt,
+        "save_document",
+        detach.clone(),
+        "WRITE_ACCESS_DENIED",
+    )
+    .await?;
+    detach["clear_fields"] = json!(["ends_on"]);
+    env.tool_ok(&alice_jwt, "save_document", detach).await?;
+    Ok(())
+}
+
+/// A save under a key waits for a change that takes the key away. Then it must not end in that document.
+pub async fn a_key_removed_during_a_save(env: &TestServer) -> Result<()> {
+    let jwt = env.alice_jwt()?;
+    let key = format!("thread:{}:0123456789abcdef01234567", Uuid::now_v7().simple());
+    let id = env
+        .add_document(env.alice_id, &env.alice_space, "Lease", false)
+        .await?;
+    let set_key = "UPDATE context.records SET external_key = $2 WHERE id = $1";
+    // The trigger wants a source of Alice, which this test does not need.
+    let mut tx = env.ephemeral_admin_pool.begin().await?;
+    tx.execute("SET LOCAL session_replication_role = replica")
+        .await?;
+    sqlx::query(set_key)
+        .bind(id.as_uuid())
+        .bind(&key)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let mut tx = env.ephemeral_admin_pool.begin().await?;
+    sqlx::query(set_key)
+        .bind(id.as_uuid())
+        .bind(None::<&str>)
+        .execute(&mut *tx)
+        .await?;
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await?;
+    let release = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tx.commit().await?;
+        anyhow::Ok(())
+    };
+    let save =
+        json!({ "title": "Import", "body": "Mail", "external_key": key, "reason": "test" });
+    let refused = env.tool_err(&jwt, "save_document", save, "EXTERNAL_KEY_CONFLICT");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(refused, release)
+    })
+    .await??;
+    let title: String = sqlx::query_scalar("SELECT title FROM context.records WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(title, "Lease");
     Ok(())
 }
 
@@ -673,20 +750,46 @@ pub async fn versions_of_a_file(env: &TestServer) -> Result<()> {
     kid.post_status(&restore, at(2), StatusCode::FORBIDDEN)
         .await?;
 
-    let edit = json!({ "expected_revision": 2, "title": "flat.pdf", "body": "The flat" });
+    // The tags and dates belong to the file, everything else to the version.
+    let jwt = env.alice_jwt()?;
+    let tags = json!({ "expected_revision": 2, "tags": ["home"], "ends_on": "2030-01-01T00:00:00Z" });
+    alice
+        .req_status(Method::PATCH, &path, Some(tags), StatusCode::OK)
+        .await?;
+    let get = json!({ "id": file, "version": 1 });
+    let old = env.tool_ok(&jwt, "get_document", get.clone()).await?;
+    let first = |shown: &Value| {
+        assert_eq!(shown["title"], "lease.png", "{shown}");
+        assert_eq!(shown["version"], 1, "{shown}");
+        assert_eq!(shown["tags"], json!(["home"]), "{shown}");
+        assert!(shown["ends_on"].is_string(), "{shown}");
+    };
+    first(&old);
+    let changed_at = old["updated_at"].clone();
+    let sensitive = file.to_string();
+    alice.set_sensitive(&sensitive, true).await?;
+    let ask = json!({ "read_ids": [file], "reason": "test" });
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+    let approved = env.tool_ok(&jwt, "get_document", get).await?;
+    first(&approved);
+    assert_eq!(approved["updated_at"], changed_at, "{approved}");
+    alice.set_sensitive(&sensitive, false).await?;
+
+    let revision = &alice.get_json(&path).await?["revision"];
+    let edit = json!({ "expected_revision": revision, "title": "flat.pdf", "body": "The flat" });
     alice
         .req_status(Method::PATCH, &path, Some(edit), StatusCode::OK)
         .await?;
-    alice.post_json(&restore, at(3), StatusCode::OK).await?;
+    let edited = alice.get_json(&path).await?;
+    let edited = json!({ "expected_revision": edited["revision"] });
+    alice.post_json(&restore, edited, StatusCode::OK).await?;
     let shown = bob.get_json(&path).await?;
     assert_eq!(
         (&shown["title"], &shown["body"]),
         (&json!("flat.png"), &json!("The flat"))
     );
-    assert_eq!(
-        (&shown["version"], &shown["revision"]),
-        (&json!(3), &json!(4))
-    );
+    assert_eq!(shown["version"], 3);
     assert_eq!(shown["contents"]["mime_type"], "image/png");
     assert_eq!(content(&bob, 3, StatusCode::OK).await?, "lease.png");
     Ok(())

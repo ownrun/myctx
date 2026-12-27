@@ -155,16 +155,26 @@ async fn check_link_rights(
     relation: &str,
 ) -> Result<(), AppError> {
     let row = sqlx::query(
-        "SELECT context.may_edit($1) AS may_edit, context.has_scope('vault:write') AS may_attach",
+        "SELECT kind, archived_at IS NOT NULL AS is_archived, context.may_edit(id) AS may_edit,
+                context.has_scope('vault:write') AS may_write_files
+         FROM context.records WHERE id = $1",
     )
     .bind(from_id.as_uuid())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-    if relation == "attachment" && !row.get::<bool, _>("may_attach") {
+    let files = relation == "attachment" || row.validated::<RecordKind>("kind")? == RecordKind::File;
+    if files && !row.get::<bool, _>("may_write_files") {
         return Err(AppError::insufficient_scope(&[AuthScope::VaultWrite]));
     }
     if !row.get::<bool, _>("may_edit") {
+        // An approval does not work for it, so do not send the assistant to ask.
+        if row.get("is_archived") {
+            return Err(AppError::tool(
+                ErrorCode::DocumentArchived,
+                "It is archived, so its links cannot be changed with an approval.",
+            ));
+        }
         return Err(AppError::approval_required(&[from_id], RecordLevel::Edit));
     }
     Ok(())
