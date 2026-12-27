@@ -55,7 +55,7 @@ async fn get_shared_records(
         .pools
         .with_user_tx(&state.read_tx(session.user_id), move |tx| {
             Box::pin(async move {
-                let rows = shared_with(tx, &query.with, limit + 1, offset).await?;
+                let rows = shared_with(tx, query.with.as_ref(), limit + 1, offset).await?;
                 let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
                 let files = load_file_counts(tx, &ids).await?;
                 Ok((rows, files))

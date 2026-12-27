@@ -112,11 +112,13 @@ pub struct FilesQuery {
     pub limit: Option<i64>,
 }
 
-/// Everything that one person or circle can see, for `GET /api/content/records`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Everything that one person or circle can see, for `GET /api/content/records`. Without a name, what
+/// others share with the caller from spaces that are not theirs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecordsQuery {
-    pub with: SpaceName,
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub with: Option<SpaceName>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
     pub limit: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]

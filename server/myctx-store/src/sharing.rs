@@ -140,9 +140,10 @@ pub(crate) async fn files_not_shared(
 }
 
 /// The records of a person or circle that the caller can see too, also archived ones, newest first.
+/// Without a name, the records that others share with the caller from spaces that are not theirs.
 pub async fn shared_with(
     tx: &mut Transaction<'_, Postgres>,
-    with: &SpaceName,
+    with: Option<&SpaceName>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<DocumentListRow>, AppError> {
@@ -153,7 +154,9 @@ pub async fn shared_with(
                 i.revision, i.sensitive, i.updated_at, context.person_name(i.updated_by) AS updated_by,
                 i.archived_at, context.my_record_access(i.id) AS my_access_level, context.may_read(i.id) AS can_read
          FROM context.records i
-         WHERE i.id IN (
+         WHERE CASE WHEN $1::text IS NULL
+           THEN NOT EXISTS (SELECT FROM context.whoami() w WHERE i.space = ANY(w.allowed_spaces))
+           ELSE i.id IN (
            SELECT m.record_id FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
            WHERE u.username = $1
            UNION
@@ -161,10 +164,10 @@ pub async fn shared_with(
            JOIN context.circles c ON c.name = l.circle AND c.archived_at IS NULL
            WHERE c.name = $1 OR EXISTS (
              SELECT FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
-             WHERE m.circle = c.name AND u.username = $1))
+             WHERE m.circle = c.name AND u.username = $1)) END
          ORDER BY i.updated_at DESC, i.id DESC LIMIT $2 OFFSET $3",
     )
-    .bind(with.as_str())
+    .bind(with.map(SpaceName::as_str))
     .bind(limit)
     .bind(offset)
     .fetch_all(&mut **tx)

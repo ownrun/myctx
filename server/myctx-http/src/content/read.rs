@@ -149,7 +149,7 @@ async fn get_api_content_documents(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let params = parse_documents_params(&query).map_err(bad_request)?;
-    list_records(&state, &session, params).await
+    Box::pin(list_records(&state, &session, params)).await
 }
 
 /// Search documents and files by words and by meaning, as `search_documents` does for assistants.
@@ -160,7 +160,7 @@ async fn search_records(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let params = parse_search_params(&query).map_err(bad_request)?;
-    list_records(&state, &session, params).await
+    Box::pin(list_records(&state, &session, params)).await
 }
 
 async fn list_records(

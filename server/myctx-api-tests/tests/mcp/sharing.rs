@@ -274,7 +274,19 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(json_arr(&seen, "records")?.len(), 4);
     assert_eq!(kid.get_json(&of_alice).await?["records"], json!([]));
 
+    // Without a name it lists what others share with the person, never their own records.
     let everything = [document, policy, codes, shown];
+    let shared_with = async |web: &WebClient| -> Result<usize> {
+        let list = web.get_json("/api/content/records").await?.to_string();
+        Ok(everything
+            .iter()
+            .filter(|id| list.contains(&id.to_string()))
+            .count())
+    };
+    assert_eq!(shared_with(&bob).await?, 4);
+    assert_eq!(shared_with(&alice).await?, 0);
+    assert_eq!(shared_with(&kid).await?, 0);
+
     let stop = json!({ "ids": everything, "member": env.bob_role });
     bob.req_status(
         Method::DELETE,
