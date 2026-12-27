@@ -13,7 +13,7 @@ use myctx_types::{
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, require_scopes, rw_ctx};
+use super::{RELOAD, ToolDeps, console_url, json_success, require_scopes, rw_ctx};
 use crate::schema::save::{
     ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveDocumentCircleLink,
     SaveDocumentInput, SaveDocumentOutput, normalize_search_aliases,
@@ -63,8 +63,9 @@ pub async fn save_document(
     create_or_upsert_document(deps, auth, &ctx, input, title, fields).await
 }
 
-fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
+fn saved_document(deps: &ToolDeps, saved: SavedDocument) -> Result<CallToolResult, AppError> {
     json_success(&SaveDocumentOutput {
+        console_url: console_url(deps, saved.kind, saved.id),
         id: saved.id,
         space: saved.space.into_inner(),
         title: saved.title,
@@ -110,10 +111,16 @@ async fn update_existing_document(
             "`circles` and `co_owners` are only valid when creating a new document; use `manage_document_access` to modify sharing on an existing document.",
         ));
     }
+    if input.sensitive.is_some() {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`sensitive` is only valid when creating. Call `manage_document` with `action: \"mark_sensitive\"`.",
+        ));
+    }
     let expected_revision = input.expected_revision.ok_or_else(|| {
         AppError::tool(
             ErrorCode::InvalidInput,
-            "`expected_revision` is required when updating a document or file (call `get_document` first).",
+            "`expected_revision` is required when updating a document or file (call `get_document` or `get_file` first).",
         )
     })?;
     if expected_revision < 1 {
@@ -175,9 +182,9 @@ async fn update_existing_document(
         },
     )
     .await
-    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
+    .map_err(|e| e.into_app_error(RELOAD))?;
 
-    saved_document(saved)
+    saved_document(deps, saved)
 }
 
 /// What changes in a field: `Some(None)` clears it, `None` keeps it.
@@ -283,6 +290,16 @@ async fn create_or_upsert_document(
         )?;
     }
 
+    let sensitive = input.sensitive.unwrap_or(false);
+    if sensitive
+        && (co_owners_supplied
+            || create_circles
+                .iter()
+                .any(|(c, _)| c.as_str() != space.as_str()))
+    {
+        return Err(AppError::person_required());
+    }
+
     let Some(title) = title.map(DocumentTitle::try_new).transpose()? else {
         return Err(AppError::tool(
             ErrorCode::InvalidInput,
@@ -296,6 +313,7 @@ async fn create_or_upsert_document(
         UpsertDocumentParams {
             space,
             title,
+            sensitive,
             fields,
             co_owners: create_co_owners,
             circles: create_circles,
@@ -303,5 +321,5 @@ async fn create_or_upsert_document(
     )
     .await?;
 
-    saved_document(saved)
+    saved_document(deps, saved)
 }

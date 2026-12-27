@@ -68,6 +68,11 @@ async fn saving_sensitive_records() -> Result<()> {
 }
 
 #[tokio::test]
+async fn assistants_mark_as_sensitive() -> Result<()> {
+    with_server(async |env| saving::assistants_mark_as_sensitive(env).await).await
+}
+
+#[tokio::test]
 async fn import_keys() -> Result<()> {
     with_server(async |env| saving::import_keys(env).await).await
 }
@@ -309,6 +314,11 @@ async fn sign_in_rights_for_files() -> Result<()> {
 #[tokio::test]
 async fn many_files() -> Result<()> {
     with_server(async |env| reading::many_files(env).await).await
+}
+
+#[tokio::test]
+async fn pages_and_versions() -> Result<()> {
+    with_server(async |env| reading::pages_and_versions(env).await).await
 }
 
 #[tokio::test]

@@ -94,7 +94,7 @@ impl PlaceRequest {
             .map(|document| document.prefix.clone());
         Ok(UploadPlace::New {
             prefix: self.prefix.or(beside).unwrap_or_default(),
-            // A person chooses in the console. An assistant cannot, so the file is as sensitive as its document.
+            // Nobody asks an assistant whether a file is sensitive, so it is if its document is.
             sensitive: self.sensitive
                 || caller.is_assistant && document.is_some_and(|d| d.sensitive),
             attach_to: self.attach_to,

@@ -1,19 +1,21 @@
-//! `manage_document`: archive, restore and move documents and files.
+//! `manage_document`: archive, restore, move and mark documents and files as sensitive.
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_store::MemberOrder;
 use myctx_store::circles::{self as circles_domain, MoveDocumentSpaceParams};
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
+use myctx_store::set_sensitive;
+use myctx_store::sharing::own_attached;
 use myctx_types::{AuditReason, AuthScope, MAX_BULK_ARCHIVE_IDS, RecordUuid, SpaceName};
 use rmcp::model::CallToolResult;
 
 use super::sharing::SENSITIVE_IS_REFUSED;
 use super::{
-    ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, rw_ctx,
+    RELOAD, ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, rw_ctx,
 };
 use crate::schema::manage::{
     ArchiveDocumentOutput, BulkArchiveOutput, ManageDocumentAction, ManageDocumentInput,
-    MoveDocumentSpaceOutput,
+    MarkSensitiveOutput, MoveDocumentSpaceOutput,
 };
 use crate::schema::parse_uuid;
 use crate::schema::sharing::AttachedFilesOutput;
@@ -104,7 +106,7 @@ pub async fn manage_document(
             },
         )
         .await
-        .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
+        .map_err(|e| e.into_app_error(RELOAD))?;
         return json_success(&MoveDocumentSpaceOutput {
             id: moved.document_id,
             title: moved.title,
@@ -115,6 +117,32 @@ pub async fn manage_document(
             sensitive: moved.sensitive,
             updated_at: moved.updated_at,
             files_not_shared: AttachedFilesOutput::new(moved.files_not_shared),
+        });
+    }
+
+    if input.action == ManageDocumentAction::MarkSensitive {
+        let keys = deps.pools.keys().clone();
+        let (revision, attached) = deps
+            .pools
+            .with_user_tx(&ctx, move |tx| {
+                Box::pin(async move {
+                    let revision =
+                        set_sensitive(tx, id, expected_revision, true, &[], &keys).await?;
+                    Ok((revision, own_attached(tx, id).await?))
+                })
+            })
+            .await?;
+        return json_success(&MarkSensitiveOutput {
+            id,
+            revision,
+            sensitive: true,
+            files_not_sensitive: AttachedFilesOutput::new(
+                attached
+                    .into_iter()
+                    .map(|file| file.record)
+                    .filter(|file| !file.sensitive)
+                    .collect(),
+            ),
         });
     }
 

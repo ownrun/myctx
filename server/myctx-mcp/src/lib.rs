@@ -104,8 +104,8 @@ Workflow:
 Writing:
 - Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_document` upserts.
 - Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search them. Exclude secrets and private chat details.
-- Write ID, passport and policy numbers, PINs and passwords only into a sensitive document, never into titles, names or tags. Save it without them, ask the person to mark it sensitive, then use `create_approval_link`.
-- Pass `expected_revision` + `reason` on updates and `manage_document` (`archive`, `restore`, `move_space`).
+- Write ID, passport and policy numbers, PINs and passwords only into the body of a document created with `sensitive: true`, never into titles, names, tags, prefixes, notes or reasons.
+- Pass `expected_revision` + `reason` on updates and `manage_document` (`archive`, `restore`, `move_space`, `mark_sensitive`).
 
 Access, Files & Sources:
 - Use `manage_circle`/`manage_document_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
@@ -167,6 +167,7 @@ impl MyctxMcpServer {
     /// Resolve the authenticated caller and run one tool, mapping [`AppError`] into an MCP
     /// tool-level error result (never a protocol error).
     async fn dispatch<'a, Fut>(
+        &self,
         parts: &'a Parts,
         call: impl FnOnce(&'a AuthUser) -> Fut,
     ) -> Result<CallToolResult, McpError>
@@ -177,9 +178,12 @@ impl MyctxMcpServer {
             Ok(auth) => auth,
             Err(err) => return Ok(err.to_mcp_call_result()),
         };
-        Ok(call(auth)
-            .await
-            .unwrap_or_else(|err| err.to_mcp_call_result()))
+        Ok(match call(auth).await {
+            Ok(result) => result,
+            Err(err) => tools::explain_scope_error(&self.deps, auth, err)
+                .await
+                .to_mcp_call_result(),
+        })
     }
 }
 
@@ -201,12 +205,13 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<OrientInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::orient(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::orient(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "search_documents",
-        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Browse by space/prefix/tags or expiry.",
+        description = "Search documents and files by title, tags and readable text. Sensitive ones match only by title, prefix and tags. Browse by prefix, tags or expiry.",
         annotations(
             title = "Search Documents",
             read_only_hint = true,
@@ -220,7 +225,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchDocumentsInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::search_documents(&self.deps, auth, input)
         })
         .await
@@ -228,7 +233,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "get_document",
-        description = "Read a document's metadata, ACLs, links, files and chunked Markdown body. `needs_approval` means the text is withheld. Optional `version` reads history.",
+        description = "Read a document's or file's metadata, ACLs, links, files and chunked Markdown body. `needs_approval` means the text is withheld. `include_versions` lists history, `version` reads it.",
         annotations(
             title = "Get Document",
             read_only_hint = true,
@@ -242,7 +247,8 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::get_document(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::get_document(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
@@ -261,12 +267,13 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SaveDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::save_document(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::save_document(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "manage_document",
-        description = "Archive (`id` or bulk `ids`), restore, or move a document or file across spaces (`move_space`). Attached files do not follow.",
+        description = "Archive (`id` or bulk `ids`), restore, move a document or file across spaces (`move_space`), or make it sensitive (`mark_sensitive`). Attached files do not follow. Only the person can undo `mark_sensitive` or delete, in the console.",
         annotations(
             title = "Manage Document",
             read_only_hint = false,
@@ -280,7 +287,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::manage_document(&self.deps, auth, input)
         })
         .await
@@ -288,7 +295,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "search_files",
-        description = "Browse files or find names, descriptions and indexed file text. kind: pdf/image/text/other. Use next_cursor to page.",
+        description = "Browse files or find names, descriptions and indexed file text. kind: pdf/image/text/other, leaves out files that need approval. Use next_cursor to page.",
         annotations(
             idempotent_hint = true,
             read_only_hint = true,
@@ -301,7 +308,8 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchFilesInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::search_files(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::search_files(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
@@ -320,7 +328,8 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetFileInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::get_file(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::get_file(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
@@ -339,7 +348,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<CreateUploadLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::create_upload_link(&self.deps, auth, input)
         })
         .await
@@ -361,12 +370,13 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<UploadFileInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::upload_file(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::upload_file(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
         name = "create_approval_link",
-        description = "Ask the person to let you read or change records marked `needs_approval`. Name all records of a task at once. Show approval_url and ask them to review it and reply here. Never poll. After approval, repeat your call. Stop on denied or rate_limited.",
+        description = "Ask the person to let you read or change records marked `needs_approval`. Name all records of a task at once. Show approval_url and ask them to review it and reply here. Never poll. After approval, repeat your call. Lists keep showing `needs_approval`. Stop on denied or rate_limited.",
         annotations(
             title = "Ask for Access",
             read_only_hint = false,
@@ -380,7 +390,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<CreateApprovalLinkInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::create_approval_link(&self.deps, auth, input)
         })
         .await
@@ -402,7 +412,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<SearchSourcesInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::search_sources(&self.deps, auth, input)
         })
         .await
@@ -424,7 +434,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<GetSourceDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::get_source_document(&self.deps, auth, input)
         })
         .await
@@ -432,7 +442,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "import_source_document",
-        description = "Idempotently import an IMAP email, IMAP `thread_messages`, or Paperless `paperless_document_id` with optional tags, attachments, and document link.",
+        description = "Idempotently import an IMAP email, IMAP `thread_messages`, or Paperless `paperless_document_id` with optional tags, attachments, and document link. An existing import gets no more attachments.",
         annotations(
             title = "Import Source Document",
             read_only_hint = false,
@@ -446,7 +456,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ImportSourceDocumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::import_source_document(&self.deps, auth, input)
         })
         .await
@@ -468,7 +478,8 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageSourceInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::manage_source(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::manage_source(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
@@ -487,7 +498,8 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageCircleInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| tools::manage_circle(&self.deps, auth, input)).await
+        self.dispatch(&parts, |auth| tools::manage_circle(&self.deps, auth, input))
+            .await
     }
 
     #[tool(
@@ -506,7 +518,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageDocumentAccessInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::manage_document_access(&self.deps, auth, input)
         })
         .await
@@ -528,7 +540,7 @@ impl MyctxMcpServer {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ManageDocumentLinksInput>,
     ) -> Result<CallToolResult, McpError> {
-        Self::dispatch(&parts, |auth| {
+        self.dispatch(&parts, |auth| {
             tools::manage_document_links(&self.deps, auth, input)
         })
         .await
@@ -635,7 +647,7 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("search_aliases"));
         assert!(SERVER_INSTRUCTIONS.contains("document and conversation"));
         assert!(!SERVER_INSTRUCTIONS.contains("orient.search_languages"));
-        assert!(SERVER_INSTRUCTIONS.contains("only into a sensitive document"));
+        assert!(SERVER_INSTRUCTIONS.contains("created with `sensitive: true`"));
         assert!(SERVER_INSTRUCTIONS.contains("create_approval_link"));
         assert!(SERVER_INSTRUCTIONS.contains("needs_approval"));
         assert!(!SERVER_INSTRUCTIONS.contains("get_secret"));

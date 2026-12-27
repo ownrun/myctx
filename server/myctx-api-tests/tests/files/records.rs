@@ -316,7 +316,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;
     let alice = env.alice_web().await?;
     let file = sensitive_file(env, "scan.txt", "a blurred scan").await?;
-    let link = json!({"replace_file_id": file, "reason": "a sharp scan"});
+    let link = |revision: i64| json!({"replace_file_id": file, "expected_revision": revision, "reason": "a sharp scan"});
     let direct = |revision: i32, text: &str| {
         json!({
             "replace_file_id": file, "expected_revision": revision, "filename": "new.txt",
@@ -329,13 +329,8 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
         if !level.is_empty() {
             allow(&alice, &jwt, level, file).await?;
         }
-        env.tool_err(
-            &jwt,
-            "create_upload_link",
-            link.clone(),
-            "APPROVAL_REQUIRED",
-        )
-        .await?;
+        env.tool_err(&jwt, "create_upload_link", link(1), "APPROVAL_REQUIRED")
+            .await?;
         env.tool_err(&jwt, "upload_file", direct(1, "x"), "APPROVAL_REQUIRED")
             .await?;
     }
@@ -348,9 +343,7 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     assert_eq!(replaced["sensitive"], true);
 
     // The approval ends after the link was made. It opens again with a new approval.
-    let minted = env
-        .tool_ok(&jwt, "create_upload_link", link.clone())
-        .await?;
+    let minted = env.tool_ok(&jwt, "create_upload_link", link(2)).await?;
     end_approvals(&alice).await?;
     let page = env
         .http
@@ -381,16 +374,18 @@ pub async fn approved_replacements(env: &TestServer) -> Result<()> {
     );
 
     // A link names the version that it replaces.
-    let stale = env
-        .tool_ok(&jwt, "create_upload_link", link.clone())
-        .await?;
     let revision = sharper["revision"].as_i64().context("revision")?;
+    env.tool_err(&jwt, "create_upload_link", link(2), "VERSION_CONFLICT")
+        .await?;
+    let stale = env
+        .tool_ok(&jwt, "create_upload_link", link(revision))
+        .await?;
     let place = format!("replace_file_id={file}&expected_revision={revision}");
     created(upload(&alice, &place, "scan.txt", "by a person").await?).await?;
     let refused = put(env, &stale, "scan.txt", "x").await?;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
     let missing = env
-        .tool_err(&env.bob_jwt()?, "create_upload_link", link, "NOT_FOUND")
+        .tool_err(&env.bob_jwt()?, "create_upload_link", link(1), "NOT_FOUND")
         .await?;
     assert!(!missing.to_string().contains("scan"));
 
@@ -432,7 +427,7 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let (jwt, other) = (token()?, token()?);
     let file = sensitive_file(env, "scan.txt", "a blurred scan").await?;
     allow(&alice, &jwt, "edit_ids", file).await?;
-    let link = json!({"replace_file_id": file, "reason": "a sharp scan"});
+    let link = json!({"replace_file_id": file, "expected_revision": 1, "reason": "a sharp scan"});
     env.tool_err(
         &other,
         "create_upload_link",
@@ -580,7 +575,7 @@ pub async fn who_may_upload(env: &TestServer) -> Result<()> {
     let file = created(upload(&alice, "", "note.txt", "one").await?).await?["file_id"].clone();
     let alone = json!({"reason": "test"});
     let attached = json!({"document_id": document, "reason": "test"});
-    let replacing = json!({"replace_file_id": file, "reason": "test"});
+    let replacing = json!({"replace_file_id": file, "expected_revision": 1, "reason": "test"});
     env.tool_ok(&jwt, "orient", json!({})).await?;
     let agents = alice.get_json("/api/agents").await?;
     let agent = json_str(agents.get(0).context("no assistant")?, "id")?;

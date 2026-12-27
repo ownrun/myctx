@@ -10,33 +10,29 @@ use myctx_types::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const ACCEPTED_UPLOAD_MIME_TYPES: &[&str] = &[
-    "application/pdf",
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-];
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUploadLinkInput {
-    /// Attach to it.
+    /// Attach to it. Sensitive if it is.
     pub document_id: Option<String>,
+    /// New file only. Later reads need approval.
+    pub sensitive: Option<bool>,
     pub space: Option<String>,
     pub prefix: Option<String>,
     pub description: Option<String>,
-    /// Add a version to this file.
+    /// Add a version (needs `expected_revision`).
     pub replace_file_id: Option<String>,
+    pub expected_revision: Option<i32>,
     pub reason: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UploadFileInput {
-    /// Attach to it.
+    /// Attach to it. Sensitive if it is.
     pub document_id: Option<String>,
+    /// New file only. Later reads need approval.
+    pub sensitive: Option<bool>,
     pub space: Option<String>,
     pub prefix: Option<String>,
     pub filename: String,
@@ -45,7 +41,7 @@ pub struct UploadFileInput {
     pub content_base64: Option<String>,
     pub mime_type: Option<String>,
     pub description: Option<String>,
-    /// Add a version to this file (needs `expected_revision`).
+    /// Add a version (needs `expected_revision`).
     pub replace_file_id: Option<String>,
     pub expected_revision: Option<i32>,
     pub reason: String,
@@ -55,6 +51,7 @@ impl fmt::Debug for UploadFileInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UploadFileInput")
             .field("document_id", &self.document_id)
+            .field("sensitive", &self.sensitive)
             .field("space", &self.space)
             .field("prefix", &self.prefix)
             .field("filename", &self.filename)
@@ -94,7 +91,6 @@ pub struct CreateUploadLinkOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cannot_see: Option<CannotSeeOutput>,
     pub max_bytes: u64,
-    pub accepted_types: &'static [&'static str],
 }
 
 /// People and circles that can see the document but not the file on it.

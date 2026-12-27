@@ -16,6 +16,8 @@ pub struct SearchFilesInput {
     pub kind: Option<FileKind>,
     pub space: Option<String>,
     pub prefix: Option<String>,
+    /// Only files on this document.
+    pub document_id: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -24,7 +26,6 @@ pub struct SearchFilesInput {
 #[serde(deny_unknown_fields)]
 pub struct GetFileInput {
     pub file_id: String,
-    /// Return MCP image block for small raster images.
     pub inline_image: Option<bool>,
     /// Earlier version.
     pub version: Option<i32>,

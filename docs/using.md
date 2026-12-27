@@ -95,6 +95,8 @@ Put it in the text of a note and mark the note as sensitive. Your assistants can
 2. In the web console, open the note, choose **Access and sharing** and then **Mark as sensitive**.
 3. Choose **Edit** and type the code into the text. Keep it out of the title and tags.
 
+An assistant that knows the code already can also save it in a sensitive note itself. It then has to ask you before it reads the note again. The code stays in that chat.
+
 The code is [encrypted](operations/secrets.md#what-is-encrypted) in the database and its backups. The title and tags are not. [Approvals](sharing.md#vault-access-and-attachments) explains what happens when an assistant asks. Try it with [a fictional door code](agent-setup.md#studio-vault).
 
 If a password was in an ordinary note before, assistants may have read it. Change the password, and [delete the earlier versions](#delete-and-restore) of the note if you like.

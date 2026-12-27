@@ -516,7 +516,8 @@ may be found and what may be read cannot be in one row.
 | Archive and restore | Owner | The level Edit and the same rights. Not possible for a sensitive record |
 | Share, move to another space | Owner, as today | The level Edit, `sharing:write` and the right for the kind. An approval does not count here |
 | Change a sensitive record | Write | An approval to edit. Today only the console can |
-| Make sensitive or ordinary, delete, restore from the trash | Owner | Not possible, only in the console |
+| Make sensitive | Owner | The level Edit and the same rights |
+| Make ordinary, delete, restore from the trash | Owner | Not possible, only in the console |
 
 Sharing or moving a sensitive record asks for confirmation, as today.
 

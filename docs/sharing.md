@@ -138,7 +138,7 @@ A file on a document is linked to it, not part of it. **Attaching a file gives n
 
 When you share, move or archive a document with files, the console asks about its files. Tick the ones that should follow, or choose **Not now**. If you archive several documents at once in the list, their files stay active. If you stop sharing a document with someone, it asks whether to stop sharing its files too. Someone who can read the document but not one of its files does not see that the file is there.
 
-An assistant that shares a document gets back a list of the files that were not shared.
+An assistant that shares a document gets back a list of the files that were not shared, and which of them it cannot share itself.
 
 <a name="protect-an-attachment"></a>
 <a name="sensitive"></a>
@@ -146,16 +146,17 @@ An assistant that shares a document gets back a list of the files that were not 
 
 ### 4.2 Mark something as sensitive
 
-Mark a document or file as sensitive if your assistants should not open it without asking, such as a note with passwords or a passport scan. Only an owner can do this, in the console:
+Mark a document or file as sensitive if your assistants should not open it without asking, such as a note with passwords or a passport scan. Only an owner can do this:
 
 - **A document:** open **Access and sharing** and choose **Mark as sensitive**. It can also mark its files.
 - **A file:** choose **Mark as sensitive** beside it, or tick **Sensitive** before you upload it.
+- **With an assistant:** ask it to mark a document or file that it may edit, or to save a new one as sensitive. Only an owner can undo this, in the console.
 
 This changes nothing for people. Everyone you shared the record with can open it in the console. To keep it from them, do not share it.
 
 Assistants still find it by title or filename, tags and prefix, and see with whom it is shared and what it is linked to. They do not see the text or description, and no search result shows that the text matches. **Keep passwords, codes and numbers out of titles, filenames, tags and the notes on links.** Marking a record cannot take back copies or answers that someone has already.
 
-Files on a sensitive document are separate, so mark them too. A file that an assistant adds to a sensitive document becomes sensitive. Marking a note removes its [search aliases](using.md#find-a-source).
+Files on a sensitive document are separate, so mark them too. A new file that an assistant uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it. Marking a record removes its [search aliases](using.md#find-a-source), and for good the text that Paperless recognized in a scan.
 
 The text or description is encrypted in the database. So nobody finds the record by its text any more, also not you in the console. The person who runs the server has to [make the keys](operations/secrets.md#turn-on-encryption) for this first.
 

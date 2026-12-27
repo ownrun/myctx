@@ -97,7 +97,7 @@ pub(crate) async fn with_attached<R: From<i32>>(
     Ok(records)
 }
 
-/// An attached file that the caller can share.
+/// An attached file that the caller can find.
 #[derive(Debug, Clone)]
 pub struct FileToShare {
     pub file: RecordName,
@@ -105,6 +105,8 @@ pub struct FileToShare {
     pub shared: bool,
     /// It would be hidden from them without their own share. Not from an owner, or if a circle shows it too.
     pub can_stop: bool,
+    /// Not if it belongs to somebody else, or if an assistant may not share it, for example a sensitive one.
+    pub can_share: bool,
 }
 
 pub(crate) async fn files_to_share(
@@ -114,7 +116,7 @@ pub(crate) async fn files_to_share(
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, AppError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, f.shared, f.can_stop
+        "SELECT r.id, r.title, r.sensitive, f.shared, f.can_stop, f.can_share
          FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
          JOIN context.records r ON r.id = f.record_id
          ORDER BY lower(r.title), r.id",
@@ -135,6 +137,7 @@ pub(crate) async fn files_to_share(
             },
             shared: row.get("shared"),
             can_stop: row.get("can_stop"),
+            can_share: row.get("can_share"),
         })
     })
     .collect()
@@ -194,7 +197,8 @@ pub async fn own_attached(
     .collect()
 }
 
-/// The same for a dialog, with one check of the access, because a document can have thousands of files.
+/// Those that the caller can share, for a dialog. It checks the access once, because a document can have thousands of
+/// files.
 pub async fn list_files_to_share(
     tx: &mut Transaction<'_, Postgres>,
     document: RecordUuid,
@@ -202,7 +206,9 @@ pub async fn list_files_to_share(
     circle: Option<&CircleName>,
 ) -> Result<Vec<FileToShare>, AppError> {
     check_access_once(tx).await?;
-    files_to_share(tx, document, member, circle).await
+    let mut files = files_to_share(tx, document, member, circle).await?;
+    files.retain(|found| found.can_share);
+    Ok(files)
 }
 
 /// The files that the person or circle can still see (`shared`), or cannot.
@@ -212,13 +218,10 @@ pub(crate) async fn files_by_share(
     member: Option<&Username>,
     circle: Option<&CircleName>,
     shared: bool,
-) -> Result<Vec<RecordName>, AppError> {
-    Ok(files_to_share(tx, document, member, circle)
-        .await?
-        .into_iter()
-        .filter(|found| found.shared == shared)
-        .map(|found| found.file)
-        .collect())
+) -> Result<Vec<FileToShare>, AppError> {
+    let mut files = files_to_share(tx, document, member, circle).await?;
+    files.retain(|found| found.shared == shared);
+    Ok(files)
 }
 
 /// The records of a person or circle that the caller can see too, also archived ones, newest first.

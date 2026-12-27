@@ -9,24 +9,25 @@ use myctx_store::circles::load_members_by_circle;
 use myctx_store::documents::catalog::{
     load_catalog, load_expiring_soon, load_prefixes, load_recent_documents,
 };
+use myctx_store::documents::history;
 use myctx_store::documents::links::DocumentLinkDetailRow;
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
 };
-use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
+use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami, only_selected};
 use myctx_types::{
     AuthScope, ExternalKey, MAX_QUERY_CHARS, RecordKind, RecordOrVersionUuid, RecordPrefix,
     SourceUuid, SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 
-use super::{ToolDeps, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
+use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::documents::{
     CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, DocumentText,
     ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_GET_BODY_CHARS,
     MIN_GET_BODY_CHARS, OrientInput, OrientOutput, OrientSourceSummary, PrefixEntry,
-    RecentDocumentSummary, SearchDocumentsInput, SearchDocumentsOutput, SearchHit,
+    RecentDocumentSummary, SearchDocumentsInput, SearchDocumentsOutput, SearchHit, VersionEntry,
     validate_body_offset,
 };
 use crate::schema::files::FileLinkInfo;
@@ -78,6 +79,7 @@ pub async fn orient(
                     .collect();
 
                 let (documents, files) = load_my_levels(tx).await?;
+                let selected_only = only_selected(tx).await?;
                 let circle_rows = load_my_circles(tx).await?;
                 let (mut members_by_circle, _) =
                     load_members_by_circle(tx, None, None, MemberOrder::UsernameAsc).await?;
@@ -176,6 +178,7 @@ pub async fn orient(
                     allowed_spaces,
                     circles,
                     effective_scopes,
+                    selected_only,
                     documents,
                     files,
                     prefixes,
@@ -230,6 +233,9 @@ pub async fn orient(
 // 2. search_documents
 // ============================================================================
 
+/// How far a list without words goes. PostgreSQL returns no more.
+const MAX_BROWSED: u32 = 1000;
+
 pub async fn search_documents(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -282,6 +288,21 @@ pub async fn search_documents(
         ));
     }
 
+    let offset = input.offset.unwrap_or(0);
+    // PostgreSQL ranks this many records, and lists more without words.
+    let most = if query.is_some() {
+        documents_domain::SEARCH_CANDIDATES as u32
+    } else {
+        MAX_BROWSED
+    };
+    if offset >= most {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            format!("`offset` must be below {most}. Narrow the search instead."),
+        ));
+    }
+    let end = (offset + limit).min(most);
+
     let include_overdue = input.include_overdue.unwrap_or(true);
     let include_archived = input.include_archived.unwrap_or(false);
     let expiring_within_days = input.expiring_within_days;
@@ -298,7 +319,7 @@ pub async fn search_documents(
                     documents_domain::query_expiring_documents(
                         tx,
                         &ExpiringDocumentsQuery {
-                            kind: None,
+                            kind: input.kind,
                             days,
                             include_overdue,
                             include_snippet: false,
@@ -308,8 +329,8 @@ pub async fn search_documents(
                             origin: None,
                             source_prefix: None,
                             sort: DocumentSortOrder::Expiring,
-                            limit: i64::from(limit) + 1,
-                            offset: 0,
+                            limit: i64::from(end - offset) + 1,
+                            offset: i64::from(offset),
                         },
                     )
                     .await
@@ -323,34 +344,43 @@ pub async fn search_documents(
             &deps.config,
             SearchDocumentsQuery {
                 // Files would fill a list of a whole space.
-                kind: (query.is_none() && prefix.is_none() && tags.is_none() && !expiring_only)
-                    .then_some(RecordKind::Document),
+                kind: input.kind.or((query.is_none()
+                    && prefix.is_none()
+                    && tags.is_none()
+                    && !expiring_only)
+                    .then_some(RecordKind::Document)),
+                sort: if expiring_only {
+                    DocumentSortOrder::Expiring
+                } else if query.is_none() {
+                    DocumentSortOrder::Updated
+                } else {
+                    DocumentSortOrder::Relevance
+                },
                 query,
                 space,
                 prefix,
                 tags,
                 include_archived,
-                sql_limit: (limit + 1) as i32,
+                sql_limit: (end + 1).min(most) as i32,
                 expiring: expiring_within_days.map(|days| ExpiringSearchFilter::McpWindow {
                     days,
                     include_overdue,
                 }),
                 origin: None,
                 source_prefix: None,
-                sort: if expiring_only {
-                    DocumentSortOrder::Expiring
-                } else {
-                    DocumentSortOrder::Relevance
-                },
             },
-            0..limit as usize,
+            offset as usize..end as usize,
         ))
         .await?
+        .into_iter()
+        .skip(offset as usize)
+        .collect()
     };
-    let has_more = rows.len() > limit as usize;
+    let shown = (end - offset) as usize;
+    let has_more = rows.len() > shown;
     let documents: Vec<SearchHit> = rows
         .into_iter()
-        .take(limit as usize)
+        .take(shown)
         .map(|r| {
             let my_access = r.my_access;
             SearchHit {
@@ -369,6 +399,7 @@ pub async fn search_documents(
                 sensitive: r.sensitive,
                 needs_approval: !r.can_read,
                 updated_at: r.updated_at,
+                archived_at: r.archived_at,
                 updated_by: (!expiring_only).then_some(r.updated_by),
                 score: r.score,
                 match_type: if expiring_only {
@@ -386,6 +417,7 @@ pub async fn search_documents(
         returned: documents.len(),
         documents,
         has_more,
+        next_offset: (has_more && end < most).then_some(end),
     };
     json_success(&output)
 }
@@ -496,6 +528,28 @@ pub async fn get_document(
         }
     }
 
+    let versions = if input.include_versions.unwrap_or(false) {
+        let id = rec.id;
+        deps.pools
+            .with_user_tx(&ctx, move |tx| Box::pin(history::list(tx, id)))
+            .await?
+            .map(|history| {
+                history
+                    .versions
+                    .into_iter()
+                    .map(|v| VersionEntry {
+                        version: v.version,
+                        changed_at: v.changed_at,
+                        changed_by: v.changed_by,
+                        change_reason: v.change_reason,
+                        changed_fields: v.changed_fields,
+                    })
+                    .collect()
+            })
+    } else {
+        None
+    };
+
     let files = rec
         .files
         .into_iter()
@@ -518,6 +572,7 @@ pub async fn get_document(
             version: text.version,
             latest_version: text.latest_version,
             is_historical: text.change.is_some(),
+            search_aliases: text.search_aliases,
             change: text.change,
         }
     });
@@ -542,6 +597,7 @@ pub async fn get_document(
 
     let document = GetDocumentOutput {
         id: rec.id,
+        console_url: console_url(deps, rec.kind, rec.id),
         kind: rec.kind,
         space: rec.space.into_inner(),
         prefix: rec.prefix,
@@ -561,6 +617,8 @@ pub async fn get_document(
         created_at: rec.created_at,
         updated_at: rec.updated_at,
         files,
+        files_has_more: rec.files_has_more,
+        versions,
         members: rec.members,
         circles: rec.circles,
         links,

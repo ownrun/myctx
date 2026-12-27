@@ -313,7 +313,14 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     let stopped = env
         .tool_ok(&jwt, "manage_document_access", access.clone())
         .await?;
-    assert_eq!(stopped["files_still_shared"]["count"], 2, "{stopped}");
+    assert_eq!(stopped["files_still_shared"]["count"], 3, "{stopped}");
+    let stays = &stopped["files_still_shared"]["files"];
+    let cannot: Vec<_> = json_arr(&stopped["files_still_shared"], "files")?
+        .iter()
+        .filter(|file| file["cannot_share"] == true)
+        .map(|file| &file["id"])
+        .collect();
+    assert_eq!(cannot, [&json!(codes)], "{stays}");
     access["action"] = json!("add_member");
     access["role"] = json!("read");
     let shared = env.tool_ok(&jwt, "manage_document_access", access).await?;

@@ -210,7 +210,8 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         .await?;
     let paperless = json_str(&paperless["source"], "id")?;
     let email = json!({
-        "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "reason": "receipt"
+        "source_id": mail, "folder": "INBOX", "uid": 202, "uidvalidity": 9001, "prefix": "Receipts",
+        "reason": "receipt"
     });
     let lease = json!({ "source_id": paperless, "paperless_document_id": 418, "reason": "lease" });
     env.tool_ok(&jwt, "orient", json!({})).await?;
@@ -265,13 +266,15 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
 
     limit(2, "edit", "edit").await?;
     env.tool_ok(&jwt, "manage_source", update).await?;
-    for (import, left_out) in [email, lease].into_iter().zip(left_out) {
+    for ((import, prefix), left_out) in [(email, "Receipts"), (lease, "")].into_iter().zip(left_out)
+    {
         let done = env.tool_ok(&jwt, "import_source_document", import).await?;
         assert_eq!(done["attachments_not_allowed"], json!([]));
         let document = record(&alice, &done["document_id"]).await?;
         let file = attached(&alice, &done["document_id"]).await?;
         assert_eq!(done["file_ids"], json!([file["id"]]));
         assert_eq!(left_out, json!([file["title"]]));
+        assert_eq!(document["prefix"], prefix);
         same_place(&file, &document);
     }
     Ok(())

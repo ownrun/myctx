@@ -74,6 +74,88 @@ fn has(list: &[Value], key: &str, id: RecordUuid) -> bool {
     list.iter().any(|hit| hit[key] == json!(id))
 }
 
+/// An assistant pages through a list, picks a kind, and gets the versions and search aliases of a document.
+pub async fn pages_and_versions(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    for (kind, title) in [
+        (RecordKind::Document, "Tent list"),
+        (RecordKind::Document, "Tent repair"),
+        (RecordKind::File, "tent.pdf"),
+    ] {
+        let seed = Seed {
+            prefix: "Camping",
+            ..Seed::new(kind, &env.alice_space, title, "tent")
+        };
+        add(env, env.alice_id, seed).await?;
+    }
+    for (query, kind, expected) in [
+        (None, None, 3),
+        (Some("tent"), None, 3),
+        (None, Some("document"), 2),
+        (Some("tent"), Some("file"), 1),
+    ] {
+        let page = async |offset: i32| {
+            let search = json!({
+                "query": query, "kind": kind, "prefix": "Camping", "limit": 1, "offset": offset
+            });
+            env.tool_ok(&jwt, "search_documents", search).await
+        };
+        let mut seen = std::collections::HashSet::new();
+        for offset in 0..expected {
+            let found = page(offset).await?;
+            let last = offset + 1 == expected;
+            assert_eq!(found["has_more"], !last, "{found}");
+            assert_eq!(
+                found.get("next_offset"),
+                (!last).then_some(&json!(offset + 1)),
+                "{found}"
+            );
+            seen.insert(found["documents"][0]["id"].to_string());
+        }
+        assert_eq!(seen.len(), usize::try_from(expected)?, "{query:?} {kind:?}");
+    }
+    for (query, offset) in [(Some("tent"), 100), (None, 1000)] {
+        let search = json!({ "query": query, "offset": offset });
+        env.tool_err(&jwt, "search_documents", search, "INVALID_INPUT")
+            .await?;
+    }
+
+    let save = json!({
+        "title": "Stove", "body": "Gas", "search_aliases": ["cooker"], "reason": "first"
+    });
+    let saved = env.tool_ok(&jwt, "save_document", save).await?;
+    let id = json_str(&saved, "id")?;
+    let save = json!({
+        "id": id, "expected_revision": 1, "body": "Petrol", "search_aliases": ["burner"],
+        "reason": "changed the fuel"
+    });
+    env.tool_ok(&jwt, "save_document", save).await?;
+    let read = json!({ "id": id, "include_versions": true });
+    let found = env.tool_ok(&jwt, "get_document", read.clone()).await?;
+    assert_eq!(found["search_aliases"], json!(["burner"]));
+    let versions: Vec<_> = json_arr(&found, "versions")?
+        .iter()
+        .map(|v| (&v["version"], &v["change_reason"]))
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            (&json!(2), &json!("changed the fuel")),
+            (&json!(1), &json!("first"))
+        ]
+    );
+    let first = json!({ "id": id, "version": 1 });
+    let first = env.tool_ok(&jwt, "get_document", first).await?;
+    assert_eq!(first["body"], "Gas");
+    assert!(first.get("search_aliases").is_none(), "{first}");
+    assert!(first.get("versions").is_none(), "{first}");
+    alice.set_sensitive(id, true).await?;
+    let closed = env.tool_ok(&jwt, "get_document", read).await?;
+    assert_eq!(closed.get("versions"), None, "{closed}");
+    assert!(!closed.to_string().contains("changed the fuel"), "{closed}");
+    Ok(())
+}
+
 /// Files have the tags, dates, spaces and prefixes of documents, but no list or count of documents in the console may
 /// show them. An assistant gets both when it browses by something that files have.
 pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {

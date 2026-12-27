@@ -819,6 +819,8 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         json!(document)
     );
     assert_eq!(search().await?[0]["id"], json!(document));
+    let limited = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(limited["selected_only"], true);
     env.tool_err(
         &jwt,
         "manage_document",
@@ -826,7 +828,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
             "action": "move_space", "id": document, "expected_revision": 1, "target_space": "family",
             "reason": "limited agent cannot change sharing"
         }),
-        "INSUFFICIENT_SCOPE",
+        "WRITE_ACCESS_DENIED",
     )
     .await?;
     let both = limits(2, true, json!([document, file]), json!([]));
@@ -848,7 +850,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
             "action": "archive", "circle": "family",
             "reason": "limited agent cannot suspend access through a circle"
         }),
-        "INSUFFICIENT_SCOPE",
+        "WRITE_ACCESS_DENIED",
     )
     .await?;
     let create = json!({ "action": "create", "circle": "garden", "reason": "test" });

@@ -2875,7 +2875,7 @@ async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Resul
         let allow = json!({"allow": [{"id": file, "level": "edit", "time": "ten_minutes"}]});
         alice.post(&question, allow, StatusCode::OK).await
     };
-    let link = json!({"replace_file_id": file, "reason": "a sharp scan"});
+    let link = json!({"replace_file_id": file, "expected_revision": 1, "reason": "a sharp scan"});
     let (failed, refused) = tool("create_upload_link", link.clone()).await?;
     assert!(failed);
     assert_eq!(refused["error"]["code"], "APPROVAL_REQUIRED");

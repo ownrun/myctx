@@ -31,21 +31,24 @@ pub struct OrientInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchDocumentsInput {
-    /// Words from titles, names, tags or readable text. Omit to browse.
+    /// Omit to browse.
     pub query: Option<String>,
+    /// Default both, or only documents with no filter but `space`.
+    pub kind: Option<RecordKind>,
     pub space: Option<String>,
     /// This prefix and below.
     pub prefix: Option<String>,
-    /// All required lowercase tags.
+    /// All of them.
     pub tags: Option<Vec<String>>,
-    /// Expiring within N days (1..=3650).
+    /// 1..=3650.
     pub expiring_within_days: Option<i32>,
     /// Default true.
     pub include_overdue: Option<bool>,
-    /// Default false.
     pub include_archived: Option<bool>,
     /// 1..=30 (default 10).
     pub limit: Option<u32>,
+    /// From `next_offset`. A `query` finds its best 100.
+    pub offset: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -56,12 +59,11 @@ pub struct GetDocumentInput {
     pub space: Option<String>,
     pub external_key: Option<String>,
     pub include_archived: Option<bool>,
-    /// Body char offset (default 0).
     pub body_offset: Option<u32>,
     /// 200..=40000 (default 12000).
     pub max_body_chars: Option<u32>,
-    /// Historical version (`>= 1`).
     pub version: Option<i32>,
+    pub include_versions: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +132,8 @@ pub struct OrientOutput {
     pub allowed_spaces: Vec<String>,
     pub circles: Vec<CircleSummary>,
     pub effective_scopes: Vec<String>,
+    /// The person lets the assistant use only some records and circles.
+    pub selected_only: bool,
     /// What the assistant may do without asking.
     pub documents: Option<RecordLevel>,
     pub files: Option<RecordLevel>,
@@ -169,6 +173,8 @@ pub struct SearchHit {
     pub needs_approval: bool,
     pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
@@ -187,6 +193,9 @@ pub struct SearchDocumentsOutput {
     pub documents: Vec<SearchHit>,
     pub returned: usize,
     pub has_more: bool,
+    /// Missing at the end, and where only a narrower search helps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -222,13 +231,28 @@ pub struct DocumentText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_version: Option<i32>,
     pub is_historical: bool,
+    /// Only for the current version, and not after an approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_aliases: Option<Vec<String>>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub change: Option<RecordChange>,
 }
 
 #[derive(Debug, Serialize)]
+pub struct VersionEntry {
+    pub version: i32,
+    pub changed_at: Timestamp,
+    pub changed_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_reason: Option<String>,
+    pub changed_fields: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct GetDocumentOutput {
     pub id: RecordUuid,
+    /// The page for the person.
+    pub console_url: String,
     pub kind: RecordKind,
     pub space: String,
     pub prefix: RecordPrefix,
@@ -254,6 +278,11 @@ pub struct GetDocumentOutput {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub files: Vec<FileLinkInfo>,
+    /// Get all with `search_files` and `document_id`.
+    pub files_has_more: bool,
+    /// Newest first. Missing if the assistant may not read the record without an approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Vec<VersionEntry>>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]

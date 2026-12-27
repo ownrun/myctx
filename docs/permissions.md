@@ -263,8 +263,8 @@ Every rule about a record belongs to one of these layers. A person in the consol
 
 | Layer | What it opens | Rule in the database |
 | --- | --- | --- |
-| **Find** | Title or filename, tags, dates, prefix, space, type and size, whether it is sensitive, who has access, links and their notes, which document a file is attached to | `my_record_access` is at least 1 |
-| **Read** | The text of a document, the contents and description of a file, versions, history, search in the text | `may_read` |
+| **Find** | Title or filename, tags, dates, prefix, space, whether it is sensitive, who has access, links and their notes, which document a file is attached to | `my_record_access` is at least 1 |
+| **Read** | The text of a document, the contents, type, size and description of a file, versions, history, search in the text | `may_read` |
 | **Edit** | Changing it | `may_change`. With an approval, `may_edit` |
 
 **An assistant can only find a sensitive record.** To read or change it, it needs [an approval](#approvals). What its token and your settings add up to for ordinary records is under [levels](#levels).
@@ -288,8 +288,9 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Restore an earlier version | `write` | Only in the console | Function |
 | Archive or restore | `owner` | Edit. An approval does not count | Row rule and trigger |
 | Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. An approval does not count | Row rule and trigger |
-| Make it sensitive or ordinary | `owner` | Only in the console | Function |
-| Upload a file as sensitive | As for an ordinary one | Only in the console, or on a sensitive document | Function |
+| Make it sensitive | `owner` | Edit | Function |
+| Make it ordinary again | `owner` | Only in the console | Function |
+| Create or upload it as sensitive | As for an ordinary one | Edit | Function |
 | [Delete, and restore from the trash](#trash) | `owner` | Only in the console | Function |
 | See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
 | Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
@@ -298,7 +299,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 
 A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. In the console, it counts for the document and for each file that you tick. Saving again under your own `external_key` and archiving several records at once skip this check.
 
-Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
+Only documents can have an `external_key`. Other people do not see one you set. In a circle there is one exception: if a member saves under the same key and can read your document, the save is refused and the answer names your document. A key stops working when the document leaves the space. Set it again by `id` if you still need it. Keys from mail and Paperless imports are different: everyone who can find the document sees them, and anyone with `write` can remove them. See [document keys](decisions/0008-document-keys.md).
 
 Anyone who can edit an ordinary document can also change `search_aliases`, the extra words a document is found by. That leaves no version and no audit entry. A sensitive record cannot have them.
 
@@ -597,7 +598,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_document` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
-| `manage_document`: archive, restore | `context:write` for documents, `vault:write` for files |
+| `manage_document`: archive, restore, make sensitive | `context:write` for documents, `vault:write` for files |
 | `manage_document`: move | The same, plus `sharing:write` |
 | `manage_document_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: list | `context:read` |
@@ -610,7 +611,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |
 | `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments, and the level Edit for what it saves |
 
-Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off.
+Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off. An assistant that you limit to a selection of records and circles has no right to share or to use sources, and is told so.
 
 <a name="64-where-the-console-and-assistants-differ"></a>
 
@@ -620,7 +621,8 @@ Each write scope also needs its read scope, and `sharing:write` needs `context:r
 | --- | --- | --- |
 | Open or change a sensitive record | With the person's role | Only with an approval |
 | Share or move a sensitive record | After a question | Refused |
-| Mark a record as sensitive or ordinary | Available | Not available. A file that it adds to a sensitive document becomes sensitive |
+| Mark a record as sensitive | Available | Available with the level Edit. A new file that it uploads or imports to a sensitive document becomes sensitive. Attaching an existing file does not change it |
+| Make a record ordinary again | Available | Not available |
 | Delete, restore from the trash, restore an earlier version | Available | Not available |
 | Move a sensitive record to your own space | Not asked | Refused |
 | Version check when moving | No | Yes |

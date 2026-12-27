@@ -93,6 +93,7 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
     assert_eq!(orient_out["db_user"], env.alice_role);
     assert_eq!(orient_out["documents"], "edit");
     assert_eq!(orient_out["files"], "edit");
+    assert_eq!(orient_out["selected_only"], false);
     assert_eq!(
         orient_out["sources_console_url"],
         format!("{}/?tab=sources", env.base_url)

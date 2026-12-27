@@ -199,8 +199,8 @@ pub async fn is_sensitive(
     .map_err(AppError::from_sqlx)
 }
 
-/// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. Returns
-/// the new revision.
+/// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. An assistant can
+/// only make it sensitive. Returns the new revision.
 pub async fn set_sensitive(
     tx: &mut Transaction<'_, Postgres>,
     record_id: RecordUuid,
@@ -209,7 +209,21 @@ pub async fn set_sensitive(
     also: &[(RecordUuid, i32)],
     keys: &Keys,
 ) -> Result<i32, AppError> {
-    circles::require_document_owner(tx, record_id, "Only an owner can do this.", None).await?;
+    circles::require_owner(tx, record_id, "Only an owner can do this.", None).await?;
+    if also.is_empty() {
+        let done = sqlx::query_scalar(
+            "SELECT revision FROM context.records WHERE id = $1 AND sensitive = $2",
+        )
+        .bind(record_id.as_uuid())
+        .bind(sensitive)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+        if let Some(revision) = done {
+            return Ok(revision);
+        }
+    }
+    sharing::check_assistant(tx, record_id, false).await?;
     // This also checks that they are attached.
     let (ids, revisions): (Vec<_>, Vec<_>) =
         sharing::with_attached(tx, record_id, expected_revision, also)
@@ -333,6 +347,14 @@ pub async fn load_my_levels(
             .and_then(|index| RecordLevel::VARIANTS.get(index).copied())
     };
     Ok((level(documents), level(files)))
+}
+
+/// Whether the person lets this assistant use only a selection of records and circles.
+pub async fn only_selected(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
 }
 
 /// Load active circle memberships from `context.my_circles()`.

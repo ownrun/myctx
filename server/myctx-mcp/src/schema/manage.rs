@@ -12,18 +12,17 @@ pub enum ManageDocumentAction {
     Archive,
     Restore,
     MoveSpace,
+    MarkSensitive,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageDocumentInput {
     pub action: ManageDocumentAction,
-    /// Document or file.
     pub id: Option<String>,
     /// Bulk `archive` (1..=100 UUIDs).
     pub ids: Option<Vec<String>>,
     pub expected_revision: Option<i32>,
-    /// For `move_space`.
     pub target_space: Option<String>,
     pub reason: String,
 }
@@ -40,6 +39,17 @@ pub struct MoveDocumentSpaceOutput {
     pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_not_shared: Option<AttachedFilesOutput>,
+}
+
+/// A document or file after `mark_sensitive`.
+#[derive(Debug, Serialize)]
+pub struct MarkSensitiveOutput {
+    pub id: RecordUuid,
+    pub revision: i32,
+    pub sensitive: bool,
+    /// Attached files that are still ordinary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_sensitive: Option<AttachedFilesOutput>,
 }
 
 /// A document or file after `archive` or `restore`.

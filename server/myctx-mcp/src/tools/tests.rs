@@ -134,6 +134,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         &vault_read,
         SearchDocumentsInput {
             query: None,
+            kind: None,
             space: None,
             prefix: None,
             tags: None,
@@ -141,6 +142,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             include_overdue: None,
             include_archived: None,
             limit: None,
+            offset: None,
         },
     )
     .await
@@ -157,6 +159,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             external_key: None,
             include_archived: None,
             version: None,
+            include_versions: None,
             body_offset: None,
             max_body_chars: None,
         },
@@ -183,6 +186,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             starts_on: None,
             ends_on: None,
             clear_fields: None,
+            sensitive: None,
             circles: None,
             co_owners: None,
             reason: "test".to_string(),
@@ -209,6 +213,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             starts_on: None,
             ends_on: None,
             clear_fields: None,
+            sensitive: None,
             circles: None,
             co_owners: Some(vec!["bob".to_string()]),
             reason: "test".to_string(),
@@ -405,6 +410,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             kind: None,
             space: None,
             prefix: None,
+            document_id: None,
             cursor: None,
             limit: None,
         },
@@ -416,10 +422,12 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     let upload_link = |document_id: Option<String>| CreateUploadLinkInput {
         document_id,
+        sensitive: None,
         space: None,
         prefix: None,
         description: None,
         replace_file_id: None,
+        expected_revision: None,
         reason: None,
     };
     let err = create_upload_link(&deps, &vault_read, upload_link(None))
@@ -445,6 +453,7 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
 
     let upload = |replace_file_id: Option<String>, expected_revision| UploadFileInput {
         document_id: None,
+        sensitive: None,
         space: None,
         prefix: None,
         filename: "note.txt".to_string(),

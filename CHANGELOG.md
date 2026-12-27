@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. Only an owner can make it ordinary again, in the console. See [sensitive records](docs/sharing.md#sensitive).
+- An assistant can list the versions of a document or file, page through long lists, search only documents or only files, and find all files on a document. It also sees the search aliases, so that it can keep them, and gets a link to the page in the console.
+- When an assistant shares or moves a document, it hears about every file that did not follow, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
+- Imported mail and scans can go straight to a prefix.
+- For apps that use the MCP tools: `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file.
+
 ## v0.2.0
 
 Documents and files are now managed the same way. A file has its own readers and can be on several documents, anything can be marked as sensitive, assistants ask once for a whole task, and what you delete goes to a trash first. See [decision 0019](docs/decisions/0019-standalone-files.md).

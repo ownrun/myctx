@@ -99,7 +99,7 @@ BEGIN
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
 
--- Only an owner in the console gets the texts to convert.
+-- Only an owner gets the texts to convert, and with an assistant only to make the record sensitive.
 DO $$
 DECLARE
   aid text := repeat('b', 64);
@@ -115,8 +115,9 @@ BEGIN
   UPDATE context.record_members SET role = 'write' WHERE record_id = doc AND user_id <> mom;
   SET LOCAL ROLE myctx_user;
   FOR attempt IN SELECT * FROM (VALUES
+      ('se_mom', 'context:read,context:write', aid, 0, true), ('se_mom', 'context:read', aid, 0, false),
       ('se_mom', 'console:full', NULL, 0, true), ('se_mom', 'console:full', NULL, 1, false), ('se_dad', 'console:full', NULL, 0, false),
-      ('se_mom', 'context:read,context:write,vault:read,vault:write', NULL, 0, false), ('se_mom', 'console:full', aid, 0, false)
+      ('se_mom', 'context:read,context:write,vault:read,vault:write', NULL, 0, false), ('se_mom', 'console:full', aid, 0, true)
     ) a (person, scopes, agent, late, allowed) LOOP
     PERFORM set_config('myctx.user_id', mom::text, true), set_config('myctx.scopes', 'console:full', true), set_config('myctx.agent_id', '', true);
     SELECT revision - attempt.late INTO n FROM context.records WHERE id = doc;

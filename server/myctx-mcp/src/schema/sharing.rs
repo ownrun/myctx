@@ -1,5 +1,6 @@
 use jiff::Timestamp;
 use myctx_store::files::RecordName;
+use myctx_store::sharing::FileToShare;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::RecordUuid;
 pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
@@ -70,7 +71,6 @@ impl ManageDocumentAccessAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageDocumentAccessInput {
-    /// Document or file.
     pub id: String,
     pub action: ManageDocumentAccessAction,
     pub member: Option<String>,
@@ -103,6 +103,7 @@ pub struct ManageDocumentLinksInput {
     pub to_id: String,
     /// `attachment` (puts a file on a document), `part_of`, `evidence_for`, `supersedes`, `related_to`.
     pub relation: String,
+    /// Readable by all who see the link.
     pub note: Option<String>,
     pub reason: String,
 }
@@ -172,7 +173,7 @@ pub struct ManageDocumentAccessOutput {
     pub files_still_shared: Option<AttachedFilesOutput>,
 }
 
-/// Attached files that you could change too.
+/// Files attached to a document.
 #[derive(Debug, Serialize)]
 pub struct AttachedFilesOutput {
     pub count: usize,
@@ -184,22 +185,41 @@ pub struct AttachedFilesOutput {
 pub struct AttachedFile {
     pub id: RecordUuid,
     pub filename: String,
+    /// The person has to share it, for example because it is sensitive or not theirs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_share: bool,
+}
+
+impl From<RecordName> for AttachedFile {
+    fn from(file: RecordName) -> Self {
+        Self {
+            id: file.id,
+            filename: file.title,
+            cannot_share: false,
+        }
+    }
+}
+
+impl From<FileToShare> for AttachedFile {
+    fn from(found: FileToShare) -> Self {
+        Self {
+            cannot_share: !found.can_share,
+            ..found.file.into()
+        }
+    }
 }
 
 impl AttachedFilesOutput {
     const SHOWN: usize = 20;
 
     /// `None` if there are none.
-    pub fn new(files: Vec<RecordName>) -> Option<Self> {
+    pub fn new<F: Into<AttachedFile>>(files: Vec<F>) -> Option<Self> {
         (!files.is_empty()).then(|| Self {
             count: files.len(),
             files: files
                 .into_iter()
                 .take(Self::SHOWN)
-                .map(|file| AttachedFile {
-                    id: file.id,
-                    filename: file.title,
-                })
+                .map(Into::into)
                 .collect(),
         })
     }

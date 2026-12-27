@@ -518,7 +518,11 @@ pub async fn import_source_document(
     let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
-        prefix: RecordPrefix::default(),
+        prefix: input
+            .prefix
+            .map(RecordPrefix::try_new)
+            .transpose()?
+            .unwrap_or_default(),
         title,
         tags,
         link,

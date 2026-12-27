@@ -227,6 +227,120 @@ pub async fn who_may_save(env: &TestServer) -> Result<()> {
     Ok(())
 }
 
+/// An assistant stores a password in one step, and makes sensitive what it may change. It never undoes it.
+pub async fn assistants_mark_as_sensitive(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let secret = json!({
+        "title": "Bank login", "body": "PIN 4826", "external_key": "bank", "sensitive": true, "reason": "test"
+    });
+    for (field, value, code) in [
+        ("search_aliases", json!(["money"]), "INVALID_INPUT"),
+        ("co_owners", json!([env.bob_role]), "WRITE_ACCESS_DENIED"),
+        (
+            "circles",
+            json!([{ "circle": "family" }]),
+            "WRITE_ACCESS_DENIED",
+        ),
+    ] {
+        let mut refused = secret.clone();
+        refused[field] = value;
+        env.tool_err(&jwt, "save_document", refused, code).await?;
+    }
+    let saved = env.tool_ok(&jwt, "save_document", secret.clone()).await?;
+    let id = json_str(&saved, "id")?;
+    assert_eq!(saved["sensitive"], true);
+    assert_eq!(saved["console_url"], env.url(&format!("/?document={id}")));
+    let readable: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM context.record_texts WHERE body LIKE '%4826%')
+              + (SELECT count(*) FROM context.record_versions WHERE body LIKE '%4826%')",
+    )
+    .fetch_one(&env.ephemeral_admin_pool)
+    .await?;
+    assert_eq!(readable, 0);
+    let found = env
+        .tool_ok(&jwt, "get_document", json!({ "id": id }))
+        .await?;
+    assert_eq!(found["needs_approval"], true, "{found}");
+    assert!(!found.to_string().contains("4826"), "{found}");
+    let shown = alice
+        .get_json(&format!("/api/content/records/{id}"))
+        .await?;
+    assert_eq!(shown["body"], "PIN 4826");
+    env.tool_err(&jwt, "save_document", secret, "APPROVAL_REQUIRED")
+        .await?;
+    let upload = json!({
+        "filename": "codes.txt", "content_text": "4826", "sensitive": true, "reason": "test"
+    });
+    let codes = env.tool_ok(&jwt, "upload_file", upload).await?;
+    assert_eq!(codes["sensitive"], true, "{codes}");
+
+    // One that is there already, with an ordinary file.
+    let note =
+        json!({ "title": "Router", "body": "admin", "external_key": "router", "reason": "test" });
+    let saved = env.tool_ok(&jwt, "save_document", note.clone()).await?;
+    let document: RecordUuid = json_str(&saved, "id")?.parse()?;
+    let mut keyed = note;
+    keyed["sensitive"] = json!(true);
+    env.tool_err(&jwt, "save_document", keyed, "INVALID_INPUT")
+        .await?;
+    let mut update = new_title(document, 1);
+    update["sensitive"] = json!(true);
+    env.tool_err(&jwt, "save_document", update, "INVALID_INPUT")
+        .await?;
+    let file = add_file(env, "router.txt", "text/plain", false).await?;
+    let link = json!({
+        "action": "link", "from_id": document, "to_id": file, "relation": "attachment", "reason": "test"
+    });
+    env.tool_ok(&jwt, "manage_document_links", link).await?;
+    share(&alice, document, &env.bob_role, "write").await?;
+    let revision = alice
+        .get_json(&format!("/api/content/records/{document}"))
+        .await?["revision"]
+        .clone();
+    let mark = |id: RecordUuid, revision: &Value| json!({ "action": "mark_sensitive", "id": id, "expected_revision": revision, "reason": "test" });
+    let refused = async |jwt: &str, code: &str| {
+        env.tool_err(jwt, "manage_document", mark(document, &revision), code)
+            .await
+    };
+    refused(&env.bob_jwt()?, "OWNER_ACCESS_REQUIRED").await?;
+    let files_only =
+        env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read vault:read vault:write")?;
+    refused(&files_only, "INSUFFICIENT_SCOPE").await?;
+    set_levels(&alice, "read", "edit").await?;
+    refused(&jwt, "WRITE_ACCESS_DENIED").await?;
+    set_levels(&alice, "edit", "edit").await?;
+    env.tool_err(
+        &jwt,
+        "manage_document",
+        mark(document, &json!(99)),
+        "VERSION_CONFLICT",
+    )
+    .await?;
+    let marked = env
+        .tool_ok(&jwt, "manage_document", mark(document, &revision))
+        .await?;
+    assert_eq!(
+        marked["files_not_sensitive"]["files"][0]["id"],
+        json!(file),
+        "{marked}"
+    );
+    // A retry changes nothing.
+    let again = env
+        .tool_ok(&jwt, "manage_document", mark(document, &revision))
+        .await?;
+    assert_eq!(again["revision"], marked["revision"]);
+    let marked = env
+        .tool_ok(&files_only, "manage_document", mark(file, &json!(1)))
+        .await?;
+    assert_eq!(marked["sensitive"], true);
+    let found = env
+        .tool_ok(&jwt, "get_document", json!({ "id": document }))
+        .await?;
+    assert_eq!(found["needs_approval"], true, "{found}");
+    assert_eq!(found["files"][0]["sensitive"], true, "{found}");
+    Ok(())
+}
+
 /// An assistant changes a sensitive record only with an approval to edit. The person needs none in the console.
 pub async fn sensitive_records_need_an_approval(env: &TestServer) -> Result<()> {
     let jwt = env.alice_jwt()?;

@@ -1,5 +1,5 @@
--- The offer to share the files of a document counts only files that the caller can share, says who has them, and
--- whether taking away the share would hide them.
+-- The offer to share the files of a document names those that the caller can find. It says who has them, whether
+-- taking away the share would hide them, and whether the caller can share them.
 BEGIN;
 \ir ../../helpers/records.sql
 \ir ../../helpers/blob.sql
@@ -36,21 +36,21 @@ BEGIN
   RESET ROLE;
 
   FOR attempt IN SELECT * FROM (VALUES
-    (mom, 'console:full', '', bob, NULL, 'alone:ff bob:tt home:tf secret:ff'),
-    (mom, 'console:full', '', dad, NULL, 'alone:ff bob:ff home:ff secret:ff'),
-    (mom, 'console:full', '', NULL, 'of_home', 'alone:ff bob:ff home:tt secret:ff'),
-    (dad, 'console:full', '', bob, NULL, 'dads:ff'),
+    (mom, 'console:full', '', bob, NULL, 'alone:fft bob:ttt home:tft secret:fft'),
+    (mom, 'console:full', '', dad, NULL, 'alone:fft bob:fft home:fft secret:fft'),
+    (mom, 'console:full', '', NULL, 'of_home', 'alone:fft bob:fft home:ttt secret:fft'),
+    (dad, 'console:full', '', bob, NULL, 'dads:fft'),
     -- He can read two of the files, but share none.
-    (bob, 'console:full', '', dad, NULL, NULL),
+    (bob, 'console:full', '', dad, NULL, 'bob:fff home:fff'),
     -- An assistant can share no sensitive file, and none without the rights for files and for sharing.
-    (mom, every, repeat('a', 64), bob, NULL, 'alone:ff bob:tt home:tf'),
-    (mom, 'context:read,context:write,vault:read,sharing:write', '', bob, NULL, NULL),
-    (mom, 'context:read,context:write,vault:read,vault:write', '', bob, NULL, NULL)
+    (mom, every, repeat('a', 64), bob, NULL, 'alone:fft bob:ttt home:tft secret:fff'),
+    (mom, 'context:read,context:write,vault:read,sharing:write', '', bob, NULL, 'alone:fff bob:ttf home:tff secret:fff'),
+    (mom, 'context:read,context:write,vault:read,vault:write', '', bob, NULL, 'alone:fff bob:ttf home:tff secret:fff')
   ) a (caller, scopes, agent, person, circle, expected) LOOP
     PERFORM set_config('myctx.user_id', attempt.caller::text, true), set_config('myctx.scopes', attempt.scopes, true),
       set_config('myctx.agent_id', attempt.agent, true);
     SET LOCAL ROLE myctx_user;
-    SELECT string_agg(r.title || ':' || left(f.shared::text, 1) || left(f.can_stop::text, 1), ' ' ORDER BY r.title) INTO got
+    SELECT string_agg(r.title || ':' || left(f.shared::text, 1) || left(f.can_stop::text, 1) || left(f.can_share::text, 1), ' ' ORDER BY r.title) INTO got
       FROM context.files_to_share(doc, attempt.person, attempt.circle) f JOIN context.records r ON r.id = f.record_id;
     RESET ROLE;
     IF got IS DISTINCT FROM attempt.expected THEN RAISE EXCEPTION 'FAIL: % got %', attempt, got; END IF;

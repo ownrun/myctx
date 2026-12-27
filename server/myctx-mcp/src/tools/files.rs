@@ -10,7 +10,7 @@ use super::{ToolDeps, json_success, require_scopes, ro_ctx, rw_ctx};
 use crate::schema::files::{
     AttachedDocument, FileHit, GetFileInput, GetFileOutput, SearchFilesInput, SearchFilesOutput,
 };
-use crate::schema::parse_uuid;
+use crate::schema::{parse_opt_uuid, parse_uuid};
 
 /// A file can be found with either scope. PostgreSQL decides what the assistant sees of it.
 fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
@@ -21,7 +21,7 @@ fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
 }
 
 fn not_found() -> AppError {
-    AppError::tool(ErrorCode::NotFound, "File not found.")
+    AppError::tool(ErrorCode::NotFound, "File or version not found.")
 }
 
 fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
@@ -46,6 +46,7 @@ pub async fn search_files(
             kind: input.kind,
             space: SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner),
             prefix: input.prefix.map(RecordPrefix::try_new).transpose()?,
+            document: parse_opt_uuid(input.document_id.as_deref(), "document_id")?,
             ..FileFilter::default()
         },
         input.cursor,
