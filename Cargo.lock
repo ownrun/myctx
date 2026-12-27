@@ -2836,7 +2836,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
- "dotenvy",
  "hex",
  "hmac",
  "http",

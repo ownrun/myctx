@@ -545,14 +545,7 @@ struct SyncSourcesArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Clap reads environment defaults, but help must work even with a broken .env.
-    let dotenv = dotenvy::dotenv();
     let cli = Cli::parse();
-    if let Err(err) = dotenv
-        && !err.not_found()
-    {
-        anyhow::bail!("could not load .env file");
-    }
     if !matches!(
         cli.command,
         Command::Serve(_) | Command::Worker(_) | Command::SyncSources(_)

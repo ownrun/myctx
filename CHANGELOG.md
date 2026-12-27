@@ -147,6 +147,7 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 
 - Delete `allow_secrets` from your configuration. In the standalone stack, it is in `compose.yaml`. myctx does not start with a setting it does not know.
 - If you use the PDF service, remove `compose.pdf.yaml` and `MYCTX_PDF_EXTRACTOR_URL`.
+- If you start `myctx` by hand in a folder with a `.env` file, load that file in your shell first. `myctx` no longer reads it. Docker Compose and systemd still pass on their settings as before.
 - Get the new Compose or systemd files. There are two new services:
 
   | Setup | [Worker](docs/operations.md#background-jobs) | [Daily clean-up](docs/operations.md#daily-clean-up) |
