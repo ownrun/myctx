@@ -12,6 +12,11 @@ DECLARE
   name text;
   roles text;
 BEGIN
+  -- An autovacuum that starts now would wait for the changed rights, and a later migration for the autovacuum.
+  SELECT 'LOCK TABLE ' || string_agg(oid::regclass::text, ', ' ORDER BY oid) INTO statement
+  FROM pg_class WHERE relkind = 'r' AND relnamespace::regnamespace::text = ANY(ours);
+  IF statement IS NOT NULL THEN EXECUTE statement; END IF;
+
   FOR statement IN
     SELECT format('DROP POLICY %I ON %I.%I', policyname, schemaname, tablename)
     FROM pg_policies WHERE schemaname = ANY(ours)
