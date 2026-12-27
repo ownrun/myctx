@@ -306,7 +306,7 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
         payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
     ) -> crate::http::ApiResult {
         let _id = crate::http::parse_document_id(&raw_id)?;
-        let raw = parse_patch_json(payload)?;
+        let raw = parse_patch_json(payload, 128 * 1024)?;
         let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
         let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
         Ok(api_json(
@@ -365,6 +365,8 @@ async fn patch_body_limit_and_validation() -> anyhow::Result<()> {
     let big_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(big_resp.into_body(), 4096).await?)?;
     assert_eq!(big_json["code"], "payload_too_large");
+    let message = big_json["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("more than 128"), "{big_json}");
 
     // 3c. Semantic validation failure returns 422 invalid_input.
     let bad_val_resp = patch_router

@@ -474,7 +474,7 @@ impl AppError {
                     // query_canceled (statement_timeout)
                     "57014" => Self::tool(
                         ErrorCode::QueryTimeout,
-                        "Query timed out. Narrow the search by space or tag and retry.",
+                        "The database took too long. Narrow a search by space or tag, or split a long text, and retry.",
                     ),
                     // lock_not_available (lock_timeout)
                     "55P03" => Self::tool(

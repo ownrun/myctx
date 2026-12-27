@@ -118,7 +118,7 @@ A source no longer reports "already in progress in another process" for a while 
 
 - A search can filter by up to 50 tags, as many as a document can have. Before, the limit was 10 in the web console and 20 in the MCP tool.
 - The MCP tool can archive up to 100 documents at once, like the web console. Before, the limit was 50.
-- A document text can have any length. Before, the limit was 250,000 characters. Search finds every word of a long text and shows the best place, and the console shows the text to its end. What remains is the size of one request, about 2 million Latin characters by default (`mcp_max_request_body_bytes` under `[server]`), the time of a save and your storage quota.
+- A document text can have any length. Before, the limit was 250,000 characters. Search finds every word of a long text and shows the best place, and the console shows the text to its end. What remains is the size of one request, about 2 million Latin characters by default (`mcp_max_request_body_bytes` under `[server]`), the time of a save and your storage quota. If a save is too large or takes too long, the message says what to do.
 - Semantic search indexes a long text or file in steps and saves each step. Before, a slow encoder could need longer for one text than the worker may keep it, and then it started again from the beginning. An embedding budget is now also used step by step. If a text becomes sensitive while it is being indexed, the rest of it is no longer sent to an outside service.
 - Every reason for a change can have up to 500 characters. Before, the MCP tools and imports allowed 200.
 

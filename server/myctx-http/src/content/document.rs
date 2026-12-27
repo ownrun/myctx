@@ -235,13 +235,19 @@ fn validate_update_document_request(
     })
 }
 
-fn parse_patch_json<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr> {
+fn parse_patch_json<T>(
+    payload: Result<Json<T>, JsonRejection>,
+    max_bytes: usize,
+) -> Result<T, ApiErr> {
     payload.map(|Json(v)| v).map_err(|err| {
         if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiErr::from(api_error_with_code(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "payload_too_large",
-                "Request body exceeds maximum allowed size.",
+                format!(
+                    "This is more than {}, the limit for one save. Split the text into several documents, or upload it as a file.",
+                    myctx_files::security::format_bytes(max_bytes as u64)
+                ),
             ))
         } else {
             ApiErr::from(api_error(
@@ -272,7 +278,7 @@ async fn patch_api_content_document(
     payload: Result<Json<RawUpdateContentDocumentInput>, JsonRejection>,
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
-    let raw = parse_patch_json(payload)?;
+    let raw = parse_patch_json(payload, state.config.server.mcp_max_request_body_bytes)?;
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
