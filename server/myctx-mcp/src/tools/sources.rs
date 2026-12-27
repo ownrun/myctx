@@ -12,7 +12,8 @@ use myctx_sources::{
     SourceDraft, SourcesHandle, SyncAuditContext, validate_and_normalize_base_url,
 };
 use myctx_types::{
-    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, SourceName, SpaceName, Tag,
+    AuditReason, AuthScope, DocumentTitle, ImapFolder, MAX_QUERY_CHARS, RecordPrefix, SourceName,
+    SpaceName, Tag,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -517,6 +518,7 @@ pub async fn import_source_document(
     let reason = AuditReason::try_new(input.reason)?;
     let options = ImportOptions {
         space,
+        prefix: RecordPrefix::default(),
         title,
         tags,
         link,
@@ -582,7 +584,7 @@ pub async fn import_source_document(
                     external_key: outcome.external_key,
                     external_uri: None,
                     pdf_saved: None,
-                    attachments_saved: outcome.attachments_saved,
+                    file_ids: outcome.file_ids,
                     link_added: outcome.link_added,
                     messages_imported: Some(outcome.messages_imported),
                 })
@@ -631,7 +633,7 @@ pub async fn import_source_document(
                     external_key: outcome.external_key,
                     external_uri: None,
                     pdf_saved: None,
-                    attachments_saved: outcome.attachments_saved,
+                    file_ids: outcome.file_ids,
                     link_added: outcome.link_added,
                     messages_imported: None,
                 })
@@ -679,7 +681,7 @@ pub async fn import_source_document(
                 external_key: outcome.external_key,
                 external_uri: Some(outcome.external_uri),
                 pdf_saved: Some(outcome.pdf_saved),
-                attachments_saved: outcome.attachments_saved,
+                file_ids: outcome.file_ids,
                 link_added: outcome.link_added,
                 messages_imported: None,
             })

@@ -1,0 +1,302 @@
+use std::collections::HashSet;
+
+use myctx_core::db::TxContext;
+use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::types::AuthUser;
+use myctx_store::documents::save::{
+    DocumentFields, SavedDocument, UpdateDocumentParams, UpsertDocumentParams, update_document,
+    upsert_document,
+};
+use myctx_types::{
+    AuditReason, AuthScope, CircleName, DocumentBody, DocumentTitle, ExternalKey, RecordPrefix,
+    RecordUuid, SpaceName, Tag, Username,
+};
+use rmcp::model::CallToolResult;
+
+use super::{ToolDeps, json_success, require_scopes, rw_ctx};
+use crate::schema::save::{
+    ClearableField, MAX_CREATE_CIRCLES, MAX_CREATE_CO_OWNERS, SaveDocumentCircleLink,
+    SaveDocumentInput, SaveDocumentOutput, normalize_search_aliases,
+};
+use crate::schema::sharing::CircleLinkAccess;
+use crate::schema::{normalize_member_role, parse_opt_timestamp, parse_opt_uuid};
+
+pub async fn save_document(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    mut input: SaveDocumentInput,
+) -> Result<CallToolResult, AppError> {
+    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
+    let reason = AuditReason::try_new(&input.reason)?.into_inner();
+
+    let title = input.title.take().map(DocumentTitle::try_new).transpose()?;
+    let fields = DocumentFields {
+        body: input.body.take().map(DocumentBody::try_new).transpose()?,
+        starts_on: parse_opt_timestamp(input.starts_on.as_deref(), "starts_on")?,
+        ends_on: parse_opt_timestamp(input.ends_on.as_deref(), "ends_on")?,
+        external_key: input
+            .external_key
+            .take()
+            .map(ExternalKey::try_new)
+            .transpose()?,
+        prefix: input
+            .prefix
+            .take()
+            .map(RecordPrefix::try_new)
+            .transpose()?,
+        tags: match input.tags.as_deref() {
+            None => None,
+            Some(raw) => Some(Tag::normalize_document_tags(raw)?),
+        },
+        aliases: input
+            .search_aliases
+            .as_deref()
+            .map(normalize_search_aliases)
+            .transpose()?,
+    };
+
+    let ctx = rw_ctx(deps, auth, reason);
+
+    if let Some(id) = parse_opt_uuid(input.id.as_deref(), "id")? {
+        return update_existing_document(deps, &ctx, id, input, title, fields).await;
+    }
+
+    create_or_upsert_document(deps, auth, &ctx, input, title, fields).await
+}
+
+fn saved_document(saved: SavedDocument) -> Result<CallToolResult, AppError> {
+    json_success(&SaveDocumentOutput {
+        id: saved.id,
+        space: saved.space.into_inner(),
+        title: saved.title,
+        tags: saved.tags,
+        external_key: saved.external_key,
+        starts_on: saved.starts_on,
+        ends_on: saved.ends_on,
+        prefix: saved.prefix,
+        sensitive: saved.sensitive,
+        version: saved.version,
+        revision: saved.revision,
+        outcome: if saved.created {
+            "created"
+        } else if saved.changed {
+            "updated"
+        } else {
+            "unchanged"
+        },
+        changed: saved.changed,
+        created_at: saved.created_at,
+        updated_at: saved.updated_at,
+        updated_by: saved.updated_by,
+    })
+}
+
+async fn update_existing_document(
+    deps: &ToolDeps,
+    ctx: &TxContext,
+    id: RecordUuid,
+    input: SaveDocumentInput,
+    title: Option<DocumentTitle>,
+    mut fields: DocumentFields,
+) -> Result<CallToolResult, AppError> {
+    if input.space.is_some() {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`space` cannot be changed via `save_document`; call `manage_document` with `action: \"move_space\"` instead.",
+        ));
+    }
+    if input.circles.is_some() || input.co_owners.is_some() {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`circles` and `co_owners` are only valid when creating a new document; use `manage_document_access` to modify sharing on an existing document.",
+        ));
+    }
+    let expected_revision = input.expected_revision.ok_or_else(|| {
+        AppError::tool(
+            ErrorCode::InvalidInput,
+            "`expected_revision` is required when updating a document or file (call `get_document` first).",
+        )
+    })?;
+    if expected_revision < 1 {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`expected_revision` must be >= 1.",
+        ));
+    }
+
+    let clear = input.clear_fields.unwrap_or_default();
+    let clear_starts_on = clear.contains(&ClearableField::StartsOn);
+    let clear_ends_on = clear.contains(&ClearableField::EndsOn);
+    let clear_external_key = clear.contains(&ClearableField::ExternalKey);
+    let clear_prefix = clear.contains(&ClearableField::Prefix);
+
+    if (clear_starts_on && fields.starts_on.is_some())
+        || (clear_ends_on && fields.ends_on.is_some())
+        || (clear_external_key && fields.external_key.is_some())
+        || (clear_prefix && fields.prefix.is_some())
+    {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "A field cannot be both set and included in `clear_fields`.",
+        ));
+    }
+
+    let has_mutation = title.is_some()
+        || fields.aliases.is_some()
+        || fields.body.is_some()
+        || fields.prefix.is_some()
+        || fields.tags.is_some()
+        || fields.starts_on.is_some()
+        || fields.ends_on.is_some()
+        || fields.external_key.is_some()
+        || !clear.is_empty();
+    if !has_mutation {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "Provide at least one field to update or include `clear_fields`.",
+        ));
+    }
+
+    if clear_prefix {
+        fields.prefix = Some(RecordPrefix::default());
+    }
+
+    let saved = update_document(
+        &deps.pools,
+        ctx,
+        UpdateDocumentParams {
+            document_id: id,
+            expected_revision,
+            title,
+            fields,
+            clear_starts_on,
+            clear_ends_on,
+            clear_external_key,
+        },
+    )
+    .await
+    .map_err(|e| e.into_app_error("Call `get_document` to reload before retrying."))?;
+
+    saved_document(saved)
+}
+
+fn parse_create_circles(
+    raw: Option<Vec<SaveDocumentCircleLink>>,
+) -> Result<Vec<(CircleName, CircleLinkAccess)>, AppError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.len() > MAX_CREATE_CIRCLES {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            format!("Too many `circles`: maximum is {MAX_CREATE_CIRCLES}."),
+        ));
+    }
+    let mut seen = HashSet::with_capacity(raw.len());
+    raw.into_iter()
+        .map(|link| {
+            let circle_name = CircleName::try_new(&link.circle)?;
+            if !seen.insert(circle_name.clone()) {
+                return Err(AppError::tool(
+                    ErrorCode::InvalidInput,
+                    format!("Duplicate circle `{circle_name}` in `circles`."),
+                ));
+            }
+            let access = link.access.unwrap_or(CircleLinkAccess::Write);
+            Ok((circle_name, access))
+        })
+        .collect()
+}
+
+fn parse_create_co_owners(
+    raw: Option<Vec<String>>,
+    caller_role: &Username,
+) -> Result<(bool, Vec<Username>), AppError> {
+    let supplied = raw.as_ref().is_some_and(|v| !v.is_empty());
+    let Some(raw) = raw else {
+        return Ok((false, Vec::new()));
+    };
+    if raw.len() > MAX_CREATE_CO_OWNERS {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            format!("Too many `co_owners`: maximum is {MAX_CREATE_CO_OWNERS}."),
+        ));
+    }
+    let mut out = raw
+        .iter()
+        .map(|m| normalize_member_role(m, "co_owners"))
+        .filter(|role| !matches!(role, Ok(name) if name == caller_role))
+        .collect::<Result<Vec<_>, _>>()?;
+    out.sort();
+    out.dedup();
+    Ok((supplied, out))
+}
+
+async fn create_or_upsert_document(
+    deps: &ToolDeps,
+    auth: &AuthUser,
+    ctx: &TxContext,
+    input: SaveDocumentInput,
+    title: Option<DocumentTitle>,
+    fields: DocumentFields,
+) -> Result<CallToolResult, AppError> {
+    if input.expected_revision.is_some() {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`expected_revision` is only valid when updating an existing `id`.",
+        ));
+    }
+    if input.clear_fields.as_ref().is_some_and(|v| !v.is_empty()) {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`clear_fields` is only valid when updating an existing `id`.",
+        ));
+    }
+
+    let space = match input.space.as_deref() {
+        Some(s) => SpaceName::try_new(s)?,
+        None => SpaceName::try_new(auth.db_role.as_str())
+            .map_err(|err| AppError::Internal(err.into()))?,
+    };
+
+    let create_circles = parse_create_circles(input.circles)?;
+    let (co_owners_supplied, create_co_owners) =
+        parse_create_co_owners(input.co_owners, &auth.db_role)?;
+
+    if co_owners_supplied
+        || create_circles
+            .iter()
+            .any(|(c, _)| c.as_str() != space.as_str())
+    {
+        require_scopes(
+            auth,
+            &[
+                AuthScope::ContextRead,
+                AuthScope::ContextWrite,
+                AuthScope::SharingWrite,
+            ],
+        )?;
+    }
+
+    let Some(title) = title else {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "`title` is required when creating a new document.",
+        ));
+    };
+
+    let saved = upsert_document(
+        &deps.pools,
+        ctx,
+        UpsertDocumentParams {
+            space,
+            title,
+            fields,
+            co_owners: create_co_owners,
+            circles: create_circles,
+        },
+    )
+    .await?;
+
+    saved_document(saved)
+}

@@ -1,10 +1,12 @@
 use jiff::Timestamp;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
+
+use super::uploads::CannotSeeOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema, IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
@@ -41,7 +43,7 @@ pub struct ManageCircleInput {
     pub member: Option<String>,
     pub role: Option<AclRole>,
     /// `invite`/`restore` only.
-    pub confirm_share_secret: Option<bool>,
+    pub confirm_share_sensitive: Option<bool>,
     /// Required except `list`.
     pub reason: Option<String>,
 }
@@ -69,13 +71,14 @@ impl ManageDocumentAccessAction {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageDocumentAccessInput {
+    /// Document or file.
     pub id: String,
     pub action: ManageDocumentAccessAction,
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub circle: Option<String>,
     pub access: Option<CircleLinkAccess>,
-    pub confirm_share_secret: Option<bool>,
+    pub confirm_share_sensitive: Option<bool>,
     pub reason: String,
 }
 
@@ -100,7 +103,7 @@ pub struct ManageDocumentLinksInput {
     pub action: ManageDocumentLinksAction,
     pub from_id: String,
     pub to_id: String,
-    /// `part_of`, `evidence_for`, `supersedes`, `related_to`.
+    /// `attachment` (to a file), `part_of`, `evidence_for`, `supersedes`, `related_to`.
     pub relation: String,
     pub note: Option<String>,
     pub reason: String,
@@ -120,6 +123,7 @@ pub struct CircleSummary {
     pub auto_co_own: bool,
     pub member_count: i64,
     pub document_count: i64,
+    pub file_count: i64,
     pub members: Vec<CircleMemberSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
@@ -140,6 +144,8 @@ pub struct ManageCircleOutput {
     pub members: Vec<CircleMemberSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_document_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached_file_count: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -151,23 +157,28 @@ pub struct ManageCircleListOutput {
 
 #[derive(Debug, Serialize)]
 pub struct ManageDocumentAccessOutput {
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
+    pub sensitive: bool,
+    /// Missing once the caller lost the record.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub has_attached_secret: Option<bool>,
+    pub revision: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ManageDocumentLinksOutput {
     pub action: &'static str,
-    pub from_id: DocumentUuid,
-    pub to_id: DocumentUuid,
+    pub from_id: RecordUuid,
+    pub to_id: RecordUuid,
     pub relation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub changed: bool,
+    /// Who sees the document but not the attached file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_see: Option<CannotSeeOutput>,
 }

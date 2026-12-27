@@ -1,17 +1,15 @@
-use myctx_store::approvals::SecretTarget;
 use myctx_types::{
-    AuditReason, DocumentBody, DocumentUuid, ExternalKey, FileUuid, ImapFolder, LinkRelation,
-    SourceUuid, SpaceName, Tag, UploadFilename,
+    AuditReason, DocumentBody, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag,
+    UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
-use uuid::Uuid;
 
-use super::documents::{
-    ManageDocumentAction, ManageDocumentInput, normalize_search_aliases, validate_body_offset,
-};
-use super::files::{SearchFilesInput, UploadFileInput, decode_upload_content};
-use super::secrets::GetSecretInput;
+use super::approvals::CreateApprovalLinkInput;
+use super::documents::validate_body_offset;
+use super::files::SearchFilesInput;
+use super::manage::{ManageDocumentAction, ManageDocumentInput};
+use super::save::normalize_search_aliases;
 use super::sharing::{
     CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
@@ -21,6 +19,7 @@ use super::sources::{
     ManageSourceInput, SearchSourcesInput, SourceSearchHit, parse_imap_date_filter,
     validate_imap_search_term,
 };
+use super::uploads::{UploadFileInput, decode_upload_content};
 use super::*;
 
 #[rstest]
@@ -216,7 +215,7 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         "action": "link_circle",
         "circle": "family",
         "access": "read",
-        "confirm_share_secret": true,
+        "confirm_share_sensitive": true,
         "reason": "share itinerary"
     }))?;
     assert_eq!(valid_acl.action, ManageDocumentAccessAction::LinkCircle);
@@ -548,18 +547,18 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
     let restore_document: ManageDocumentInput = serde_json::from_value(serde_json::json!({
         "action": "restore",
         "id": "00000000-0000-0000-0000-000000000001",
-        "expected_version": 3,
+        "expected_revision": 3,
         "reason": "restore mistakenly archived note"
     }))?;
     assert_eq!(restore_document.action, ManageDocumentAction::Restore);
-    assert_eq!(restore_document.expected_version, Some(3));
+    assert_eq!(restore_document.expected_revision, Some(3));
 
     let move_space: ManageDocumentInput = serde_json::from_value(serde_json::json!({
         "action": "move_space",
         "id": "00000000-0000-0000-0000-000000000001",
-        "expected_version": 2,
+        "expected_revision": 2,
         "target_space": "family",
-        "confirm_share_secret": true,
+        "confirm_share_sensitive": true,
         "reason": "promote to family"
     }))?;
     assert_eq!(move_space.action, ManageDocumentAction::MoveSpace);
@@ -569,7 +568,7 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
         serde_json::from_value::<ManageDocumentInput>(serde_json::json!({
             "action": "restore",
             "id": "00000000-0000-0000-0000-000000000001",
-            "expected_version": 1,
+            "expected_revision": 1,
             "reason": "test",
             "extra": true
         }))
@@ -646,7 +645,7 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
                     src_id.as_uuid().simple()
                 ))?),
                 import_status: myctx_sources::EmailImportStatus::Imported,
-                existing_document_id: Some(myctx_types::DocumentUuid::now_v7()),
+                existing_document_id: Some(myctx_types::RecordUuid::now_v7()),
                 existing_space: Some("family".to_string()),
                 matched: false,
             },
@@ -684,10 +683,10 @@ fn source_search_hit_serializes_imap_threaded_and_paperless_variants() -> anyhow
 #[test]
 fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()> {
     use myctx_types::{
-        ApprovalUuid, AuditReason, AuthTxUuid, CircleName, DisplayName, DocumentUuid, ExternalKey,
-        FileUuid, ImapFolder, InviteTtlHours, LinkRelation, OidcIssuer, OidcSubject,
-        SecretRequestUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName, SourceUuid,
-        SpaceName, StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username,
+        AuditReason, AuthTxUuid, CircleName, DisplayName, ExternalKey, ImapFolder, InviteTtlHours,
+        LinkRelation, OidcIssuer, OidcSubject, QuestionUuid, RecordOrVersionUuid, RecordPrefix,
+        RecordUuid, SessionUuid, Sha256Hex, ShortDescription, SourceName, SourceUuid, SpaceName,
+        StoredOidcIssuer, Tag, UploadFilename, UploadUuid, Username, VersionUuid,
     };
 
     let string_schemas = [
@@ -699,6 +698,7 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(CircleName))?,
         serde_json::to_value(schema_for!(SpaceName))?,
         serde_json::to_value(schema_for!(Tag))?,
+        serde_json::to_value(schema_for!(RecordPrefix))?,
         serde_json::to_value(schema_for!(ExternalKey))?,
         serde_json::to_value(schema_for!(AuditReason))?,
         serde_json::to_value(schema_for!(LinkRelation))?,
@@ -707,13 +707,13 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
         serde_json::to_value(schema_for!(UploadFilename))?,
         serde_json::to_value(schema_for!(ShortDescription))?,
         serde_json::to_value(schema_for!(Sha256Hex))?,
-        serde_json::to_value(schema_for!(DocumentUuid))?,
-        serde_json::to_value(schema_for!(FileUuid))?,
+        serde_json::to_value(schema_for!(RecordUuid))?,
+        serde_json::to_value(schema_for!(VersionUuid))?,
         serde_json::to_value(schema_for!(UploadUuid))?,
         serde_json::to_value(schema_for!(SourceUuid))?,
         serde_json::to_value(schema_for!(SessionUuid))?,
-        serde_json::to_value(schema_for!(ApprovalUuid))?,
-        serde_json::to_value(schema_for!(SecretRequestUuid))?,
+        serde_json::to_value(schema_for!(QuestionUuid))?,
+        serde_json::to_value(schema_for!(RecordOrVersionUuid))?,
         serde_json::to_value(schema_for!(AuthTxUuid))?,
     ];
     let expected_string = serde_json::to_value(schema_for!(String))?;
@@ -733,42 +733,22 @@ fn validated_newtype_schemas_delegate_to_flat_primitives() -> anyhow::Result<()>
 }
 
 #[test]
-fn get_secret_supports_files_and_rejects_legacy_fields() -> anyhow::Result<()> {
-    let mut input = serde_json::json!({"id":DocumentUuid::now_v7()});
-    let file_id = FileUuid::now_v7().to_string();
-    let file: GetSecretInput =
-        serde_json::from_value(serde_json::json!({"id":input["id"],"file_id":file_id}))?;
-    assert!(file.target().is_ok());
-    let field: GetSecretInput =
-        serde_json::from_value(serde_json::json!({"id":input["id"],"key":" pin "}))?;
-    assert!(matches!(field.target()?, SecretTarget::Field(key) if key.as_str() == " pin "));
-    [
-        input.clone(),
-        serde_json::json!({"id":input["id"],"file_id":file_id,"key":"pin"}),
-        serde_json::json!({"id":input["id"],"file_id":"invalid"}),
-        serde_json::json!({"id":input["id"],"file_id":Uuid::nil().to_string()}),
-        serde_json::json!({"id":input["id"],"key":" "}),
-    ]
-    .into_iter()
-    .try_for_each(|invalid| {
-        assert!(
-            serde_json::from_value::<GetSecretInput>(invalid)?
-                .target()
-                .is_err()
-        );
-        anyhow::Ok(())
-    })?;
-    assert_eq!(file.file_id, Some(file_id));
-    assert!(file.key.is_none());
-    input["key"] = "door_code".into();
-    let parsed: GetSecretInput = serde_json::from_value(input.clone())?;
-    assert_eq!(parsed.key.as_deref(), Some("door_code"));
-    ["version", "external_key", "client_id", "trusted", "secret"]
+fn create_approval_link_takes_two_lists_and_nothing_else() -> anyhow::Result<()> {
+    let input = serde_json::json!({
+        "read_ids": ["00000000-0000-0000-0000-000000000001"],
+        "edit_ids": ["00000000-0000-0000-0000-000000000002"],
+        "reason": "prepare the tax return"
+    });
+    let parsed: CreateApprovalLinkInput = serde_json::from_value(input.clone())?;
+    assert_eq!(parsed.read_ids.as_ref().map(Vec::len), Some(1));
+    assert_eq!(parsed.edit_ids.as_ref().map(Vec::len), Some(1));
+    ["level", "agent_id", "client_id", "until", "trusted"]
         .into_iter()
         .for_each(|name| {
             let mut invalid = input.clone();
             invalid[name] = "fake".into();
-            assert!(serde_json::from_value::<GetSecretInput>(invalid).is_err());
+            assert!(serde_json::from_value::<CreateApprovalLinkInput>(invalid).is_err());
         });
+    assert!(serde_json::from_value::<CreateApprovalLinkInput>(serde_json::json!({})).is_err());
     Ok(())
 }

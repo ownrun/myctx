@@ -1,10 +1,13 @@
+pub mod approvals;
 pub mod documents;
 pub mod files;
-pub mod secrets;
+pub mod manage;
+pub mod save;
 pub mod sharing;
 pub mod sources;
 #[cfg(test)]
 mod tests;
+pub mod uploads;
 
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};

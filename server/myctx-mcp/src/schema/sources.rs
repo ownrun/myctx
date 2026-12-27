@@ -2,8 +2,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_types::{
-    DocumentUuid, EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity,
-    ImportEmailStatus, SourceKind, SourceName, SourceStatusFilter, SourceUuid, SyncMode,
+    EmailImportStatus, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, ImportEmailStatus,
+    RecordUuid, SourceKind, SourceName, SourceStatusFilter, SourceUuid, SyncMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub struct EmailSearchThreadMember {
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     pub matched: bool,
@@ -68,7 +68,7 @@ pub struct SourceSearchHit {
     pub external_key: Option<ExternalKey>,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,7 +187,7 @@ pub struct GetSourceDocumentOutput {
     pub body_truncated: bool,
     pub import_status: EmailImportStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub existing_document_id: Option<DocumentUuid>,
+    pub existing_document_id: Option<RecordUuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing_space: Option<String>,
     // IMAP fields
@@ -260,7 +260,7 @@ pub struct ImportSourceDocumentInput {
 pub struct ImportSourceDocumentOutput {
     pub kind: SourceKind,
     pub outcome: ImportEmailStatus,
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub space: String,
     pub title: String,
     pub external_key: ExternalKey,
@@ -268,7 +268,7 @@ pub struct ImportSourceDocumentOutput {
     pub external_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf_saved: Option<bool>,
-    pub attachments_saved: u32,
+    pub file_ids: Vec<RecordUuid>,
     pub link_added: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages_imported: Option<usize>,
