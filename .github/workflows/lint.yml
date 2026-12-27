@@ -21,13 +21,12 @@ jobs:
         run: python3 -B -m unittest discover -s .github/release
 
       # A maintained fork of actionlint. The original has had no release since March 2026.
-      - name: Check workflows and packaging scripts
-        run: |
-          curl -fsSL --retry 3 https://github.com/kjanat/actionlint/releases/download/v1.17.1/actionlint_1.17.1_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
-          echo "6bfe0f49f0e108b9b23732baf7de63bfa4d89174fa40f9cb98feb9676df3318f  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint"
-          shellcheck .github/release/*.sh examples/demo/run.sh examples/demo/preview/render.sh
+      # The commit of v1.17 names the image by its digest. The one of v1.17.1 does not.
+      - name: Check workflows
+        uses: kjanat/actionlint@1a9278318c43b72cdf644214128fb0786d210147 # v1.17
+
+      - name: Check packaging scripts
+        run: shellcheck .github/release/*.sh examples/demo/run.sh examples/demo/preview/render.sh
 
       - name: Install Biome
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
