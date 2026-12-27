@@ -158,10 +158,10 @@ sudo journalctl -u myctx -u myctx-worker -n 30 --no-pager
 Check [`CHANGELOG.md`](../CHANGELOG.md) and [releases](https://github.com/ownrun/myctx/releases) for migration notes first.
 
 1. [Back up](operations/backup-and-restore.md#back-up-the-instance); record the current tag and checksum or image digest.
-2. Stop `myctx` with its worker and clean-up, not PostgreSQL. On a host, run `sudo systemctl stop myctx myctx-worker myctx-gc.timer` and install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
+2. Stop `myctx` with its worker and clean-up, not PostgreSQL. On a host, run `sudo systemctl stop myctx myctx-worker myctx-gc.timer myctx-gc.service` and install the [verified binary](../SECURITY.md#verify-a-linux-binary). With Compose, update the checkout too, because `docker-compose.yml` can change between versions.
 
    ```sh
-   docker compose stop myctx worker gc # v0.1.10 and earlier have only myctx
+   docker compose stop myctx worker gc # From v0.1.10 or earlier: docker compose stop myctx
    git stash # puts your edits aside
    git fetch --depth 1 origin tag vX.Y.Z
    git checkout vX.Y.Z
