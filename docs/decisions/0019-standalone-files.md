@@ -19,8 +19,8 @@ document. This does not fit how people use files:
 
 ## 2. Decision
 
-**A document and a file are the same thing, an item, and are rows of one table.** Only what a
-version holds is different: a text or a stored file.
+**A document and a file are the same thing, an item, and are rows of one table.** Their versions are
+rows of one table too. Only what a version holds is different: a text or a stored file.
 
 | | Document | File |
 | --- | --- | --- |
@@ -236,12 +236,44 @@ each `/`.
 - Moving an item to another space changes who can see it, and stays a separate action for owners.
 - Search can be limited to a prefix and what is below it, and results show the prefix.
 
-### 2.6 Search by meaning
+### 2.6 Versions, pages and chunks
 
-Long texts are already cut into overlapping passages, and each passage has its own vector. This stays,
-and becomes the same for every item: the text of a document, the description of a file and the words
-read from its pages. A result shows the passage that matched. Sensitive items get vectors only from a
-model that runs on the same server, and assistants do not get matches from them.
+These are three different numbers. For example, `lease.pdf` was replaced once:
+
+```mermaid
+flowchart LR
+    accTitle: From an item to a chunk
+    accDescr: The file lease.pdf has two versions. Version 1 is replaced and has its own pages. Version 2 is current and has page 1, which is cut into two chunks, and page 2, which is one chunk. Search uses only the chunks of version 2.
+    I(["File:<br>lease.pdf"]) --> V1["Version 1<br>replaced"]
+    I --> V2["Version 2<br>current"]
+    V1 --> O["Its own pages<br>and chunks<br>(not searched)"]
+    V2 --> P1["Page 1"]
+    V2 --> P2["Page 2"]
+    P1 --> C1["Chunk 1"]
+    P1 --> C2["Chunk 2"]
+    P2 --> C3["Chunk 1"]
+    classDef file fill:#dcfce7,stroke:#15803d,color:#111827
+    classDef current fill:#15803d,stroke:#15803d,color:#ffffff
+    classDef old fill:#f3f4f6,stroke:#6b7280,color:#111827
+    class I file
+    class V2 current
+    class V1,O old
+    class P1,P2,C1,C2,C3 file
+```
+
+| Number | Counts | Changes when |
+| --- | --- | --- |
+| Version | How often the item was replaced or saved | Somebody replaces the file or saves the text |
+| Page | The pages inside one version of a file. A document has only page 0, its title and text. For a file, page 0 is its name and description | Never. A new version has its own pages |
+| Chunk | The pieces of one page, or of the title and text of an item. Each has one vector | The text it was cut from changes |
+
+- **Pages and chunks belong to a version, not to the item.** So a result always comes from exactly one
+  version, and an old chunk cannot be taken for a new one.
+- Search uses only the current version.
+- Long texts are cut into overlapping chunks already today. This stays, and becomes the same for
+  every item. A result shows the page and the chunk that matched.
+- Sensitive items get vectors only from a model that runs on the same server, and assistants do not
+  get matches from them.
 
 ### 2.7 Tables
 
@@ -251,15 +283,15 @@ the rules. The picture shows the important columns, not all of them.
 
 ```mermaid
 erDiagram
-    accTitle: Tables for items, sharing, versions, passages and contents
-    accDescr: All documents and files are rows of the table items, which holds title, text, place, sensitivity, archive and trash. People, circles, links and passages belong to an item. A document has document versions. A file has file versions, which point to stored contents.
+    accTitle: Tables for items, sharing, versions, chunks and contents
+    accDescr: All documents and files are rows of the table items, which holds title, text, place, sensitivity, archive and trash. People, circles and links belong to an item. An item has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
     items ||--o{ item_members : "shared with"
     items ||--o{ item_circles : "shared with"
     items ||--o{ item_links : "from and to"
-    items ||--o{ document_versions : "if a document"
-    items ||--o{ file_versions : "if a file"
-    items ||--o{ item_passages : "cut into"
-    blobs |o--o{ file_versions : "contents of"
+    items ||--|{ item_versions : "all versions"
+    blobs |o--o{ item_versions : "contents of a file"
+    item_versions ||--o{ item_pages : "if a file"
+    item_versions ||--o{ item_chunks : "cut into"
     items {
         uuid id PK
         text kind "document or file"
@@ -290,28 +322,26 @@ erDiagram
         uuid to_id FK
         text relation "attachment or another word"
     }
-    document_versions {
+    item_versions {
         uuid id PK "exact version"
         uuid item_id FK
         integer version "1, 2, 3"
-        text title
-        text body
+        text title "document only"
+        text body "document only"
+        text checksum FK "file only"
+        text mime_type "file only"
         timestamp replaced_at "empty means current"
         timestamp deleted_at "in the trash since"
     }
-    file_versions {
-        uuid id PK "exact version"
-        uuid item_id FK
-        integer version "1, 2, 3"
-        text checksum FK
-        text mime_type
-        timestamp replaced_at "empty means current"
-        timestamp deleted_at "in the trash since"
+    item_pages {
+        uuid version_id FK
+        integer page_no
+        text body "words on the page"
     }
-    item_passages {
-        uuid item_id FK
-        integer chunk_no "1, 2, 3"
-        integer page_no "in a file"
+    item_chunks {
+        uuid version_id FK
+        integer page_no "0 is the title and text"
+        integer chunk_no "piece of that page"
         real embedding "one vector"
     }
     blobs {
@@ -325,7 +355,7 @@ erDiagram
 | `items.id` | Sharing, links, place, sensitivity, archive and trash belong to it. They apply to all versions |
 | `items.kind` | Lists and tools that want only documents or only files filter by it. It never changes |
 | `items.prefix` | The place in the space. Only for sorting, so nothing is decided by this name |
-| `id` of a version | One exact version. An approval of an assistant points to it, so it ends with the next version |
+| `item_versions.id` | One exact version. Pages, chunks and the approvals of assistants point to it. An approval ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
 | `checksum` | Finds the stored contents. Files with the same contents share them |
@@ -337,9 +367,9 @@ Compared with today:
 | --- | --- |
 | `items` | `documents` with a new name, and a row for each file |
 | `item_members`, `item_circles`, `item_links` | The tables of documents with a new name |
-| `item_passages` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
-| `document_versions` | New. Earlier texts are in the change log today |
-| `file_versions` | Stays, and points to the item. The name and description move to `items` |
+| `item_versions` | `file_versions`, and a row for each version of a document. Earlier texts are in the change log today. The name and description of a file move to `items` |
+| `item_pages` | `file_pages` with a new name |
+| `item_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
 | `vault.entries`, `field_versions` | Go away |
 
 ## 3. Steps
@@ -353,7 +383,7 @@ lists.
 2. Files without a document, attaching, renaming and sharing one file, in the console and in MCP
    tools.
 3. Prefixes.
-4. Document versions in their own table.
+4. A row for each version of a document, in the table of versions.
 5. The trash and `myctx gc`, with a service in the Compose files.
 6. Sensitive documents.
 7. Move the fields into sensitive documents and remove them, also from the console and the MCP tools.
@@ -363,6 +393,8 @@ lists.
 - **A base table, and a table each for documents and files.** No column would be empty. But a file
   has a name, a description, tags and dates too, so little is left that differs, and every list needs
   a join.
+- **A table of versions for documents and one for files.** No column would be empty. But approvals,
+  chunks and the trash all point to one exact version, and each would need two columns for it.
 - **Turn a file into its own document when it is needed alone.** Needs no new access rules. But a
   file still cannot be on two documents, and a folder of scans becomes many empty documents.
 - **Attaching gives access.** Less to click, but adding a file to a shared document would show it
