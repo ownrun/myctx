@@ -1,7 +1,8 @@
 # Keep documents and files in one table
 
 **Proposed.** Nothing is built. It changes parts of
-[decision 0016](0016-vault-entries-and-versions.md).
+[decision 0016](0016-vault-entries-and-versions.md) and replaces the approvals per version and key of
+[decision 0005](0005-secret-read-approvals.md).
 
 ## 1. Context
 
@@ -452,7 +453,7 @@ Compared with today:
 | `record_texts`, `record_prefixes` | New. The current text is in `documents` today |
 | `record_pages` | `file_pages` with a new name |
 | `record_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
-| `approvals` | `secret_approvals`. It points to a record and not to a version, and has a level and an end |
+| `record_grants` | `secret_approvals`. A row is for a record and not for a version, and has a level and an end |
 | `blobs` | Stays as it is |
 | `vault.entries`, `field_versions` | Go away |
 
@@ -527,7 +528,7 @@ There are three levels, and each includes the one before it:
 | Level | The assistant can |
 | --- | --- |
 | **Find** | See title, prefix, tags and dates, and ask for more |
-| **Read** | Also get the current text or contents |
+| **Read** | Also get the text or contents, with the history |
 | **Edit** | Also change the text, title, tags, dates and prefix, replace a file, and attach |
 
 **Without asking**, an assistant has what the person sets for it once, on its page in the console:
@@ -551,14 +552,14 @@ person who works with ordinary records is never asked.
 
 The assistant asks for the level it needs. The person can give less.
 
-- **Changing a record does not end an approval.** It is for the record, not for a version: a new
-  version, another title or a replaced file are covered too.
+- **An approval is for the whole record, not for a version.** Another title, a new version or a
+  replaced file does not end it. It covers the earlier versions that the person can see too.
 - It ends when its time is over, when the person ends it, when the person or the assistant loses the
   record, when the record goes to the trash, or when an ordinary record becomes sensitive.
 - An approval counts for one assistant of one person. It never gives more than the person has. To
   edit, the sign-in must allow writing too.
-- An assistant gets only the current version of a sensitive record, as today. A password that was
-  removed stays in the history of the console.
+- So a password that was removed from the text is still in the history, and an approved assistant can
+  read it there. Who does not want that deletes the earlier version.
 - Sharing, moving, archiving and deleting are not part of **Edit**. An assistant can never make a
   record ordinary.
 - Every edit of a text or of contents makes a version, so the person can go back.
