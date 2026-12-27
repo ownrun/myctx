@@ -52,7 +52,7 @@ The web console uses the full permissions of the signed-in person. For example, 
 
 ### 3.1 Limit one assistant
 
-Open **Agents** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
+Open **Assistants** and choose an assistant. If it is missing, run `orient` in that assistant and refresh. **Sign-in and permissions** shows the provider, client ID and permissions on tokens seen by myctx that have yet to expire. A token can be revoked sooner. Run `orient` to check the current chat's `effective_scopes`.
 
 1. Choose **Edit access**. Under **What it may do without asking**, pick a level for ordinary documents and one for ordinary files. **Find** shows only that something exists, with its title and tags. **Read** opens it. **Edit** also changes it. A level that its sign-in does not allow cannot be chosen.
 2. To show it only a part of your records, choose **Only selected documents, files and circles** and select them. Everything that is shared with a selected circle is included, also later. The files of a selected document are not, so select them too. An empty selection blocks everything.
@@ -62,7 +62,7 @@ Open **Agents** and choose an assistant. If it is missing, run `orient` in that 
 
 A selection never gives the assistant more access than you have. It can still edit what is selected if its level allows it, and add files to a selected document. Creating documents, changing sharing and using external sources are disabled while a selection is in effect. Copies and earlier answers stay with those who have them.
 
-Turn on **Limit new agents** to start every agent that connects for the first time with an empty selection. It finds nothing until you select something for it. Agents that already connected keep their access.
+Turn on **Limit new assistants** to start every assistant that connects for the first time with an empty selection. It finds nothing until you select something for it. Assistants that already connected keep their access.
 
 Limits apply across devices using the same sign-in and client registration. Use **Rename** for a label you recognize. A new registration starts with its own sign-in permissions. **Unidentified apps** share one limit per sign-in, and an approval for them lasts 10 minutes at most.
 
@@ -163,7 +163,7 @@ The database does not encrypt sensitive text. The [security policy](../SECURITY.
 
 ### 4.3 Let an assistant open or change it
 
-Ask your assistant to use the record. It returns a link with a question, such as **Pi asks for 2 records**. You can also open **Agents**, where a number shows how many questions wait. Check the assistant and the records, then choose:
+Ask your assistant to use the record. It returns a link with a question, such as **Pi asks for 2 records**. You can also open **Assistants**, where a number shows how many questions wait. Check the assistant and the records, then choose:
 
 - **It may:** only read, or read and edit. You can allow editing only if you can edit the record yourself.
 - **For:** 10 minutes, one day, or until you end it.
@@ -174,7 +174,7 @@ An approval ends when its time is over, when you end it, when you lose access to
 
 An assistant also asks this way for ordinary records if its [level](#agent-access) is too low.
 
-**Agents** lists your assistants and **Recently used approvals**. An assistant's page shows everything you allowed it to open and what you did not allow. **End** stops one approval, **End all** all of them. What the assistant has read already stays in its chat, and open questions stay open.
+**Assistants** lists your assistants and **Recently used approvals**. An assistant's page shows everything you allowed it to open and what you did not allow. **End** stops one approval, **End all** all of them. What the assistant has read already stays in its chat, and open questions stay open.
 
 Two assistants that report the same name get different defaults, such as **Pi** and **Pi 2**. Open **Sign-in and permissions** to check the client ID and provider. Choose **Rename** to give an assistant a name you recognize. Names are private to your account and do not change access. **Forget** removes an assistant that you no longer use, once it has no valid tokens, limits, questions or approvals left. The history stays.
 

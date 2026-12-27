@@ -166,7 +166,7 @@ async fn sources_settings_consumes_draft_setup_link_connects_paperless_ngx_and_d
         .await?;
     let stripped_url = Url::parse(&page.url().await?)?;
     assert_eq!(stripped_url.query_pairs().find(|(k, _)| k == "draft"), None);
-    page.get_by_text("Pre-filled by your AI agent")
+    page.get_by_text("Pre-filled by your assistant")
         .wait_for()
         .await?;
     let sources_url = Url::parse(&page.url().await?)?;

@@ -267,7 +267,7 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
         ConsoleRoute::Settings(s) => match s.tab {
             SettingsTab::Account => "Account".to_string(),
             SettingsTab::Sources => "Connectors".to_string(),
-            SettingsTab::Agents => "Agents".to_string(),
+            SettingsTab::Agents => "Assistants".to_string(),
         },
         ConsoleRoute::Document { .. } => "Document".to_string(),
     });

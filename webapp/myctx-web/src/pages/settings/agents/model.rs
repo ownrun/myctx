@@ -104,9 +104,9 @@ pub(super) fn active_agent_scopes(agent: &AgentView, now_ms: f64) -> HashSet<Aut
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(super) enum EditSaveError {
-    #[error("Not currently editing agent access.")]
+    #[error("Access is not being edited.")]
     NotEditing,
-    #[error("Agent is no longer available. Refresh and try again.")]
+    #[error("Assistant is no longer available. Refresh and try again.")]
     Unavailable,
     #[error("Access changed in another session. Refresh and review before saving.")]
     Stale,

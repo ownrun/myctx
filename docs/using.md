@@ -31,7 +31,7 @@ Ask the question again. The answer should now be yes. If two agents edit the sam
 
 ## 2. Share only the decision
 
-[Give someone read access](sharing.md#share-one-note) to **CSV export**. They can ask their own agent about the current decision. Keep private evidence, such as a customer email, in a separate document or as a file. Neither a [link](sharing.md#links-and-visibility) nor an [attached file](sharing.md#files) gives them access to it.
+[Give someone read access](sharing.md#share-one-note) to **CSV export**. They can ask their own assistant about the current decision. Keep private evidence, such as a customer email, in a separate document or as a file. Neither a [link](sharing.md#links-and-visibility) nor an [attached file](sharing.md#files) gives them access to it.
 
 <a name="2-document-structured-context-and-renewals"></a>
 <a name="document-and-structured-context"></a>
@@ -64,7 +64,7 @@ Under **Versions** you can open the earlier versions you can see. Writers can ch
 <a name="5-optional-email-or-paperless-ngx-invoice-to-searchable-pdf-page"></a>
 <a name="import"></a>
 
-**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your agent for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
+**From email or Paperless-ngx**, first [enable connectors](operations.md#enable-imap-or-paperless-ngx). Open **Settings > Connectors > Add connector** or ask your assistant for a single-use setup link. Keep credentials out of chat. Check the destination space. Paperless can supply searchable text even when you keep the PDF in Paperless. New replies are added to an already imported thread only when everyone who can read that document can also read the destination you chose. The import must also include every message the document already holds. Otherwise nothing changes and you can import the new messages one at a time.
 
 <a name="find-a-source"></a>
 <a name="4-make-a-note-easier-to-find"></a>

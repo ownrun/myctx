@@ -1013,7 +1013,7 @@ impl ConsoleRoute {
             Self::Settings(SettingsRoute {
                 tab: SettingsTab::Agents,
                 ..
-            }) => "Agents".to_string(),
+            }) => "Assistants".to_string(),
         }
     }
 }

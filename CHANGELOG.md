@@ -28,7 +28,7 @@ Documents and files are now managed the same way. A file has its own readers and
 - An approval covers the whole record, also after it changes. Before, each change ended it.
 - For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**.
 - An assistant can never share, move, archive or delete something sensitive, or make it ordinary.
-- **Agents** shows everything an assistant is allowed to open, what you denied, and what it opened last.
+- **Assistants** (before: **Agents**) shows everything an assistant is allowed to open, what you denied, and what it opened last.
 
 <a name="secrets"></a>
 <a name="secret-fields"></a>

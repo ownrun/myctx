@@ -106,7 +106,7 @@ What is the door code in "Studio key"? Use myctx.
 Ask me for approval if you need it, and wait until I tell you to go on.
 ```
 
-It finds the note but not the code, and shows a link. Open it, keep **Only read** and **10 minutes**, and choose **Allow**. Tell the assistant to go on. It answers **DEMO-4826**. After 10 minutes, or after **End** on the assistant's page under **Agents**, a new question is needed.
+It finds the note but not the code, and shows a link. Open it, keep **Only read** and **10 minutes**, and choose **Allow**. Tell the assistant to go on. It answers **DEMO-4826**. After 10 minutes, or after **End** on the assistant's page under **Assistants**, a new question is needed.
 
 Delete the note when done.
 

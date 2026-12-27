@@ -525,7 +525,7 @@ Nothing starts a paused time again: one day stays one day.
 
 ## 6. Assistants
 
-An assistant acts for one person and never gets more than that person has. Three things narrow it: the scopes on its token, what the person sets under **Agents**, and the person's own role.
+An assistant acts for one person and never gets more than that person has. Three things narrow it: the scopes on its token, what the person sets under **Assistants**, and the person's own role.
 
 ### 6.1 Scopes
 
@@ -567,13 +567,13 @@ An assistant is recognized by the account, the provider, the provider's ID for t
 | Limit | Effect | Enforced by |
 | --- | --- | --- |
 | New assistant | Level Edit for both kinds, as far as its scopes go, and no selection. Sensitive records need an approval from the start | Function |
-| **Limit new agents** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
+| **Limit new assistants** on | An assistant that connects for the first time starts with an empty selection. Known assistants keep their limits | Function |
 | Level **Find** or **Read** | See [above](#levels). It cannot share or move records of that kind, and needs Edit for both to manage circles | Row rule and function |
 | **Only selected documents, files and circles** | Finds only those. Loses `sharing:write` | Row rule and function |
 | | Loses `sources:read` and `sources:write` | Function works out the scopes. Row rules apply them |
 | | Cannot create documents or circles. It can add a file only to a document in its selection. The new file joins the selection | Row rule and function |
 | Changing the levels, limits or the name | Only the person, in the console | Grant, row rule and function |
-| Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new agents** is on | Function |
+| Forgetting an assistant | Only the person, and only if it has no limits, open questions, denials, approvals or valid tokens left. An empty selection does not count while **Limit new assistants** is on | Function |
 
 - The files of a selected document are not selected with it. The console offers to add them.
 - Within its selection, a limited assistant can still edit, link, archive and restore with the person's role. That is the person's strongest role, also when it comes from a circle that is not selected.

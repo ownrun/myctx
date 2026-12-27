@@ -321,7 +321,7 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
     let files = page.locator(".agent-levels fieldset").filter_has_text("Ordinary files");
     assert!(files.get_by_label("Read").is_checked().await?);
     files.get_by_label("Read").press("ArrowLeft").await?;
-    page.get_by_text("Agent access updated.").wait_for().await?;
+    page.get_by_text("Access updated.").wait_for().await?;
     assert_eq!(agent.lock().await.files, RecordLevel::Find);
     // The focus stays, so the next key works too.
     page.keyboard().press("ArrowRight").await?;
@@ -347,7 +347,12 @@ async fn the_levels_of_an_assistant_are_saved_at_once_and_with_the_keyboard() ->
     documents.get_by_label("Read").click().await?;
     page.get_by_text("Access changed.").wait_for().await?;
     assert_eq!(agent.lock().await.documents, RecordLevel::Find);
-    assert!(documents.get_by_label("Find").is_checked().await?);
+    // The message comes before the page has loaded the levels again.
+    documents
+        .locator("label:has(input:checked)")
+        .filter_has_text("Find")
+        .wait_for()
+        .await?;
     page.close().await
 }
 

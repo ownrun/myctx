@@ -237,7 +237,7 @@ fn activity_says_what_happened_to_a_record_and_hides_what_is_gone() -> anyhow::R
     assert_eq!(sentence("secret.always", unnamed)?, "Allowed an assistant to read a record");
     assert_eq!(
         sentence("agent.default", serde_json::json!({"selected_only": true}))?,
-        "New agents now start without access"
+        "New assistants now start without access"
     );
     Ok(())
 }

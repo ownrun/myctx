@@ -543,7 +543,7 @@ pub(super) fn PrimaryRail(
                     >
                         <span class="rail-nav-left">
                             <Icon name=IconName::Shield size=IconSize::Sm />
-                            <span class="rail-nav-label">"Agents"</span>
+                            <span class="rail-nav-label">"Assistants"</span>
                         </span>
                         <Show when=move || state.open_question_count.get() != 0>
                             <span

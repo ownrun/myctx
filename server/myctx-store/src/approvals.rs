@@ -648,7 +648,7 @@ pub async fn forget_agent(
                     .map_err(AppError::from_sqlx)?;
                 if !removed {
                     return Err(AppError::Conflict(
-                        "Agent changed. Refresh and review its access.".into(),
+                        "Assistant changed. Refresh and review its access.".into(),
                     ));
                 }
                 Ok(())
@@ -683,7 +683,7 @@ pub async fn name_agent(
             .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
             if result.rows_affected() != 1 {
                 return Err(AppError::Conflict(
-                    "This name is already in use or the agent is unavailable.".into(),
+                    "This name is already in use or the assistant is unavailable.".into(),
                 ));
             }
             Ok(())

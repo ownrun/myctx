@@ -108,7 +108,7 @@ pub fn TrashView(
                     <ConfirmModal
                         spec=ConfirmDialogSpec {
                             title: format!("Delete \"{what}\" for good?"),
-                            body: "Nobody can open or restore it afterwards. Backups keep a copy until they expire, and people or agents may have copied it. A password that leaked must still be changed.".to_string(),
+                            body: "Nobody can open or restore it afterwards. Backups keep a copy until they expire, and people or assistants may have copied it. A password that leaked must still be changed.".to_string(),
                             confirm_label: "Delete now".to_string(),
                             danger: true,
                         }

@@ -145,14 +145,14 @@ The agent should return `DEMO-maple-42` and nothing from **Router**. It cannot a
 
 In a fresh chat with the same client and account, ask for the Wi-Fi password again. It should work without a question, because you allowed the whole note for a day, also on [other devices](../../../docs/sharing.md#vault-access-and-attachments).
 
-Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and open **All approvals**. End the one for **Home Wi-Fi**. Request a fresh read in a new chat. Expect another review link.
+Open [Assistants](http://localhost:8090/?tab=agents), choose the assistant and open **All approvals**. End the one for **Home Wi-Fi**. Request a fresh read in a new chat. Expect another review link.
 
 </details>
 
 <details>
 <summary>Optional exercise with record limits</summary>
 
-Open [Agents](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents, files and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents and files that you can access** after the test.
+Open [Assistants](http://localhost:8090/?tab=agents), choose the assistant and select **Edit access**. Select **Only selected documents, files and circles**, check **Home Wi-Fi** and save. In a fresh chat, ask for a new search for **Studio access**. The assistant should no longer find it. You can restore **All documents and files that you can access** after the test.
 
 </details>
 

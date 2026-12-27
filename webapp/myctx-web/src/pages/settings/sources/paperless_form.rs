@@ -209,7 +209,7 @@ pub(super) fn PaperlessSourceEditor(
                     <div class="flash paperless-editor-flash" role="status">
                         <span class="flash-content">
                             <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
-                            <span>"Pre-filled by your AI agent. Enter your API token to save."</span>
+                            <span>"Pre-filled by your assistant. Enter your API token to save."</span>
                         </span>
                         <button
                             type="button"
@@ -274,7 +274,7 @@ pub(super) fn PaperlessSourceEditor(
                             prop:value=move || api_token.get()
                             on:input=move |ev| set_api_token.set(event_target_value(&ev))
                         />
-                        <p class="hint">"Encrypted; hidden from AI agents."</p>
+                        <p class="hint">"Encrypted; hidden from assistants."</p>
                     </div>
 
                     <div class="paperless-field-grid">

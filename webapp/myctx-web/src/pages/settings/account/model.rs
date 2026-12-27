@@ -191,8 +191,8 @@ fn format_agent_activity(action: &str, details: &serde_json::Value) -> Option<St
         "secret.read" => format!("{agent} read {record}"),
         "agent.access" => format!("Changed the access of {agent}"),
         "agent.default" => match details.get("selected_only").and_then(serde_json::Value::as_bool) {
-            Some(true) => "New agents now start without access".to_string(),
-            _ => "New agents no longer start without access".to_string(),
+            Some(true) => "New assistants now start without access".to_string(),
+            _ => "New assistants no longer start without access".to_string(),
         },
         _ => return None,
     };

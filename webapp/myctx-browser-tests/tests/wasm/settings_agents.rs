@@ -287,7 +287,7 @@ async fn settings_agents_tab_uses_canonical_permalink_and_keeps_circle_and_direc
 
     page.goto(&env.url("/?tab=agents")).await?;
     page.locator(".canvas-topbar")
-        .get_by_text(NameMatch::exact("Agents"))
+        .get_by_text(NameMatch::exact("Assistants"))
         .wait_for()
         .await?;
     page.get_by_role("link", Some(NameMatch::contains("Research Bot")))
@@ -371,7 +371,7 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
         .click()
         .await?;
 
-    page.get_by_text("Agent access updated.").wait_for().await?;
+    page.get_by_text("Access updated.").wait_for().await?;
     let recorded_puts = routes.put_checks.lock().await.clone();
     assert_eq!(recorded_puts, vec![("PUT".to_string(), true, Some(3), 3)]);
     let recorded_payload = routes.saved_payload.lock().await.clone();
@@ -427,7 +427,7 @@ async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_di
     // Switch while Connected Bot's browse GET is STILL stalled to disconnected Offline Bot:
     // `Edit access` on Offline Bot must NOT stay stranded disabled!
     page.locator(".canvas-topbar")
-        .get_by_role("link", Some(NameMatch::exact("Agents")))
+        .get_by_role("link", Some(NameMatch::exact("Assistants")))
         .click()
         .await?;
     page.get_by_role("link", Some(NameMatch::contains("Offline Bot")))
@@ -438,7 +438,7 @@ async fn settings_agents_tab_clears_browse_loading_on_disconnected_switch_and_di
     assert!(!edit_btn.is_disabled().await?);
 
     // Delayed directory refresh must disable Edit access until refresh completes.
-    page.get_by_role("button", Some(NameMatch::contains("Refresh agents")))
+    page.get_by_role("button", Some(NameMatch::contains("Refresh assistants")))
         .click()
         .await?;
     assert!(edit_btn.is_disabled().await?);
@@ -572,10 +572,10 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
     .await?;
 
     page.goto(&env.url("/?tab=agents")).await?;
-    page.locator("[aria-label='Limit new agents'][aria-checked='false']:enabled")
+    page.locator("[aria-label='Limit new assistants'][aria-checked='false']:enabled")
         .click()
         .await?;
-    page.locator("[aria-label='Limit new agents'][aria-checked='true']")
+    page.locator("[aria-label='Limit new assistants'][aria-checked='true']")
         .wait_for()
         .await?;
     assert!(saved.load(Ordering::Acquire));

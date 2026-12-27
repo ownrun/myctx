@@ -28,7 +28,7 @@
 | Try myctx with fictional data | [Run the local demo](../examples/integrations/rauthy-external-as/README.md) |
 | Use an existing server | [Connect my agent](agent-setup.md) |
 | Save, find and share notes | [Use myctx across chats](using.md) |
-| See or limit what an assistant can access | [Agents](sharing.md#agent-access) |
+| See or limit what an assistant can access | [Assistants](sharing.md#agent-access) |
 | Keep a password, and let an assistant ask for it | [Sensitive notes and files](using.md#keep-a-password) |
 | Delete something, or get it back | [Trash](using.md#delete-and-restore) |
 | Check who can do what, and what enforces it | [Permissions reference](permissions.md) |

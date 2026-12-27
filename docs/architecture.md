@@ -61,7 +61,7 @@ Roles: [`database/sql/setup.sql`](../database/sql/setup.sql). Policies and grant
 
 ### 2.1 OAuth scopes
 
-[Agents](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
+[Assistants](sharing.md#agent-access) narrows the scopes granted at sign-in. The server binds an identifier derived from the account, verified issuer, subject and OAuth client ID to database transactions, including file capabilities. PostgreSQL intersects the selection with live document permissions. Stored scope observations inform the console only. Each request uses the permissions on its own token.
 
 `context:*` is for documents and `vault:*` for files. Write requires read in the same domain and sharing requires context read.
 

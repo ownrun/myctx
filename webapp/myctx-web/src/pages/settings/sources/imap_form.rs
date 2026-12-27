@@ -503,7 +503,7 @@ pub(super) fn ImapSourceEditor(
                     <div class="flash" role="status">
                         <span class="flash-content">
                             <span class="flash-icon"><Icon name=IconName::Key size=IconSize::Sm /></span>
-                            <span>"Pre-filled by your AI agent. Enter your password to save."</span>
+                            <span>"Pre-filled by your assistant. Enter your password to save."</span>
                         </span>
                         <button
                             type="button"
@@ -729,7 +729,7 @@ pub(super) fn ImapSourceEditor(
                         <p class="security-note">
                             <span class="security-note-icon"><Icon name=IconName::Lock size=IconSize::Sm /></span>
                             <span>
-                                "Encrypted; hidden from AI agents. Read-only sync into "
+                                "Encrypted; hidden from assistants. Read-only sync into "
                                 <code>{target_space.into_inner()}</code>"."
                             </span>
                         </p>

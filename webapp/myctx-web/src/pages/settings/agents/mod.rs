@@ -391,7 +391,7 @@ pub fn AgentsSettingsView(
                         load_agents();
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Renamed agent to \"{next_name}\"."
+                        "Renamed assistant to \"{next_name}\"."
                     )));
                 }
                 Err(err) => {
@@ -404,7 +404,7 @@ pub fn AgentsSettingsView(
                         let _ = set_action_error.try_set(Some(err.message));
                     } else {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Could not rename agent: {}",
+                            "Could not rename assistant: {}",
                             err.message
                         )));
                     }
@@ -481,7 +481,7 @@ pub fn AgentsSettingsView(
                         let _ = on_unsaved.try_run(false);
                         load_agents();
                     }
-                    let _ = on_flash.try_run(FlashMessage::ok("Agent access updated."));
+                    let _ = on_flash.try_run(FlashMessage::ok("Access updated."));
                 }
                 Err(err) => {
                     if is_auth_redirect_error(&err) {
@@ -498,7 +498,7 @@ pub fn AgentsSettingsView(
                         let _ = set_action_error.try_set(Some(err.message));
                     } else {
                         let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Could not update agent access: {}",
+                            "Could not update the access: {}",
                             err.message
                         )));
                     }
@@ -535,7 +535,7 @@ pub fn AgentsSettingsView(
                         load_agents();
                     }
                     let _ = on_flash.try_run(FlashMessage::ok(format!(
-                        "Forgot saved agent name \"{}\".",
+                        "Forgot the assistant \"{}\".",
                         pending.label
                     )));
                 }
@@ -547,7 +547,7 @@ pub fn AgentsSettingsView(
                             load_agents();
                         }
                         let _ = on_flash.try_run(FlashMessage::err(format!(
-                            "Could not forget agent: {}",
+                            "Could not forget assistant: {}",
                             err.message
                         )));
                     }
@@ -621,7 +621,7 @@ pub fn AgentsSettingsView(
                     <form class="row" on:submit=on_rename_submit>
                         <input
                             type="text"
-                            aria-label="Agent name"
+                            aria-label="Assistant name"
                             maxlength="80"
                             disabled=move || saving.get()
                             prop:value=move || rename_value.get()
@@ -680,7 +680,7 @@ pub fn AgentsSettingsView(
                                                     .find(|a| a.id == sel_id)
                                                     .map(display_agent_name)
                                             })
-                                            .unwrap_or_else(|| "Agent".to_string());
+                                            .unwrap_or_else(|| "Assistant".to_string());
                                         view! {
                                             <>
                                                 <a
@@ -693,7 +693,7 @@ pub fn AgentsSettingsView(
                                                         let _ = on_select_route.try_run(SettingsRoute::agents(None));
                                                     }
                                                 >
-                                                    "Agents"
+                                                    "Assistants"
                                                 </a>
                                                 <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
                                                 <span class="topbar-crumb-title">{crumb_name}</span>
@@ -701,7 +701,7 @@ pub fn AgentsSettingsView(
                                         }.into_any()
                                     }
                                     None => view! {
-                                        <span class="topbar-title-crumb">"Agents"</span>
+                                        <span class="topbar-title-crumb">"Assistants"</span>
                                     }.into_any(),
                                 }}
                             </nav>
@@ -715,7 +715,7 @@ pub fn AgentsSettingsView(
                             <button
                                 type="button"
                                 class="rail-icon-btn"
-                                aria-label="Refresh agents"
+                                aria-label="Refresh assistants"
                                 title="Refresh"
                                 disabled=move || loading.get() || saving.get()
                                 on:click=move |_| load_agents()
@@ -741,13 +741,13 @@ pub fn AgentsSettingsView(
                                         let _ = on_select_route.try_run(SettingsRoute::agents(None));
                                     }
                                 >
-                                    "All agents"
+                                    "All assistants"
                                 </a>
                             }.into_any()
                         } else {
                             view! {
                                 <div class="heading-copy">
-                                    <h1>"Agents"</h1>
+                                    <h1>"Assistants"</h1>
                                 </div>
                             }.into_any()
                         }}
@@ -766,7 +766,7 @@ pub fn AgentsSettingsView(
 
                 {move || load_error.get().map(|err| view! {
                     <FlashError
-                        message=format!("Could not load agents: {}", err.message)
+                        message=format!("Could not load assistants: {}", err.message)
                         on_retry=Callback::new(move |()| {
                             if !loading.get_untracked() && !saving.get_untracked() {
                                 load_agents();
@@ -818,7 +818,7 @@ pub fn AgentsSettingsView(
 
                 {move || selected_agent_id.get().is_none().then(|| inactive_error.get().map(|msg| view! {
                     <FlashError
-                        message=format!("Could not load saved agent names: {msg}")
+                        message=format!("Could not load the inactive assistants: {msg}")
                         on_retry=Callback::new(move |()| {
                             if !loading.get_untracked() && !saving.get_untracked() {
                                 load_agents();
@@ -877,7 +877,7 @@ pub fn AgentsSettingsView(
                             set_saving
                             disabled=Signal::derive(move || editing.get() || loading.get())
                             on_saved=Callback::new(move |()| {
-                                let _ = on_flash.try_run(FlashMessage::ok("Agent access updated."));
+                                let _ = on_flash.try_run(FlashMessage::ok("Access updated."));
                             })
                             on_failed=Callback::new(move |err: ApiClientError| {
                                 if is_auth_redirect_error(&err) {
@@ -910,7 +910,7 @@ pub fn AgentsSettingsView(
                                 view! { <LoadingBox message="Loading access..." /> }.into_any()
                             } else {
                                 view! {
-                                    <EmptyState title="Agent unavailable" />
+                                    <EmptyState title="Assistant unavailable" />
                                 }.into_any()
                             };
                         };
@@ -1487,7 +1487,7 @@ pub fn AgentsSettingsView(
                                             <InlineFilterInput
                                                 value=Signal::derive(move || dir_query.get())
                                                 placeholder=Signal::stored("Filter...".to_string())
-                                                aria_label=Signal::stored("Filter agents".to_string())
+                                                aria_label=Signal::stored("Filter assistants".to_string())
                                                 wrap_class="collection-search-wrap agents-filter-wrap"
                                                 on_input=Callback::new(move |val| set_dir_query.set(val))
                                                 on_clear=Callback::new(move |()| set_dir_query.set(String::new()))
@@ -1496,7 +1496,7 @@ pub fn AgentsSettingsView(
                                         <table>
                                             <thead>
                                                 <tr>
-                                                    <th>"Agent"</th>
+                                                    <th>"Assistant"</th>
                                                     <th>"Access"</th>
                                                     <th class="wide">"Last seen"</th>
                                                 </tr>
@@ -1582,7 +1582,7 @@ pub fn AgentsSettingsView(
                                             </tbody>
                                         </table>
                                         {move || filtered_agents.with(Vec::is_empty).then(|| view! {
-                                            <EmptyState title="No matching agents.">
+                                            <EmptyState title="No matching assistants.">
                                                 <button
                                                     type="button"
                                                     class="btn btn-sm"
@@ -1596,7 +1596,7 @@ pub fn AgentsSettingsView(
                                 }.into_any()
                             } else if !loading.get() && load_error.get().is_none() {
                                 view! {
-                                    <EmptyState title="No agents yet" />
+                                    <EmptyState title="No assistants yet" />
                                 }.into_any()
                             } else {
                                 ().into_any()

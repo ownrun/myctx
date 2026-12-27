@@ -132,7 +132,7 @@ fn build_nav_targets(
 
     targets.push(NavTarget {
         key: "nav:agents".to_string(),
-        label: "Agents".to_string(),
+        label: "Assistants".to_string(),
         keywords: "agents assistants ai access mcp clients permissions tokens approvals questions"
             .to_string(),
         badge: None,
