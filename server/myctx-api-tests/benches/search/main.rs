@@ -26,10 +26,10 @@ const SCOPES: &str = "context:read vault:read";
 
 #[derive(Clone, Copy, Debug)]
 enum Client {
-    /// A Console page. The query is the end of its URL.
+    /// A Console page. The query is the end of its URL, where FIRST is the ID of the first document.
     Console,
     Mcp,
-    /// The owner's MCP client, limited to 16 documents.
+    /// The owner's MCP client, limited to 16 documents and their files.
     Selected,
     /// Another user with circle and direct grants.
     Shared,
@@ -47,18 +47,18 @@ const MODES: &[(&str, &[Case])] = &[
             (Console, "documents?q=repo+review", 30, "fts"),
             (Mcp, "repo review", 10, "fts"),
             (Selected, "repo review", 6, "fts"),
-            (Console, "documents?q=log", 5, "file"),
-            (Console, "documents?q=boarding", 30, "secret_file"),
+            (Console, "files?q=log", 15, ""),
+            (Console, "files?q=boarding", 30, ""),
             (Console, "documents", 30, ""),
             (
                 Console,
-                "documents/00000000-0000-0000-0000-000000000001/relations",
+                "records/FIRST/relations",
                 12,
                 "",
             ),
             (Console, "files?q=moonquartz", 1, ""),
             (Console, "overview", 7, ""),
-            (Shared, "moonquartz", 1, "file"),
+            (Shared, "moonquartz", 1, "page"),
             (Mcp, "xylophonicvoid", 0, ""),
             (Save, "Long note", 0, ""),
         ],
@@ -67,7 +67,7 @@ const MODES: &[(&str, &[Case])] = &[
         "fallback",
         &[
             (Mcp, "nebula", 10, "semantic"),
-            (Mcp, "quasar", 1, "semantic"),
+            (Mcp, "quasar", 3, "semantic"),
         ],
     ),
     (
@@ -222,6 +222,14 @@ async fn load(env: &TestServer, model: &str, docs: i32) -> Result<()> {
 async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Result<[f64; 3]> {
     let &(client, query, hits, kind) = case;
     let web = env.alice_web().await?;
+    let first: Uuid =
+        sqlx::query_scalar("SELECT id FROM context.records WHERE title='Field journal 1'")
+            .fetch_one(&env.ephemeral_admin_pool)
+            .await?;
+    let path = format!(
+        "/api/content/{}",
+        query.replace("FIRST", &first.to_string())
+    );
     let token = match client {
         Console => None,
         Mcp => Some(env.mint_jwt_with_scopes("rauthy-sub-alice", SCOPES)?),
@@ -249,7 +257,7 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
             env.tool_ok(jwt, "search_documents", json!({"query":query}))
                 .await
         }
-        None => web.get_json(&format!("/api/content/{query}")).await,
+        None => web.get_json(&path).await,
     };
     for _ in 0..3 {
         let page = request().await?;
@@ -268,8 +276,8 @@ async fn measure(env: &TestServer, mode: &str, case: &Case, samples: u32) -> Res
         // Files never contain the hybrid query's terms. Without this, a failed
         // semantic branch would fall back to keywords and look like a speedup.
         anyhow::ensure!(
-            mode != "hybrid" || docs.iter().any(|d| d["matches"][0].is_object()),
-            "no semantic file match"
+            mode != "hybrid" || docs.iter().any(|d| d["match_type"] == "semantic"),
+            "no semantic match"
         );
     }
     let before = blocks(&env.ephemeral_admin_pool).await?;
@@ -316,15 +324,17 @@ async fn selected_client(env: &TestServer, web: &WebClient<'_>) -> Result<String
         .as_array()
         .and_then(|rows| rows.iter().find(|a| a["client"] == "bench-selected"))
         .context("missing MCP client")?;
-    let documents: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM context.records WHERE title LIKE 'Field%' ORDER BY id LIMIT 16",
+    let records: Vec<Uuid> = sqlx::query_scalar(
+        "WITH documents AS (SELECT id FROM context.records WHERE title LIKE 'Field%' ORDER BY id LIMIT 16)
+         SELECT id FROM documents
+         UNION ALL SELECT to_id FROM context.record_links JOIN documents ON from_id = id",
     )
     .fetch_all(&env.ephemeral_admin_pool)
     .await?;
     web.put_status(
         &format!("/api/agents/{}", json_str(agent, "id")?),
-        json!({"revision":agent["revision"],"selected":true,"files":true,
-               "documents":documents,"circles":[]}),
+        json!({"revision":agent["revision"],"selected":true,"documents":"read","files":"read",
+               "records":records,"circles":[]}),
         StatusCode::OK,
     )
     .await?;

@@ -21,7 +21,7 @@ If it does not compile there, the base revision runs its own benchmark.
 Start it manually after other changes or to try another size.
 
 The [fixture](search/fixture.sql) owns the data. Most documents have few
-files and a small tail holds most attachments and long extracted pages.
+files and a small tail holds most attached files and long extracted pages.
 The encoder is a local stub, so results exclude provider latency and say
 nothing about relevance.
 
