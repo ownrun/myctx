@@ -813,23 +813,30 @@ SELECT
   f.record_id
 FROM follows f JOIN vault.agent_documents a USING (document_id);
 
--- Until now people could use the word "attachment" between documents. If two have the new word as well, keep
--- one link, with its note.
+-- Until now people could use the word "attachment" between documents. If two have the new word as well, both
+-- links stay, and this one gets a number.
 INSERT INTO context.record_links (from_id, to_id, relation, note, created_by, created_at)
-WITH renamed AS (
-  SELECT
-    from_id,
-    to_id,
-    CASE relation WHEN 'attachment' THEN 'attached_document' ELSE relation END AS relation,
-    note,
-    created_by,
-    created_at
-  FROM context.document_links
-)
-
-SELECT DISTINCT ON (from_id, to_id, relation) *
-FROM renamed
-ORDER BY from_id, to_id, relation, note = '', created_at;
+SELECT
+  l.from_id,
+  l.to_id,
+  CASE l.relation WHEN 'attachment' THEN (
+    SELECT w.word FROM (
+      SELECT
+        n,
+        'attached_document' || coalesce('_' || nullif(n, 1), '') AS word
+      FROM generate_series(1, 1000) n
+    ) w
+    WHERE
+      NOT EXISTS (
+        SELECT FROM context.document_links o
+        WHERE (o.from_id, o.to_id, o.relation) = (l.from_id, l.to_id, w.word)
+      )
+    ORDER BY w.n LIMIT 1
+  ) ELSE l.relation END,
+  l.note,
+  l.created_by,
+  l.created_at
+FROM context.document_links l;
 INSERT INTO context.record_links (from_id, to_id, relation, created_by, created_at)
 SELECT
   f.document_id,

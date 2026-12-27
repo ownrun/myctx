@@ -172,10 +172,10 @@ INSERT INTO context.documents (id, space, title, body, external_key) VALUES (tes
 SELECT test.act('bob'); SELECT test.file(13, 13, 1, 'invoice.pdf'); INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
 SELECT id, checksum, 2, 1, 'from Paperless zqpaperless' FROM vault.file_versions WHERE id = test.f(13, 1);
 
--- Both words between the same documents, so one of the links gets the other's word.
+-- Both words between the same documents, so one of the links gets a number.
 SELECT test.act('mom'); SELECT context.set_document_key(test.d(3), 'house');
 INSERT INTO context.document_links (from_id, to_id, relation, note) VALUES (test.d(2), test.d(1), 'needs', 'the passport'),
-  (test.d(3), test.d(2), 'attachment', 'an old word'), (test.d(3), test.d(2), 'attached_document', '');
+  (test.d(3), test.d(2), 'attachment', 'an old word'), (test.d(3), test.d(2), 'attached_document', 'a new word'), (test.d(2), test.d(1), 'attachment', 'only the old word');
 
 INSERT INTO context.document_embeddings (document_id, model, chunk_no, start_char, end_char, embedding)
 SELECT d.id, m.model, 0, 0, 5, '{1,2,3}'::real[]::vector FROM context.documents d, context.embedding_models m WHERE d.tags <> '{no-embed}';

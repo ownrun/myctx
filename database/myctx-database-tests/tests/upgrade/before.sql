@@ -61,8 +61,9 @@ CREATE FUNCTION test.seen_old() RETURNS TABLE (what text, name text, item text, 
   UNION ALL SELECT 'shared', test.name(document_id), test.person(user_id), concat_ws(' ', role, added_by, added_at) FROM context.document_members
   UNION ALL SELECT 'shared', test.name(document_id), circle, concat_ws(' ', access, added_by, added_at) FROM context.document_circles
   UNION ALL SELECT 'key', test.name(document_id), key, concat_ws(' ', space, current) FROM context.document_keys
-  UNION ALL SELECT 'link', test.name(from_id), test.name(to_id) || ' ' || CASE relation WHEN 'attachment' THEN 'attached_document' ELSE relation END,
-    max(note) || min(created_by::text) FROM context.document_links GROUP BY 1, 2, 3
+  UNION ALL SELECT 'link', test.name(from_id), test.name(to_id) || ' ' || CASE
+      WHEN relation <> 'attachment' THEN relation WHEN from_id = test.d(3) THEN 'attached_document_2' ELSE 'attached_document' END,
+    note || created_by FROM context.document_links
   UNION ALL SELECT 'link', test.name(document_id), test.name(id) || ' attachment', '' FROM vault.entries WHERE kind = 'file'
   -- A file has the access and place of its document.
   UNION ALL SELECT 'find', test.name(e.id), '', jsonb_build_array(v.filename, d.space, d.tags && '{no-embed}', e.is_secret, coalesce(e.archived_at::text, CASE WHEN d.archived_at IS NOT NULL THEN 'by the upgrade' END))::text
