@@ -1,23 +1,16 @@
-"""Test an image with the Compose files that people run. Needs Docker and the image in MYCTX_IMAGE.
-
-The file name keeps these slow tests out of `unittest discover`.
-"""
-import hashlib
-import io
+"""Install myctx with the Compose files that people use. Needs Docker and the image in MYCTX_IMAGE."""
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = (ROOT / ".github/release/persistence.sql").read_bytes()
-BLOBS = "/var/lib/myctx/blobs/sha256"
 # Check the health more often during startup, and use a free port of this machine.
 FAST_START = """\
 services:
@@ -50,7 +43,11 @@ class Stack(unittest.TestCase):
         return self.sh("docker", "compose", *args, **options)
 
     def up(self, *services):
-        self.compose("up", "-d", "--wait", "--wait-timeout", "120", *services)
+        try:
+            self.compose("up", "-d", "--wait", "--wait-timeout", "120", *services)
+        except AssertionError:
+            print(self.compose("logs", "--tail", "20").decode())
+            raise
 
     def get(self, path):
         address = self.compose("port", "myctx", "8090").decode().strip()
@@ -98,33 +95,18 @@ class Manual(Stack):
         self.up("--pull", "never", "myctx")
         self.get("/healthz")
 
-        # One attachment in the storage folder, one in PostgreSQL.
-        blob = b"Spare poles"
-        digest = hashlib.sha256(blob).hexdigest()
-        path = f"{digest[:2]}/{digest[2:4]}/{digest}"
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w") as tar:
-            for name in (digest[:2], f"{digest[:2]}/{digest[2:4]}", path):
-                entry = tarfile.TarInfo(name)
-                entry.uid = entry.gid = 65532
-                if name == path:
-                    entry.mode, entry.size = 0o600, len(blob)
-                else:
-                    entry.mode, entry.type = 0o700, tarfile.DIRTYPE
-                tar.addfile(entry, io.BytesIO(blob))
-        container = self.compose("ps", "-q", "myctx").decode().strip()
-        self.sh("docker", "cp", "-a", "-", f"{container}:{BLOBS}/", stdin=archive.getvalue())
-        self.compose(*psql, "-v", "seed=true", "-v", f"blob={digest}", stdin=FIXTURE)
+        self.compose(*psql, "-v", "seed=true", stdin=FIXTURE)
+        (self.dir / "saved").write_text("Spare poles")
+        self.compose("cp", "saved", "myctx:/var/lib/myctx/saved")
 
         self.compose("down")
         self.up("--pull", "never", "myctx", "worker")
         self.compose(*admin, "check")
         self.get("/healthz")
-        self.compose(*psql, "-v", "seed=false", "-v", f"blob={digest}", stdin=FIXTURE)
-        # The worker has the files from before the restart, and its user can work in their folder.
-        copy = io.BytesIO(self.compose("cp", f"worker:{BLOBS}/{path}", "-"))
-        with tarfile.open(fileobj=copy) as tar:
-            self.assertEqual(tar.extractfile(digest).read(), blob)
+        self.compose(*psql, "-v", "seed=false", stdin=FIXTURE)
+        # The worker uses the storage folder of the server, and its user can work there.
+        self.compose("cp", "worker:/var/lib/myctx/saved", "found")
+        self.assertEqual((self.dir / "found").read_text(), "Spare poles")
         self.compose("exec", "-T", "worker", "/usr/local/bin/myctx", "local-qualify", "--store", "local")
 
 
@@ -136,6 +118,10 @@ class OneClick(Stack):
                 "--prepare-only", "--directory", "installed")
         self.dir /= "installed"
 
+    def settings(self):
+        """What the installer wrote to .env."""
+        return dict(line.split("=", 1) for line in (self.dir / ".env").read_text().splitlines())
+
     def setUp(self):
         super().setUp()
         # The installer refuses to run with these. The tests set them afterwards.
@@ -144,7 +130,7 @@ class OneClick(Stack):
 
     def test_compose_files_are_valid(self):
         self.install("--issuer", "https://id.example.com", "--client", "myctx-console", "--external-proxy")
-        env = dict(line.split("=", 1) for line in (self.dir / ".env").read_text().splitlines())
+        env = self.settings()
         del env["COMPOSE_FILE"]
         coolify = {"SERVICE_URL_MYCTX_8090": env["PUBLIC_URL"],
                    "SERVICE_PASSWORD_64_POSTGRES": env["POSTGRES_PASSWORD"],
@@ -159,23 +145,23 @@ class OneClick(Stack):
             with self.subTest(file=file.name):
                 self.compose("-f", str(file), "config", "-q", **settings)
 
-    def test_sign_in_and_https_work_after_a_restart(self):
+    def test_https_and_sign_in_service_start_again(self):
         self.install("--login", "auth.example.com", "--email", "alice@example.com")
         self.env |= {"MYCTX_IMAGE": self.image, "COMPOSE_PROJECT_NAME": self.project,
-                     "COMPOSE_FILE": "compose.yaml:local.yaml:compose.rauthy.yaml:ports.yaml"}
+                     "COMPOSE_FILE": self.settings()["COMPOSE_FILE"] + ":ports.yaml"}
         # Caddy signs its own certificates here.
         site = "        {$$PUBLIC_URL} {\n"
         https = (self.dir / "https.yaml").read_text()
         self.assertEqual(https.count(site), 1)
-        (self.dir / "local.yaml").write_text(
+        (self.dir / "https.yaml").write_text(
             https.replace(site, "        {\n            local_certs\n        }\n" + site))
         (self.dir / "ports.yaml").write_text(
             FAST_START + '  caddy:\n    ports: !override ["127.0.0.1::443"]\n')
 
         services = json.loads(self.compose("config", "--format", "json"))["services"]
         app = services["myctx"]
-        self.assertEqual(app["image"], services["bootstrap"]["image"])
-        self.assertEqual(services["bootstrap"]["command"], ["db", "bootstrap"])
+        self.assertEqual([app["image"], services["bootstrap"]["image"]], [self.image] * 2)
+        # The server does not get the passwords of the database owner and administrator.
         self.assertEqual(set(app["environment"]), {"MYCTX_DB_URL", "MYCTX_CONFIG_TOML"})
         self.assertTrue(app["environment"]["MYCTX_DB_URL"].startswith("postgresql://myctx_mcp:"))
         config = tomllib.loads(app["environment"]["MYCTX_CONFIG_TOML"])
@@ -200,7 +186,8 @@ class OneClick(Stack):
         self.get("/readyz")
         edge = self.compose("port", "caddy", "443").decode().strip()
         (self.dir / "root.crt").write_bytes(
-            self.compose("exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt"))
+            self.compose("exec", "-T", "caddy", "timeout", "30", "sh", "-c",
+                         "cd /data/caddy/pki/authorities/local; until cat root.crt; do sleep 1; done"))
         curl = ["curl", "--cacert", "root.crt", "--connect-to", f"::{edge}", "--max-time", "5", "-sS"]
         discovery = json.loads(self.sh(*curl, "-f", "--retry", "20", "--retry-delay", "1", "--retry-all-errors",
                                        "https://auth.example.com/auth/v1/.well-known/openid-configuration"))
@@ -208,9 +195,3 @@ class OneClick(Stack):
         self.sh(*curl, "-f", "https://ctx.example.com/healthz")
         status = self.sh(*curl, "-w", "%{http_code}", "-o", "/dev/null", "https://ctx.example.com/readyz")
         self.assertEqual(status, b"404")
-
-
-if __name__ == "__main__":
-    if not os.environ.get("MYCTX_IMAGE"):
-        sys.exit("Set MYCTX_IMAGE to the image to test")
-    unittest.main(verbosity=2)

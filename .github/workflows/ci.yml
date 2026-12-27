@@ -58,6 +58,7 @@ jobs:
               - examples/config/**
               - examples/integrations/**
               - one-click-deploy/**
+              - tests/install/**
 
       - name: Check release notes and whether this commit can be released
         id: release
