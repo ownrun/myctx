@@ -120,7 +120,8 @@ INSERT INTO allowed VALUES
   ('context.spend_file_link(uuid,uuid)'),
   ('context.track_storage_quota()'),
   ('context.trg_circles_before_write()'),
-  ('context.trg_record_texts_search_vocab()'),
+  ('context.add_vocabulary()'),
+  ('context.index_changed_text()'),
   ('context.trg_records_source_key_guard()'),
   ('context.update_record_titles()'),
   ('context.upload_budget(boolean,uuid)'),
@@ -164,7 +165,6 @@ INSERT INTO allowed VALUES
   ('context.resolve_user_id(text)'),
   ('context.set_page_sections()'),
   ('context.set_page_terms()'),
-  ('context.set_text_words()'),
   ('context.trg_recheck_record_owner()'),
   ('context.trg_users_after_rename_space_sync()'),
   ('context.trg_users_before_write()');

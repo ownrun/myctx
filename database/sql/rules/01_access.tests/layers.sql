@@ -27,6 +27,7 @@ BEGIN
       IF found IS DISTINCT FROM EXISTS (SELECT FROM context.records WHERE id = m.id)
         OR found IS DISTINCT FROM EXISTS (SELECT FROM context.record_titles WHERE record_id = m.id)
         OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_texts WHERE record_id = m.id)
+        OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_words WHERE record_id = m.id)
         OR reads IS DISTINCT FROM ((SELECT count(*) FROM context.record_versions WHERE record_id = m.id) = 2)
         OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_versions WHERE record_id = m.id)
         OR reads IS DISTINCT FROM EXISTS (SELECT FROM context.record_chunks WHERE record_id = m.id)

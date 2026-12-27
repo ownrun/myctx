@@ -63,7 +63,6 @@ CREATE TABLE context.record_texts (
   record_id uuid PRIMARY KEY REFERENCES context.records (id) ON DELETE CASCADE,
   body context.document_body DEFAULT '' NOT NULL,
   search_aliases text[] DEFAULT '{}' NOT NULL,
-  search_tsv tsvector DEFAULT '' NOT NULL,
   CONSTRAINT record_texts_search_aliases CHECK (
     cardinality(search_aliases) <= 32
     AND coalesce(array_ndims(search_aliases), 1) = 1
@@ -71,7 +70,6 @@ CREATE TABLE context.record_texts (
     AND length(array_to_string(search_aliases, ' ')) <= 2048
   )
 );
-CREATE INDEX record_texts_search ON context.record_texts USING gin (search_tsv);
 ALTER TABLE context.record_texts ENABLE ROW LEVEL SECURITY;
 COMMENT ON COLUMN context.record_texts.search_aliases IS
 'Derived synonyms, translations and alternate spellings. Searchable by everybody who can read this text.';

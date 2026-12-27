@@ -95,8 +95,8 @@ BEGIN
     PERFORM pg_temp.save(doc, p_body => sample);
     SELECT ctid INTO STRICT tuple_id FROM context.preview_passages WHERE record_id=doc;
     SELECT snippet INTO STRICT actual FROM context.search('lightning') WHERE id=doc;
-    IF actual IS DISTINCT FROM context.search_headline(sample,'lightning',langs) THEN
-        RAISE EXCEPTION 'changed the headline prefix limit';
+    IF actual NOT LIKE '%**lightning**' THEN
+        RAISE EXCEPTION 'a word after the first part is not shown: %',actual;
     END IF;
     v := pg_temp.save(doc, p_body => sample||' tail');
     IF (SELECT ctid FROM context.preview_passages WHERE record_id=doc) IS DISTINCT FROM tuple_id THEN

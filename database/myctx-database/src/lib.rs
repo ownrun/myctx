@@ -25,12 +25,14 @@ const LAST_BEFORE_BASELINE: RangeInclusive<i64> = 20261226000003..=2026122600000
 /// Turns documents and files into records, and adds secret fields to the text of their documents.
 const RECORDS: i64 = 20270101000001;
 const LAST_BEFORE_RECORDS: i64 = 20261231000006;
-/// What the records need from the rules, which are not there during a migration.
+/// Moves the words of texts to a table of their own.
+const LONG_TEXTS: i64 = 20270102000001;
+/// What the records and their words need from the rules, which are not there during a migration.
 const FILL_RECORDS: &str = "
     SELECT context.search_set_languages(languages) FROM context.search_settings;
     SELECT context.enqueue_parents(ARRAY(SELECT id FROM context.records WHERE kind = 'file' OR sensitive));
-    ANALYZE context.records, context.record_texts, context.record_titles, context.record_keys, context.record_members,
-      context.record_circles, context.record_links, context.record_versions, context.record_pages, context.record_chunks,
+    ANALYZE context.records, context.record_texts, context.record_words, context.record_titles, context.record_keys,
+      context.record_members, context.record_circles, context.record_links, context.record_versions, context.record_pages, context.record_chunks,
       context.agent_records, context.record_grants, context.audit_log";
 
 /// A secret field from before the records. Its value can be decrypted only with the document and the name.
@@ -166,8 +168,7 @@ pub async fn migrate(mut conn: PgConnection, open_field: Option<&OpenField<'_>>)
     if outdated && newest.is_some() {
         remove_rules(&mut tx).await?;
     }
-    let makes_records = newest.is_none_or(|version| version < RECORDS);
-    if makes_records {
+    if newest.is_none_or(|version| version < RECORDS) {
         MIGRATOR
             .run_to(LAST_BEFORE_RECORDS, &mut *tx)
             .await
@@ -201,7 +202,7 @@ pub async fn migrate(mut conn: PgConnection, open_field: Option<&OpenField<'_>>)
     tx.execute("SELECT context.enable_native_embeddings()")
         .await
         .context("failed to enable native embedding storage")?;
-    if makes_records {
+    if newest.is_none_or(|version| version < LONG_TEXTS) {
         tx.execute(FILL_RECORDS)
             .await
             .context("failed to make the search index")?;

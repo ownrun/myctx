@@ -106,6 +106,12 @@ async fn only_a_local_model_gets_sensitive_records(#[case] local: bool) -> Resul
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn a_long_text_is_indexed_in_steps() -> Result<()> {
+    with_store(publication::long_text).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn search_workload() -> Result<()> {
     with_store(workload::run).await
 }

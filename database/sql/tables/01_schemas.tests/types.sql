@@ -31,7 +31,7 @@ BEGIN
   ('stored_oidc_issuer', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
   ('oidc_subject', ARRAY['a', repeat('é', 512)], same_text || ARRAY['', repeat('é', 513)]),
   ('embedding_model_key', ARRAY['a', repeat('é', 128)], same_text || ARRAY['', repeat('é', 129)]),
-  ('document_body', ARRAY['', E' a\n\tb ', repeat('é', 250000)], ARRAY[repeat('é', 250001)]),
+  ('document_body', ARRAY['', E' a\n\tb ', repeat('é', 250001)], ARRAY[]::text[]),
   (
     'imap_folder', ARRAY['a', 'INBOX', 'inbox/a', repeat('é', 200)],
     same_text || ARRAY['', 'inbox', 'Inbox', repeat('é', 201)]

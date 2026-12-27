@@ -3,8 +3,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::documents::RecordChange;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::{
-    AclRole, DocumentBody, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid,
-    SourceKind, SourceUuid, SyncMode,
+    AclRole, PageNumber, RecordKind, RecordLevel, RecordPrefix, RecordUuid, SourceKind, SourceUuid,
+    SyncMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -260,16 +260,16 @@ pub struct GetDocumentOutput {
     pub links: Option<DocumentLinks>,
 }
 
-/// Validate `get_document.body_offset` (`0..=DocumentBody::MAX_CHARS`) and convert safely to PostgreSQL `INTEGER`.
+/// Convert `get_document.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
+/// first character, which PostgreSQL counts as 1.
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
-    if body_offset > DocumentBody::MAX_CHARS as u32 {
-        return Err(AppError::tool(
-            ErrorCode::InvalidInput,
-            format!(
-                "`body_offset` must be between 0 and {}.",
-                DocumentBody::MAX_CHARS
-            ),
-        ));
-    }
-    Ok(body_offset as i32)
+    i32::try_from(body_offset)
+        .ok()
+        .filter(|offset| *offset < i32::MAX)
+        .ok_or_else(|| {
+            AppError::tool(
+                ErrorCode::InvalidInput,
+                format!("`body_offset` must be between 0 and {}.", i32::MAX - 1),
+            )
+        })
 }

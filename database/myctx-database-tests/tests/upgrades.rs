@@ -3,7 +3,7 @@ use myctx::admin_cli::database::{
     RevertArgs, SearchLanguagesArgs, cmd_migrate, cmd_revert, cmd_search_languages, connect,
 };
 use myctx_database::check_version;
-use myctx_database_tests::{TestDatabase, describe, exclusive, isolated};
+use myctx_database_tests::{TestDatabase, begin_role_tx, describe, exclusive, isolated};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 
 #[tokio::test]
@@ -314,6 +314,43 @@ async fn silently(db: &TestDatabase, sql: &'static str) -> Result<()> {
     tx.execute(sql).await?;
     tx.commit().await?;
     Ok(())
+}
+
+// Before, the words of a text were in its row.
+#[tokio::test]
+async fn an_upgrade_moves_the_words_of_a_long_text_to_parts() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let owner = connect(&db.owner_url).await?;
+        let to_one_row = RevertArgs {
+            database_url: None,
+            steps: None,
+            to: Some(20270101000001),
+            dry_run: false,
+            yes: true,
+        };
+        // How many parts have the first word, and how many the last one.
+        let found = "SELECT count(*), count(*) FILTER (WHERE terms @@ 'open'), count(*) FILTER (WHERE terms @@ 'lighthous')
+                     FROM context.record_words";
+        let mom = db.create_user("mom").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        tx.execute(
+            "SELECT context.add_record('document', 'mom', 'Diary',
+               'Opening ' || repeat('quiet garden path ', 5000) || 'lighthouse')",
+        )
+        .await?;
+        tx.commit().await?;
+        let before: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
+        assert!(before.0 > 3 && (before.1, before.2) == (1, 1), "{before:?}");
+
+        cmd_revert(&owner, &to_one_row).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
+        let after: (i64, i64, i64) = sqlx::query_as(found).fetch_one(&owner).await?;
+        assert_eq!(after, before);
+        owner.close().await;
+        Ok(())
+    })
+    .await
 }
 
 // Before, every file had its own copy: in the database, in a local folder or in an encrypted store.

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -18,6 +19,9 @@ use super::vector::Embedding;
 
 const WINDOW: usize = 1600;
 const OVERLAP: usize = 160;
+/// A long text is encoded in steps of so many chunks. Each step is saved, and ends well within the 5 minutes of a
+/// lease: it takes eight requests of at most 15 seconds.
+const STEP: usize = 8 * BATCH_SIZE;
 
 struct Worker {
     name: EmbeddingProfile,
@@ -38,19 +42,37 @@ impl Worker {
     }
 }
 
+/// Whether the claim still holds and the model may still have the text.
+async fn may_send(pools: &DbPools, ctx: &TxContext, ticket: Uuid) -> Result<bool, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar("SELECT context.embedding_work_record($1) IS NOT NULL")
+                    .bind(ticket)
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)
+            })
+        })
+        .await
+}
+
 struct Chunk {
     start: i32,
     end: i32,
     input: String,
 }
 
-fn chunks(title: &str, body: &str) -> Vec<Chunk> {
+/// The next step of a text that has chunks up to the character `indexed_to`.
+fn chunks(title: &str, body: &str, indexed_to: usize) -> Vec<Chunk> {
     // Postgres substring offsets count Unicode characters, not UTF-8 bytes.
     let chars: Vec<_> = body.chars().collect();
     // A chunk that starts within the last OVERLAP characters would repeat the previous one.
-    let starts = 0..chars.len().saturating_sub(OVERLAP).max(1);
+    let first = indexed_to.saturating_sub(OVERLAP);
+    let starts = first..chars.len().saturating_sub(OVERLAP).max(first + 1);
     starts
         .step_by(WINDOW - OVERLAP)
+        .take(STEP)
         .map(|start| {
             let end = (start + WINDOW).min(chars.len());
             let passage: String = chars[start..end].iter().collect();
@@ -70,24 +92,30 @@ enum Progress {
     Deferred,
 }
 
+/// The vectors of a step, or how the step ended without them.
 async fn encode_parts(
     worker: &Worker,
     pools: &DbPools,
     ctx: &TxContext,
+    ticket: Uuid,
     id: RecordUuid,
     parts: &[Chunk],
-) -> Result<Option<Vec<Embedding>>> {
+) -> Result<ControlFlow<Progress, Vec<Embedding>>> {
     let bytes = parts.iter().map(|part| part.input.len()).sum();
     if !pools.reserve_embedding_bytes(ctx, Some(id), bytes).await? {
         // Reservations are billed to the account of the record, regardless of writer.
-        return Ok(None);
+        return Ok(ControlFlow::Break(Progress::Deferred));
     }
     let mut vectors = Vec::with_capacity(parts.len());
     for batch in parts.chunks(BATCH_SIZE) {
         // Retirement can occur between users or batches in a long pass.
         // PostgreSQL also fences publication of an already in-flight batch.
         if !worker.enabled(pools).await? {
-            return Ok(None);
+            return Ok(ControlFlow::Break(Progress::Deferred));
+        }
+        // The text can become sensitive or change between two requests. Then the rest must not go out.
+        if !may_send(pools, ctx, ticket).await? {
+            return Ok(ControlFlow::Break(Progress::Indexed));
         }
         let texts: Vec<_> = batch.iter().map(|p| p.input.as_str()).collect();
         vectors.extend(
@@ -105,7 +133,7 @@ async fn encode_parts(
         passages = parts.len(),
         "encoded passages"
     );
-    Ok(Some(vectors))
+    Ok(ControlFlow::Continue(vectors))
 }
 
 /// Page 0 is the title and text of a document, or the name and description of a file. The others are pages.
@@ -116,9 +144,11 @@ struct Target {
     page: i32,
     title: String,
     body: String,
+    next_chunk: i32,
+    indexed_to: i32,
 }
 
-/// Index one piece of the record of a lease. PostgreSQL decides whether this user can read it for indexing, and
+/// Index one step of the record of a lease. PostgreSQL decides whether this user can read it for indexing, and
 /// whether the model may have a sensitive text.
 async fn index_one(
     worker: &Worker,
@@ -153,6 +183,8 @@ async fn index_one(
                             page: r.get("page_no"),
                             title: r.get("title"),
                             body: r.get("body"),
+                            next_chunk: r.get("next_chunk"),
+                            indexed_to: r.get("indexed_to"),
                         })
                     })
                     .transpose()
@@ -162,9 +194,14 @@ async fn index_one(
     let Some(target) = target else {
         return Ok(Progress::Complete);
     };
-    let parts = chunks(&target.title, &target.body);
-    let Some(vectors) = encode_parts(worker, pools, &ctx, target.record, &parts).await? else {
-        return Ok(Progress::Deferred);
+    let parts = chunks(
+        &target.title,
+        &target.body,
+        usize::try_from(target.indexed_to)?,
+    );
+    let vectors = match encode_parts(worker, pools, &ctx, ticket, target.record, &parts).await? {
+        ControlFlow::Continue(vectors) => vectors,
+        ControlFlow::Break(progress) => return Ok(progress),
     };
     let model = worker.model.clone();
     pools
@@ -225,7 +262,7 @@ async fn publish(
     if !claimed {
         return Ok(());
     }
-    for (n, (part, vector)) in parts.into_iter().zip(vectors).enumerate() {
+    for (n, (part, vector)) in (target.next_chunk..).zip(parts.into_iter().zip(vectors)) {
         sqlx::query(
             "INSERT INTO context.record_chunks
              (version_id, record_id, model, extractor, page_no, chunk_no, start_char, end_char, embedding)
@@ -236,7 +273,7 @@ async fn publish(
         .bind(model.as_str())
         .bind(target.extractor)
         .bind(target.page)
-        .bind(n as i32)
+        .bind(n)
         .bind(part.start)
         .bind(part.end)
         .bind(vector.as_slice())
@@ -370,7 +407,7 @@ async fn process_next(
         Some(user) => index_one(worker, pools, *user, ticket).await,
         None => Ok(Progress::Complete),
     };
-    // Another page may be waiting. Recheck after publishing, without
+    // The rest of a long text or another page may be waiting. Recheck after publishing, without
     // dropping newer edits or treating a quota refusal as completion.
     let retry: Option<i32> = match result {
         Ok(Progress::Complete) => None,
@@ -418,10 +455,25 @@ mod tests {
     }
 
     #[test]
+    fn a_step_starts_where_the_last_chunk_ends() {
+        let body = "x".repeat(WINDOW * 3);
+        // Also after an odd end, for example from a version that cut texts in another way.
+        [1, OVERLAP, WINDOW, WINDOW + 7, body.len() - 1]
+            .into_iter()
+            .for_each(|indexed_to| {
+                let parts = chunks("title", &body, indexed_to);
+                assert_eq!(parts[0].start, indexed_to.saturating_sub(OVERLAP) as i32);
+                assert!(parts.windows(2).all(|w| w[1].start < w[0].end));
+                assert_eq!(parts.last().map(|p| p.end), Some(body.len() as i32));
+                assert!(parts[0].end > indexed_to as i32, "no progress");
+            });
+    }
+
+    #[test]
     fn chunks_overlap_on_character_boundaries() {
-        assert_eq!(chunks("title", "").len(), 1);
-        assert_eq!(chunks("title", &"x".repeat(WINDOW)).len(), 1);
-        let parts = chunks("Заметка", &"я".repeat(WINDOW + 1));
+        assert_eq!(chunks("title", "", 0).len(), 1);
+        assert_eq!(chunks("title", &"x".repeat(WINDOW), 0).len(), 1);
+        let parts = chunks("Заметка", &"я".repeat(WINDOW + 1), 0);
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[1].start, (WINDOW - OVERLAP) as i32);
         assert_eq!(parts[1].end, (WINDOW + 1) as i32);

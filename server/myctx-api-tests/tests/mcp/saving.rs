@@ -61,6 +61,47 @@ fn new_title(id: RecordUuid, revision: i32) -> Value {
     json!({ "id": id, "expected_revision": revision, "title": "New name", "reason": "test" })
 }
 
+/// An assistant saves a long text and finds and reads its end. The console changes it.
+pub async fn a_long_text(env: &TestServer) -> Result<()> {
+    let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
+    let body = format!("{}lighthouse", "quiet garden path ".repeat(56_000));
+    let saved = env
+        .tool_ok(
+            &jwt,
+            "save_document",
+            json!({ "space": env.alice_space, "title": "Diary", "body": body, "reason": "test" }),
+        )
+        .await?;
+    let id = json_str(&saved, "id")?;
+    let found = env
+        .tool_ok(&jwt, "search_documents", json!({ "query": "lighthouse" }))
+        .await?;
+    let hit = &json_arr(&found, "documents")?[0];
+    assert_eq!(hit["id"], id);
+    assert!(
+        json_str(hit, "snippet")?.contains("**lighthouse**"),
+        "{hit}"
+    );
+    let end = env
+        .tool_ok(
+            &jwt,
+            "get_document",
+            json!({ "id": id, "body_offset": body.len() - 10 }),
+        )
+        .await?;
+    assert_eq!(end["body"], "lighthouse");
+
+    let path = format!("/api/content/records/{id}");
+    let change = json!({ "expected_revision": 1, "body": format!("{body} keeper") });
+    let response = alice
+        .req_status(Method::PATCH, &path, Some(change), StatusCode::OK)
+        .await?;
+    let changed: Value = response.json().await?;
+    assert_eq!(changed["body_truncated"], false);
+    assert!(json_str(&changed, "body")?.ends_with("lighthouse keeper"));
+    Ok(())
+}
+
 /// Who may change an ordinary document and an ordinary file, and how each refusal is told.
 pub async fn who_may_save(env: &TestServer) -> Result<()> {
     let (alice, bob) = (env.alice_web().await?, env.bob_jwt()?);

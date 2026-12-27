@@ -29,9 +29,10 @@ CREATE FUNCTION context.search(
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT i.id,i.kind,i.space,i.prefix,i.title,
            CASE WHEN w.terms IS NOT NULL THEN context.record_headline(t.body,w.terms::tsquery,
-                    (SELECT languages FROM context.search_settings),b.passages)
+                    (SELECT languages FROM context.search_settings),b.passages,
+                    context.later_match(i.id,w.terms::tsquery))
                 WHEN w.match_type='page' THEN context.page_match(i.id,w.extractor,w.page,p_query)
-                ELSE left(regexp_replace(t.body,'\s+',' ','g'),240)
+                ELSE left(regexp_replace(left(t.body,1000),'\s+',' ','g'),240)
            END,i.tags,i.external_key,i.starts_on,i.ends_on,i.revision,i.updated_at,
            context.person_name(i.updated_by),w.score,w.match_type
     FROM context.search_records(p_query,nullif(lower(btrim(p_space)),''),p_prefix,p_kind,
@@ -54,7 +55,7 @@ LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, public, pg_temp 
 $$;
 GRANT EXECUTE ON FUNCTION context.search_norm(text) TO myctx_user;
 COMMENT ON FUNCTION context.search_norm(text) IS
-'Changing normalization requires rebuilding context.record_texts.search_tsv and context.record_titles.';
+'Changing normalization requires rebuilding context.record_words and context.record_titles.';
 
 -- Set the languages and compute everything that search derives from records again. With the languages that are
 -- already set, it fills what an upgrade left empty.
@@ -92,9 +93,13 @@ BEGIN
   INSERT INTO context.record_titles (record_id, normalized, terms)
   SELECT r.id, context.search_norm(r.title), context.title_terms(r) FROM context.records r
   ON CONFLICT (record_id) DO UPDATE SET normalized = excluded.normalized, terms = excluded.terms;
-  -- The trigger on the text counts its words.
-  UPDATE context.record_texts SET search_tsv = '';
+  PERFORM context.index_text(t.record_id, true) FROM context.record_texts t;
   GET DIAGNOSTICS v_records = ROW_COUNT;
+  DELETE FROM context.preview_passages;
+  INSERT INTO context.preview_passages
+  SELECT m.* FROM context.record_texts t
+  CROSS JOIN LATERAL context.make_preview_passages(t.record_id, t.body, p_languages) m
+  WHERE octet_length(t.body) > 6400 AND m.record_id IS NOT NULL;
   UPDATE context.record_pages SET terms = context.page_vector(body);
   PERFORM context.rebuild_vocabulary();
   RETURN v_records;
@@ -237,13 +242,25 @@ $$;
 GRANT EXECUTE ON FUNCTION context.preview_window(text, tsquery, regconfig[], context.preview_passages)
 TO myctx_user;
 
+-- Where the part of the text that matches best starts, if that is not the first part.
+CREATE FUNCTION context.later_match(p_record uuid, p_terms tsquery) RETURNS integer
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN w.part_no > 1 THEN w.start_char END FROM context.record_words w
+  WHERE (SELECT true FROM context.record_words x WHERE x.record_id = p_record AND x.part_no = 2)
+    AND w.record_id = p_record AND ts_filter(w.terms, '{c}') @@ p_terms
+  ORDER BY ts_rank(ts_filter(w.terms, '{c}'), p_terms) DESC, w.part_no LIMIT 1
+$$;
+GRANT EXECUTE ON FUNCTION context.later_match(uuid, tsquery) TO myctx_user;
+
+-- The map m covers only the first part. later is the place that later_match found.
 CREATE FUNCTION context.record_headline(
-  body text, terms tsquery, configs regconfig[], m context.preview_passages
+  body text, terms tsquery, configs regconfig[], m context.preview_passages, later integer DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     fragment text;
 BEGIN
+    IF later IS NOT NULL THEN RETURN context.search_headline(substr(body, later, 25000), terms, configs); END IF;
     fragment := context.preview_window(body, terms, configs, m);
     IF fragment = '' THEN
         RETURN regexp_replace(left(body, 240), '\s+', ' ', 'g');
@@ -255,7 +272,7 @@ BEGIN
     RETURN context.search_headline(body, terms, configs);
 END;
 $$;
-GRANT EXECUTE ON FUNCTION context.record_headline(text, tsquery, regconfig[], context.preview_passages)
+GRANT EXECUTE ON FUNCTION context.record_headline(text, tsquery, regconfig[], context.preview_passages, integer)
 TO myctx_user;
 
 -- Find records, best first. There are two lists. In what the caller can read, every word counts. What it can only
@@ -355,7 +372,7 @@ BEGIN
         SELECT DISTINCT ON (p.version_id) p.record_id AS id,p.version_id,p.page_no,p.extractor
         FROM context.record_pages p
         WHERE whole AND p.terms @@ page_words AND p.extractor IN (p_extractor,2)
-          AND p.record_id IN (SELECT unnest(scans)) AND context._page_read_cost(p.version_id)
+          AND p.record_id IN (SELECT unnest(scans)) AND context._read_cost(p.version_id)
         ORDER BY p.version_id,p.extractor,p.page_no
     ), pages AS (
         -- Imported text stays with an earlier version, but nobody finds it there.
@@ -430,8 +447,8 @@ BEGIN
   -- the low row estimate for unnest. A readable word needs no expansion.
   IF EXISTS (
     SELECT 1
-    FROM context.record_texts i
-    WHERE i.search_tsv @@ v_forms::pg_catalog.tsquery
+    FROM context.record_words i
+    WHERE i.terms @@ v_forms::pg_catalog.tsquery AND context._read_cost(i.record_id)
       AND (i.record_id IN (SELECT unnest(readable))) IS TRUE
   ) THEN
     RETURN;
@@ -448,8 +465,8 @@ BEGIN
   FROM cand c
   WHERE EXISTS (
     SELECT 1
-    FROM context.record_texts i
-    WHERE i.search_tsv @@ ('''' || c.cw || '''')::pg_catalog.tsquery
+    FROM context.record_words i
+    WHERE i.terms @@ ('''' || c.cw || '''')::pg_catalog.tsquery AND context._read_cost(i.record_id)
       AND (i.record_id IN (SELECT unnest(readable))) IS TRUE
   )
   ORDER BY c.wt DESC, c.cw
@@ -474,7 +491,7 @@ DECLARE
   v_norm  TEXT;
   v_term  TEXT;
   v_part  TSQUERY;
-  v_req   TSQUERY;  -- every "quoted phrase" must match
+  v_req   TSQUERY[];  -- every "quoted phrase" must match
   v_neg   TSQUERY;  -- any -excluded term removes the document
   r       RECORD;
 BEGIN
@@ -520,7 +537,7 @@ BEGIN
       END IF;
     END LOOP;
     IF v_part IS NOT NULL THEN
-      v_req := CASE WHEN v_req IS NULL THEN v_part ELSE v_req && v_part END;
+      v_req := v_req || v_part;
     END IF;
   END LOOP;
 
@@ -530,18 +547,25 @@ BEGIN
     RETURN;
   END IF;
 
-  -- IDF counts all eligible records, including those without a term
-  -- hit. Only phrase and exclusion filters can narrow this set further.
-  IF v_req IS NULL AND v_neg IS NULL THEN
-    population := coalesce(cardinality(p_texts), 0) + coalesce(cardinality(p_titles), 0);
-  ELSE
-    SELECT count(*) INTO population FROM (
-      SELECT i.search_tsv AS tsv FROM context.record_texts i WHERE i.record_id IN (SELECT unnest(p_texts))
-      UNION ALL
-      SELECT n.terms FROM context.record_titles n WHERE n.record_id IN (SELECT unnest(p_titles))
-    ) x
-    WHERE (v_req IS NULL OR x.tsv @@ v_req) AND (v_neg IS NULL OR NOT (x.tsv @@ v_neg));
+  -- Phrases and exclusions narrow the records first, because each can match in another part of a text.
+  FOREACH v_part IN ARRAY coalesce(v_req, '{}') LOOP
+    p_texts := ARRAY(SELECT DISTINCT i.record_id FROM context.record_words i
+      WHERE cardinality(p_texts)>0 AND i.terms @@ v_part AND context._read_cost(i.record_id)
+        AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE);
+    p_titles := ARRAY(SELECT n.record_id FROM context.record_titles n
+      WHERE cardinality(p_titles)>0 AND n.terms @@ v_part AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE);
+  END LOOP;
+  IF v_neg IS NOT NULL THEN
+    p_texts := ARRAY(SELECT unnest(p_texts)
+      EXCEPT SELECT i.record_id FROM context.record_words i
+      WHERE cardinality(p_texts)>0 AND i.terms @@ v_neg AND context._read_cost(i.record_id)
+        AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE);
+    p_titles := ARRAY(SELECT unnest(p_titles)
+      EXCEPT SELECT n.record_id FROM context.record_titles n
+      WHERE cardinality(p_titles)>0 AND n.terms @@ v_neg AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE);
   END IF;
+  -- IDF counts all these records, including those without a term hit.
+  population := coalesce(cardinality(p_texts), 0) + coalesce(cardinality(p_titles), 0);
 
   RETURN QUERY
   WITH u0 AS (
@@ -595,19 +619,19 @@ BEGIN
   -- Keep the match in WHERE so PostgreSQL can probe the existing GIN
   -- index. Carry the tie breaker through scoring to avoid a second scan
   -- of the materialized hits for each result on generic plans.
+  -- A long text has a row for each matching part. Its best part counts.
+  -- Most callers can read all they find, and others nothing. The first conditions then skip a scan.
   vis AS MATERIALIZED (
     SELECT x.id,d.updated_at,x.tsv
     FROM (
-      SELECT i.record_id AS id,i.search_tsv AS tsv FROM context.record_texts i CROSS JOIN hq
-      WHERE i.search_tsv @@ hq.any_q AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE
+      SELECT i.record_id AS id,i.terms AS tsv FROM context.record_words i CROSS JOIN hq
+      WHERE cardinality(p_texts)>0 AND i.terms @@ hq.any_q AND context._read_cost(i.record_id)
+        AND (i.record_id IN (SELECT unnest(p_texts))) IS TRUE
       UNION ALL
-      -- Most callers can read all they find. The first condition then skips the scan.
       SELECT n.record_id,n.terms FROM context.record_titles n CROSS JOIN hq
       WHERE cardinality(p_titles)>0 AND n.terms @@ hq.any_q
         AND (n.record_id IN (SELECT unnest(p_titles))) IS TRUE
     ) x JOIN context.records d ON d.id=x.id
-    WHERE (v_req IS NULL OR x.tsv @@ v_req)
-      AND (v_neg IS NULL OR NOT (x.tsv @@ v_neg))
   ),
   m AS (
     SELECT tq.ord, v.id, max(v.updated_at) AS updated_at,
@@ -643,23 +667,25 @@ BEGIN
     i.id, hq.any_q, t.sc,
     CASE
       WHEN t.n_direct = hq.n_words AND ts_filter(
-        CASE WHEN t.id IN (SELECT unnest(p_titles)) THEN n.terms ELSE x.search_tsv END, '{a,b}') @@ hq.all_q THEN 'title+fts'
+        CASE WHEN t.id IN (SELECT unnest(p_titles)) THEN n.terms ELSE x.terms END, '{a,b}') @@ hq.all_q THEN 'title+fts'
       WHEN t.n_direct = hq.n_words THEN 'fts'
       WHEN t.n_any > t.n_direct THEN 'fuzzy'
       ELSE 'partial'
     END
   FROM top_hits t
-  JOIN context.records i ON i.id = t.id JOIN context.record_texts x ON x.record_id = t.id
+  JOIN context.records i ON i.id = t.id
+  -- The first part has the title and the tags.
+  LEFT JOIN context.record_words x ON x.record_id = t.id AND x.part_no = 1
   JOIN context.record_titles n ON n.record_id = t.id
   CROSS JOIN hq
   ORDER BY t.sc DESC, i.updated_at DESC, i.id;
 END;
 $$;
 
--- Long page text is stored outside the table, so a full scan looks almost
--- free to the planner. Always true: the declared cost of reading a page
--- makes the trigram index win. PL/pgSQL keeps the call from being inlined.
-CREATE FUNCTION context._page_read_cost(version_id uuid) RETURNS boolean
+-- Long values, such as the words of a page or text, are stored outside the table, so a full scan looks almost
+-- free to the planner. Always true: the declared cost of reading one
+-- makes the index win. PL/pgSQL keeps the call from being inlined.
+CREATE FUNCTION context._read_cost(id uuid) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE COST 1000 SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     RETURN true;
@@ -779,6 +805,14 @@ GRANT SELECT ON context.record_titles TO myctx_user;
 CREATE POLICY find ON context.record_titles FOR SELECT
 USING (record_id IN (SELECT r.id FROM context.records r));
 
+-- context.record_words
+GRANT SELECT ON context.record_words TO myctx_user;
+CREATE POLICY read ON context.record_words FOR SELECT
+USING (EXISTS (
+  SELECT FROM context.record_texts t
+  WHERE t.record_id = record_words.record_id
+));
+
 -- context.preview_passages
 GRANT SELECT ON context.preview_passages TO myctx_user;
 CREATE POLICY maintain_passages ON context.preview_passages TO context
@@ -800,8 +834,8 @@ BEGIN
     INSERT INTO context.record_titles(record_id,normalized,terms)
     VALUES (NEW.id,context.search_norm(NEW.title),context.title_terms(NEW))
     ON CONFLICT (record_id) DO UPDATE SET normalized=excluded.normalized,terms=excluded.terms;
-    -- The words of the text have the title, tags and prefix too. The trigger on the text counts them.
-    UPDATE context.record_texts SET body = body WHERE record_id = NEW.id;
+    -- The first part of the text has the title, tags and prefix too.
+    PERFORM context.index_text(NEW.id, false);
     RETURN NULL;
 END;
 $$;
@@ -812,25 +846,73 @@ FOR EACH ROW
 WHEN ((old.title, old.tags, old.prefix) IS DISTINCT FROM (new.title, new.tags, new.prefix))
 EXECUTE FUNCTION context.update_record_titles();
 
-CREATE FUNCTION context.set_text_words() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+-- The end of the word at this place. A word of more than 200 characters is cut.
+CREATE FUNCTION context.word_end(body text, place integer) RETURNS integer
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT place + greatest(0, regexp_instr(substr(body, place, 200), '[^[:alnum:]]') - 1)
+$$;
+
+-- Save the words of a text in parts, because a tsvector holds at most 1 MB. A search has at most 2,000
+-- characters, and the parts share at least as many, so one part has every phrase whole. Only the first part has
+-- the title, the tags, the other spellings and the prefix. Without p_all, only that part is made again.
+-- shortcut: a phrase with 2,000 or more characters between two of its words that are no letters or digits can be cut.
+-- Measure the overlap in words if such a text matters.
+-- shortcut: substr reads the text from its start each time. Cut it into large pieces first if texts of more than
+-- 5 million characters matter.
+CREATE FUNCTION context.index_text(p_id uuid, p_all boolean) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    title text;
+    tags text[];
+    body text;
+    size integer;
+    part integer := 1;
+    first integer := 1;
+    stop integer;
 BEGIN
-    SELECT context.search_vector(r.title, r.tags || NEW.search_aliases || replace(r.prefix, '/', ' ')::text, NEW.body)
-    INTO NEW.search_tsv
-    FROM context.records r WHERE r.id = NEW.record_id;
-    RETURN NEW;
+    -- The empty text makes a copy in memory. Otherwise each step would load the whole text again.
+    SELECT r.title, r.tags || t.search_aliases || replace(r.prefix, '/', ' ')::text, t.body || ''
+    INTO title, tags, body
+    FROM context.record_texts t JOIN context.records r ON r.id = t.record_id WHERE t.record_id = p_id;
+    IF NOT FOUND THEN RETURN; END IF;
+    size := length(body);
+    LOOP
+        stop := CASE WHEN size - first < 25000 THEN size + 1 ELSE context.word_end(body, first + 24800) END;
+        INSERT INTO context.record_words AS w (record_id, part_no, start_char, terms)
+        VALUES (p_id, part, first, context.search_vector(title, tags, substr(body, first, stop - first)))
+        ON CONFLICT (record_id, part_no) DO UPDATE SET start_char = excluded.start_char, terms = excluded.terms
+        WHERE (w.start_char, w.terms) IS DISTINCT FROM (excluded.start_char, excluded.terms);
+        EXIT WHEN stop > size OR NOT p_all;
+        first := context.word_end(body, stop - 2200);
+        part := part + 1;
+        title := '';
+        tags := '{}';
+    END LOOP;
+    IF p_all THEN DELETE FROM context.record_words WHERE record_id = p_id AND part_no > part; END IF;
 END;
 $$;
-CREATE TRIGGER set_text_words BEFORE INSERT OR UPDATE ON context.record_texts
-FOR EACH ROW EXECUTE FUNCTION context.set_text_words();
+
+CREATE FUNCTION context.index_changed_text() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM context.index_text(NEW.record_id, NEW.body IS DISTINCT FROM OLD.body);
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER index_new_text AFTER INSERT ON context.record_texts
+FOR EACH ROW EXECUTE FUNCTION context.index_changed_text();
+CREATE TRIGGER index_changed_text AFTER UPDATE ON context.record_texts
+FOR EACH ROW
+WHEN ((old.body, old.search_aliases) IS DISTINCT FROM (new.body, new.search_aliases))
+EXECUTE FUNCTION context.index_changed_text();
 
 -- Words of a sensitive text are not suggested for typing errors.
-CREATE FUNCTION context.trg_record_texts_search_vocab() RETURNS trigger
+CREATE FUNCTION context.add_vocabulary() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
 BEGIN
   INSERT INTO context.search_vocab (word)
   SELECT l.lexeme
-  FROM unnest(NEW.search_tsv) AS l
+  FROM unnest(NEW.terms) AS l
   WHERE length(l.lexeme) BETWEEN 3 AND 40
     -- Only plain words may reach the helper's tsquery casts.
     AND l.lexeme ~ '^[[:alnum:]]+$'
@@ -839,12 +921,8 @@ BEGIN
   RETURN NULL;
 END;
 $$;
-CREATE TRIGGER trg_record_texts_search_vocab_insert AFTER INSERT ON context.record_texts
-FOR EACH ROW EXECUTE FUNCTION context.trg_record_texts_search_vocab();
-CREATE TRIGGER trg_record_texts_search_vocab_update AFTER UPDATE ON context.record_texts
-FOR EACH ROW
-WHEN (new.search_tsv IS DISTINCT FROM old.search_tsv)
-EXECUTE FUNCTION context.trg_record_texts_search_vocab();
+CREATE TRIGGER add_vocabulary AFTER INSERT OR UPDATE ON context.record_words
+FOR EACH ROW EXECUTE FUNCTION context.add_vocabulary();
 
 -- Make the list of words exact again: those of all texts that are not sensitive, also of ones in the trash.
 -- shortcut: it reads the words of all texts, and can miss a word that another transaction saves meanwhile. The
@@ -852,7 +930,7 @@ EXECUTE FUNCTION context.trg_record_texts_search_vocab();
 CREATE FUNCTION context.rebuild_vocabulary() RETURNS void
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   WITH words AS MATERIALIZED (
-    SELECT s.word FROM ts_stat('SELECT t.search_tsv FROM context.record_texts t
+    SELECT s.word FROM ts_stat('SELECT t.terms FROM context.record_words t
       JOIN context.records r ON r.id = t.record_id WHERE NOT r.sensitive') s
     WHERE length(s.word) BETWEEN 3 AND 40 AND s.word ~ '^[[:alnum:]]+$'
   ), gone AS (
@@ -862,8 +940,7 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   SELECT w.word FROM words w WHERE NOT EXISTS (SELECT FROM context.search_vocab v WHERE v.word = w.word)
 $$;
 
--- Body changes and the explicit SET search_tsv in search_set_languages
--- maintain the same derived data.
+-- search_set_languages makes the same data for all texts.
 CREATE FUNCTION context.refresh_preview_passages() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -881,7 +958,7 @@ BEGIN
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER index_preview_passages AFTER INSERT OR UPDATE OF search_tsv ON context.record_texts
+CREATE TRIGGER index_preview_passages AFTER INSERT ON context.record_texts
 FOR EACH ROW
 WHEN (octet_length(new.body) > 6400)
 EXECUTE FUNCTION context.refresh_preview_passages();

@@ -34,8 +34,8 @@ CREATE DOMAIN context.record_prefix AS context.line
 CHECK (char_length(value) <= 500)
 CHECK (value !~ '^/|/$|//|/ | /');
 
--- Any text. Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
-CREATE DOMAIN context.document_body AS text CHECK (char_length(value) <= 250000);
+-- Any text of any length.
+CREATE DOMAIN context.document_body AS text;
 
 -- Names that start with a letter.
 CREATE DOMAIN context.username AS text CHECK (value ~ '^[a-z][a-z0-9_]{0,62}$');

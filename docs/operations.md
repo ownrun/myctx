@@ -63,12 +63,21 @@ sudo -u context env DATABASE_URL='postgresql:///context?host=/run/postgresql' \
 
 Two programs work in the background: the worker and the daily clean-up.
 
-**The worker.** `myctx worker` extracts text from files, indexes for semantic search, syncs sources and deletes expired data. It needs the same configuration, secrets and file stores as the server. `myctx serve` does none of this.
+**The worker.** `myctx worker` does the work that no request waits for:
+
+| Work | How it starts |
+| --- | --- |
+| Make vectors for [semantic search](operations/search.md#optional-semantic-search) | From a queue in PostgreSQL. A save that changes a title or text puts a job there, if somebody is [enrolled](operations/search.md#manage-enrollment) |
+| Read the text out of [text files](operations/search.md#index-pdf-text-and-scans) | It looks for files without saved text |
+| Sync sources | By their schedule |
+| Delete expired sessions, links, drafts and unfinished uploads | On a timer |
+
+Search by words is not on this list, because [the save itself](architecture.md#save-and-worker) prepares it. The worker needs the same configuration, secrets and file stores as the server. `myctx serve` does none of this.
 
 - **Compose and systemd:** the worker is its own service, `worker` or `myctx-worker.service`.
 - **One process for server and worker:** run `myctx serve --with-worker`. The image does this unless you give it another command, so the one-click installations have no `worker` service.
 
-Without a worker, people can still sign in, save, open files and use keyword search. New documents do not reach semantic search, new files are not searchable by content, and sources sync only on request.
+Without a worker, people can still sign in, save, open files and use keyword search. New documents are found by every word, but do not reach semantic search. New files are not searchable by content, and sources sync only on request.
 
 You can run several workers. They share the work through PostgreSQL. Together, all servers and workers must stay within the connection limit of the `myctx_mcp` role. Each can open `db_max_connections` plus `db_file_pool_connections`. With the defaults, one server and one worker fit. For more, lower these settings or [raise the limit](decisions/0010-database-setup.md#4-consequences).
 

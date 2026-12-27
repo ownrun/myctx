@@ -17,6 +17,7 @@ INSERT INTO hidden VALUES
   ('context.record_pages', 'true'),
   ('context.record_texts', 'record_id = ANY($1)'),
   ('context.record_versions', 'record_id = ANY($1)'),
+  ('context.record_words', 'record_id = ANY($1)'),
   ('context.agent_circles', 'true'),
   ('context.agent_records', 'true'),
   ('context.agent_scopes', 'true'),
@@ -46,13 +47,14 @@ INSERT INTO open VALUES
   ('context.my_record_access_name(uuid)'), ('context.my_record_added_at(uuid)'), ('context.my_records()'),
   ('context.page_excerpt(text,text,tsvector[])'), ('context.page_query(text)'), ('context.person_name(uuid)'),
   ('context.preview_window(text,tsquery,regconfig[],context.preview_passages)'), ('context.record_current_space(uuid)'),
-  ('context.record_headline(text,tsquery,regconfig[],context.preview_passages)'),
+  ('context.record_headline(text,tsquery,regconfig[],context.preview_passages,integer)'),
   ('context.record_key(uuid,text,text)'),
   ('context.resolve_user_id(text)'), ('context.role_rank(text)'), ('context.search_headline(text,tsquery,regconfig[])'),
   ('context.search_norm(text)'), ('context.search_vector(text,text[],text)'), ('context.secret_agent_id(uuid,jsonb)'),
   ('context.valid_tags(text[])'), ('context.whoami()'),
   -- These work on documents, or read files only through the tables above.
   ('context.embedding_work_record(uuid)'), ('context.find_record_by_key(text,text)'),
+  ('context.later_match(uuid,tsquery)'),
   ('context.search_records(text,text,text,text,text[],boolean,integer,text,integer,boolean,boolean,text,text,integer)'), -- noqa: LT05
   ('context.search(text,text,text[],boolean,integer,text,text)'), ('context.set_record_key(uuid,text)'),
   -- The server calls these with an identity or a claim of its own.

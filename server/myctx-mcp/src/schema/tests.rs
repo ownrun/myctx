@@ -1,6 +1,5 @@
 use myctx_types::{
-    AuditReason, DocumentBody, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag,
-    UploadFilename,
+    AuditReason, ExternalKey, ImapFolder, LinkRelation, SourceUuid, SpaceName, Tag, UploadFilename,
 };
 use rstest::rstest;
 use schemars::schema_for;
@@ -106,8 +105,8 @@ fn reason_and_external_key_validation() -> anyhow::Result<()> {
 
 #[rstest]
 #[case::zero(0, Ok(0))]
-#[case::max_allowed(DocumentBody::MAX_CHARS as u32, Ok(DocumentBody::MAX_CHARS as i32))]
-#[case::one_past_max(DocumentBody::MAX_CHARS as u32 + 1, Err(ErrorCode::InvalidInput))]
+#[case::max_allowed(i32::MAX as u32 - 1, Ok(i32::MAX - 1))]
+#[case::one_past_max(i32::MAX as u32, Err(ErrorCode::InvalidInput))]
 #[case::i32_overflow(i32::MAX as u32 + 1, Err(ErrorCode::InvalidInput))]
 #[case::u32_max(u32::MAX, Err(ErrorCode::InvalidInput))]
 fn validate_body_offset_cases(

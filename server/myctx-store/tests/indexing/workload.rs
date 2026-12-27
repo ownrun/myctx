@@ -287,7 +287,7 @@ async fn check_target_lookup(
         "RESET ROLE;
          INSERT INTO context.record_chunks
             (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
-         SELECT v.id,v.record_id,'compatible/v1/3/workload',least(p,1),p,0,0,0,ARRAY[1,0,0]::real[]
+         SELECT v.id,v.record_id,'compatible/v1/3/workload',least(p,1),p,0,0,100,ARRAY[1,0,0]::real[]
          FROM context.record_versions v CROSS JOIN generate_series(0,2) p
          WHERE v.replaced_at IS NULL AND (v.kind='file' OR p=0);
          ANALYZE context.record_chunks;

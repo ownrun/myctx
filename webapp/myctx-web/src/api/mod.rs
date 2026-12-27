@@ -62,7 +62,6 @@ use crate::api::request::HttpMethod;
 use crate::api::request::{ApiRequest, RouteGroup, TimeoutPolicy};
 use crate::api::upload::UploadTarget;
 
-const MAX_BODY_CHUNKS: usize = 32;
 const MAX_VERSION_RESTARTS: usize = 3;
 
 /// Owned, fluent per-request execution handle returned by `ConsoleApi` methods.
@@ -420,15 +419,9 @@ impl ConsoleApi {
             let expected_revision = full.revision;
             let mut stitched = full.body.clone();
             let mut next_offset = full.next_body_offset;
-            let mut chunks = 1usize;
             let mut restarted = false;
 
             while let Some(offset) = next_offset {
-                if chunks >= MAX_BODY_CHUNKS {
-                    return Err(ApiClientError::local(
-                        "Document body exceeded maximum pagination chunks.",
-                    ));
-                }
                 let page = self
                     .document(
                         id,
@@ -466,7 +459,6 @@ impl ConsoleApi {
                 }
                 next_offset = Some(next);
                 full = page;
-                chunks += 1;
             }
 
             if restarted {
@@ -543,13 +535,7 @@ impl ConsoleApi {
         }
         let mut stitched = full.body.clone();
         let mut next_offset = full.next_body_offset;
-        let mut chunks = 1usize;
         while let Some(offset) = next_offset {
-            if chunks >= MAX_BODY_CHUNKS {
-                return Err(ApiClientError::local(
-                    "Version body exceeded maximum pagination chunks.",
-                ));
-            }
             let page = self
                 .document_version(
                     id,
@@ -577,7 +563,6 @@ impl ConsoleApi {
             }
             next_offset = Some(next);
             full = page;
-            chunks += 1;
         }
         full.body = stitched;
         full.body_offset = 0;

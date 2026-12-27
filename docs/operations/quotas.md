@@ -33,9 +33,9 @@ An omitted limit is unlimited unless inherited. Zero blocks any increase. Loweri
 
 Over-limit writes return `QUOTA_EXCEEDED`. Uploads also have [per-file limits](../../examples/config/config.toml). A concurrent upload may consume remaining capacity between the initial check and the final database write. The final write checks again and rolls back on failure. Unreferenced staged blobs may need [garbage collection](storage.md#migrate-verify-and-collect-blobs).
 
-**Embeddings.** Choose a calendar `hour`, `day` or `month` in UTC with `quotas.period`. Only embeddings reset. The server reserves all passages of a document or file together, including repeated titles and overlapping text. A failed request can still incur provider charges, so reservations remain spent after failures and retries need a new reservation. Bytes are independent of provider token prices.
+**Embeddings.** Choose a calendar `hour`, `day` or `month` in UTC with `quotas.period`. Only embeddings reset. For each step of a text, the worker reserves all passages of the step before it sends the first one, including repeated titles and overlapping text. A failed request can still incur provider charges, so reservations remain spent after failures and retries need a new reservation. Bytes are independent of provider token prices.
 
-If an input would exceed either allowance, the server skips that encoder call. Search still returns keyword results. The worker revisits pending documents automatically. A document larger than the whole allowance needs a higher limit or shorter text. Setting a budget does not enable [semantic search](search.md#optional-semantic-search) or enroll anyone.
+If an input would exceed either allowance, the server skips that encoder call. Search still returns keyword results. The worker revisits pending documents automatically. If the allowance ends in the middle of a long text, the finished steps stay and the rest follows in the next period. An allowance that is smaller than one step, a few hundred kilobytes, needs a higher limit. Setting a budget does not enable [semantic search](search.md#optional-semantic-search) or enroll anyone.
 
 <a name="inspect-usage"></a>
 
