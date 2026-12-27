@@ -80,20 +80,11 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
     let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
     let id = save(&agent, "Packing", "See the attached list.").await?;
     let contents = "Lee brings the spare lantern.";
-    let link = json!({"document_id": id, "reason": "test"});
-    let link = agent.call("create_upload_link", link).await?;
-    let http = Client::new();
-    http.put(text(&link, "raw_upload_url")?)
-        .header("x-filename", "packing.txt")
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(contents)
-        .send()
-        .await?
-        .error_for_status()?;
+    let file = upload(&agent, &id, "packing.txt", contents).await?;
 
     // The background worker reads new files every 30 seconds.
     let indexed = async {
-        while search(&agent, "lantern").await? != [id.clone()] {
+        while search(&agent, "lantern").await? != [file.clone()] {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         anyhow::Ok(())
@@ -105,16 +96,41 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
     let found = agent
         .call("search_files", json!({"query": "packing"}))
         .await?;
-    let file = json!({"file_id": found["files"][0]["file_id"]});
-    let file = agent.call("get_file", file).await?;
-    let (name, value) = text(&file, "raw_download_header")?
-        .split_once(": ")
-        .context("header")?;
-    let download = http
-        .get(text(&file, "raw_download_url")?)
-        .header(name, value);
-    let download = download.send().await?.error_for_status()?;
-    assert_eq!(download.text().await?, contents);
+    assert_eq!(found["files"][0]["file_id"], file);
+    assert_eq!(found["files"][0]["attached_to"][0]["document_id"], id);
+    assert_eq!(download(&agent, &file).await?, contents);
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
+    #[future] stack: Result<Stack>,
+) -> Result<()> {
+    let _stack = stack.await?;
+    let alice = Agent::connect(ALICE, &["vault:read", "vault:write", "sharing:write"]).await?;
+    let bob = Agent::connect(BOB, &["vault:read"]).await?;
+    let id = save(&alice, "Route", "See the attached map.").await?;
+    let contents = "Turn left at the lighthouse.";
+    let file = upload(&alice, &id, "map.txt", contents).await?;
+    let share = |id: &Value| {
+        json!({"id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"})
+    };
+
+    let shared = alice
+        .call("manage_document_access", share(&id))
+        .await?;
+    assert_eq!(shared["files_not_shared"]["files"][0]["id"], file);
+    let seen = bob.call("get_document", json!({"id": id})).await?;
+    assert_eq!(seen["files"], json!([]));
+    assert!(!seen.to_string().contains("map.txt"), "{seen}");
+    let refusal = bob.call_refused("get_file", json!({"file_id": file})).await?;
+    assert_eq!(refusal, "NOT_FOUND");
+
+    alice
+        .call("manage_document_access", share(&file))
+        .await?;
+    assert_eq!(download(&bob, &file).await?, contents);
     Ok(())
 }
 
@@ -153,6 +169,31 @@ async fn search(agent: &Agent, query: &str) -> Result<Vec<Value>> {
         .await?;
     let documents = found["documents"].as_array().context("no documents")?;
     Ok(documents.iter().map(|found| found["id"].clone()).collect())
+}
+
+/// Upload a text file through a link and attach it to the document. Returns the ID of the file.
+async fn upload(agent: &Agent, document: &Value, name: &str, contents: &str) -> Result<Value> {
+    let link = json!({"document_id": document, "reason": "test"});
+    let link = agent.call("create_upload_link", link).await?;
+    let request = Client::new()
+        .put(text(&link, "raw_upload_url")?)
+        .header("x-filename", name)
+        .header(header::CONTENT_TYPE, "text/plain")
+        .body(contents.to_owned());
+    let mut uploaded: Value = request.send().await?.error_for_status()?.json().await?;
+    Ok(uploaded["file_id"].take())
+}
+
+/// What the agent gets when it opens the download link of a file.
+async fn download(agent: &Agent, file: &Value) -> Result<String> {
+    let file = agent.call("get_file", json!({"file_id": file})).await?;
+    let (name, value) = text(&file, "raw_download_header")?
+        .split_once(": ")
+        .context("header")?;
+    let request = Client::new()
+        .get(text(&file, "raw_download_url")?)
+        .header(name, value);
+    Ok(request.send().await?.error_for_status()?.text().await?)
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
