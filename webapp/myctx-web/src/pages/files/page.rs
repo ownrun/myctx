@@ -8,9 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationRequest, DocumentDetailQuery,
-};
+use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
 use wasm_bindgen::JsCast;
 
 use self::details::DetailsForm;
@@ -123,7 +121,7 @@ pub fn FilePageView(
             <Loaded
                 load=move || {
                     gone.track();
-                    load_file(&api.get_value(), id)
+                    load_file(api.get_value(), id)
                 }
                 missing="This file does not exist, or you have no access to it."
                 on_auth_err=on_auth_err
@@ -139,7 +137,7 @@ pub fn FilePageView(
                         let (Some(alive), Some((seq, latest))) = (alive.token(), latest.next_token()) else {
                             return;
                         };
-                        let call = load_file(&api.get_value(), id);
+                        let call = load_file(api.get_value(), id);
                         spawn_local(async move {
                             let res = call.await;
                             if !alive.load(Ordering::Acquire) || latest.load(Ordering::Acquire) != seq {
@@ -187,12 +185,12 @@ pub fn FilePageView(
     }
 }
 
-fn load_file(api: &ConsoleApi, id: RecordUuid) -> ApiCall<ContentDocumentDetailResponse> {
-    let query = DocumentDetailQuery {
-        include_archived: Some(true),
-        ..DocumentDetailQuery::default()
-    };
-    api.document(id, &query)
+/// With the whole description, because the form sends all of it.
+async fn load_file(
+    api: ConsoleApi,
+    id: RecordUuid,
+) -> Result<ContentDocumentDetailResponse, ApiClientError> {
+    api.document_full(id, None, true).await
 }
 
 #[component]

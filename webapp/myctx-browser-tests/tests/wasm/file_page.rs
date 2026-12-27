@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_summary,
-    empty_circles_response, empty_documents_response, empty_files_response, empty_overview,
-    file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file, utc_ts,
+    DEFAULT_TIMESTAMP, api_error, body_page, content_file_view,
+    document_summary, empty_circles_response, empty_documents_response, empty_files_response,
+    empty_overview, file_detail, owner_member, record_ref, signed_in_me_builder, uploaded_file,
+    utc_ts, version_conflict,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
@@ -25,8 +26,8 @@ use tokio::sync::{Mutex, Notify};
 struct Server {
     file: ContentDocumentDetailResponse,
     sent: Vec<(String, Value)>,
-    /// Somebody else saves the file before the next change.
-    changed_by_others: bool,
+    /// Bob saves the file with this description before the next change.
+    changed_by_bob: Option<String>,
     /// The version that is in the trash.
     deleted: Option<i32>,
 }
@@ -81,7 +82,10 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         .to_string();
     if req.method == "GET" {
         return Ok(match action.as_str() {
-            "" => RouteAction::json(&server.file),
+            "" => {
+                let offset = req.query_param("body_offset");
+                RouteAction::json(body_page(&server.file, offset.as_deref())?)
+            }
             "/versions" => RouteAction::json(ContentDocumentVersionsResponse {
                 record_id: id,
                 current_version: server.file.version,
@@ -102,11 +106,16 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
     server
         .sent
         .push((format!("{} {action}", req.method), body.clone()));
-    if std::mem::take(&mut server.changed_by_others) {
+    if let Some(description) = server.changed_by_bob.take() {
+        server.file.body = description;
         server.file.revision += 1;
+    }
+    if let Some(expected) = body["expected_revision"].as_i64()
+        && expected != i64::from(server.file.revision)
+    {
         return Ok(RouteAction::json_status(
             409,
-            api_error_with_code("Reload and try again.", "version_conflict"),
+            version_conflict(i32::try_from(expected)?, server.file.revision, "bob"),
         ));
     }
     if action == "/versions/2/delete" {
@@ -121,6 +130,18 @@ async fn answer(server: Shared, req: RouteRequest) -> Result<RouteAction> {
         }
         if let Some(prefix) = body["prefix"].as_str() {
             server.file.prefix = RecordPrefix::try_new(prefix)?;
+        }
+        if let Some(description) = body["body"].as_str() {
+            server.file.body = description.to_string();
+        }
+        if let Some(tags) = body.get("tags").filter(|tags| !tags.is_null()) {
+            server.file.tags = serde_json::from_value(tags.clone())?;
+        }
+        if let Some(day) = body.get("starts_on") {
+            server.file.starts_on = serde_json::from_value(day.clone())?;
+        }
+        if let Some(day) = body.get("ends_on") {
+            server.file.ends_on = serde_json::from_value(day.clone())?;
         }
         return Ok(RouteAction::json(&server.file));
     }
@@ -162,7 +183,7 @@ async fn open(page: &Page, file: ContentDocumentDetailResponse) -> Result<Shared
     let server = Arc::new(Mutex::new(Server {
         file,
         sent: Vec::new(),
-        changed_by_others: false,
+        changed_by_bob: None,
         deleted: None,
     }));
     let me = signed_in_me_builder()
@@ -228,7 +249,8 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
         .await?;
     assert!(!stored.to_string().contains("lease"), "{stored}");
 
-    server.lock().await.changed_by_others = true;
+    // Bob changed something else about the file, such as its contents.
+    server.lock().await.changed_by_bob = Some("The signed lease".to_string());
     page.get_by_role("button", button("Save")).click().await?;
     page.get_by_text("Somebody changed this file in the meantime.")
         .wait_for()
@@ -266,6 +288,71 @@ async fn saving_details_sends_only_what_changed_and_survives_a_change_by_others(
             ("PATCH ".to_string(), change(8))
         ]
     );
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_long_description_is_shown_and_saved_whole() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut file = lease()?;
+    let description = format!("{}The deposit is due in May.", "Terms. ".repeat(8_000));
+    file.body = description.clone();
+    let server = open(&page, file).await?;
+    page.get_by_text("The deposit is due in May.")
+        .wait_for()
+        .await?;
+
+    page.get_by_role("button", button("Edit details"))
+        .click()
+        .await?;
+    let field = page.get_by_label(NameMatch::exact("Description"));
+    assert_eq!(field.input_value().await?.len(), description.len());
+    let longer = format!("{description} Paid.");
+    field.fill(&longer).await?;
+    page.get_by_role("button", button("Save")).click().await?;
+    page.get_by_text("The deposit is due in May. Paid.")
+        .wait_for()
+        .await?;
+    assert!(server.lock().await.file.body == longer);
+    page.close().await
+}
+
+/// The second try would overwrite what Bob wrote, so Alice first has to see it.
+#[tokio::test]
+async fn details_that_somebody_else_changed_are_not_overwritten_unseen() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let server = open(&page, lease()?).await?;
+    page.get_by_role("button", button("Edit details"))
+        .click()
+        .await?;
+    let description = page.get_by_label(NameMatch::exact("Description"));
+    description.fill("Signed in January").await?;
+    server.lock().await.changed_by_bob = Some("Bob: ends in June".to_string());
+    let save = page.get_by_role("button", button("Save"));
+    save.click().await?;
+
+    let show = page.get_by_role("button", button("Show the details as they are now"));
+    show.wait_for().await?;
+    assert!(save.is_disabled().await?);
+    // What Alice typed is still there to copy.
+    assert_eq!(description.input_value().await?, "Signed in January");
+    page.screenshots("file-edit-outdated").await?;
+    show.click().await?;
+    show.wait_for_detached().await?;
+    assert_eq!(description.input_value().await?, "Bob: ends in June");
+
+    description.fill("Bob: ends in June. Signed in January").await?;
+    save.click().await?;
+    page.get_by_text("Saved.").wait_for().await?;
+    let sent = server.lock().await.sent.clone();
+    let revisions: Vec<_> = sent
+        .iter()
+        .map(|(_, body)| body["expected_revision"].clone())
+        .collect();
+    assert_eq!(revisions, [json!(7), json!(8)]);
+    assert_eq!(sent[1].1["body"], "Bob: ends in June. Signed in January");
     page.close().await
 }
 
@@ -399,8 +486,7 @@ async fn attaching_shares_nothing_until_the_person_ticks_somebody() -> Result<()
                             }));
                         }
                         server.file.attached_to = vec![record_ref(document, "Summer trip")];
-                        Ok(RouteAction::json_status(
-                            201,
+                        Ok(RouteAction::json(
                             ContentDocumentLinkMutationResponse {
                                 from_id: document,
                                 to_id: id,

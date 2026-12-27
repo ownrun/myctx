@@ -319,6 +319,25 @@ pub fn document_detail(
     })
 }
 
+/// The part of the text that the server sends at once, from `body_offset` on.
+pub fn body_page(
+    record: &ContentDocumentDetailResponse,
+    body_offset: Option<&str>,
+) -> Result<ContentDocumentDetailResponse> {
+    const PAGE: usize = 50_000;
+    let offset: usize = body_offset.unwrap_or("0").parse()?;
+    let total = record.body.chars().count();
+    let end = total.min(offset + PAGE);
+    Ok(ContentDocumentDetailResponse {
+        body: record.body.chars().skip(offset).take(PAGE).collect(),
+        body_total_chars: i64::try_from(total)?,
+        body_offset: i64::try_from(offset)?,
+        body_truncated: end < total,
+        next_body_offset: (end < total).then(|| i64::try_from(end)).transpose()?,
+        ..record.clone()
+    })
+}
+
 /// A document that assistants have to ask for before they read it.
 pub fn sensitive_document(id: RecordUuid) -> Result<ContentDocumentDetailResponse> {
     let mut doc = document_detail(id, "alice", "Alarm code", "The code of the alarm is 4321.")?;
@@ -467,6 +486,21 @@ pub fn api_error_with_code(
         },
         code: Some(code_str),
     }
+}
+
+/// The answer (409) to a change that names an older revision.
+pub fn version_conflict(expected: i32, current: i32, updated_by: &str) -> ApiErrorEnvelope {
+    let mut answer = api_error_with_code(
+        format!(
+            "It was changed in the meantime (expected revision {expected}, current revision {current}). Reload and try again."
+        ),
+        "version_conflict",
+    );
+    answer.error.details = Some(serde_json::json!({
+        "expected_revision": expected, "current_revision": current,
+        "updated_by": updated_by, "updated_at": DEFAULT_TIMESTAMP,
+    }));
+    answer
 }
 
 pub fn fresh_auth_required_error(

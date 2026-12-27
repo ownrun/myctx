@@ -5,7 +5,7 @@ use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRe
 use super::FilePage;
 use crate::components::{KnownPrefixes, PrefixField};
 use crate::editor::{EditorInputError, date_change};
-use crate::ui::{DateField, FlashError, date_text};
+use crate::ui::{DateField, FlashError, date_text, try_focus};
 
 /// What a person can change about a file, as it is typed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,8 +71,8 @@ pub(super) fn DetailsForm(
     on_unsaved: Callback<bool>,
     on_close: Callback<()>,
 ) -> impl IntoView {
-    let before = StoredValue::new(file.record.with_untracked(Details::of));
-    let now = before.get_value();
+    let now = file.record.with_untracked(Details::of);
+    let before = RwSignal::new(now.clone());
     let (name, description, tags) = (
         RwSignal::new(now.name),
         RwSignal::new(now.description),
@@ -93,7 +93,26 @@ pub(super) fn DetailsForm(
         starts_on: starts_on.get(),
         ends_on: ends_on.get(),
     });
-    let changed = Memo::new(move |_| typed.with(|typed| before.with_value(|old| typed != old)));
+    let changed = Memo::new(move |_| typed.with(|typed| before.with(|old| typed != old)));
+    // A save would overwrite what somebody else wrote and the person has not seen.
+    let outdated = Memo::new(move |_| {
+        file.record
+            .with(|record| before.with(|old| Details::of(record) != *old))
+    });
+    let name_field = NodeRef::<leptos::html::Input>::new();
+    let show_current = move |_| {
+        let now = file.record.with_untracked(Details::of);
+        before.set(now.clone());
+        name.set(now.name);
+        description.set(now.description);
+        tags.set(now.tags);
+        prefix.set(now.prefix);
+        starts_on.set(now.starts_on);
+        ends_on.set(now.ends_on);
+        if let Some(field) = name_field.get_untracked() {
+            try_focus(&field);
+        }
+    };
     Effect::new(move || {
         let _ = on_unsaved.try_run(changed.get());
     });
@@ -102,6 +121,9 @@ pub(super) fn DetailsForm(
     });
 
     let save = move || {
+        if outdated.get_untracked() {
+            return;
+        }
         if !changed.get_untracked() {
             let _ = on_close.try_run(());
             return;
@@ -109,7 +131,7 @@ pub(super) fn DetailsForm(
         let (id, revision) = file
             .record
             .with_untracked(|record| (record.id, record.revision));
-        match typed.with_untracked(|typed| before.with_value(|old| typed.changes(old, revision))) {
+        match typed.with_untracked(|typed| before.with_untracked(|old| typed.changes(old, revision))) {
             Err(err) => problem.set(Some(err.to_string())),
             Ok(req) => {
                 problem.set(None);
@@ -139,11 +161,22 @@ pub(super) fn DetailsForm(
                 save();
             }
         >
+            <Show when=move || outdated.get()>
+                <div class="banner banner-warn u-mb-12" role="status">
+                    <div class="u-mb-8">
+                        "Somebody changed these details in the meantime. What you typed is not saved, so copy what you still need."
+                    </div>
+                    <button type="button" class="btn btn-sm" on:click=show_current>
+                        "Show the details as they are now"
+                    </button>
+                </div>
+            </Show>
             {move || problem.get().map(|message| view! { <FlashError message=message /> })}
             <div class="field">
                 <label for="file-name">"Name"</label>
                 <input
                     id="file-name"
+                    node_ref=name_field
                     type="text"
                     autocomplete="off"
                     prop:value=move || name.get()
@@ -181,7 +214,11 @@ pub(super) fn DetailsForm(
                 <DateField label="Ends on" value=ends_on />
             </div>
             <div class="upload-actions">
-                <button type="submit" class="btn btn-primary btn-sm" disabled=move || file.busy.get()>
+                <button
+                    type="submit"
+                    class="btn btn-primary btn-sm"
+                    disabled=move || file.busy.get() || outdated.get()
+                >
                     "Save"
                 </button>
                 <button

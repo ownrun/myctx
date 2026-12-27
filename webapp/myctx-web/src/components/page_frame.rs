@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
 use super::canvas_topbar::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
-use crate::api::{ApiCall, ApiClientError};
+use crate::api::ApiClientError;
 use crate::routes::ConsoleRoute;
 use crate::ui::{EmptyState, FlashError, LoadingBox, consume_spa_click};
 
@@ -32,8 +32,8 @@ pub fn PageFrame(#[prop(into)] title: Signal<String>, children: Children) -> imp
 
 /// Loads the data of a page, again when a signal that `load` reads changes, and shows it.
 #[component]
-pub fn Loaded<T, V>(
-    load: impl Fn() -> ApiCall<T> + 'static,
+pub fn Loaded<C, T, V>(
+    load: impl Fn() -> C + 'static,
     show: impl Fn(T) -> V + Send + 'static,
     /// The title to show if the server does not find it.
     #[prop(optional)]
@@ -44,6 +44,7 @@ pub fn Loaded<T, V>(
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView
 where
+    C: IntoFuture<Output = Result<T, ApiClientError>, IntoFuture: 'static> + 'static,
     T: Clone + 'static,
     V: IntoView + 'static,
 {
