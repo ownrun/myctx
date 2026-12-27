@@ -24,18 +24,18 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
 
--- Inviting to a circle or restoring it opens its documents to more people. Its owner may not be able
+-- Inviting to a circle or restoring it opens its records to more people. Its owner may not be able
 -- to open all of them, so answer only whether one is sensitive.
-CREATE FUNCTION context.circle_has_secret(p_circle text) RETURNS boolean
+CREATE FUNCTION context.circle_has_sensitive(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
     SELECT FROM context.circles c JOIN context.record_circles dc ON dc.circle = c.name
     JOIN context.records r ON r.id = dc.record_id
-    -- Restoring the circle also opens what was archived while the circle was.
+    -- Restoring the circle also opens files that were archived while the circle was.
     WHERE c.name = p_circle AND r.sensitive AND r.deleted_at IS NULL
       AND (r.archived_at IS NULL OR r.kind = 'document' OR r.archived_at >= c.archived_at));
 $$;
-GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
+GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 
 -- context.circles
 GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
@@ -45,7 +45,7 @@ CREATE POLICY rls_circles_scope_insert ON context.circles AS RESTRICTIVE FOR INS
 WITH CHECK (context.has_scope('context:write'));
 CREATE POLICY rls_circles_scope_select ON context.circles AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('context:read'));
--- Archiving, restoring and auto_co_own change who can open the linked documents,
+-- Archiving, restoring and auto_co_own change who can open the records of the circle,
 -- so updating a circle needs sharing:write. A limited agent never has that scope.
 CREATE POLICY rls_circles_scope_update ON context.circles AS RESTRICTIVE FOR UPDATE
 USING (context.has_scope('sharing:write'))
@@ -90,13 +90,14 @@ WITH CHECK (role IN ('owner', 'write', 'read'));
 CREATE POLICY agent_members ON context.circle_members AS RESTRICTIVE
 USING (context.agent_allows_circle(circle));
 
+-- Take the records out of the circle that no owner is left for. They go home with the person who left.
 CREATE FUNCTION context.trg_circle_members_after_delete_detach() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context AS $$
 DECLARE
   v_record_ids UUID[];
 BEGIN
-  -- Parent circle row is already locked FOR UPDATE by trg_circle_members_before_write.
-  -- Lock all candidate documents in canonical ORDER BY id ASC before deleting record_circles links.
+  -- trg_circle_members_before_write already locked the circle. Lock only the records that go home, by ID.
+  -- Everybody can go on working with the others. An approval waits for the circle, so it needs no lock here.
   SELECT COALESCE(ARRAY_AGG(locked.id ORDER BY locked.id), '{}'::UUID[])
   INTO v_record_ids
   FROM (

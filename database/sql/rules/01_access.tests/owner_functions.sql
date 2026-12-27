@@ -44,6 +44,7 @@ INSERT INTO allowed VALUES
   ('context.trg_record_circles_after_delete_space_sync()'),
   ('context.trg_record_circles_after_insert_co_own()'),
   ('context.trg_record_circles_before_write()'),
+  ('context.trg_record_links_before_write()'),
   ('context.trg_record_members_before_write()'),
   ('context.trg_records_after_insert_acl()'),
   ('context.trg_records_after_space_change()');
@@ -72,7 +73,7 @@ INSERT INTO allowed VALUES
   ('context.active_embedding_model()'),
   ('context.add_blob(text,bigint,text)'),
   ('context.assert_upload_publishable(uuid,text)'),
-  ('context.circle_has_secret(text)'),
+  ('context.circle_has_sensitive(text)'),
   ('context.clear_archived_pages()'),
   ('context.clear_record_chunks()'),
   ('context.decide_secret_request(uuid,text)'),

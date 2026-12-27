@@ -1,4 +1,4 @@
--- Typed Directional Document Links (`context.record_links`),
+-- Typed Directional Links Between Records (`context.record_links`),
 -- Two-Sided Privacy-Safe RLS, Leak-Free Audit Log & Read-Only Enforcement.
 
 BEGIN;
@@ -155,7 +155,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: bob expected 1 link (shared-to-shared only), got %', v_cnt;
   END IF;
 
-  -- CRITICAL: Bob MUST see ZERO audit_log rows referencing v_priv_doc (no to_id or note leak!)
+  -- CRITICAL: Bob MUST see ZERO audit_log rows referencing v_priv_doc (no to_id leak!)
   SELECT COUNT(*) INTO v_cnt
   FROM context.audit_log
   WHERE table_name = 'context.record_links'
@@ -163,11 +163,16 @@ BEGIN
       record_id = v_priv_doc
       OR (new_data->>'to_id')::UUID = v_priv_doc
       OR (old_data->>'to_id')::UUID = v_priv_doc
-      OR COALESCE(new_data->>'note', '') LIKE '%SECRET PRIVATE NOTE%'
     );
   IF v_cnt <> 0 THEN
     RAISE EXCEPTION 'FAIL: private link leaked into bob audit_log (% rows)', v_cnt;
   END IF;
+  -- The log does not keep what a note said, not even for the people who see the link.
+  RESET ROLE;
+  IF EXISTS (SELECT FROM context.audit_log a WHERE a::text LIKE '%exhibit%' OR a::text LIKE '%PRIVATE NOTE%') THEN
+    RAISE EXCEPTION 'FAIL: the log keeps the text of a note';
+  END IF;
+  SET LOCAL ROLE myctx_user;
 
   -- Bob DOES see the shared-to-shared link's audit rows (INSERT + UPDATE = 2)
   SELECT COUNT(*) INTO v_cnt
@@ -275,7 +280,6 @@ BEGIN
     END IF;
   END IF;
 
-  RAISE NOTICE 'ALL 06_document_links TESTS PASSED';
 END $$;
 
 ROLLBACK;

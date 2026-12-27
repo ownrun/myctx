@@ -1,4 +1,4 @@
--- Who can share a document with people and circles.
+-- Who can share a record with people and circles.
 
 -- context.record_members
 GRANT SELECT, INSERT, UPDATE, DELETE ON context.record_members TO myctx_user;
@@ -48,8 +48,13 @@ USING (context.has_scope('context:read'));
 CREATE POLICY rls_record_circles_scope_update ON context.record_circles AS RESTRICTIVE FOR UPDATE
 USING (context.may_share(record_id))
 WITH CHECK (context.may_share(record_id));
+-- The list of a circle reads all its rows, so it checks all records at once, like the policy on records.
 CREATE POLICY rls_record_circles_select ON context.record_circles FOR SELECT
-USING (context.my_record_access(record_id) >= 1);
+USING (CASE
+  WHEN (SELECT current_setting('myctx.keyword_search', true) = 'on')
+    THEN record_id IN (SELECT m.record_id FROM context.my_records() m)
+  ELSE context.my_record_access(record_id) >= 1
+END);
 CREATE POLICY rls_record_circles_update ON context.record_circles FOR UPDATE
 USING (context.my_record_access(record_id) = 3)
 WITH CHECK (context.my_record_access(record_id) = 3);
@@ -59,20 +64,12 @@ USING (context.agent_allows_circle(circle));
 CREATE FUNCTION context.trg_record_circles_after_delete_space_sync() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, context, pg_temp AS $$
 DECLARE
-  v_cur_space TEXT;
-  v_ext_key   TEXT;
-  v_created   UUID;
-  v_archived  TIMESTAMPTZ;
+  r           context.records;
   v_new_space TEXT;
-  v_new_ext   TEXT;
 BEGIN
-  SELECT i.space, i.external_key, i.created_by, i.archived_at
-  INTO v_cur_space, v_ext_key, v_created, v_archived
-  FROM context.records i
-  WHERE i.id = OLD.record_id
-  FOR UPDATE;
-
-  IF NOT FOUND OR v_cur_space <> OLD.circle THEN
+  -- A record that is removed for good is gone already.
+  SELECT * INTO r FROM context.records WHERE id = OLD.record_id FOR UPDATE;
+  IF NOT FOUND OR r.space <> OLD.circle THEN
     RETURN OLD;
   END IF;
 
@@ -89,30 +86,28 @@ BEGIN
     FROM context.record_members im
     JOIN context.users u ON u.id = im.user_id
     WHERE im.record_id = OLD.record_id AND im.role = 'owner'
-    ORDER BY (u.id = v_created) DESC NULLS LAST, u.username ASC
+    ORDER BY (u.id = r.created_by) DESC NULLS LAST, u.username ASC
     LIMIT 1;
   END IF;
 
-  IF v_new_space IS NULL OR v_new_space = v_cur_space THEN
+  IF v_new_space IS NULL OR v_new_space = r.space THEN
     RETURN OLD;
   END IF;
 
-  v_new_ext := v_ext_key;
-  IF v_ext_key IS NOT NULL AND v_archived IS NULL THEN
-    IF EXISTS (
-      SELECT 1 FROM context.records
-      WHERE space = v_new_space
-        AND external_key = v_ext_key
-        AND archived_at IS NULL
-        AND id <> OLD.record_id
-    ) THEN
-      v_new_ext := left(v_ext_key, 175) || ':detached:' || left(OLD.record_id::TEXT, 8);
-    END IF;
+  -- Only active records hold their import key.
+  IF r.archived_at IS NULL AND r.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM context.records
+    WHERE space = v_new_space
+      AND external_key = r.external_key
+      AND archived_at IS NULL
+      AND deleted_at IS NULL
+  ) THEN
+    r.external_key := left(r.external_key, 175) || ':detached:' || left(r.id::TEXT, 8);
   END IF;
 
   UPDATE context.records
-  SET space = v_new_space, external_key = v_new_ext
-  WHERE id = OLD.record_id;
+  SET space = v_new_space, external_key = r.external_key
+  WHERE id = r.id;
 
   RETURN OLD;
 END;
@@ -167,14 +162,14 @@ BEGIN
         USING ERRCODE = '23503';
     END IF;
     IF v_archived IS NOT NULL THEN
-      RAISE EXCEPTION 'Cannot link document to archived circle %', NEW.circle
+      RAISE EXCEPTION 'Cannot share a record with archived circle %', NEW.circle
         USING ERRCODE = '23514', DETAIL = 'circle_archived';
     END IF;
 
     PERFORM FROM context.records WHERE id = NEW.record_id FOR SHARE;
 
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'Document % does not exist', NEW.record_id
+      RAISE EXCEPTION 'Record % does not exist', NEW.record_id
         USING ERRCODE = '23503';
     END IF;
 
@@ -209,7 +204,7 @@ BEGIN
     PERFORM FROM context.records WHERE id = NEW.record_id FOR SHARE;
 
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'Document % does not exist', NEW.record_id
+      RAISE EXCEPTION 'Record % does not exist', NEW.record_id
         USING ERRCODE = '23503';
     END IF;
 
@@ -226,7 +221,7 @@ BEGIN
 
     IF OLD.role = 'owner' AND NEW.role <> 'owner' THEN
       IF OLD.user_id IS DISTINCT FROM v_caller_id AND pg_trigger_depth() = 1 THEN
-        RAISE EXCEPTION 'Cannot demote another owner of document %', OLD.record_id
+        RAISE EXCEPTION 'Cannot demote another owner of record %', OLD.record_id
           USING ERRCODE = '42501', DETAIL = 'cannot_modify_co_owner';
       END IF;
 
@@ -237,7 +232,7 @@ BEGIN
       WHERE record_id = OLD.record_id AND role = 'owner' AND user_id <> OLD.user_id;
 
       IF v_other_owners = 0 THEN
-        RAISE EXCEPTION 'Cannot demote the last owner of document %', OLD.record_id
+        RAISE EXCEPTION 'Cannot demote the last owner of record %', OLD.record_id
           USING ERRCODE = '23514', DETAIL = 'last_owner_protected';
       END IF;
     END IF;
@@ -246,10 +241,12 @@ BEGIN
 
   -- TG_OP = 'DELETE'
   PERFORM 1 FROM context.records WHERE id = OLD.record_id FOR UPDATE;
+  -- The record is removed for good, so its last owner goes too.
+  IF NOT FOUND THEN RETURN OLD; END IF;
 
   IF OLD.role = 'owner' THEN
     IF OLD.user_id IS DISTINCT FROM v_caller_id AND pg_trigger_depth() = 1 THEN
-      RAISE EXCEPTION 'Cannot remove another owner from document %', OLD.record_id
+      RAISE EXCEPTION 'Cannot remove another owner from record %', OLD.record_id
         USING ERRCODE = '42501', DETAIL = 'cannot_modify_co_owner';
     END IF;
 
@@ -258,7 +255,7 @@ BEGIN
     WHERE record_id = OLD.record_id AND role = 'owner' AND user_id <> OLD.user_id;
 
     IF v_other_owners = 0 THEN
-      RAISE EXCEPTION 'Cannot remove the last owner from document %', OLD.record_id
+      RAISE EXCEPTION 'Cannot remove the last owner from record %', OLD.record_id
         USING ERRCODE = '23514', DETAIL = 'last_owner_protected';
     END IF;
   END IF;
@@ -269,8 +266,8 @@ $$;
 CREATE TRIGGER trg_record_members_before_write BEFORE INSERT OR DELETE OR UPDATE ON context.record_members
 FOR EACH ROW EXECUTE FUNCTION context.trg_record_members_before_write();
 
--- An insert that waits for the document lock still passes RLS with the access its caller had before
--- the wait. Check again once the lock is held, so a former owner cannot regain access to a document
+-- An insert that waits for the lock of the record still passes RLS with the access its caller had before
+-- the wait. Check again once the lock is held, so a former owner cannot regain access to a record
 -- that has just moved. These triggers sort after the *_before_write ones, which take the lock.
 CREATE FUNCTION context.trg_recheck_record_owner() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -278,7 +275,7 @@ BEGIN
   IF pg_trigger_depth() = 1
      AND NOT context.is_operator()
      AND context.my_record_access(NEW.record_id) < 3 THEN
-    RAISE EXCEPTION 'permission denied: only an owner can share document %', NEW.record_id
+    RAISE EXCEPTION 'permission denied: only an owner can share record %', NEW.record_id
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
   END IF;
   RETURN NEW;
@@ -288,3 +285,22 @@ CREATE TRIGGER trg_record_members_recheck_owner BEFORE INSERT ON context.record_
 FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_record_owner();
 CREATE TRIGGER trg_record_circles_recheck_owner BEFORE INSERT ON context.record_circles
 FOR EACH ROW EXECUTE FUNCTION context.trg_recheck_record_owner();
+
+-- For the offer to share the files of a document together with it, or to stop sharing them: its files that the
+-- caller can share, and whether a person, or everybody in a circle, already has each of them. It runs with the
+-- rights of the caller, so it does not count a circle of the person that the caller is not in.
+CREATE FUNCTION context.files_to_share(
+  p_document uuid, p_user uuid DEFAULT null, p_circle text DEFAULT null
+) RETURNS TABLE (record_id uuid, shared boolean)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT r.id,
+    EXISTS (SELECT FROM context.record_members m WHERE m.record_id = r.id AND m.user_id = p_user)
+    OR EXISTS (
+      SELECT FROM context.record_circles rc JOIN context.circles c ON c.name = rc.circle AND c.archived_at IS NULL
+      WHERE rc.record_id = r.id AND (c.name = p_circle
+        OR EXISTS (SELECT FROM context.circle_members m WHERE m.circle = c.name AND m.user_id = p_user)))
+  FROM context.record_links l JOIN context.records r ON r.id = l.to_id
+  WHERE l.from_id = p_document AND l.relation = 'attachment' AND r.archived_at IS NULL
+    AND context.my_record_access(r.id) = 3 AND context.may_share(r.id)
+$$;
+GRANT EXECUTE ON FUNCTION context.files_to_share(uuid, uuid, text) TO myctx_user;
