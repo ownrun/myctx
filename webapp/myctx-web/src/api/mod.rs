@@ -186,10 +186,6 @@ impl Default for ConsoleApi {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "shortcut: some calls wait for their pages, remove this when all pages are built"
-)]
 impl ConsoleApi {
     pub fn new(csrf_token: impl Into<String>) -> Self {
         Self {
