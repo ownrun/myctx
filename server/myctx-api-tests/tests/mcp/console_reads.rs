@@ -393,7 +393,7 @@ async fn verify_preview_overview_documents_and_detail(
     );
     assert!(browse_documents[0]["snippet_segments"].is_null());
 
-    // Search mode returns snippet_segments with highlight: true and strips `**`
+    // Search mode returns snippet_segments with highlight: true and no markers
     let search_body = alice
         .get_json("/api/content/documents?q=dossier+checklist&space=family")
         .await?;
@@ -413,8 +413,8 @@ async fn verify_preview_overview_documents_and_detail(
         .find(|i| i["title"] == "Dossier notes")
         .context("expected the ordinary document in search results")?;
     assert!(
-        !json_str(dossier_hit, "snippet")?.contains("**"),
-        "plain snippet must strip ts_headline `**` markers"
+        !json_str(dossier_hit, "snippet")?.contains(['*', '\u{2}', '\u{3}']),
+        "plain snippet must not contain markers"
     );
     let segments = json_arr(dossier_hit, "snippet_segments")?;
     assert!(

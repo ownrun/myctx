@@ -87,6 +87,10 @@ pub struct DocumentListRow {
     pub excerpt: Option<String>,
 }
 
+/// These enclose each match in the snippet of a search hit. `context.search_headline` sets them.
+pub const MATCH_START: char = '\u{2}';
+pub const MATCH_END: char = '\u{3}';
+
 pub const MAX_EXPIRING_FILTER_DAYS: i32 = 3_650;
 pub const DEFAULT_EXPIRING_DAYS: i32 = 90;
 

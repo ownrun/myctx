@@ -48,7 +48,7 @@ BEGIN
   IF q IS NOT NULL THEN RAISE EXCEPTION 'wrong matches by title for: %',q; END IF;
   IF EXISTS (SELECT FROM pg_temp.hits('bank') WHERE can_read IS DISTINCT FROM (id=note))
      OR EXISTS (SELECT FROM context.search('bank codes') WHERE id=safe AND snippet IS NOT NULL)
-     OR NOT EXISTS (SELECT FROM context.search('garden') WHERE id=note AND snippet LIKE '%**garden**%')
+     OR NOT EXISTS (SELECT FROM context.search('garden') WHERE id=note AND snippet LIKE E'%\x02garden\x03%')
      OR EXISTS (SELECT FROM pg_temp.hits('plain')) THEN
     RAISE EXCEPTION 'wrong rights or snippets of the hits';
   END IF;

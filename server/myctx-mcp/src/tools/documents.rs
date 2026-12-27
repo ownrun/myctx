@@ -12,7 +12,8 @@ use myctx_store::documents::catalog::{
 use myctx_store::documents::links::DocumentLinkDetailRow;
 use myctx_store::documents::{
     self as documents_domain, DocumentLookup, DocumentSortOrder, ExpiringDocumentsQuery,
-    ExpiringSearchFilter, GetDocumentParams, MAX_EXPIRING_FILTER_DAYS, SearchDocumentsQuery,
+    ExpiringSearchFilter, GetDocumentParams, MATCH_END, MATCH_START, MAX_EXPIRING_FILTER_DAYS,
+    SearchDocumentsQuery,
 };
 use myctx_store::{MemberOrder, load_my_circles, load_my_levels, load_whoami};
 use myctx_types::{
@@ -359,7 +360,10 @@ pub async fn search_documents(
                 space: r.space.into_inner(),
                 prefix: r.prefix,
                 title: r.title,
-                snippet: if expiring_only { None } else { r.snippet },
+                snippet: r
+                    .snippet
+                    .filter(|_| !expiring_only)
+                    .map(|text| text.replace([MATCH_START, MATCH_END], "**")),
                 tags: r.tags,
                 external_key: if expiring_only { None } else { r.external_key },
                 starts_on: r.starts_on,

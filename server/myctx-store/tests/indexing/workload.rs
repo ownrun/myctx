@@ -355,7 +355,7 @@ async fn passage_search(env: &StoreFixture) -> Result<()> {
         hits[1]
             .snippet
             .as_deref()
-            .is_some_and(|s| s.contains("**Observatory**"))
+            .is_some_and(|s| s.contains("\u{2}Observatory\u{3}"))
     );
     let after: (i64, i64) = sqlx::query_as(calls).fetch_one(&mut *tx).await?;
     assert_eq!(

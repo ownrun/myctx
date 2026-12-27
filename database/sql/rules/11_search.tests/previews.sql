@@ -52,11 +52,17 @@ BEGIN
         IF q='"repo review"' THEN
             part := context.preview_window(original,terms,langs,m);
             IF part IS NULL OR length(part) >= length(original)/2 OR part NOT LIKE '%repo review%'
-               OR actual NOT LIKE '%**repo** **review**%' THEN
+               OR actual NOT LIKE E'%\x02repo\x03 \x02review\x03%' THEN
                 RAISE EXCEPTION 'unbounded or incomplete phrase window: %',actual;
             END IF;
         END IF;
     END LOOP;
+
+    -- Bold text is no match, and does not hide one that only a later language finds.
+    actual := context.search_headline('Some **bold** text about книги', to_tsquery('russian','книга'), langs);
+    IF actual IS DISTINCT FROM E'Some **bold** text about \x02книги\x03' THEN
+        RAISE EXCEPTION 'bold text changed the highlight: %',actual;
+    END IF;
 
     -- Check database work, including the title-only shortcut.
     calls := pg_stat_get_xact_function_calls(headline);
@@ -82,7 +88,7 @@ BEGIN
        context.search_headline(sample,'repo | review',langs) THEN
         RAISE EXCEPTION 'distant highlights did not use original input';
     END IF;
-    FOREACH sample IN ARRAY ARRAY['short',repeat(repeat('x',1900)||' ',6),repeat('**bold** ',1000),
+    FOREACH sample IN ARRAY ARRAY['short',repeat(repeat('x',1900)||' ',6),repeat(E'\x02odd\x03 ',1000),
         repeat('note ',319)||'<tag name="repo review">'||original] LOOP
         PERFORM pg_temp.save(doc, p_body => sample);
         IF EXISTS (SELECT FROM context.preview_passages WHERE record_id=doc) OR
@@ -95,7 +101,7 @@ BEGIN
     PERFORM pg_temp.save(doc, p_body => sample);
     SELECT ctid INTO STRICT tuple_id FROM context.preview_passages WHERE record_id=doc;
     SELECT snippet INTO STRICT actual FROM context.search('lightning') WHERE id=doc;
-    IF actual NOT LIKE '%**lightning**' THEN
+    IF actual NOT LIKE E'%\x02lightning\x03' THEN
         RAISE EXCEPTION 'a word after the first part is not shown: %',actual;
     END IF;
     v := pg_temp.save(doc, p_body => sample||' tail');

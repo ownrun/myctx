@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
+
 ## v0.2.0
 
 Documents and files are now managed the same way. A file has its own readers and can be on several documents, anything can be marked as sensitive, assistants ask once for a whole task, and what you delete goes to a trash first. See [decision 0019](docs/decisions/0019-standalone-files.md).
