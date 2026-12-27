@@ -151,22 +151,18 @@ find and when it must ask. It does not change how the record is stored.
 | --- | --- | --- |
 | An assistant finds it by title, prefix and tags | Yes | Yes |
 | An assistant finds it by its text | Yes | No |
-| An assistant reads it | Yes | Asks the person first, and each read is logged |
+| An assistant reads or changes it | As set for this assistant | Asks the person first, and each read is logged |
 | Text goes to an outside service for search by meaning | If configured | Never |
 | People with access search and read it in the console | Yes | Yes |
 
 - **An assistant can always find what it may ask for.** It gets the ID with the title, and asks with it.
-  Without access to files, every file behaves like a sensitive one: the assistant finds its name and
-  asks for this one file. Today it learns only the names of secret files.
+  An assistant that may not read files still finds their names, and asks for this one file. Today it learns only the names of secret files.
 - Two things stay hidden, because there is nobody it could ask or the person chose it: what the person
   cannot see, and, if the person limited the assistant to selected documents or circles, everything
   else.
 - Finding and reading are [two layers](#28-access-rules) in the database. The text is not in the row
   that an assistant finds. Only the console can make a record ordinary again.
-- An approval is for one version. **Every approval and every open request ends** when there is a new
-  version, when the title or text changes, when the record becomes sensitive or goes to the trash, and
-  when the person or the assistant loses it.
-- Today an assistant with **Always allow** also finds a protected file by its text. This ends.
+- What a person can approve, and for how long, is in [2.9](#29-what-an-assistant-may-do).
 - Making a record sensitive deletes its vectors from outside models and its search aliases.
 - Each record is sensitive for itself. Making a document sensitive offers the same for its files.
 - **The text stays plain in the database**, like every other text. Contents of files are encrypted by
@@ -187,6 +183,7 @@ has to ask for the values.
 - A field that was removed is not in the current text, only in the earlier versions.
 - An assistant that is limited to selected documents gets the new one too, if it had the old one.
 - All approvals for fields end. Otherwise an approval for one field would open the whole document.
+  **Always allow** for a file stays, as reading until the person ends it.
 - The values are bound to the ID of the old document and the name of the field. So they are read with
   these, and compared once more before the old tables go away.
 
@@ -220,7 +217,7 @@ stateDiagram-v2
 - A record or one of its earlier versions can be deleted.
 - Only owners delete and restore, and only in the console. Assistants do not see the trash, also not
   those of the owner.
-- Approvals end at once, and a restore does not bring them back.
+- Approvals and open questions end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
 - **Delete now** skips the days. From then on nobody can open or restore the record.
 - The day on which a record goes is saved when it is deleted. A later change of the setting does not
@@ -438,7 +435,7 @@ erDiagram
 | `record_texts` | The text people see and search now. It is not in `records`, so finding a record never shows its text. For a document, the version keeps a copy, so versions never change |
 | `records.revision` | Finds two people who save at once, also when no version is made |
 | `record_prefixes` | Only for sorting, so nothing is decided by this name. A record that moves to another space loses its row |
-| `record_versions.id` | One exact version. Pages, chunks and the approvals of assistants point to it. An approval ends with the next version |
+| `record_versions.id` | One exact version. Pages and chunks point to it |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
 | `checksum` | Finds the stored contents. Files with the same contents share them |
@@ -455,6 +452,7 @@ Compared with today:
 | `record_texts`, `record_prefixes` | New. The current text is in `documents` today |
 | `record_pages` | `file_pages` with a new name |
 | `record_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
+| `approvals` | `secret_approvals`. It points to a record and not to a version, and has a level and an end |
 | `blobs` | Stays as it is |
 | `vault.entries`, `field_versions` | Go away |
 
@@ -480,12 +478,13 @@ may be found and what may be read cannot be in one row.
 | Layer | Tables | An assistant gets a row if |
 | --- | --- | --- |
 | Find | `records` with its tags and links, and the search index of titles. `record_prefixes`, only for people who belong to the space | The person can see the record, and it is within the limits of the assistant |
-| Read | `record_texts`, `record_versions`, `record_pages`, `record_chunks`, `blobs`, and the search index of texts | It can find the record, **and** it has the right for this kind, the record is not sensitive, and the version was not replaced before the person got access |
+| Read | `record_texts`, `record_versions`, `record_pages`, `record_chunks`, `blobs`, and the search index of texts | It can find the record, **and** it may read this kind, the record is not sensitive, and the version was not replaced before the person got access |
 
 - The rules of the second layer ask the first one, so a mistake in a query cannot skip it.
 - For people in the console, both layers show the same records.
-- A sensitive record is refused to every assistant in the second layer. An approved read goes through
-  one function, which checks the approval and logs the read, as for secret files today.
+- What needs an approval is refused to every assistant in the second layer. An approved read goes
+  through one function, which checks the approval and logs the read, as for secret files today. An
+  approved change checks it in the same way.
 - Search works with two lists: what the caller can find, and what it can read. Matches in a text,
   excerpts, suggestions for typing errors and search by meaning use only the second one. Words of
   sensitive texts are not in the list for typing errors.
@@ -496,10 +495,10 @@ may be found and what may be read cannot be in one row.
 
 | Action | Person | An assistant also needs |
 | --- | --- | --- |
-| Create, change, Replace, attach | Write | `context:write` for documents, `vault:write` for files, both to attach |
+| Create, change, Replace, attach | Write | The level [Edit](#29-what-an-assistant-may-do), and `context:write` for documents, `vault:write` for files, both to attach |
 | Archive and restore | Owner | The same |
 | Share, move to another space | Owner, as today | `sharing:write`, and the right for the kind |
-| Change a sensitive record | Write | Not possible, only in the console, as for secret files today |
+| Change a sensitive record | Write | An approval to edit. Today only the console can |
 | Make sensitive or ordinary, delete, restore from the trash | Owner | Not possible, only in the console |
 
 Sharing or moving a sensitive record asks for confirmation, as today.
@@ -509,7 +508,7 @@ What changes for reading and deleting:
 | Rule | Today | New |
 | --- | --- | --- |
 | Who sees a file | Everybody who sees its document | Everybody the file is shared with |
-| An assistant without `vault:read` | Sees no files, only names of secret ones | Finds each file by name and can ask for it |
+| An assistant that may not read files | Sees only names of secret ones | Finds each file by name and can ask for it |
 | A sensitive document | Does not exist | An assistant reads it only with an approval |
 | A sensitive file | The console, or an approval | The same |
 | In the trash | Does not exist | Only owners in the console, and nobody after the last day |
@@ -520,6 +519,59 @@ What changes for reading and deleting:
 
 Each rule gets a test that allows and one that denies. [Permissions](../permissions.md) changes in the
 same pull request.
+
+### 2.9 What an assistant may do
+
+There are three levels, and each includes the one before it:
+
+| Level | The assistant can |
+| --- | --- |
+| **Find** | See title, prefix, tags and dates, and ask for more |
+| **Read** | Also get the current text or contents |
+| **Edit** | Also change the text, title, tags, dates and prefix, replace a file, and attach |
+
+**Without asking**, an assistant has what the person sets for it once, on its page in the console:
+
+| | Without asking | More than that |
+| --- | --- | --- |
+| Ordinary documents | Find, read or edit | Asks |
+| Ordinary files | Find, read or edit | Asks |
+| Sensitive records | Always only find | Asks |
+
+At first this is what the sign-in allows. The setting replaces **Allow ordinary files**. So a
+person who works with ordinary records is never asked.
+
+**When it asks**, the person chooses the level, and one of three times:
+
+| For how long | Meant for |
+| --- | --- |
+| This time: 10 minutes | One look. Long texts come in pages, and a download can fail, so it is a time and not one read |
+| **One day**, preselected | A task, such as filling in a visa application |
+| Until I end it | Something the assistant needs again and again |
+
+The assistant asks for the level it needs. The person can give less.
+
+- **Changing a record does not end an approval.** It is for the record, not for a version: a new
+  version, another title or a replaced file are covered too.
+- It ends when its time is over, when the person ends it, when the person or the assistant loses the
+  record, when the record goes to the trash, or when an ordinary record becomes sensitive.
+- An approval counts for one assistant of one person. It never gives more than the person has. To
+  edit, the sign-in must allow writing too.
+- An assistant gets only the current version of a sensitive record, as today. A password that was
+  removed stays in the history of the console.
+- Sharing, moving, archiving and deleting are not part of **Edit**. An assistant can never make a
+  record ordinary.
+- Every edit of a text or of contents makes a version, so the person can go back.
+- An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
+
+**So that nobody is asked every minute:**
+
+- One question can hold several records, and the person ticks which ones. If a document has sensitive
+  files, the question lists them too, not ticked.
+- An open question waits for one day. If the assistant asks again, it is the same question.
+- After **Deny**, this assistant cannot ask for this record again for one day.
+- People can approve in advance, on the page of the record or of the assistant. The same pages show
+  what is approved until when, and end it.
 
 ## 3. Building and upgrading
 
@@ -552,14 +604,18 @@ A file that becomes a record does not count as a document in the quota.
 - **A base table, and a table each for documents and files.** No column would be empty. But a file
   has a name, a description, tags and dates too, so little is left that differs, and every list needs
   a join.
-- **A table of versions for documents and one for files.** No column would be empty. But approvals,
-  chunks and the trash all point to one exact version, and each would need two columns for it.
+- **A table of versions for documents and one for files.** No column would be empty. But chunks and
+  the trash point to one exact version, and each would need two columns for it.
 - **Turn a file into its own document when it is needed alone.** Needs no new access rules. But a
   file still cannot be on two documents, and a folder of scans becomes many empty documents.
 - **Title and text in one row, and a function that returns only the title.** Search would need no join.
   But each query, view and preview must remember to use the function.
 - **A database role for each layer.** A forgotten row rule would then still be stopped. But one request
   often needs both, and [decision 0016](0016-vault-entries-and-versions.md) works with one role.
+- **An approval for one version**, as today. The person sees exactly what they approve. But each change
+  ends it, and in a record that changes often the person is asked again and again.
+- **One approval for all sensitive records.** Even fewer questions. But then the mark protects nothing
+  from this assistant. One question for several records does the same for a task.
 - **Attaching gives access.** Less to click, but adding a file to a shared document would show it
   to people nobody thought of, and access would depend on every document it is on.
 - **A table of folders.** A folder could be empty, and renaming it would change one row. But it is one
@@ -580,12 +636,23 @@ A file that becomes a record does not count as a document in the quota.
 
 ## 5. Consequences
 
+What people notice after the upgrade:
+
+- Sharing a document no longer shares its files. The console offers it.
+- Only owners of a file can archive it. Today everybody who can write in its document can.
+- An assistant finds a sensitive file only by title, prefix, tags and dates. Today it also finds it by
+  its text with **Always allow**.
+- An approval stays when the record changes, and lasts 10 minutes, one day, or until it is ended.
+- People see the text of a document that was current when they got access, also after it changed.
+- Fields are gone. Their values are in a sensitive document.
+
+What else follows:
+
 - One large pull request is harder to review. It is built in commits that can be read one by one.
 - The upgrade changes what the access rules work on. The comparison from the prototype runs again on a
   database with real sharing before it is merged.
 - The order of locks in [decision 0018](0018-locking.md) becomes circle, records by ID, version,
-  approval, stored contents. Actions
-  on many records must follow it.
+  approval, stored contents. Actions on many records must follow it.
 - Search and previews need a join to get the text. The prototype measures it.
 - Every list, search and tool for documents must leave out files, or show them on purpose. One
   forgotten place fills a list of documents with files.
@@ -596,7 +663,9 @@ A file that becomes a record does not count as a document in the quota.
 - In a shared document, a new file is not visible to the others until it is shared.
 - One forgotten place could show a sensitive text to an assistant: search, previews, search by
   meaning and the change log each need a test.
-- An approval gives the assistant, and the service it runs on, the whole text and not one value.
+- An approval gives the assistant, and the service it runs on, the whole text and not one value. **It
+  also covers what is added later**, for example a password that Bob writes into a shared document. The
+  page of the record shows which of your assistants can read it.
 - **The upgrade can rarely be reverted.** `myctx db revert` stops as soon as the old tables cannot hold
   the new state: when fields were moved, something was deleted, or a file is on no document, on two, or
   shared differently. The way back is a backup, so the upgrade guide asks for one.
