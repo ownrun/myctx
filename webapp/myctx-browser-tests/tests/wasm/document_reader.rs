@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    ALICE_USER_UUID, api_error, api_error_with_code, content_file_view, document_detail,
-    empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
-    owner_member, signed_in_me,
+    ALICE_USER_UUID, api_error, api_error_with_code, body_page, content_file_view,
+    document_detail, empty_circles_response, empty_documents_response, empty_overview,
+    empty_relations_response, owner_member, signed_in_me, version_conflict,
 };
-use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::RecordUuid;
 use myctx_wire::DocumentMemberView;
 use myctx_wire::circles::DocumentAclMutationResponse;
@@ -382,19 +382,21 @@ async fn setup_policy_notes_editor(
                     patches_route.lock().await.push(body.clone());
                     let attempt = patch_attempt_route.fetch_add(1, Ordering::AcqRel) + 1;
                     if simulate_conflicts && attempt == 1 {
-                        let mut err = api_error_with_code("Stale version", "version_conflict");
-                        err.error.details =
-                            Some(json!({ "current_revision": 7, "updated_by": "bob" }));
-                        return RouteAction::json_status(409, err);
+                        let conflict = version_conflict(body.expected_revision, 7, "bob");
+                        return RouteAction::json_status(409, conflict);
                     }
                     if simulate_conflicts && attempt == 2 {
                         return RouteAction::json_status(
                             409,
-                            api_error_with_code("Item archived", "item_archived"),
+                            api_error_with_code(
+                                "It is archived. Restore it first.",
+                                "document_archived",
+                            ),
                         );
                     }
                     let mut doc = server_doc_route.lock().await;
                     doc.version += 1;
+                    doc.revision += 1;
                     if let Some(title) = body.title {
                         doc.title = title.into_inner();
                     }
@@ -537,6 +539,87 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
     page.close().await
 }
 
+/// Answers like the server: a long text in parts, and a change only for the current revision.
+async fn one_document(
+    server: Arc<Mutex<ContentDocumentDetailResponse>>,
+    req: &RouteRequest,
+) -> Result<RouteAction> {
+    let mut doc = server.lock().await;
+    if req.method == "GET" {
+        let offset = req.query_param("body_offset");
+        return Ok(RouteAction::json(body_page(&doc, offset.as_deref())?));
+    }
+    let change = req.post_data_as::<UpdateContentDocumentRequest>()?;
+    if change.expected_revision != doc.revision {
+        let conflict = version_conflict(change.expected_revision, doc.revision, "bob");
+        return Ok(RouteAction::json_status(409, conflict));
+    }
+    if let Some(body) = change.body {
+        doc.body = body.into_inner();
+    }
+    doc.revision += 1;
+    Ok(RouteAction::json(&*doc))
+}
+
+/// The page has only the first part of a long text. The rest can already belong to a newer one.
+#[tokio::test]
+async fn a_draft_is_not_saved_over_a_newer_text() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = document_detail(RecordUuid::now_v7(), "alice", "Long log", "Day. ".repeat(11_000))?;
+    doc.revision = 2;
+    doc.members = vec![owner_member("alice")?];
+    let id = doc.id;
+    let newer = format!("Bob was here. {}", doc.body);
+    let shared = Arc::new(Mutex::new(doc));
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route_json("**/api/circles", empty_circles_response()?)
+        .await?;
+    let server = Arc::clone(&shared);
+    page.route(format!("**/api/content/records/{id}*"), move |req| {
+        let server = Arc::clone(&server);
+        async move {
+            RouteAction::from_result(one_document(server, &req).await)
+        }
+    })
+    .await?;
+    page.route_json(
+        format!("**/api/content/records/{id}/relations*"),
+        empty_relations_response(id),
+    )
+    .await?;
+    let draft = json!({
+        "revision": 2, "title": "Long log", "body": "My draft", "tags": [], "tags_modified": false,
+        "saved_at_ms": 1.0,
+    });
+    page.add_init_script(&format!(
+        "sessionStorage.setItem('lc_doc_draft:{ALICE_USER_UUID}:{id}', JSON.stringify({draft}))"
+    ))
+    .await?;
+    page.goto(&env.url(&format!("/?document={id}"))).await?;
+    let restore = page.get_by_role("button", Some(NameMatch::exact("Restore draft")));
+    restore.wait_for().await?;
+    {
+        let mut doc = shared.lock().await;
+        doc.body = newer.clone();
+        doc.revision = 3;
+    }
+    restore.click().await?;
+    page.get_by_text(NameMatch::regex("was changed by bob"))
+        .wait_for()
+        .await?;
+    // Alice can still copy her draft.
+    let editor = page.get_by_label("Document Markdown body");
+    assert_eq!(editor.input_value().await?, "My draft");
+    page.get_by_role("button", Some(NameMatch::exact("Copy draft")))
+        .wait_for()
+        .await?;
+    assert!(shared.lock().await.body == newer);
+    page.close().await
+}
+
 #[tokio::test]
 async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_modal() -> Result<()>
 {
@@ -568,7 +651,7 @@ async fn document_editor_formats_409_conflicts_and_reloads_latest_via_confirm_mo
         .wait_for()
         .await?;
 
-    // 2. Second Done -> 409 item_archived renders conflict banner without generic Retry button.
+    // 2. Second Done -> 409 document_archived renders conflict banner without generic Retry button.
     title_input.fill("Edited again").await?;
     page.get_by_role("button", Some(NameMatch::exact("Done")))
         .click()

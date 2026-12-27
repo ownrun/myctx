@@ -128,7 +128,7 @@ pub(super) fn documents_at(doc: &ContentDocumentDetailResponse) -> ConsoleRoute 
 
 pub fn format_save_conflict_message(err: &ApiClientError) -> String {
     if err.status == 409 {
-        if err.code.as_deref() == Some("item_archived") {
+        if err.code.as_deref() == Some("document_archived") {
             return "Document was archived. Reload to view.".to_string();
         }
         if let Some(details) = err

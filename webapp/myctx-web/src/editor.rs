@@ -477,7 +477,9 @@ impl EditorState {
         })
     }
 
+    /// The draft belongs to the revision that it began with. If the document is newer now, the save is refused.
     pub fn restore_backup(&mut self, backup: &LocalDraftBackup) {
+        self.acked_revision = backup.revision;
         self.draft_title = backup.title.clone();
         if self.body_editable {
             self.draft_body = backup.body.clone();
