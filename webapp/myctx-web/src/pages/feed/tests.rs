@@ -264,8 +264,10 @@ fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Resu
         link_to_id: Some(doc_id),
         link_relation: crate::routes::LinkRelationPreset::EvidenceFor,
         link_note_raw: "Attached bill",
+        prefix_raw: " Travel / 2026/ ",
     })?;
     assert_eq!(c.space.as_ref().map(SpaceName::as_str), Some("family"));
+    assert_eq!(c.prefix.as_deref().map(String::as_str), Some("Travel/2026"));
     assert_eq!(
         c.title.as_ref().map(myctx_types::DocumentTitle::as_str),
         Some("Custom Title")
@@ -295,6 +297,7 @@ fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Resu
         link_to_id: None,
         link_relation: crate::routes::LinkRelationPreset::EvidenceFor,
         link_note_raw: "",
+        prefix_raw: "",
     });
     assert!(matches!(err, Err(FeedImportError::Title(_))));
     Ok(())

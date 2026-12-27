@@ -4,7 +4,7 @@ use std::fmt;
 
 use myctx_types::{
     DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
-    LinkRelationError, PaperlessDocId, RecordUuid, ShortDescription,
+    LinkRelationError, PaperlessDocId, RecordPrefix, RecordPrefixError, RecordUuid, ShortDescription,
     ShortDescriptionError, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
@@ -173,6 +173,7 @@ pub enum FeedImportError {
     Title(DocumentTitleError),
     LinkRelation(LinkRelationError),
     LinkNote(ShortDescriptionError),
+    Prefix(RecordPrefixError),
 }
 
 impl fmt::Display for FeedImportError {
@@ -181,6 +182,7 @@ impl fmt::Display for FeedImportError {
             Self::Title(err) => write!(f, "{err}"),
             Self::LinkRelation(err) => write!(f, "{err}"),
             Self::LinkNote(err) => write!(f, "{err}"),
+            Self::Prefix(err) => write!(f, "{err}"),
         }
     }
 }
@@ -191,6 +193,7 @@ impl Error for FeedImportError {
             Self::Title(err) => Some(err),
             Self::LinkRelation(err) => Some(err),
             Self::LinkNote(err) => Some(err),
+            Self::Prefix(err) => Some(err),
         }
     }
 }
@@ -498,11 +501,13 @@ pub(super) struct CustomImportInput<'a> {
     pub(super) link_to_id: Option<RecordUuid>,
     pub(super) link_relation: LinkRelationPreset,
     pub(super) link_note_raw: &'a str,
+    pub(super) prefix_raw: &'a str,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct CustomImportFields {
     pub(super) space: Option<SpaceName>,
+    pub(super) prefix: Option<RecordPrefix>,
     pub(super) title: Option<DocumentTitle>,
     pub(super) tags: Vec<String>,
     pub(super) link_to_id: Option<RecordUuid>,
@@ -556,14 +561,31 @@ pub(super) fn build_custom_import_fields(
         (None, None)
     };
 
+    let prefix = if input.use_custom {
+        Some(RecordPrefix::try_new(input.prefix_raw).map_err(FeedImportError::Prefix)?)
+            .filter(|p| !p.is_empty())
+    } else {
+        None
+    };
+
     Ok(CustomImportFields {
         space,
+        prefix,
         title,
         tags,
         link_to_id: input.link_to_id,
         link_relation,
         link_note,
     })
+}
+
+/// Where the document is, the person may read it but not add files.
+pub(super) fn left_out_note(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " \u{00B7} 1 attachment left out, because you cannot add files there".to_string(),
+        n => format!(" \u{00B7} {n} attachments left out, because you cannot add files there"),
+    }
 }
 
 pub(super) struct DismissOutcome {

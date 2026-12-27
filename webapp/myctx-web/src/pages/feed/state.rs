@@ -4,7 +4,6 @@ use std::time::Duration;
 use leptos::prelude::*;
 use myctx_types::{RecordUuid, SourceUuid, SpaceName};
 use myctx_wire::Date;
-use myctx_wire::content::ContentDocumentSummary;
 use myctx_wire::sources::{
     EmailFeedCountsView, EmailFeedHitView, EmailFeedSourceStatusView, GetEmailOutcomeView,
     PaperlessPreviewOutcomeView, SourceKindWire, SourceView,
@@ -32,7 +31,6 @@ pub(super) struct FeedState {
     pub feed_gen: GenCounter,
     pub feed_mutation_rev: GenCounter,
     pub preview_gen: GenCounter,
-    pub doc_search_gen: GenCounter,
     pub sources: ReadSignal<Vec<SourceView>>,
     pub selected_source_id: Signal<Option<SourceUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
@@ -98,6 +96,8 @@ pub(super) struct FeedState {
     pub set_customize_open: WriteSignal<bool>,
     pub import_space: ReadSignal<SpaceName>,
     pub set_import_space: WriteSignal<SpaceName>,
+    /// Only for an import with "Customize & link".
+    pub import_prefix: RwSignal<String>,
     pub import_title: ReadSignal<String>,
     pub set_import_title: WriteSignal<String>,
     pub import_tags: ReadSignal<String>,
@@ -110,14 +110,6 @@ pub(super) struct FeedState {
     pub set_link_relation: WriteSignal<LinkRelationPreset>,
     pub link_note: ReadSignal<String>,
     pub set_link_note: WriteSignal<String>,
-    pub doc_search_q: ReadSignal<String>,
-    pub set_doc_search_q: WriteSignal<String>,
-    pub doc_search_results: ReadSignal<Vec<ContentDocumentSummary>>,
-    pub set_doc_search_results: WriteSignal<Vec<ContentDocumentSummary>>,
-    pub doc_search_loading: ReadSignal<bool>,
-    pub set_doc_search_loading: WriteSignal<bool>,
-    pub doc_search_error: ReadSignal<Option<String>>,
-    pub set_doc_search_error: WriteSignal<Option<String>>,
     pub select_mode: ReadSignal<bool>,
     pub set_select_mode: WriteSignal<bool>,
     pub batch_keys: ReadSignal<HashSet<FeedItemKey>>,
@@ -137,7 +129,6 @@ pub(super) struct FeedState {
     pub toast_undoing: ReadSignal<bool>,
     pub set_toast_undoing: WriteSignal<bool>,
     toast_timer: TimerSlot,
-    pub doc_search_timer: TimerSlot,
     pub is_wide_split_viewport: ReadSignal<bool>,
     pub set_is_wide_split_viewport: WriteSignal<bool>,
     pub split_preview_enabled: ReadSignal<bool>,
@@ -182,7 +173,6 @@ impl FeedState {
         let feed_gen = GenCounter::new();
         let feed_mutation_rev = GenCounter::new();
         let preview_gen = GenCounter::new();
-        let doc_search_gen = GenCounter::new();
 
         let (selected_kind, set_selected_kind) = signal(Option::<SourceKindWire>::None);
         let (selected_folder, set_selected_folder) = signal(String::new());
@@ -228,11 +218,6 @@ impl FeedState {
         let (link_target_label, set_link_target_label) = signal(Option::<String>::None);
         let (link_relation, set_link_relation) = signal(LinkRelationPreset::EvidenceFor);
         let (link_note, set_link_note) = signal(String::new());
-        let (doc_search_q, set_doc_search_q) = signal(String::new());
-        let (doc_search_results, set_doc_search_results) =
-            signal(Vec::<ContentDocumentSummary>::new());
-        let (doc_search_loading, set_doc_search_loading) = signal(false);
-        let (doc_search_error, set_doc_search_error) = signal(Option::<String>::None);
 
         let (select_mode, set_select_mode) = signal(false);
         let (batch_keys, set_batch_keys) = signal(HashSet::<FeedItemKey>::new());
@@ -244,7 +229,6 @@ impl FeedState {
         let (toast, set_toast_raw) = signal(Option::<FeedToast>::None);
         let (toast_undoing, set_toast_undoing) = signal(false);
         let toast_timer = TimerSlot::new();
-        let doc_search_timer = TimerSlot::new();
 
         let (is_wide_split_viewport, set_is_wide_split_viewport) = signal(check_wide_split());
         let (split_preview_enabled, set_split_preview_enabled) = signal(true);
@@ -319,7 +303,6 @@ impl FeedState {
             feed_gen,
             feed_mutation_rev,
             preview_gen,
-            doc_search_gen,
             sources,
             selected_source_id,
             status_filter,
@@ -385,6 +368,7 @@ impl FeedState {
             set_customize_open,
             import_space,
             set_import_space,
+            import_prefix: RwSignal::new(String::new()),
             import_title,
             set_import_title,
             import_tags,
@@ -397,14 +381,6 @@ impl FeedState {
             set_link_relation,
             link_note,
             set_link_note,
-            doc_search_q,
-            set_doc_search_q,
-            doc_search_results,
-            set_doc_search_results,
-            doc_search_loading,
-            set_doc_search_loading,
-            doc_search_error,
-            set_doc_search_error,
             select_mode,
             set_select_mode,
             batch_keys,
@@ -424,7 +400,6 @@ impl FeedState {
             toast_undoing,
             set_toast_undoing,
             toast_timer,
-            doc_search_timer,
             is_wide_split_viewport,
             set_is_wide_split_viewport,
             split_preview_enabled,
