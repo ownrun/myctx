@@ -227,7 +227,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
             "VERSION_CONFLICT",
         )
         .await?;
-    assert_eq!(conflict["error"]["details"]["current_version"], 2);
+    assert_eq!(conflict["error"]["details"]["current_revision"], 2);
 
     env.tool_err(
         alice_jwt,

@@ -5,6 +5,7 @@ mod core_flows;
 mod email_and_archive;
 mod protocol;
 mod reading;
+mod saving;
 mod sources_and_preview;
 
 use anyhow::Result;
@@ -45,6 +46,31 @@ async fn saving_a_document() -> Result<()> {
         core_flows::saving_a_document(env, &env.alice_jwt()?, &env.bob_jwt()?).await
     })
     .await
+}
+
+#[tokio::test]
+async fn who_may_save() -> Result<()> {
+    with_server(async |env| saving::who_may_save(env).await).await
+}
+
+#[tokio::test]
+async fn saving_sensitive_records() -> Result<()> {
+    with_server(async |env| saving::sensitive_records_need_an_approval(env).await).await
+}
+
+#[tokio::test]
+async fn console_edits() -> Result<()> {
+    with_server(async |env| saving::console_edits(env).await).await
+}
+
+#[tokio::test]
+async fn versions() -> Result<()> {
+    with_server(async |env| saving::versions(env).await).await
+}
+
+#[tokio::test]
+async fn versions_of_a_file() -> Result<()> {
+    with_server(async |env| saving::versions_of_a_file(env).await).await
 }
 
 #[tokio::test]

@@ -1412,7 +1412,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
         .await?;
     let details = &refused["error"]["details"];
     assert_eq!(details["document_id"], dossier_id);
-    assert_eq!(details["version"], 1);
+    assert_eq!(details["revision"], 1);
     assert_eq!(details["readable_by"]["circles"], json!(["family"]));
     assert!(json_str(&refused["error"], "message")?.contains(&dossier_id));
 
@@ -1450,7 +1450,7 @@ pub async fn keys_in_a_circle(env: &TestServer, alice_jwt: &str, bob_jwt: &str) 
             "save_document",
             json!({
                 "id": dossier_id,
-                "expected_revision": updated["version"],
+                "expected_revision": updated["revision"],
                 "clear_fields": ["external_key"],
                 "reason": "stop using the key"
             }),
