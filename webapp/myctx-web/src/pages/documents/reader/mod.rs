@@ -698,6 +698,7 @@ pub fn DocumentReaderView(
                                                 on_pop_previous_doc=on_pop_previous_doc
                                                 on_back=on_back_cb
                                                 on_copy_body=on_copy_body
+                                                on_navigate=on_navigate
                                             />
 
                                             <EditorBanners edit=edit on_copy_body=on_copy_body />

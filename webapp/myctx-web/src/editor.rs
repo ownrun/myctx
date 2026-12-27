@@ -35,10 +35,10 @@ fn date_change(
     if draft.is_empty() {
         return Ok(Some(None));
     }
-    format!("{draft}T00:00:00Z")
-        .parse()
-        .map(|day| Some(Some(day)))
-        .map_err(|_| EditorInputError::Date)
+    match format!("{draft}T00:00:00Z").parse() {
+        Ok(day) => Ok(Some(Some(day))),
+        Err(_) => Err(EditorInputError::Date),
+    }
 }
 
 /// Why the editor cannot send what was typed.
@@ -284,11 +284,12 @@ impl EditorState {
     /// Build a minimal `PATCH` payload for only the changed fields, validating inputs.
     /// Returns `Ok(None)` when nothing changed relative to the acknowledged server state.
     pub fn build_patch(&self) -> Result<Option<UpdateContentDocumentRequest>, EditorInputError> {
-        let valid_title = RecordTitle::try_new(&self.draft_title)?;
+        let valid_title = RecordTitle::try_new(&self.draft_title).map_err(ValidationError::from)?;
         let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
         let body_change = if self.body_editable && self.draft_body != self.acked_body {
-            Some(DocumentBody::try_new(self.draft_body.clone())?)
+            let body = DocumentBody::try_new(self.draft_body.clone());
+            Some(body.map_err(ValidationError::from)?)
         } else {
             None
         };

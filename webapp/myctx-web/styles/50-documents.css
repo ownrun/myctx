@@ -552,7 +552,8 @@
   gap: 8px;
 }
 
-.reader-confirm-inner .tick-list { margin: 4px 0 6px; }
+.reader-confirm-files { flex: 1 0 100%; }
+.reader-confirm-files .tick-list { margin: 4px 0 6px; }
 
 .reader-confirm-label {
   font-size: 13px;

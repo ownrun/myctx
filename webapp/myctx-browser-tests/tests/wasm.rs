@@ -8,6 +8,8 @@ mod command_palette;
 mod document_access;
 #[path = "wasm/document_attachments.rs"]
 mod document_attachments;
+#[path = "wasm/document_changes.rs"]
+mod document_changes;
 #[path = "wasm/document_history_relations.rs"]
 mod document_history_relations;
 #[path = "wasm/document_reader.rs"]

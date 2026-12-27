@@ -93,6 +93,12 @@ pub(super) fn ReaderTopbarAndConfirm(
         });
     });
 
+    // The offer sets this again. A document without files has no offer.
+    Effect::new(move || {
+        confirming_archive.track();
+        also.set(Vec::new());
+    });
+
     let execute_archive_toggle = move |reason: Option<myctx_types::AuditReason>| {
         if is_editing.get_untracked()
             || upload_busy.get_untracked()
@@ -554,6 +560,22 @@ pub(super) fn ReaderTopbarAndConfirm(
                             prop:value=move || archive_reason.get()
                             on:input=move |ev| set_archive_reason.set(event_target_value(&ev))
                         />
+                        {move || {
+                            let doc = doc_state.get_untracked().and_then(Result::ok)?;
+                            let archived = doc.archived_at.is_some();
+                            (!doc.files.is_empty()).then(|| view! {
+                                <div class="reader-confirm-files">
+                                    <AlsoFiles
+                                        api_store=api_store
+                                        document_id=id
+                                        legend=if archived { "Restore its files too" } else { "Archive its files too" }
+                                        keep=if archived { |found| found.archived } else { |found| !found.archived }
+                                        also=also
+                                        on_auth_err=on_auth_err
+                                    />
+                                </div>
+                            })
+                        }}
                         <div class="reader-confirm-actions">
                             <button
                                 type="button"
@@ -593,22 +615,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                             </button>
                         </div>
                     </form>
-                    {move || {
-                        let archived = doc_state
-                            .get_untracked()
-                            .and_then(Result::ok)
-                            .is_some_and(|d| d.archived_at.is_some());
-                        view! {
-                            <AlsoFiles
-                                api_store=api_store
-                                document_id=id
-                                legend=if archived { "Restore its files too" } else { "Archive its files too" }
-                                keep=if archived { |found| found.archived } else { |found| !found.archived }
-                                also=also
-                                on_auth_err=on_auth_err
-                            />
-                        }
-                    }}
                 </div>
             </div>
         </Show>

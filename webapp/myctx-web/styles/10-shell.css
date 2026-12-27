@@ -695,6 +695,7 @@
   gap: 5px;
 }
 
+.topbar-crumb-prefix { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .topbar-crumb-btn:hover { background: var(--hover-wash); color: var(--fg); }
 .topbar-crumb-sep { color: var(--subtle); opacity: 0.7; user-select: none; flex-shrink: 0; }
 

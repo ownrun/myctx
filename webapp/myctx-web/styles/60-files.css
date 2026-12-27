@@ -696,3 +696,4 @@
 }
 
 .sensitive-file-opt { display: flex; align-items: center; gap: 7px; font-size: 0.88rem; }
+.attach-existing-btn { align-self: flex-start; justify-self: start; margin-bottom: 14px; }

@@ -795,7 +795,8 @@ pub fn HistoryPanel(
                                                     </Show>
                                                 })}
                                                 {(!is_current && (can_restore || can_delete)).then(|| view! {
-                                                    <Show when=is_selected>
+                                                    // On a phone, choosing a version closes this list.
+                                                    <Show when=move || is_selected() || !drawer_is_wide.get()>
                                                         <div class="history-rev-quick">
                                                             {can_restore.then(|| view! {
                                                                 <button

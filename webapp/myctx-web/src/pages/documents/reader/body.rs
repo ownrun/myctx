@@ -8,7 +8,9 @@ use myctx_types::{RecordUuid, SpaceName, Username};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::edit::EditorController;
+use super::model::documents_at;
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::components::RouteLink;
 use crate::editor::SaveBanner;
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
@@ -27,6 +29,7 @@ pub(super) fn ReaderDocActionBar(
     on_pop_previous_doc: Option<Callback<()>>,
     on_back: Callback<Option<SpaceName>>,
     on_copy_body: Callback<()>,
+    on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
     view! {
         <div class="reader-doc-action-bar">
@@ -53,6 +56,11 @@ pub(super) fn ReaderDocActionBar(
                             username_store.with_value(|u| sp.as_str() == u.as_str())
                         });
                         let sp_for_click = cur_space.clone();
+                        let prefix = doc_state
+                            .get()
+                            .and_then(Result::ok)
+                            .filter(|d| !d.prefix.as_str().is_empty())
+                            .map(|d| (d.prefix.to_string(), documents_at(&d)));
                         let cur_space_label = cur_space
                             .map(SpaceName::into_inner)
                             .unwrap_or_default();
@@ -78,6 +86,12 @@ pub(super) fn ReaderDocActionBar(
                                     <Icon name=if is_personal { IconName::User } else { IconName::Users } size=IconSize::Sm />
                                     <span>{cur_space_label}</span>
                                 </button>
+                                {prefix.map(|(prefix, route)| view! {
+                                    <span class="topbar-crumb-sep" aria-hidden="true">"/"</span>
+                                    <RouteLink route=route on_navigate=on_navigate class="topbar-crumb-btn topbar-crumb-prefix">
+                                        {prefix}
+                                    </RouteLink>
+                                })}
                             </nav>
                         }
                         .into_any()

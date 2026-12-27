@@ -1,0 +1,465 @@
+//! What a person changes on a document: its prefix and dates, its files, its versions, and that it is there.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use myctx_browser_tests::fixtures::{
+    DEFAULT_TIMESTAMP, api_error, empty_documents_response, file_list_entry, utc_ts,
+};
+use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
+use myctx_types::{
+    AclRole, CircleName, LinkRelation, RecordPrefix, RecordUuid, Username, VersionUuid,
+};
+use myctx_wire::OkResponse;
+use myctx_wire::content::{
+    CannotSee, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+    ContentDocumentMutationResponse, ContentDocumentVersionsResponse, ContentVersionDetailResponse,
+    ContentVersionSummary, DeleteDocumentLinkResponse, DeleteRecordResponse, FilesResponse,
+};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use super::document_access::{
+    CODES, DOC, POLICY, attached, files, insurance, open_document, serve_document,
+};
+
+const VERSION_TEXTS: [&str; 3] = ["The first text.", "The second text.", "The current text."];
+
+fn button(page: &Page, name: &str) -> myctx_browser_tests::Locator {
+    page.get_by_role("button", Some(NameMatch::exact(name)))
+}
+
+/// Answers a change with the document as the server would keep it.
+async fn accept_patches(
+    page: &Page,
+    doc: &ContentDocumentDetailResponse,
+) -> Result<Arc<Mutex<Vec<Value>>>> {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::new(Mutex::new(doc.clone()));
+    let keep = Arc::clone(&sent);
+    page.route(format!("**/api/content/records/{DOC}*"), move |req| {
+        let (keep, state) = (Arc::clone(&keep), Arc::clone(&state));
+        async move {
+            let mut doc = state.lock().await;
+            if req.method != "PATCH" {
+                return RouteAction::json(&*doc);
+            }
+            RouteAction::from_result(
+                req.post_data_as::<myctx_wire::content::UpdateContentDocumentRequest>()
+                    .and_then(|change| {
+                        if let Some(prefix) = change.prefix {
+                            doc.prefix = prefix;
+                        }
+                        if let Some(ends_on) = change.ends_on {
+                            doc.ends_on = ends_on;
+                        }
+                        doc.revision += 1;
+                        req.post_data_json()
+                    })
+                    .map(|body| {
+                        // Nobody waits for this lock while it is held here.
+                        if let Ok(mut keep) = keep.try_lock() {
+                            keep.push(body);
+                        }
+                        RouteAction::json(&*doc)
+                    }),
+            )
+        }
+    })
+    .await?;
+    Ok(sent)
+}
+
+#[tokio::test]
+async fn prefix_and_dates_are_saved_when_the_person_leaves_the_fields() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.sensitive = true;
+    doc.starts_on = Some(utc_ts(2026, 1, 1, 0, 0, 0));
+    doc.ends_on = Some(utc_ts(2027, 1, 1, 0, 0, 0));
+    open_document(&env, &page, &doc, "reader").await?;
+    let sent = accept_patches(&page, &doc).await?;
+    page.locator(".reader-title-row")
+        .get_by_text("Sensitive")
+        .wait_for()
+        .await?;
+    page.get_by_role("link", Some(NameMatch::exact("house/insurance")))
+        .wait_for()
+        .await?;
+    page.screenshots("reader-sensitive").await?;
+
+    page.locator(".reader-mode-toggle").click().await?;
+    let prefix = page.get_by_label(NameMatch::exact("Prefix"));
+    assert_eq!(prefix.input_value().await?, "house/insurance");
+    assert_eq!(page.get_by_label("Starts on").input_value().await?, "2026-01-01");
+    page.screenshots("reader-edit").await?;
+    prefix.fill("House/Insurance 2027").await?;
+    let ends_on = page.get_by_label("Ends on");
+    ends_on.fill("").await?;
+    page.get_by_label("Document title").focus().await?;
+    page.get_by_text("Saved").first().wait_for().await?;
+    page.locator(".reader-mode-toggle").click().await?;
+    page.get_by_role("link", Some(NameMatch::exact("House/Insurance 2027")))
+        .wait_for()
+        .await?;
+
+    let sent = sent.lock().await.clone();
+    let last = sent.last().cloned().unwrap_or_default();
+    assert!(sent.iter().any(|body| body["prefix"] == "House/Insurance 2027"), "{sent:?}");
+    assert!(sent.iter().any(|body| body.get("ends_on") == Some(&Value::Null)), "{sent:?}");
+    assert!(sent.iter().all(|body| body.get("starts_on").is_none()), "{sent:?}");
+    // The reason goes to the change log, which must not repeat anything of a sensitive document.
+    assert_eq!(last["reason"], "Edited in the console");
+    page.close().await
+}
+
+#[tokio::test]
+async fn deleting_a_document_names_what_else_would_be_lost() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    open_document(&env, &page, &doc, "reader").await?;
+    page.route_json("**/api/content/documents*", empty_documents_response())
+        .await?;
+    page.route_json(format!("**/api/content/records/{DOC}/attached"), attached()?)
+        .await?;
+    let deleted = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/delete"),
+            "POST",
+            DeleteRecordResponse {
+                purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
+            },
+        )
+        .await?;
+
+    button(&page, "Delete document").click().await?;
+    let dialog = page.get_by_role("dialog", None);
+    dialog
+        .get_by_text("A password that leaked must still be changed.")
+        .wait_for()
+        .await?;
+    dialog
+        .get_by_text("Also on: Claims. Shared with: dad")
+        .wait_for()
+        .await?;
+    assert_eq!(dialog.locator("input:checked").count().await?, 0);
+    dialog.get_by_label("codes.pdf").check().await?;
+    page.screenshots("reader-delete").await?;
+    dialog
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+
+    page.get_by_text("You can restore it until Feb 3, 2027.")
+        .wait_for()
+        .await?;
+    page.wait_for_url(|url| !url.as_str().contains(DOC)).await?;
+    assert_eq!(deleted.lock().await[0]["also"], json!([CODES]));
+    page.close().await
+}
+
+#[tokio::test]
+async fn archiving_offers_the_files() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    open_document(&env, &page, &doc, "reader").await?;
+    page.route_json(format!("**/api/content/records/{DOC}/attached"), attached()?)
+        .await?;
+    let archived = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/archive"),
+            "POST",
+            ContentDocumentMutationResponse {
+                id: doc.id,
+                revision: doc.revision + 1,
+                archived_at: Some(DEFAULT_TIMESTAMP),
+                changed: true,
+            },
+        )
+        .await?;
+    button(&page, "Archive document").click().await?;
+    let bar = page.get_by_role("region", Some(NameMatch::exact("Confirm archive")));
+    bar.get_by_label("policy.pdf").check().await?;
+    page.screenshots("reader-archive").await?;
+    bar.get_by_role("button", Some(NameMatch::exact("Archive")))
+        .click()
+        .await?;
+    page.get_by_text("Document archived.").wait_for().await?;
+    assert_eq!(archived.lock().await[0]["also"], json!([POLICY]));
+    page.close().await
+}
+
+/// Bob may write in the document of Alice. The files are hers.
+#[tokio::test]
+async fn a_writer_cannot_delete_and_gets_no_rights_on_files_of_others() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.my_access = AclRole::Write;
+    doc.files.retain(|file| file.filename == "policy.pdf");
+    doc.files.iter_mut().for_each(|file| file.my_access = AclRole::Read);
+    open_document(&env, &page, &doc, "files").await?;
+    let row = page.locator(".files-row");
+    row.get_by_role("link", Some(NameMatch::exact("Details of policy.pdf")))
+        .wait_for()
+        .await?;
+    row.get_by_role("button", Some(NameMatch::exact("Detach policy.pdf")))
+        .wait_for()
+        .await?;
+    for absent in ["Delete document", "Archive document", "Replace policy.pdf", "Mark as sensitive"] {
+        assert_eq!(button(&page, absent).count().await?, 0, "{absent}");
+    }
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_document_that_is_gone_leaves_no_text_in_the_tab() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc = insurance()?;
+    open_document(&env, &page, &doc, "reader").await?;
+    page.get_by_text("The policy and the codes.").wait_for().await?;
+    page.route(format!("**/api/content/records/{DOC}*"), |_| async {
+        RouteAction::json_status(404, api_error("Document not found."))
+    })
+    .await?;
+    page.locator(".reader-mode-toggle").click().await?;
+    page.get_by_label("Document Markdown body")
+        .fill("The policy and a new sentence.")
+        .await?;
+    page.get_by_text("Document not found.").wait_for().await?;
+    assert_eq!(page.get_by_label("Document Markdown body").count().await?, 0);
+    let html = page.locator("body").inner_text().await?;
+    assert!(!html.contains("policy"), "{html}");
+    let stored = page.eval_json("JSON.stringify({...sessionStorage})").await?;
+    assert!(!stored.to_string().contains("sentence"), "{stored}");
+    page.close().await
+}
+
+fn version(number: i32) -> Result<ContentVersionDetailResponse> {
+    let text = VERSION_TEXTS[usize::try_from(number - 1)?];
+    Ok(serde_json::from_value(json!({
+        "record_id": DOC,
+        "version_id": VersionUuid::now_v7(),
+        "version": number,
+        "changed_at": DEFAULT_TIMESTAMP,
+        "changed_by": "alice",
+        "actor_app": null,
+        "change_reason": null,
+        "changed_fields": ["body"],
+        "title": "Home insurance",
+        "body": text,
+        "body_total_chars": text.len(),
+        "body_offset": 0,
+        "body_truncated": false,
+        "next_body_offset": null,
+        "tags": [],
+        "starts_on": null,
+        "ends_on": null,
+        "contents": null
+    }))?)
+}
+
+async fn serve_versions(page: &Page, numbers: &[i32]) -> Result<()> {
+    let mut versions = Vec::new();
+    for number in numbers {
+        let detail = version(*number)?;
+        versions.push(ContentVersionSummary {
+            version_id: detail.version_id,
+            version: detail.version,
+            changed_at: detail.changed_at,
+            changed_by: detail.changed_by.clone(),
+            actor_app: None,
+            change_reason: None,
+            changed_fields: detail.changed_fields.clone(),
+            title: detail.title.clone(),
+            tags: Vec::new(),
+            starts_on: None,
+            ends_on: None,
+            body_chars: 10,
+            contents: None,
+        });
+        page.route_json(format!("**/api/content/records/{DOC}/versions/{number}*"), detail)
+            .await?;
+    }
+    page.route_json(
+        format!("**/api/content/records/{DOC}/versions"),
+        ContentDocumentVersionsResponse {
+            record_id: RecordUuid::parse(DOC)?,
+            current_version: 3,
+            revision: 7,
+            hidden_earlier_versions: false,
+            versions,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn earlier_versions_can_be_restored_and_deleted() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    doc.version = 3;
+    doc.revision = 7;
+    open_document(&env, &page, &doc, "reader").await?;
+    serve_versions(&page, &[3, 2, 1]).await?;
+    let deleted = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/versions/1/delete"),
+            "POST",
+            DeleteRecordResponse {
+                purge_at: utc_ts(2027, 2, 3, 0, 0, 0),
+            },
+        )
+        .await?;
+    button(&page, "Version history (v3)").click().await?;
+    let rail = page.get_by_role("list", Some(NameMatch::exact("Document revisions")));
+    rail.get_by_text("v3").wait_for().await?;
+    // The current version is the document, so it has no buttons of its own.
+    assert_eq!(button(&page, "Delete version 3").count().await?, 0);
+    button(&page, "Version").click().await?;
+    rail.get_by_text("v1").first().click().await?;
+    page.get_by_text(VERSION_TEXTS[0]).wait_for().await?;
+    button(&page, "Delete version 1").click().await?;
+    serve_versions(&page, &[3, 2]).await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+    page.get_by_text("Version 1 is in the trash.").wait_for().await?;
+    rail.get_by_text("v1").wait_for_detached().await?;
+    page.get_by_text(VERSION_TEXTS[0]).wait_for_detached().await?;
+    assert_eq!(deleted.lock().await[0]["expected_revision"], 7);
+
+    let restored = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/versions/2/restore"),
+            "POST",
+            ContentDocumentMutationResponse {
+                id: doc.id,
+                revision: 8,
+                archived_at: None,
+                changed: true,
+            },
+        )
+        .await?;
+    rail.get_by_text("v2").first().click().await?;
+    button(&page, "Restore version 2").click().await?;
+    doc.body = VERSION_TEXTS[1].to_string();
+    doc.version = 4;
+    doc.revision = 8;
+    page.route_json(format!("**/api/content/records/{DOC}?include_archived=*"), &doc)
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Restore")))
+        .click()
+        .await?;
+    // The page shows the document again, with the text of version 2.
+    button(&page, "Version history (v4)").wait_for().await?;
+    page.get_by_text(VERSION_TEXTS[1]).wait_for().await?;
+    assert_eq!(restored.lock().await[0]["expected_revision"], 7);
+
+    button(&page, "Version history (v4)").click().await?;
+    page.set_viewport_size(390, 844).await?;
+    button(&page, "Show details inspector").click().await?;
+    // On a phone, choosing a version closes the list, so the buttons are there without it.
+    button(&page, "Restore version 2").wait_for().await?;
+    page.screenshots("history").await?;
+    page.close().await
+}
+
+#[tokio::test]
+async fn an_existing_file_is_attached_offered_and_detached() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut doc = insurance()?;
+    let codes = doc.files.split_off(1).remove(0);
+    open_document(&env, &page, &doc, "files").await?;
+    let mut entry = file_list_entry(codes.clone(), "alice", Vec::new())?;
+    entry.prefix = RecordPrefix::try_new("house")?;
+    let on_document = file_list_entry(doc.files[0].clone(), "alice", Vec::new())?;
+    page.route_json(
+        "**/api/content/files*",
+        FilesResponse {
+            files: vec![entry, on_document],
+            next_cursor: None,
+        },
+    )
+    .await?;
+    let linked = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/links"),
+            "POST",
+            ContentDocumentLinkMutationResponse {
+                from_id: doc.id,
+                to_id: codes.id,
+                relation: LinkRelation::try_new("attachment")?,
+                note: String::new(),
+                created_by: "alice".to_string(),
+                created_at: DEFAULT_TIMESTAMP,
+                cannot_see: Some(CannotSee {
+                    members: vec![Username::try_new("bob")?],
+                    circles: vec![CircleName::try_new("family")?],
+                }),
+            },
+        )
+        .await?;
+    let shared = page
+        .record_json("**/api/content/records/access", "POST", OkResponse { ok: true })
+        .await?;
+
+    button(&page, "Attach existing file").click().await?;
+    let found = page.get_by_role("listbox", Some(NameMatch::exact("Matching files")));
+    found.get_by_text("codes.pdf").wait_for().await?;
+    // A file that is on the document already is not offered again.
+    assert_eq!(found.get_by_text("policy.pdf").count().await?, 0);
+    page.screenshots("files-attach").await?;
+    doc.files.push(codes);
+    found.get_by_text("codes.pdf").click().await?;
+
+    let offer = page.get_by_role("dialog", Some(NameMatch::exact("Share codes.pdf too?")));
+    offer.get_by_text("not this sensitive file").wait_for().await?;
+    assert_eq!(offer.locator("input:checked").count().await?, 0);
+    page.screenshots("files-offer").await?;
+    offer.get_by_label("family").check().await?;
+    offer
+        .get_by_role("button", Some(NameMatch::exact("Share")))
+        .click()
+        .await?;
+    offer.wait_for_detached().await?;
+    assert_eq!(linked.lock().await[0], json!({
+        "to_id": CODES, "relation": "attachment", "note": null, "reason": null
+    }));
+    let sent = shared.lock().await.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((&sent[0]["circle"], &sent[0]["access"]), (&json!("family"), &json!("read")));
+    assert_eq!(sent[0]["ids"], json!([files()?[1].id]));
+
+    serve_document(&page, &doc).await?;
+    page.reload().await?;
+    button(&page, "Detach codes.pdf").wait_for().await?;
+    page.screenshots("files-panel").await?;
+    let detached = page
+        .record_json(
+            format!("**/api/content/records/{DOC}/links"),
+            "DELETE",
+            DeleteDocumentLinkResponse { deleted: true },
+        )
+        .await?;
+    button(&page, "Detach codes.pdf").click().await?;
+    page.get_by_role("dialog", None)
+        .get_by_text("The file is not deleted.")
+        .wait_for()
+        .await?;
+    page.get_by_role("dialog", None)
+        .get_by_role("button", Some(NameMatch::exact("Detach")))
+        .click()
+        .await?;
+    page.get_by_text("Detached codes.pdf.").wait_for().await?;
+    assert_eq!(detached.lock().await[0]["to_id"], CODES);
+    page.close().await
+}

@@ -92,12 +92,12 @@ async fn access_panel_merges_circle_inherited_people_and_confirms_circle_unlink(
     page.close().await
 }
 
-const DOC: &str = "01950000-0000-7000-8000-000000000941";
-const POLICY: &str = "01950000-0000-7000-8000-000000000942";
-const CODES: &str = "01950000-0000-7000-8000-000000000943";
+pub const DOC: &str = "01950000-0000-7000-8000-000000000941";
+pub const POLICY: &str = "01950000-0000-7000-8000-000000000942";
+pub const CODES: &str = "01950000-0000-7000-8000-000000000943";
 
 /// A document of Alice with an ordinary and a sensitive file.
-fn insurance() -> Result<ContentDocumentDetailResponse> {
+pub fn insurance() -> Result<ContentDocumentDetailResponse> {
     let mut doc = document_detail(
         RecordUuid::parse(DOC)?,
         "alice",
@@ -114,7 +114,7 @@ fn insurance() -> Result<ContentDocumentDetailResponse> {
     Ok(doc)
 }
 
-fn files() -> Result<[RecordRef; 2]> {
+pub fn files() -> Result<[RecordRef; 2]> {
     Ok([
         record_ref(RecordUuid::parse(POLICY)?, "policy.pdf"),
         RecordRef {
@@ -125,7 +125,7 @@ fn files() -> Result<[RecordRef; 2]> {
 }
 
 /// Both files are owned by the person. The policy is on another document and shared with Dad.
-fn attached() -> Result<Vec<AttachedRecordView>> {
+pub fn attached() -> Result<Vec<AttachedRecordView>> {
     let [policy, codes] = files()?;
     let view = |record, also_on, shared_with| AttachedRecordView {
         record,
@@ -145,6 +145,16 @@ async fn open_access(
     page: &Page,
     doc: &ContentDocumentDetailResponse,
 ) -> Result<()> {
+    open_document(env, page, doc, "access").await?;
+    page.locator(".access-panel").wait_for().await
+}
+
+pub async fn open_document(
+    env: &WasmTestEnv,
+    page: &Page,
+    doc: &ContentDocumentDetailResponse,
+    view: &str,
+) -> Result<()> {
     let family = circle_view(
         "family",
         "Household",
@@ -159,13 +169,15 @@ async fn open_access(
         .await?;
     page.route_json("**/api/circles*", circles).await?;
     serve_document(page, doc).await?;
-    page.goto(&env.url(&format!("/?document={}&view=access", doc.id)))
+    page.goto(&env.url(&format!("/?document={}&view={view}", doc.id)))
         .await?;
-    page.locator(".access-panel").wait_for().await
+    page.locator(".reader-doc-sheet:not(.reader-doc-sheet-loading)")
+        .wait_for()
+        .await
 }
 
 /// The newest route wins, so this also replaces an earlier state of the document.
-async fn serve_document(page: &Page, doc: &ContentDocumentDetailResponse) -> Result<()> {
+pub async fn serve_document(page: &Page, doc: &ContentDocumentDetailResponse) -> Result<()> {
     let path = format!("**/api/content/records/{}", doc.id);
     page.route_json(format!("{path}*"), doc).await?;
     page.route_json(format!("{path}/relations*"), empty_relations_response(doc.id))

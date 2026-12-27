@@ -352,11 +352,11 @@ async fn attachments_panel_changes_whether_a_file_is_sensitive() -> Result<()> {
         .filter_has_text("doc-1.pdf")
         .first();
     first
-        .get_by_role("button", Some(NameMatch::exact("Not sensitive")))
+        .get_by_role("button", Some(NameMatch::exact("Mark as not sensitive")))
         .click()
         .await?;
     page.get_by_role("dialog", None)
-        .get_by_role("button", Some(NameMatch::exact("Not sensitive")))
+        .get_by_role("button", Some(NameMatch::exact("Mark as not sensitive")))
         .click()
         .await?;
     first

@@ -480,10 +480,10 @@ impl Page {
         };
         tokio::fs::create_dir_all(&directory).await?;
         for (look, width, height, scheme) in [
-            ("wide-light", 1440, 960, "light"),
-            ("wide-dark", 1440, 960, "dark"),
             ("phone-light", 390, 844, "light"),
             ("phone-dark", 390, 844, "dark"),
+            ("wide-dark", 1440, 960, "dark"),
+            ("wide-light", 1440, 960, "light"),
         ] {
             self.set_viewport_size(width, height).await?;
             self.emulate_color_scheme(scheme).await?;
