@@ -31,16 +31,24 @@ CREATE TABLE context.embedding_circles (
 );
 ALTER TABLE context.embedding_circles ENABLE ROW LEVEL SECURITY;
 
-CREATE TABLE context.document_embeddings (
-  document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
+-- The pieces of the current version. Page 0 is the title and text of a document, or the name and
+-- description of a file. Any other page is one of record_pages.
+CREATE TABLE context.record_chunks (
+  version_id uuid NOT NULL,
+  record_id uuid NOT NULL,
   model context.embedding_model_key NOT NULL,
+  extractor integer NOT NULL,
+  page_no integer NOT NULL CHECK (page_no >= 0 AND page_no <= 100),
   chunk_no integer NOT NULL CHECK (chunk_no >= 0),
   start_char integer NOT NULL CHECK (start_char >= 0),
   end_char integer NOT NULL,
   embedding real[] NOT NULL,
-  PRIMARY KEY (document_id, model, chunk_no),
-  CONSTRAINT document_embeddings_check CHECK (end_char >= start_char),
-  CONSTRAINT document_embeddings_embedding_check CHECK (
+  PRIMARY KEY (version_id, model, extractor, page_no, chunk_no),
+  CONSTRAINT record_chunks_version FOREIGN KEY (version_id, record_id)
+  REFERENCES context.record_versions (id, record_id) ON DELETE CASCADE,
+  CONSTRAINT record_chunks_page CHECK (page_no = 0 AND extractor = 0 OR page_no > 0 AND extractor > 0),
+  CONSTRAINT record_chunks_end CHECK (end_char >= start_char),
+  CONSTRAINT record_chunks_embedding CHECK (
     array_ndims(embedding) = 1
     AND array_lower(embedding, 1) = 1
     AND cardinality(embedding) >= 2
@@ -55,46 +63,8 @@ CREATE TABLE context.document_embeddings (
     AND (0::real <> any(embedding))
   )
 );
-ALTER TABLE context.document_embeddings ENABLE ROW LEVEL SECURITY;
-
--- The source is a top-level key (no file), a filename (page 0) or a
--- passage on an extracted page. Only documents have title/body vectors.
-CREATE TABLE context.target_embeddings (
-  document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
-  model context.embedding_model_key NOT NULL,
-  chunk_no integer NOT NULL,
-  start_char integer NOT NULL,
-  end_char integer NOT NULL,
-  embedding real[] NOT NULL,
-  file_id uuid REFERENCES vault.file_versions (id) ON DELETE CASCADE,
-  label text NOT NULL,
-  page_no integer NOT NULL CHECK (page_no >= 0 AND page_no <= 100),
-  extractor integer NOT NULL,
-  CONSTRAINT target_embeddings_check CHECK (page_no = 0 AND extractor = 0 OR file_id IS NOT NULL AND extractor > 0),
-  CONSTRAINT document_embeddings_check CHECK (end_char >= start_char),
-  CONSTRAINT document_embeddings_chunk_no_check CHECK (chunk_no >= 0),
-  CONSTRAINT document_embeddings_embedding_check CHECK (
-    array_ndims(embedding) = 1
-    AND array_lower(embedding, 1) = 1
-    AND cardinality(embedding) >= 2
-    AND cardinality(embedding) <= 4096
-    AND CASE
-      WHEN model ~~ 'compatible/v1/%' THEN split_part(model, '/', 3) = cardinality(embedding)::text
-      ELSE cardinality(embedding) = 1024
-    END
-    AND array_position(embedding, NULL::real) IS NULL
-    AND ('-Infinity'::real < all(embedding))
-    AND ('Infinity'::real > all(embedding))
-    AND (0::real <> any(embedding))
-  ),
-  CONSTRAINT document_embeddings_start_char_check CHECK (start_char >= 0)
-);
--- A label can be too long for an index entry, so index its hash.
-CREATE UNIQUE INDEX target_embeddings_source ON context.target_embeddings (
-  document_id, model, file_id, md5(label), extractor, page_no, chunk_no
-) NULLS NOT DISTINCT;
-CREATE INDEX target_embeddings_file ON context.target_embeddings (file_id);
-ALTER TABLE context.target_embeddings ENABLE ROW LEVEL SECURITY;
+CREATE INDEX record_chunks_record ON context.record_chunks (record_id);
+ALTER TABLE context.record_chunks ENABLE ROW LEVEL SECURITY;
 
 -- Track the shape of each backfill, including the unregistered default.
 CREATE TABLE context.embedding_queue_state (
@@ -106,17 +76,17 @@ CREATE TABLE context.embedding_queue_state (
 );
 ALTER TABLE context.embedding_queue_state ENABLE ROW LEVEL SECURITY;
 
--- A job is one dirty parent per profile, regardless of how many pages were
+-- A job is one changed record per profile, regardless of how many pages were
 -- uploaded. Only IDs and scheduling metadata are durable. Workers still
 -- select the exact missing inputs in the enrolling user's transaction.
 CREATE TABLE context.embedding_work (
   profile context.embedding_profile NOT NULL,
-  document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
+  record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
   ready_at timestamptz DEFAULT clock_timestamp() NOT NULL,
   lease uuid UNIQUE,
   writer uuid,
-  PRIMARY KEY (profile, document_id)
+  PRIMARY KEY (profile, record_id)
 );
-CREATE INDEX embedding_work_ready ON context.embedding_work (profile, ready_at, document_id);
-CREATE INDEX embedding_work_parent ON context.embedding_work (document_id);
+CREATE INDEX embedding_work_ready ON context.embedding_work (profile, ready_at, record_id);
+CREATE INDEX embedding_work_record ON context.embedding_work (record_id);
 ALTER TABLE context.embedding_work ENABLE ROW LEVEL SECURITY;

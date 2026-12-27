@@ -1,4 +1,4 @@
--- Words prepared for search. All of it is derived from documents, files and field names.
+-- Words prepared for search. All of it is derived from records and their texts.
 
 CREATE TABLE context.search_settings (
   singleton boolean DEFAULT true PRIMARY KEY CHECK (singleton),
@@ -15,38 +15,21 @@ CREATE INDEX idx_search_vocab_trgm ON context.search_vocab USING gin (word publi
 CREATE INDEX idx_search_vocab_word ON context.search_vocab (word);
 ALTER TABLE context.search_vocab ENABLE ROW LEVEL SECURITY;
 COMMENT ON TABLE context.search_vocab IS
-'Every search lexeme of every document. Global across users: read only through context.my_search_expansions. Insert-only; a stale word matches no visible document and is ignored.';
+'Every search lexeme of every text that is not sensitive. Global across users: read only through context.my_search_expansions. Insert-only; a stale word matches no visible record and is ignored.';
 
--- A title ends with a blank that no query contains. When a name is appended, a
--- quoted phrase must then be whole in either of them and cannot run across.
-CREATE TABLE context.title_terms (
-  document_id uuid PRIMARY KEY REFERENCES context.documents (id) ON DELETE CASCADE,
+-- What a record is found by without its text: normalized and words are the title, terms also has the tags
+-- and the prefix. Everybody who can see the record can see them.
+CREATE TABLE context.record_titles (
+  record_id uuid PRIMARY KEY REFERENCES context.records (id) ON DELETE CASCADE,
   normalized text NOT NULL,
   words tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, normalized)) STORED,
   terms tsvector DEFAULT '' NOT NULL
 );
-ALTER TABLE context.title_terms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE context.record_titles ENABLE ROW LEVEL SECURITY;
 
-CREATE TABLE vault.file_terms (
-  file_id uuid PRIMARY KEY REFERENCES vault.file_versions (id) ON DELETE CASCADE,
-  filename text NOT NULL,
-  description text NOT NULL
-);
-ALTER TABLE vault.file_terms ENABLE ROW LEVEL SECURITY;
-
--- The words in the names of fields. Only search reads this table, as its owner. No policy lets
--- anyone else in.
-CREATE TABLE vault.field_terms (
-  entry_id uuid PRIMARY KEY REFERENCES vault.entries (id) ON DELETE CASCADE,
-  normalized text NOT NULL,
-  terms tsvector NOT NULL
-);
-ALTER TABLE vault.field_terms ENABLE ROW LEVEL SECURITY;
-
--- Only the final page of results needs this map. Word sets disclose document content and follow the
--- live read rule of the document.
+-- Only the final page of results needs this map. Word sets disclose the text and follow its read rule.
 CREATE TABLE context.preview_passages (
-  document_id uuid PRIMARY KEY REFERENCES context.documents (id) ON DELETE CASCADE,
+  record_id uuid PRIMARY KEY REFERENCES context.records (id) ON DELETE CASCADE,
   languages regconfig[] NOT NULL,
   starts integer[] NOT NULL,
   words tsvector[] NOT NULL,

@@ -1,41 +1,41 @@
--- Approvals of assistants to read secret files and fields.
+-- What assistants asked for, and what the person allowed or denied.
 
--- The Console handle and the MCP retry nonce are deliberately independent.
--- Capture the display hint at request time. Keep it out of client identity,
--- grant matching and the audit log. Older requests have no recorded name.
--- An approval is for one version of a file or a field. key_name is set for a field, also for one that
--- does not exist. Such a request has no field_id, and nobody can approve it.
-CREATE TABLE vault.secret_approvals (
+-- A row is a question about one record, and later its answer. Rows with one question_id were asked together.
+-- question_id is for the Console, and an assistant never learns the ID of a row.
+-- Capture the display hint at request time. Keep it out of client identity, grant matching and the log.
+CREATE TABLE context.record_grants (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  request_id uuid DEFAULT gen_random_uuid() NOT NULL UNIQUE,
-  user_id uuid NOT NULL REFERENCES context.users (id) ON DELETE CASCADE,
-  document_id uuid NOT NULL REFERENCES context.documents (id) ON DELETE CASCADE,
-  key_name context.secret_field_key,
-  requested_at timestamptz DEFAULT clock_timestamp() NOT NULL,
-  request_until timestamptz DEFAULT clock_timestamp() + '00:10:00'::interval NOT NULL,
-  decision context.approval_decision DEFAULT 'pending' NOT NULL,
-  reported_name context.agent_name DEFAULT vault.request_reported_name(),
+  question_id uuid DEFAULT gen_random_uuid() NOT NULL,
+  user_id uuid NOT NULL,
   agent_id context.agent_id NOT NULL,
-  binding text NOT NULL CHECK (binding <> ''),
-  connection_until bigint,
+  record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
+  -- What the assistant asked for, and what the person chose. Without an answer, level is empty.
+  asked context.record_level NOT NULL,
+  level context.record_level,
+  denied_at timestamptz,
+  why context.audit_reason,
+  reported_name context.agent_name,
+  asked_at timestamptz DEFAULT clock_timestamp() NOT NULL,
+  answer_until timestamptz DEFAULT clock_timestamp() + '1 day'::interval NOT NULL,
   granted_at timestamptz,
+  -- Empty in an approval: until the person ends it.
+  ends_at timestamptz,
+  last_read_at timestamptz,
+  -- Only for an app that cannot be identified: the token that asked.
+  binding text CHECK (binding <> ''),
   audit_id uuid DEFAULT gen_random_uuid() NOT NULL,
-  file_id uuid REFERENCES vault.file_versions (id),
-  field_id uuid REFERENCES vault.field_versions (id),
-  CONSTRAINT secret_approvals_user_id_agent_id_fkey FOREIGN KEY (user_id, agent_id)
-  REFERENCES vault.agents (user_id, agent_id),
-  CONSTRAINT secret_approvals_check1 CHECK (decision <> 'pending' OR granted_at IS NULL),
-  CONSTRAINT approval_target CHECK (
-    file_id IS NOT NULL AND key_name IS NULL AND field_id IS NULL
-    OR file_id IS NULL AND key_name IS NOT NULL AND (decision = 'pending' OR field_id IS NOT NULL)
+  CONSTRAINT record_grants_agent FOREIGN KEY (user_id, agent_id)
+  REFERENCES context.agents (user_id, agent_id) ON UPDATE CASCADE ON DELETE CASCADE,
+  CONSTRAINT record_grants_level CHECK (asked <> 'find' AND level <> 'find'),
+  CONSTRAINT record_grants_answer CHECK (
+    num_nonnulls(level, granted_at) <> 1 AND num_nonnulls(level, denied_at) < 2
+    AND (level IS NOT NULL OR ends_at IS NULL)
   )
 );
-CREATE INDEX secret_approvals_user ON vault.secret_approvals (user_id, requested_at DESC);
-CREATE INDEX secret_approvals_document ON vault.secret_approvals (document_id, user_id);
-CREATE INDEX secret_approvals_agent ON vault.secret_approvals (user_id, agent_id);
-CREATE INDEX secret_approvals_file ON vault.secret_approvals (file_id) WHERE file_id IS NOT NULL;
-CREATE INDEX secret_approvals_field ON vault.secret_approvals (field_id) WHERE field_id IS NOT NULL;
-ALTER TABLE vault.secret_approvals ENABLE ROW LEVEL SECURITY;
+CREATE UNIQUE INDEX record_grants_one ON context.record_grants (user_id, agent_id, record_id, coalesce(binding, ''));
+CREATE INDEX record_grants_record ON context.record_grants (record_id, user_id);
+CREATE INDEX record_grants_question ON context.record_grants (question_id);
+ALTER TABLE context.record_grants ENABLE ROW LEVEL SECURITY;
 
 -- All replicas use the same MAC key. Only the auth service can read it.
 CREATE TABLE mcp.approval_binding_key (
