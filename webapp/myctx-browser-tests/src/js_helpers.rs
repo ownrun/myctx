@@ -262,14 +262,38 @@ pub(crate) const LOCATOR_RESOLVER_JS: &str = r#"
     if (disabled) return { ok: false, reason: 'disabled' };
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const rect = el.getBoundingClientRect();
-    if (spec.domClick) {
-      el.click();
+    // The page can move before the mouse arrives. Block a click on anything else, so it can be repeated.
+    if (window.__myctxClick) window.__myctxClick.stop();
+    const events = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+    const click = { hit: false, stop: () => events.forEach(name => window.removeEventListener(name, guard, true)) };
+    function guard(event) {
+      if (!event.isTrusted) return;
+      const path = event.composedPath();
+      const hit = path.includes(el) || path.some(node => node.localName === 'label' && node.control === el);
+      if (!hit) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      if (event.type === 'click') {
+        click.hit = hit;
+        click.stop();
+      }
     }
+    events.forEach(name => window.addEventListener(name, guard, true));
+    window.__myctxClick = click;
     return {
       ok: true,
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
     };
+  }
+  if (spec.action === 'click_result') {
+    const click = window.__myctxClick;
+    // A page that the click opened knows nothing about it.
+    if (!click) return { hit: true };
+    click.stop();
+    delete window.__myctxClick;
+    return { hit: click.hit };
   }
   if (spec.action === 'fill') {
     const list = elements.filter(isVisible);

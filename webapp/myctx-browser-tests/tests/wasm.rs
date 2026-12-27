@@ -2,6 +2,8 @@
 mod assistants;
 #[path = "wasm/circles.rs"]
 mod circles;
+#[path = "wasm/clicks.rs"]
+mod clicks;
 #[path = "wasm/command_palette.rs"]
 mod command_palette;
 #[path = "wasm/document_access.rs"]
