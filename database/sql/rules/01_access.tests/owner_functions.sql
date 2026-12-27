@@ -124,7 +124,6 @@ INSERT INTO allowed VALUES
   ('context.update_record_titles()'),
   ('context.upload_budget(boolean,uuid)'),
   ('ingest.sources_to_sync()'),
-  ('mcp.activate_download(bytea,bytea)'),
   ('mcp.advance_identity_tokens_valid_after(text,text)'),
   ('mcp.check_file_published(uuid)'),
   ('mcp.claim_embedding_work(text,text,boolean,boolean,integer[])'),

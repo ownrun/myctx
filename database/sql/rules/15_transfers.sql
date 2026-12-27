@@ -74,26 +74,18 @@ CREATE FUNCTION mcp.file_link(
   payload jsonb,
   issued_at timestamp with time zone,
   expires_at timestamp with time zone,
-  activation bytea,
   failures smallint,
   busy boolean,
   outcome text
 )
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT l.owner_id,l.target_id,l.payload,l.issued_at,l.expires_at,l.activation,l.failures,
+    SELECT l.owner_id,l.target_id,l.payload,l.issued_at,l.expires_at,l.failures,
         coalesce(l.lease_until>clock_timestamp(),false),l.outcome
     FROM mcp.file_links l JOIN context.users u ON u.id=l.owner_id
     WHERE l.digest=token_hash AND l.kind=purpose AND l.expires_at>clock_timestamp()
         AND u.enabled AND (u.tokens_valid_after IS NULL OR l.issued_at>=u.tokens_valid_after)
 $$;
 GRANT EXECUTE ON FUNCTION mcp.file_link(bytea, text) TO myctx_mcp;
-
-CREATE FUNCTION mcp.activate_download(token_hash bytea, cookie_hash bytea) RETURNS boolean
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    UPDATE mcp.file_links SET activation=cookie_hash
-    WHERE digest=token_hash AND kind='download' AND expires_at>clock_timestamp() RETURNING true
-$$;
-GRANT EXECUTE ON FUNCTION mcp.activate_download(bytea, bytea) TO myctx_mcp;
 
 -- Expiry limits admission. An accepted upload has its own progress lease.
 CREATE FUNCTION mcp.claim_upload(token_hash bytea) RETURNS uuid

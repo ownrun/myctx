@@ -92,12 +92,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   ), 0::SMALLINT);
 $$;
 
-CREATE FUNCTION context.acting_role() RETURNS text
-LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
-  SELECT context.acting_user();
-$$;
-GRANT EXECUTE ON FUNCTION context.acting_role() TO myctx_user;
-
 CREATE FUNCTION context.token_scopes() RETURNS text[]
 LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
   SELECT CASE

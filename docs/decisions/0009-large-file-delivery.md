@@ -236,7 +236,6 @@ No migration is needed. Steps 1 and 3 are implemented. Steps 2 and 4 are not.
    [console handler](../../server/myctx-http/src/content/files.rs), which checks
    both again. Without a session it redirects to the sign-in page and comes
    back. This replaces the confirmation page, its cookie and `/f/{tok}/raw`.
-   The database keeps `mcp.activate_download` until servers that call it are gone.
 2. **Resume.** Give `ManagedBlob` an optional `ETag`. On `/f/raw`, derive it
    from the file ID and checksum instead of exposing the checksum. Honor a range
    when `If-Range` matches it exactly. Otherwise send the whole file. Answer

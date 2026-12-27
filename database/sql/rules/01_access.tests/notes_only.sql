@@ -31,7 +31,7 @@ INSERT INTO open VALUES
   ('context.record_members'), ('context.record_titles'), ('context.records'), ('context.search_settings'),
   ('context.user_directory'),
   -- These say who asks, what they may do, or work only on what the caller gives them.
-  ('context.acting_person(boolean)'), ('context.acting_role()'), ('context.acting_scopes()'), ('context.acting_user()'),
+  ('context.acting_person(boolean)'), ('context.acting_scopes()'), ('context.acting_user()'),
   ('context.acting_user_id()'), ('context.active_embedding_model()'), ('context.agent_allows_circle(text)'),
   ('context.agent_scope_subset(text[],boolean)'), ('context.caller_role()'), ('context.embedding_access(text)'),
   ('context.embedding_cutoff(text)'), ('context.file_embedding_access(text)'),

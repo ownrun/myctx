@@ -23,9 +23,7 @@ BEGIN
     ASSERT mcp.issue_file_link(other,a,'upload',target,'{}',600,1) IS NULL;
     ASSERT mcp.issue_file_link(other,a,'download',target,'{}',600,1) IS NOT NULL;
     ASSERT NOT EXISTS (SELECT FROM mcp.file_link(first,'download'));
-    ASSERT mcp.activate_download(other,first);
-    ASSERT mcp.activate_download(other,other);
-    ASSERT (SELECT activation=other FROM mcp.file_link(other,'download'));
+    ASSERT EXISTS (SELECT FROM mcp.file_link(other,'download'));
     RESET ROLE;
     UPDATE context.users SET tokens_valid_after=clock_timestamp() WHERE id=a;
     ASSERT NOT EXISTS (SELECT FROM mcp.file_link(other,'download'));
