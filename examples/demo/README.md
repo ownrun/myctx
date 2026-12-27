@@ -68,22 +68,22 @@ If the first search misses, try `insurance` as Dad and retry the question after 
 
 PDFs are found by their name and description, see [searching inside files](../../docs/operations/search.md#index-pdf-text-and-scans).
 
-![Anatomy of a Home insurance 2026 record showing ordinary context, vault boundary, Household access, and a supersedes link to Home insurance 2025](../../docs/assets/record-anatomy.svg)
+![Anatomy of a Home insurance 2026 record showing its text, two attached files with their own access, Household access, and a supersedes link to Home insurance 2025](../../docs/assets/record-anatomy.svg)
 
 <a name="upload-and-retrieve-a-file"></a>
 
 ### 2.3 File upload
 
-1. As **Dad**, save a fictional `receipt.txt` as `shop-receipt.txt` via **Files > Upload file > New private document**. **Mom** cannot see it.
-2. Upload it again with **Attach to an existing document**, picking **Home insurance**.
-3. As **Mom**, search **Files** for `receipt`: she reads **Home insurance**, so the attachment appears. **Document actions and views > Access** lists readers.
+1. As **Dad**, choose **Files > Upload file**, pick a fictional `receipt.txt` and upload it with **Attach to document** to **Home insurance**. Leave the space as it is.
+2. As **Mom**, open **Home insurance**. She does not see the file, because [attaching gives no access](../../docs/sharing.md#files).
+3. As **Dad**, open the file and share it with the circle of the document under **Shared circles**. Now **Mom** finds it in **Files**.
 
 <a name="trace-a-project-decision"></a>
 
 ### 2.4 Decision trace
 
 1. As **Lee**, open **EXP-42**. Lee joined Billing after the final edit and can read the current decision. Earlier drafts are hidden.
-2. As **Harvey**, open **Document actions and views > History** to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
+2. As **Harvey**, open **Version history** to trace the changes. Compare **Links** across both accounts. Only Harvey sees the customer email linked as `evidence_for`.
 
 <a name="try-a-multilingual-search"></a>
 

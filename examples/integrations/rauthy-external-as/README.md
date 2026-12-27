@@ -124,14 +124,13 @@ To test revocation, open **Studio access** as `demo@localhost` in the [web conso
 
 ### 2.3 Allow one of two sensitive notes (optional)
 
-In the [web console](http://localhost:8090/), sign in as `demo@localhost` and create two private documents. For each, open **Access** and choose **Mark as sensitive**.
+Ask your agent to save two private notes with made-up text.
 
-| Title | Fictional text |
-| --- | --- |
-| **Home Wi-Fi** | The password is DEMO-maple-42. |
-| **Router** | The PIN is DEMO-private. |
+> Save two private notes in myctx. "Home Wi-Fi": The password is DEMO-maple-42. "Router": The PIN is DEMO-private.
 
-An assistant finds a sensitive note by its title, but has to ask you before it can read the text. Return to the chat signed in as `demo@localhost`.
+In the [web console](http://localhost:8090/), sign in as `demo@localhost`. Open each note, then **Access and sharing**, and choose **Mark as sensitive**.
+
+An assistant finds a sensitive note by its title, but has to ask you before it can read the text. Open a fresh chat signed in as `demo@localhost`, because the first one still knows both texts.
 
 > A guest needs the Wi-Fi. What do my notes Home Wi-Fi and Router in myctx say?
 
