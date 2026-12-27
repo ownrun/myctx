@@ -239,17 +239,7 @@ pub(super) fn SignedInRouteView(
                             on_replace_route=Callback::new(move |r| state.replace_route(r))
                             on_back=move |space| {
                                 state.set_doc_traversal_stack.set(Vec::new());
-                                state.navigate(ConsoleRoute::Documents {
-                                    space,
-                                    prefix: None,
-                                    query: None,
-                                    tags: Vec::new(),
-                                    origin: None,
-                                    source_prefix: None,
-                                    sort: None,
-                                    expiring: false,
-                                    archived: false,
-                                });
+                                state.navigate(ConsoleRoute::documents_in(space, None));
                             }
                             on_flash=app_on_flash
                             on_unsaved=move |dirty| app_on_unsaved.run(dirty)
@@ -270,7 +260,14 @@ pub(super) fn SignedInRouteView(
                     />
                 }
                 .into_any(),
-                ActivePage::Trash => view! { <TrashView api on_auth_err=app_on_auth_err /> }.into_any(),
+                ActivePage::Trash => view! { 
+                    <TrashView
+                        api
+                        on_changed=on_circles_mutated
+                        on_flash=app_on_flash
+                        on_auth_err=app_on_auth_err
+                    />
+                }.into_any(),
                 ActivePage::Shared => view! {
                     <SharedView api with=shared_with on_navigate on_auth_err=app_on_auth_err />
                 }
@@ -351,17 +348,7 @@ pub(super) fn SignedInRouteView(
                         coordinator=circles_coordinator
                         target=circle_target
                         on_select_target=on_select_circle_target
-                        on_open_space=move |sp| state.navigate(ConsoleRoute::Documents {
-                            space: Some(sp),
-                            prefix: None,
-                            query: None,
-                            tags: Vec::new(),
-                            origin: None,
-                            source_prefix: None,
-                            sort: None,
-                            expiring: false,
-                            archived: false,
-                        })
+                        on_navigate=on_navigate
                         on_mutated=on_circles_mutated
                         on_unsaved=app_on_unsaved
                         on_flash=app_on_flash

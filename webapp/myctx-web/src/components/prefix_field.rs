@@ -1,11 +1,11 @@
-#![allow(dead_code, reason = "the pages of records use this in the next steps")]
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
 use myctx_types::{RecordPrefix, SpaceName};
 use myctx_wire::content::PrefixSummary;
+
+use crate::ui::DropdownOption;
 
 static NEXT_FIELD_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -14,6 +14,7 @@ static NEXT_FIELD_ID: AtomicU64 = AtomicU64::new(1);
 pub struct KnownPrefixes {
     pub list: Signal<Vec<PrefixSummary>>,
     /// Load them again. Run it after a record got another prefix.
+    #[allow(dead_code, reason = "for the pages that change the prefix of a record")]
     pub reload: Callback<()>,
 }
 
@@ -33,6 +34,13 @@ pub struct PrefixNode {
     pub has_children: bool,
     pub documents: i64,
     pub files: i64,
+}
+
+impl PrefixNode {
+    /// The prefix right above it.
+    pub fn parent(&self) -> Option<RecordPrefix> {
+        RecordPrefix::try_new(self.prefix.rsplit_once('/')?.0).ok()
+    }
 }
 
 /// The prefixes with those above them, in the order of a tree. `travel` and `Travel` are one.
@@ -57,6 +65,44 @@ fn prefix_tree<'a>(prefixes: impl Iterator<Item = &'a PrefixSummary>) -> Vec<Pre
         });
     });
     nodes.into_values().collect()
+}
+
+/// The group "Prefix" of a filter menu. Its values start with `prefix:`.
+pub fn prefix_menu_options(
+    known: Option<KnownPrefixes>,
+    space: Option<&SpaceName>,
+    selected: Option<&RecordPrefix>,
+) -> Vec<DropdownOption> {
+    let nodes = known.map(|k| k.tree(space)).unwrap_or_default();
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(
+        DropdownOption::new("prefix:", "All prefixes")
+            .group("Prefix")
+            .checked(selected.is_none()),
+    )
+    .chain(nodes.into_iter().map(|node| {
+        DropdownOption::new(format!("prefix:{}", node.prefix), node.prefix.to_string())
+            .group("Prefix")
+            .checked(selected.is_some_and(|s| same_prefix(s, &node.prefix)))
+    }))
+    .collect()
+}
+
+pub fn parse_prefix(raw: &str) -> Option<RecordPrefix> {
+    RecordPrefix::try_new(raw).ok().filter(|p| !p.is_empty())
+}
+
+pub fn same_prefix(a: &RecordPrefix, b: &RecordPrefix) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// If `prefix` is `other` or above it.
+pub fn holds_prefix(prefix: &RecordPrefix, other: &RecordPrefix) -> bool {
+    let rest = other.to_lowercase();
+    rest.strip_prefix(&prefix.to_lowercase())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The place of a record in its space. Suggests the prefixes that the person can see there. Read

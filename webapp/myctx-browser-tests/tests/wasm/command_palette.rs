@@ -176,7 +176,7 @@ async fn command_palette_live_search_hands_off_in_flight_preview_on_enter_reuses
     page.get_by_role(
         "button",
         Some(NameMatch::contains(
-            "Filter documents by keyword, status, origin, or tag",
+            "Filter documents by keyword, status, origin, prefix, or tag",
         )),
     )
     .click()

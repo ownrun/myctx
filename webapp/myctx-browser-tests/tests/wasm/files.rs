@@ -324,7 +324,7 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     page.goto(&env.url("/")).await?;
     let space_menu = page.get_by_role("button", Some(NameMatch::contains("Switch space scope")));
     space_menu.click().await?;
-    let mom = page.get_by_role("menuitem", Some(NameMatch::regex("mom.*Personal")));
+    let mom = page.get_by_role("menuitem", Some(NameMatch::regex("mom.*Shared with me")));
     mom.wait_for().await?;
 
     page.goto(&env.url("/?tab=files")).await?;

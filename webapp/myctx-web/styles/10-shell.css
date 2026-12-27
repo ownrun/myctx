@@ -319,6 +319,10 @@
   white-space: nowrap;
 }
 
+.rail-prefix-item { padding-left: calc(20px + var(--depth) * 12px); }
+.rail-prefix-chevron { display: inline-flex; width: 12px; flex-shrink: 0; color: var(--subtle); }
+.rail-prefix-chevron .icon-sm { width: 10px; height: 10px; transition: transform 0.14s ease; }
+
 .rail-child-empty {
   padding: 3px 8px 3px 28px;
   font-size: 11.5px;

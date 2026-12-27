@@ -6,8 +6,8 @@ use super::bulk::BulkSelectState;
 use super::model::{DocTableEntry, build_doc_table_entries, is_archivable_row};
 use crate::routes::FlashMessage;
 use crate::ui::{
-    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_relative_past_ts,
-    format_ts_iso,
+    Icon, IconName, IconSize, QuietCheckbox, clean_browse_snippet, format_place,
+    format_relative_past_ts, format_ts_iso,
 };
 
 #[component]
@@ -260,7 +260,9 @@ fn DocumentRow(
         _ => None,
     };
     let expiry_mobile = expiry_info.clone();
-    let doc_space_for_mobile = doc.space.clone();
+    let place = format_place(&doc.space, &doc.prefix);
+    let place_title = place.clone();
+    let place_for_mobile = place.clone();
     let updated_for_mobile = updated_rel.clone();
     let doc_title_aria = StoredValue::new(doc.title.clone());
 
@@ -350,7 +352,7 @@ fn DocumentRow(
             </div>
 
             <div class="doc-col-space" role="cell">
-                <code class="doc-space-code">{doc.space.into_inner()}</code>
+                <code class="doc-space-code" title=place_title>{place}</code>
             </div>
 
             <div class="doc-col-tags" role="cell">
@@ -399,8 +401,7 @@ fn DocumentRow(
             </div>
 
             <div class="doc-mobile-meta tabular" aria-hidden="true">
-                <code class="doc-space-code">{doc_space_for_mobile.into_inner()}</code>
-                <span class="meta-sep">"\u{00B7}"</span>
+                <code class="doc-space-code">{place_for_mobile}</code>
                 {expiry_mobile.map(|(lbl, cls)| view! {
                     <span class="meta-sep">"\u{00B7}"</span>
                     <span class=cls>{lbl}</span>

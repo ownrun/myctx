@@ -371,6 +371,7 @@ pub fn FilesView(
                     filter=filter
                     on_filter=on_filter
                     on_clear_all=clear_all_filters
+                    on_navigate=on_navigate
                 />
 
                 {move || error.get().map(|msg| view! {

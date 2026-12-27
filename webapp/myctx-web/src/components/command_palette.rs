@@ -13,7 +13,7 @@ use crate::routes::{
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
     AliveGuard, Icon, IconName, IconSize, ModalShell, TimerSlot, capture_active_element,
-    clean_browse_snippet, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
+    clean_browse_snippet, format_place, format_relative_past_ts, restore_focus_deferred, trap_dialog_tab,
 };
 
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(180);
@@ -197,7 +197,9 @@ fn build_nav_targets(
 
     if let Some(ov) = overview {
         let circles: BTreeSet<&str> = ov.circles.iter().map(|c| c.circle.as_str()).collect();
-        ov.spaces.iter().for_each(|sp| {
+        // As in the rail, a space of somebody else is not a place of its own.
+        let mine = ov.spaces.iter().filter(|sp| ov.allowed_spaces.contains(&sp.space));
+        mine.for_each(|sp| {
             let kind_label = if circles.contains(sp.space.as_str()) {
                 "Circle"
             } else {
@@ -208,17 +210,7 @@ fn build_nav_targets(
                 label: format!("Spaces / {}", sp.space),
                 keywords: format!("space circle personal {}", sp.space),
                 badge: Some(kind_label.to_string()),
-                route: ConsoleRoute::Documents {
-                    space: Some(sp.space.clone()),
-                    prefix: None,
-                    query: None,
-                    tags: Vec::new(),
-                    origin: None,
-                    source_prefix: None,
-                    sort: None,
-                    expiring: false,
-                    archived: false,
-                },
+                route: ConsoleRoute::documents_in(Some(sp.space.clone()), None),
             });
         });
     }
@@ -886,7 +878,7 @@ pub fn CommandPalette(
                                                 } else {
                                                     None
                                                 };
-                                                let space = doc.space.clone();
+                                                let place = format_place(&doc.space, &doc.prefix);
                                                 let updated = format_relative_past_ts(doc.updated_at);
                                                 view! {
                                                     <button
@@ -911,7 +903,7 @@ pub fn CommandPalette(
                                                             {snippet_view}
                                                         </span>
                                                         <span class="palette-item-meta tabular">
-                                                            <code class="palette-space">{space.into_inner()}</code>
+                                                            <code class="palette-space">{place}</code>
                                                             <span class="palette-when">{updated}</span>
                                                         </span>
                                                     </button>

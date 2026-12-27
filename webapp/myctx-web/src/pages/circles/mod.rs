@@ -16,7 +16,8 @@ pub use self::model::CirclesCoordinator;
 use self::model::*;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::{AppOverlayState, ShellContext};
-use crate::routes::{CircleRouteTarget, FlashMessage};
+use crate::components::RouteLink;
+use crate::routes::{CircleRouteTarget, ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
     DropdownSize, DropdownVariant, EmptyState, FlashError, GenCounter, Icon, IconName, IconSize,
@@ -30,7 +31,7 @@ pub fn CirclesView(
     coordinator: CirclesCoordinator,
     target: Signal<Option<CircleRouteTarget>>,
     on_select_target: Callback<Option<CircleRouteTarget>>,
-    on_open_space: impl Fn(SpaceName) + Copy + Send + Sync + 'static,
+    on_navigate: Callback<ConsoleRoute>,
     on_mutated: Callback<()>,
     on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
@@ -472,19 +473,10 @@ pub fn CirclesView(
                                 let _ = on_unsaved.try_run(false);
                                 navigate_target(None);
                             }
-                            let detached = if resp.detached_document_count > 0 {
-                                let noun = if resp.detached_document_count == 1 {
-                                    "document"
-                                } else {
-                                    "documents"
-                                };
-                                format!(
-                                    " ({} {noun} detached from this circle)",
-                                    resp.detached_document_count
-                                )
-                            } else {
-                                String::new()
-                            };
+                            let detached = detached_note(
+                                resp.detached_document_count,
+                                resp.detached_file_count,
+                            );
                             let _ = on_flash.try_run(FlashMessage::ok(format!(
                                 "Left circle \"{typed_circle}\"{detached}."
                             )));
@@ -932,7 +924,7 @@ pub fn CirclesView(
                             <div class="row-main">
                                 <div class="row-title">"Joint ownership"</div>
                                 <div class="row-sub">
-                                    "Circle owners co-own new documents."
+                                    "Circle owners co-own new documents and files."
                                 </div>
                             </div>
                             <ToggleSwitch
@@ -1125,23 +1117,25 @@ pub fn CirclesView(
                                 {move || (!is_archived.get()).then(|| {
                                     let space_parsed = target_store
                                         .with_value(|c| SpaceName::try_new(c.as_str()).ok());
-                                    space_parsed.map(|sp| {
-                                        let href = format!("/?space={}", sp.as_str());
-                                        view! {
-                                            <a
-                                                href=href
+                                    space_parsed.map(|sp| view! {
+                                        <div class="section-head-actions">
+                                            <RouteLink
+                                                route=ConsoleRoute::Shared { with: Some(sp.clone()) }
+                                                on_navigate
                                                 class="btn btn-sm"
-                                                on:click=move |ev: ev::MouseEvent| {
-                                                    if !crate::ui::consume_spa_click(&ev) {
-                                                        return;
-                                                    }
-                                                    on_open_space(sp.clone());
-                                                }
+                                            >
+                                                <Icon name=IconName::Eye size=IconSize::Sm />
+                                                <span>"What it can see"</span>
+                                            </RouteLink>
+                                            <RouteLink
+                                                route=ConsoleRoute::documents_in(Some(sp), None)
+                                                on_navigate
+                                                class="btn btn-sm"
                                             >
                                                 <Icon name=IconName::FileText size=IconSize::Sm />
                                                 <span>"View documents"</span>
-                                            </a>
-                                        }
+                                            </RouteLink>
+                                        </div>
                                     })
                                 })}
                             </SectionHead>
@@ -1182,7 +1176,7 @@ pub fn CirclesView(
                                     <div class="row-main">
                                         <div class="row-title">"Joint ownership"</div>
                                         <div class="row-sub">
-                                            "Circle owners co-own new documents."
+                                            "Circle owners co-own new documents and files."
                                         </div>
                                     </div>
                                     <ToggleSwitch
@@ -1269,6 +1263,20 @@ pub fn CirclesView(
                                                         })}
                                                     </div>
                                                     {subtitle.map(|sub| view! { <div class="row-sub">{sub}</div> })}
+                                                    {(!is_self).then(|| SpaceName::try_new(member_store.get_value().as_str()).ok()).flatten().map(|name| {
+                                                        let label = format!("What {name} can see");
+                                                        view! {
+                                                            <div class="row-sub">
+                                                                <RouteLink
+                                                                    route=ConsoleRoute::Shared { with: Some(name) }
+                                                                    on_navigate
+                                                                    class="inline-link"
+                                                                >
+                                                                    {label}
+                                                                </RouteLink>
+                                                            </div>
+                                                        }
+                                                    })}
                                                 </div>
 
                                                 <div class="member-row-controls">
@@ -1386,7 +1394,7 @@ pub fn CirclesView(
                                                                                 "Remove {member_for_remove} from \"{cname_remove}\"?"
                                                                             ),
                                                                             body: format!(
-                                                                                "{member_for_remove} loses access to documents shared only in \"{cname_remove}\"."
+                                                                                "{member_for_remove} loses access to documents and files shared only in \"{cname_remove}\"."
                                                                             ),
                                                                             confirm_label: "Remove Member".to_string(),
                                                                             danger: true,
@@ -1524,7 +1532,7 @@ pub fn CirclesView(
                                                     {move || if cannot_leave.get() {
                                                         "Add another owner before leaving."
                                                     } else {
-                                                        "Sole-owned documents return to your personal space."
+                                                        "Documents and files that only you own return to your personal space."
                                                     }}
                                                 </div>
                                             </div>
@@ -1538,7 +1546,7 @@ pub fn CirclesView(
                                                         spec: ConfirmDialogSpec {
                                                             title: format!("Leave circle \"{cname_action}\"?"),
                                                             body: format!(
-                                                                "You lose access to documents shared only in \"{cname_action}\". Sole-owned documents return to your personal space."
+                                                                "You lose access to documents and files shared only in \"{cname_action}\". Those that only you own return to your personal space."
                                                             ),
                                                             confirm_label: "Leave Circle".to_string(),
                                                             danger: true,
@@ -1675,7 +1683,6 @@ pub fn CirclesView(
                                         c.name.clone(),
                                         c.description.clone(),
                                         c.members.len(),
-                                        c.document_count,
                                         c.my_role,
                                         c.archived_at.is_some(),
                                         format_circle_summary(c),

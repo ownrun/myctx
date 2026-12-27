@@ -3,8 +3,11 @@ use myctx_types::SpaceName;
 use myctx_wire::content::ContentOverviewResponse;
 
 use super::model::FilesFilter;
-use crate::components::{SidebarExpandButton, TopbarSearchButton, space_menu_options};
-use crate::routes::{FileKindFilter, FileShow};
+use crate::components::{
+    KnownPrefixes, RouteLink, SidebarExpandButton, TopbarSearchButton, parse_prefix,
+    prefix_menu_options, space_menu_options,
+};
+use crate::routes::{ConsoleRoute, FileKindFilter, FileShow};
 use crate::ui::{
     ActiveFilterChip, DropdownAlign, DropdownMenu, DropdownOption, DropdownVariant, Icon, IconName,
     IconSize, InlineFilterInput,
@@ -54,6 +57,7 @@ impl FilesToolbarState {
         let on_select_space = Callback::new(move |val: String| {
             let _ = on_filter.try_run(FilesFilter {
                 space: SpaceName::try_new(val).ok(),
+                prefix: None,
                 ..filter.get_untracked()
             });
         });
@@ -66,21 +70,26 @@ impl FilesToolbarState {
                 k.label().to_string()
             }
         });
-        let type_active = Signal::derive(move || filter.with(|f| !f.kind.is_all()));
+        let type_active =
+            Signal::derive(move || filter.with(|f| !f.kind.is_all() || f.prefix.is_some()));
+        let known = use_context::<KnownPrefixes>();
         let type_menu_options = Signal::derive(move || {
-            let cur = filter.with(|f| f.kind);
+            let FilesFilter { kind: cur, space, prefix, .. } = filter.get();
+            let prefixes = prefix_menu_options(known, space.as_ref(), prefix.as_ref());
             FileKindFilter::all_options()
                 .map(|k| {
                     let val = k.query_value().unwrap_or_default().to_string();
                     let label = if k.is_all() { "All types" } else { k.label() };
-                    DropdownOption::new(val, label).checked(cur == k)
+                    DropdownOption::new(val, label).checked(cur == k).group("Type")
                 })
+                .chain(prefixes)
                 .collect::<Vec<_>>()
         });
         let on_select_type = Callback::new(move |val: String| {
-            let _ = on_filter.try_run(FilesFilter {
-                kind: FileKindFilter::from_query(Some(&val)),
-                ..filter.get_untracked()
+            let now = filter.get_untracked();
+            let _ = on_filter.try_run(match val.strip_prefix("prefix:") {
+                Some(prefix) => FilesFilter { prefix: parse_prefix(prefix), ..now },
+                None => FilesFilter { kind: FileKindFilter::from_query(Some(&val)), ..now },
             });
         });
 
@@ -206,8 +215,8 @@ pub(super) fn FilesDesktopTopbar(
                             <DropdownMenu
                                 label=toolbar.type_label
                                 icon=IconName::Filter
-                                aria_label="Filter files by type"
-                                sheet_title="File type"
+                                aria_label="Filter files by type or prefix"
+                                sheet_title="Filter"
                                 options=toolbar.type_menu_options
                                 variant=DropdownVariant::Secondary
                                 align=DropdownAlign::Right
@@ -271,8 +280,8 @@ pub(super) fn FilesMobileFilterbar(
                         <DropdownMenu
                             label=toolbar.type_label
                             icon=IconName::Filter
-                            aria_label="Filter files by type"
-                            sheet_title="File type"
+                            aria_label="Filter files by type or prefix"
+                            sheet_title="Filter"
                             options=toolbar.type_menu_options
                             variant=DropdownVariant::Secondary
                             align=DropdownAlign::Left
@@ -333,6 +342,7 @@ pub(super) fn FilesActiveChips(
     filter: Signal<FilesFilter>,
     on_filter: Callback<FilesFilter>,
     on_clear_all: Callback<()>,
+    on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
     // What the chip says, and the filter without it.
     let chips = Signal::derive(move || {
@@ -371,6 +381,18 @@ pub(super) fn FilesActiveChips(
                         })
                     />
                 }).collect_view()}
+                {move || {
+                    let FilesFilter { space, prefix, .. } = filter.get();
+                    prefix.map(|prefix| view! {
+                        <RouteLink
+                            route=ConsoleRoute::documents_in(space, Some(prefix))
+                            on_navigate
+                            class="inline-link collection-reset-link"
+                        >
+                            "Documents with this prefix"
+                        </RouteLink>
+                    })
+                }}
                 <button
                     type="button"
                     class="inline-link collection-reset-link"

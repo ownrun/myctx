@@ -418,7 +418,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
     page.get_by_role(
         "button",
         Some(NameMatch::contains(
-            "Filter documents by keyword, status, origin, or tag",
+            "Filter documents by keyword, status, origin, prefix, or tag",
         )),
     )
     .click()

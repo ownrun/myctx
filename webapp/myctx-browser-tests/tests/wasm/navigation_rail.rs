@@ -319,7 +319,7 @@ async fn rail_expands_space_tags_switches_to_settings_rail_with_back_return_and_
         .await?;
 
     // Expand the `family` space to reveal `#insurance` tag and click it.
-    page.get_by_role("button", Some(NameMatch::exact("Expand family topics")))
+    page.get_by_role("button", Some(NameMatch::exact("Expand family")))
         .click()
         .await?;
     page.get_by_role("button", Some(NameMatch::contains("#insurance")))

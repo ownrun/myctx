@@ -443,9 +443,13 @@ fn normalize_source_prefix(raw: Option<&str>) -> Option<SourcePrefix> {
 
 impl ConsoleRoute {
     pub const fn documents_all() -> Self {
+        Self::documents_in(None, None)
+    }
+
+    pub const fn documents_in(space: Option<SpaceName>, prefix: Option<RecordPrefix>) -> Self {
         Self::Documents {
-            space: None,
-            prefix: None,
+            space,
+            prefix,
             query: None,
             tags: Vec::new(),
             origin: None,
@@ -456,14 +460,18 @@ impl ConsoleRoute {
         }
     }
 
-    pub const fn files_all() -> Self {
+    pub const fn files_in(space: Option<SpaceName>, prefix: Option<RecordPrefix>) -> Self {
         Self::Files {
             kind: FileKindFilter::ALL,
-            space: None,
-            prefix: None,
+            space,
+            prefix,
             show: FileShow::All,
             query: None,
         }
+    }
+
+    pub const fn files_all() -> Self {
+        Self::files_in(None, None)
     }
 
     pub const fn document(id: RecordUuid) -> Self {

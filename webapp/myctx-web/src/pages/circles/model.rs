@@ -255,6 +255,21 @@ pub(super) fn member_controls(
     }
 }
 
+/// What left the circle together with the person.
+pub(super) fn detached_note(documents: i64, files: i64) -> String {
+    let count = |n: i64, noun: &str| {
+        (n > 0).then(|| format!("{n} {noun}{}", if n == 1 { "" } else { "s" }))
+    };
+    let parts: Vec<String> = [count(documents, "document"), count(files, "file")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(" ({} detached from this circle)", parts.join(" and "))
+}
+
 pub(super) fn format_circle_summary(circle: &CircleView) -> String {
     let names: Vec<&str> = circle.members.iter().map(|m| m.member.as_str()).collect();
     let shown = if names.len() <= 3 {

@@ -1,4 +1,4 @@
-use myctx_types::RecordLevel;
+use myctx_types::{RecordLevel, RecordPrefix, SpaceName};
 use myctx_wire::Timestamp;
 
 pub const fn record_level_label(level: RecordLevel) -> &'static str {
@@ -47,6 +47,14 @@ pub fn start_of_today_ms() -> f64 {
         now.get_date() as i32,
     )
     .get_time()
+}
+
+/// Where a record is, such as `alice/Travel/2026`.
+pub fn format_place(space: &SpaceName, prefix: &RecordPrefix) -> String {
+    if prefix.is_empty() {
+        return space.to_string();
+    }
+    format!("{space}/{prefix}")
 }
 
 /// Format an ISO-8601 date prefix (`YYYY-MM-DD...`) as `"Jan 5"` or `"Jan 5, 2025"` when in a different year.
