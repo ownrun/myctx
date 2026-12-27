@@ -6,7 +6,7 @@ This local demo uses HTTP and public [test accounts](bootstrap/users.json). Use 
 
 ## 1. Start
 
-Run this on the same computer as your coding agent. The first build can take several minutes.
+Run this on the same computer as your coding agent. The demo runs the published image of the latest release, so use the files of the same release.
 
 The [bootstrap job](../../../docs/setup.md#database-bootstrap) initializes a fresh database and checks it on restart. Databases created by the previous demo scripts are not supported.
 
@@ -14,8 +14,10 @@ The [bootstrap job](../../../docs/setup.md#database-bootstrap) initializes a fre
 
 ```sh
 git clone https://github.com/ownrun/myctx.git
-cd myctx/examples/integrations/rauthy-external-as
-docker compose up -d --build --wait
+cd myctx
+git checkout "$(git describe --tags --abbrev=0)"
+cd examples/integrations/rauthy-external-as
+docker compose up -d --wait
 ```
 
 Run the remaining commands from this directory. [Stop or delete the demo](#reset-local-state) when done.
@@ -28,7 +30,7 @@ After `podman machine start`, run from the repository root.
 ```bash
 cd examples/integrations/rauthy-external-as
 export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
-nix run nixpkgs#docker-compose -- up -d --build --wait
+nix run nixpkgs#docker-compose -- up -d --wait
 ```
 
 Below, use `nix run nixpkgs#docker-compose --` for `docker compose`.

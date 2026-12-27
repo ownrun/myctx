@@ -120,6 +120,34 @@ jobs:
           tag=$(python3 .github/release/release.py version)
           MYCTX_IMAGE="myctx:$tag" cargo test --locked -p myctx-e2e-tests
 
+  demos:
+    needs: linux
+    name: Start the demos
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+          path: dist
+      - name: Load the image
+        run: |
+          docker load --input dist/myctx-image-linux-amd64.tar.gz
+          echo "MYCTX_IMAGE=myctx:$(python3 .github/release/release.py version)" >> "$GITHUB_ENV"
+      - name: Start the browser demo
+        run: ./examples/demo/compose.sh up --wait
+      - name: Start the agent demo
+        working-directory: examples/integrations/rauthy-external-as
+        run: docker compose up --wait
+      - name: Show the logs
+        if: failure()
+        run: |
+          ./examples/demo/compose.sh logs --tail 60
+          cd examples/integrations/rauthy-external-as
+          docker compose logs --tail 60
+
   bundle:
     needs: linux
     name: Bundle

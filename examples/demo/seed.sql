@@ -1,4 +1,8 @@
--- Only used inside the disposable Compose database.
+-- Only used inside the disposable Compose database. Compose can run it again.
+SELECT EXISTS (SELECT FROM context.users WHERE username = 'demo_mom') AS seeded \gset
+\if :seeded
+  \quit
+\endif
 \ir stories.sql
 RESET ROLE;
 

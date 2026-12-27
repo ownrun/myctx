@@ -57,6 +57,7 @@ jobs:
               - server/myctx-config/src/**
               - examples/compose.postgres.yaml
               - examples/config/**
+              - examples/demo/**
               - examples/integrations/**
               - one-click-deploy/**
               - tests/install/**

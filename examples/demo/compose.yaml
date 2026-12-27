@@ -1,5 +1,8 @@
 # Use ./compose.sh to select the encoder image for the Docker engine.
 name: myctx-demo
+
+x-image: &image ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
+
 services:
   postgres:
     extends:
@@ -7,23 +10,40 @@ services:
       service: postgres
     environment:
       POSTGRES_DB: context
-      POSTGRES_PASSWORD: demo-only
+      POSTGRES_PASSWORD: &postgres-password demo-only-postgres-password
     tmpfs:
       - /var/lib/postgresql
     volumes:
-      - ./init.sh:/docker-entrypoint-initdb.d/demo.sh:ro
-      - ./stories.sql:/demo/stories.sql:ro
-      - ./home-policy.pdf:/demo/home-policy.pdf:ro
-      - ./approval.sql:/demo/approval.sql:ro
-      - ./seed.sql:/demo/seed.sql:ro
-      - ../../database/sql/setup.sql:/demo/setup.sql:ro
-      - ../../database/sql/migrations:/demo/migrations:ro
-      - ../../database/sql/rules:/demo/rules:ro
+      - .:/demo:ro
+      - ../integrations/docker/enable-vector.sql:/enable-vector.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "context"]
       interval: 2s
       timeout: 3s
       retries: 30
+
+  bootstrap:
+    image: *image
+    command: ["db", "bootstrap", "--host", "postgres"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_PASSWORD: *postgres-password
+      CONTEXT_OWNER_PASSWORD: demo-only-context-password
+      MYCTX_MCP_PASSWORD: demo-only-myctx-mcp-password
+
+  records:
+    extends: postgres
+    working_dir: /demo
+    command: psql -X -h postgres -U postgres -d context -v ON_ERROR_STOP=1 -1 -f /enable-vector.sql -f seed.sql
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: *postgres-password
+    healthcheck:
+      disable: true
 
   login:
     image: ghcr.io/dexidp/dex:v2.46.1
@@ -58,17 +78,12 @@ services:
 
   app:
     network_mode: service:encoder
-    image: myctx-demo:local
-    pull_policy: never
-    build:
-      context: ../..
-      dockerfile: examples/demo/Dockerfile
-      target: browser
+    image: *image
     depends_on:
       encoder:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
+      records:
+        condition: service_completed_successfully
       login:
         condition: service_started
     environment:
@@ -76,7 +91,7 @@ services:
       MYCTX_EMBEDDING_MODEL: all-MiniLM-L6-v2
       MYCTX_EMBEDDING_DIMENSIONS: "384"
       MYCTX_CONFIG: /etc/myctx/demo.toml
-      MYCTX_DB_URL: postgresql://myctx_mcp:demo-runtime@postgres/context
+      MYCTX_DB_URL: postgresql://myctx_mcp:demo-only-myctx-mcp-password@postgres/context
       MYCTX_SECRETS_KEY: dededededededededededededededededededededededededededededededede
     volumes:
       - ./demo.toml:/etc/myctx/demo.toml:ro
