@@ -92,6 +92,8 @@ INSERT INTO allowed VALUES
   ('context.may_edit(uuid)'),
   ('context.may_see_trash(uuid)'),
   ('context.my_grant(uuid)'),
+  ('context.my_overdue_trash()'),
+  ('context.my_trash()'),
   ('context.name_agent(text)'),
   ('context.new_agents_limited()'),
   ('context.observe_agent(jsonb,bigint)'),
@@ -143,7 +145,10 @@ INSERT INTO allowed VALUES
   (
     'context.add_record(text,text,text,text,text[],text,boolean,timestamp with time zone,timestamp with time zone,text,text[],text,text,text,uuid,uuid)' -- noqa: LT05
   ),
+  ('context.delete_now(uuid,uuid)'),
+  ('context.move_to_trash(uuid,integer,integer,uuid)'),
   ('context.replace_file(uuid,integer,text,text,text,text,uuid)'),
+  ('context.restore_from_trash(uuid,uuid)'),
   ('context.restore_version(uuid,integer,uuid,text)'),
   (
     'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[])' -- noqa: LT05

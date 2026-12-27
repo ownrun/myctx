@@ -72,6 +72,7 @@ DECLARE
   doc       uuid;
   file      uuid;
   secret    uuid;
+  trashed   uuid;
   sha       text;
   approval  uuid;
   item      record;
@@ -89,6 +90,9 @@ BEGIN
   PERFORM pg_temp.page(file, 1, 'Tent');
   secret := pg_temp.file(doc, 'codes.txt', 'text/plain', sha, true);
   PERFORM pg_temp.replace_file(secret, 'text/plain', sha);
+  trashed := pg_temp.file(doc, 'old.txt', 'text/plain', sha);
+  PERFORM context.move_to_trash(trashed, 1, 30);
+  PERFORM context.move_to_trash(pg_temp.file(doc, 'gone.txt', 'text/plain', sha), 1, 0);
   RESET ROLE;
   -- Without this nobody sees chunks.
   INSERT INTO context.embedding_users (user_id, include_files) VALUES (mom, true);
@@ -123,6 +127,11 @@ BEGIN
     ('context.may_edit(uuid)', format('SELECT context.may_edit(%L)', file)),
     ('context.may_share(uuid)', format('SELECT context.may_share(%L)', file)),
     ('context.may_see_trash(uuid)', format('SELECT context.may_see_trash(%L)', file)),
+    ('context.move_to_trash(uuid,integer,integer,uuid)', format('SELECT context.move_to_trash(%L, 1, 30)', file)),
+    ('context.restore_from_trash(uuid,uuid)', format('SELECT context.restore_from_trash(%L)', trashed)),
+    ('context.delete_now(uuid,uuid)', format('SELECT ''deleted'' FROM context.delete_now(%L)', trashed)),
+    ('context.my_trash()', 'SELECT title FROM context.my_trash()'),
+    ('context.my_overdue_trash()', 'SELECT since FROM context.my_overdue_trash()'),
     ('context.my_grant(uuid)', format('SELECT context.my_grant(%L)', file)),
     ('context.my_current_versions()', format('SELECT v FROM context.my_current_versions() v WHERE v = %L', pg_temp.current_version(file))),
     ('context.embedding_search_records()', format('SELECT r::text FROM context.embedding_search_records() r WHERE r::text LIKE ''%%%s%%''', file)),

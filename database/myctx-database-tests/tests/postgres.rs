@@ -1186,3 +1186,48 @@ async fn names_become_the_people_who_had_them() -> Result<()> {
     })
     .await
 }
+
+// The purge finds a record that is due while its owner restores it, a moment before the last day.
+#[tokio::test]
+async fn the_purge_leaves_a_record_that_is_restored_meanwhile() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "SELECT context.move_to_trash(context.add_record('document', 'ana', 'Garage'), 1, 1)",
+        )
+        .await?;
+        tx.commit().await?;
+        db.admin
+            .execute("UPDATE context.records SET purge_at = clock_timestamp() + interval '2 seconds'")
+            .await?;
+
+        let mut restore = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        restore
+            .execute("SELECT context.restore_from_trash(record_id) FROM context.my_trash()")
+            .await?;
+        // Only the restore has changed the day, and it is not committed.
+        db.admin
+            .execute("SELECT pg_sleep_until(max(purge_at)) FROM context.records")
+            .await?;
+        let (restored, purged) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(&db.admin, restore),
+                sqlx::query_as::<_, (i32, i32)>("SELECT * FROM context.purge_trash()")
+                    .fetch_one(&db.admin)
+            )
+        })
+        .await
+        .context("the purge never waited for the restore")?;
+        restored?;
+        assert_eq!(purged?, (0, 0));
+        let kept: bool =
+            sqlx::query_scalar("SELECT bool_and(deleted_at IS NULL) FROM context.records")
+                .fetch_one(&db.admin)
+                .await?;
+        assert!(kept);
+        Ok(())
+    })
+    .await
+}
