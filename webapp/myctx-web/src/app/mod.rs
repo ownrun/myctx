@@ -19,6 +19,7 @@ use self::route_view::{AppOverlays, SignedInRouteView};
 use self::state::{ActivePage, AppState, SignedInSession};
 pub use self::state::{AppOverlayState, ShellContext};
 use crate::api::ConsoleApi;
+use crate::components::KnownPrefixes;
 use crate::routes::{ConsoleRoute, SettingsRoute, SettingsTab};
 use crate::ui::{capture_active_element, has_blocking_dialog, restore_focus_deferred};
 
@@ -208,6 +209,11 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
     let is_desktop_rail = Signal::derive(move || !state.is_mobile.get());
     let show_rail_expand =
         Signal::derive(move || !state.is_mobile.get() && state.sidebar_collapsed.get());
+    let prefix_token = session.csrf_token.clone();
+    provide_context(KnownPrefixes {
+        list: state.prefixes.into(),
+        reload: Callback::new(move |()| state.load_prefixes(prefix_token.clone())),
+    });
     provide_context(ShellContext {
         is_desktop_rail,
         show_rail_expand,

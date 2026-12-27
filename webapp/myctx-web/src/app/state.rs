@@ -8,7 +8,7 @@ use leptos::task::spawn_local;
 use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_wire::content::{
-    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
+    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, PrefixSummary, TagSummary,
 };
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
@@ -98,6 +98,7 @@ pub(super) struct AppState {
     pub nav_gen: GenCounter,
     pub recent_docs_gen: GenCounter,
     pub space_tags_gen: GenCounter,
+    pub prefixes_gen: GenCounter,
     pub preview_handoff: PreviewHandoffSlot,
     pub history_idx: StoredValue<i32>,
     pub suppress_next_popstate: StoredValue<bool>,
@@ -113,6 +114,7 @@ pub(super) struct AppState {
     pub set_theme: WriteSignal<ThemeMode>,
     pub overview: ReadSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
     pub set_overview: WriteSignal<Option<Result<ContentOverviewResponse, ApiClientError>>>,
+    pub prefixes: RwSignal<Vec<PrefixSummary>>,
     pub expanded_spaces: ReadSignal<BTreeSet<SpaceName>>,
     pub set_expanded_spaces: WriteSignal<BTreeSet<SpaceName>>,
     pub space_tags: ReadSignal<BTreeMap<SpaceName, Vec<TagSummary>>>,
@@ -226,6 +228,7 @@ impl AppState {
             nav_gen,
             recent_docs_gen,
             space_tags_gen,
+            prefixes_gen: GenCounter::new(),
             preview_handoff,
             history_idx,
             suppress_next_popstate,
@@ -241,6 +244,7 @@ impl AppState {
             set_theme,
             overview,
             set_overview,
+            prefixes: RwSignal::new(Vec::new()),
             expanded_spaces,
             set_expanded_spaces,
             space_tags,
@@ -316,6 +320,7 @@ impl AppState {
             return;
         };
         self.set_space_tags.set(BTreeMap::new());
+        self.load_prefixes(csrf_token.clone());
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
             let res = client.overview(None).await;
@@ -323,6 +328,24 @@ impl AppState {
                 return;
             }
             let _ = self.set_overview.try_set(Some(res));
+        });
+    }
+
+    pub(super) fn load_prefixes(self, csrf_token: String) {
+        let Some((req_gen, gen_arc)) = self.prefixes_gen.next_token() else {
+            return;
+        };
+        spawn_local(async move {
+            let res = ConsoleApi::new(csrf_token).prefixes(None).await;
+            if gen_arc.load(Ordering::Acquire) != req_gen {
+                return;
+            }
+            match res {
+                Ok(found) => {
+                    let _ = self.prefixes.try_set(found.prefixes);
+                }
+                failed => crate::ui::report_browser_error(failed, "load prefixes"),
+            }
         });
     }
 
@@ -453,6 +476,8 @@ impl AppState {
             self.overview_gen.bump();
             self.recent_docs_gen.bump();
             self.space_tags_gen.bump();
+            self.prefixes_gen.bump();
+            self.prefixes.set(Vec::new());
             clear_stored_sessions();
             crate::pages::documents::reader::clear_all_local_drafts();
             self.preview_handoff.clear();
@@ -485,6 +510,8 @@ impl AppState {
         self.overview_gen.bump();
         self.recent_docs_gen.bump();
         self.space_tags_gen.bump();
+        self.prefixes_gen.bump();
+        self.prefixes.set(Vec::new());
         clear_stored_sessions();
         crate::pages::documents::reader::clear_all_local_drafts();
         self.set_editor_unsaved.set(false);
