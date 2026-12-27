@@ -562,28 +562,28 @@ The assistant asks for the level it needs. The person can give less.
 - Every edit of a text or of contents makes a version, so the person can go back.
 - An app that cannot be identified gets only 10 minutes, as it gets only single reads today.
 
-The question in the console says who asks, for what, and why in the words of the assistant:
+The question in the console says who asks, and why in the words of the assistant. It lists each record
+with its own level and time:
 
-> **home-agent wants to read 2 records**
+> **home-agent asks for 3 records**
 >
-> The assistant says: "I need the passport number and the policy number for the visa application."
+> The assistant says: "I need the passport and the scan to fill in your visa application."
 >
-> - [x] Dad's passport
-> - [x] Travel insurance
+> - [x] **Dad's passport.** It may: Read. For: 10 minutes | **One day** | Until I end it
+> - [x] **scan-front.pdf.** It may: Read. For: 10 minutes | **One day** | Until I end it
+> - [x] **Visa application.** It may: **Read and edit** | Only read. For: 10 minutes | **One day** | Until I end it
 >
-> For how long: 10 minutes | **One day** | Until I end it
->
-> **Allow 2 records** | Deny
+> **Allow all 3** | Deny all
 
-- Above the buttons, one sentence says what will happen: "home-agent can read 2 records until tomorrow,
-  14:20. This includes earlier versions and later changes."
+- What the assistant asked for is chosen already, so most questions need one click.
+- A record that is not ticked counts as denied.
+- A question for one record is the same screen, without the box to tick.
 - The words of the assistant are marked as its own, because myctx cannot check them.
-- If it asks to edit, the person can choose **Only read** instead. If it asks to read, there is no
-  such choice. For a shared record, the question says with whom it is shared.
+- For a shared record, the question says with whom it is shared.
 
 **So that nobody is asked every minute:**
 
-- One question can hold several records, and the person ticks which ones. The assistant finds the
+- One question can hold several records. The assistant finds the
   names of attached files, so it can ask for them in the same question.
 - An open question waits for one day. If the assistant asks again, it is the same question.
 - After **Deny**, this assistant cannot ask for this record again for one day.
