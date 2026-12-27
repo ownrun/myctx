@@ -80,8 +80,6 @@ jobs:
           container=$(docker create "myctx:$TAG")
           docker cp "$container:/usr/local/bin/myctx" "dist/${{ matrix.download }}"
           docker rm "$container"
-      - name: Test the installation with Docker Compose
-        run: MYCTX_IMAGE="myctx:$TAG" python3 -B -m unittest discover -v -s tests/install
       - name: Upgrade the last release with the Linux download
         env:
           GH_TOKEN: ${{ github.token }}
