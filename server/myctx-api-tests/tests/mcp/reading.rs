@@ -69,7 +69,8 @@ fn has(list: &[Value], key: &str, id: RecordUuid) -> bool {
     list.iter().any(|hit| hit[key] == json!(id))
 }
 
-/// Files have the tags, dates, spaces and prefixes of documents, but no list or count of documents may show them.
+/// Files have the tags, dates, spaces and prefixes of documents, but no list or count of documents in the console may
+/// show them. An assistant gets both when it browses by something that files have.
 pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
     let (alice, jwt) = (env.alice_web().await?, env.alice_jwt()?);
     let contract = Seed {
@@ -123,14 +124,9 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             .await?;
         seen.push(relations["related"].clone());
         let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
-        seen.extend(
-            ["catalog", "recent_documents", "expiring_soon"].map(|key| orient[key].clone()),
-        );
-        for args in [
-            json!({}),
-            json!({ "tags": ["car"] }),
-            json!({ "expiring_within_days": 30 }),
-        ] {
+        seen.push(orient["catalog"][0]["document_count"].clone());
+        seen.push(orient["recent_documents"].clone());
+        for args in [json!({}), json!({ "space": space })] {
             seen.push(env.tool_ok(&jwt, "search_documents", args).await?);
         }
         Ok(seen)
@@ -147,6 +143,23 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         add(env, env.alice_id, file).await?;
     }
     assert_eq!(before, lists().await?);
+    let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
+    assert_eq!(orient["catalog"][0]["file_count"], 3);
+    let kinds = |rows: &Value, key: &str| {
+        let is_file = |row: &&Value| row["kind"] == "file";
+        json_arr(rows, key).map(|rows| (rows.len(), rows.iter().filter(is_file).count()))
+    };
+    assert_eq!(kinds(&orient, "expiring_soon")?, (4, 3));
+    for args in [
+        json!({ "tags": ["car"] }),
+        json!({ "prefix": "house" }),
+        json!({ "expiring_within_days": 30 }),
+    ] {
+        let found = env
+            .tool_ok(&jwt, "search_documents", args.clone())
+            .await?;
+        assert_eq!(kinds(&found, "documents")?, (4, 3), "{args}");
+    }
 
     let overview = alice
         .get_json(&format!("/api/content/overview?space={}", env.alice_space))
@@ -362,12 +375,15 @@ pub async fn finding_and_reading(env: &TestServer) -> Result<()> {
 
 /// A sign-in for files only learns nothing about documents, and one for documents only gets names of files.
 pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
-    let document = Seed::new(
-        RecordKind::Document,
-        &env.alice_space,
-        "Tax return",
-        "Numbat income",
-    );
+    let document = Seed {
+        tags: &["tax"],
+        ..Seed::new(
+            RecordKind::Document,
+            &env.alice_space,
+            "Tax return",
+            "Numbat income",
+        )
+    };
     let document = add(env, env.alice_id, document).await?;
     let file = Seed {
         attach_to: Some(document),
@@ -397,7 +413,11 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
         assert!(found.iter().all(|hit| hit.file.attached_to.is_empty()));
     }
     let (tags, _) = catalog::load_catalog(&mut tx, None, 10).await?;
-    assert!(tags.is_empty(), "tags of documents");
+    let tags: Vec<_> = tags
+        .iter()
+        .map(|row| (row.tag.as_str(), row.document_count, row.file_count))
+        .collect();
+    assert_eq!(tags, [("(untagged)", 0, 1)], "tags of documents");
     tx.rollback().await?;
 
     let documents_only = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
@@ -704,7 +724,8 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         // Whoever has the ID can still open it. A document has to be asked for as archived.
         let mut open = json!({ arg: id });
         if kind == RecordKind::Document {
-            env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
+            let missing = env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
+            assert!(missing.to_string().contains("include_archived"), "{missing}");
             open["include_archived"] = json!(true);
         }
         assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());
@@ -756,5 +777,62 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
     ["tags", "prefixes"]
         .into_iter()
         .for_each(|list| assert_eq!(overview[list], json!([]), "{list}"));
+    Ok(())
+}
+
+/// The description of a file is its text. Lists leave out that of a sensitive one, because only opening it is logged.
+pub async fn lists_hide_sensitive_descriptions(env: &TestServer) -> Result<()> {
+    let (alice, bob) = tokio::try_join!(env.alice_web(), env.bob_web())?;
+    let seed = |kind, title, text| Seed::new(kind, "family", title, text);
+    let trip = add(
+        env,
+        env.alice_id,
+        seed(RecordKind::Document, "Trip", "To the sea"),
+    )
+    .await?;
+    for (title, text, sensitive) in [
+        ("codes.pdf", "The door code is 1234", true),
+        ("map.pdf", "All the beaches", false),
+    ] {
+        let file = Seed {
+            sensitive,
+            attach_to: Some(trip),
+            ..seed(RecordKind::File, title, text)
+        };
+        add(env, env.alice_id, file).await?;
+    }
+    let reads = async || -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT count(*) FROM context.audit_log WHERE action = 'READ'")
+                .fetch_one(&env.ephemeral_admin_pool)
+                .await?,
+        )
+    };
+    for path in [
+        "/api/content/files".to_owned(),
+        "/api/content/files?q=pdf".to_owned(),
+        format!("/api/content/records/{trip}"),
+    ] {
+        let page = bob.get_json(&path).await?;
+        let mut files: Vec<_> = json_arr(&page, "files")?
+            .iter()
+            .map(|file| (&file["filename"], &file["description"]))
+            .collect();
+        files.sort_unstable_by_key(|(name, _)| name.to_string());
+        assert_eq!(
+            files,
+            [
+                (&json!("codes.pdf"), &json!("")),
+                (&json!("map.pdf"), &json!("All the beaches"))
+            ],
+            "{path}"
+        );
+    }
+    assert_eq!(reads().await?, 0);
+    let list = alice.get_json("/api/content/files?q=codes").await?;
+    let id = json_str(&list["files"][0], "id")?;
+    let opened = bob.get_json(&format!("/api/content/records/{id}")).await?;
+    assert_eq!(opened["contents"]["description"], "The door code is 1234");
+    assert_eq!(reads().await?, 1);
     Ok(())
 }

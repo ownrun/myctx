@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use myctx_store::documents::load_file_counts;
 use myctx_store::sharing::{
-    ShareWith, UnshareWith, files_to_share, own_attached, share_records, shared_with,
+    ShareWith, UnshareWith, list_files_to_share, own_attached, share_records, shared_with,
     unshare_records,
 };
 use myctx_types::{CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid};
@@ -95,7 +95,7 @@ async fn get_unshared_files(
         .pools
         .with_user_tx(&state.read_tx(session.user_id), move |tx| {
             Box::pin(async move {
-                files_to_share(tx, id, query.member.as_ref(), query.circle.as_ref()).await
+                list_files_to_share(tx, id, query.member.as_ref(), query.circle.as_ref()).await
             })
         })
         .await?;

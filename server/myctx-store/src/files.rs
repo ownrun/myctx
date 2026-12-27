@@ -17,7 +17,7 @@ use sqlx::{Postgres, Row, Transaction};
 use crate::approvals::ApprovedRecord;
 use crate::documents::archive::check_edit;
 use crate::documents::shown_page;
-use crate::{access_role, check_access_once};
+use crate::{access_role, check_access_each, check_access_once};
 
 /// A document or file by name, where the rest does not matter.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -151,6 +151,18 @@ fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
     })
 }
 
+/// A file in a list of files or of a document. The description is its text, and a list never shows a sensitive one,
+/// because nobody writes down who saw it there.
+fn map_listed_file(row: &PgRow) -> Result<FileRow, AppError> {
+    let mut file = map_file(row)?;
+    if file.sensitive
+        && let Some(contents) = &mut file.contents
+    {
+        contents.description.clear();
+    }
+    Ok(file)
+}
+
 /// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
 /// is `None`, like a file.
 pub async fn load_file(
@@ -190,7 +202,8 @@ async fn may_read(tx: &mut Transaction<'_, Postgres>, id: RecordUuid) -> Result<
         .map_err(AppError::from_sqlx)
 }
 
-/// Load the active files attached to a document, those attached last first.
+/// Load the files attached to a document, those attached last first. Archived ones only if the document is archived
+/// too, because then they went with it.
 pub async fn load_document_files(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
@@ -201,7 +214,8 @@ pub async fn load_document_files(
         file_columns!(),
         " FROM context.record_links a JOIN context.records r ON r.id = a.to_id
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-          WHERE a.from_id = $1 AND a.relation = 'attachment' AND r.archived_at IS NULL
+          WHERE a.from_id = $1 AND a.relation = 'attachment' AND (r.archived_at IS NULL
+            OR EXISTS (SELECT FROM context.records d WHERE d.id = $1 AND d.archived_at IS NOT NULL))
           ORDER BY a.created_at DESC, a.to_id DESC LIMIT $2"
     ))
     .bind(document_id.as_uuid())
@@ -210,7 +224,7 @@ pub async fn load_document_files(
     .await
     .map_err(AppError::from_sqlx)?
     .iter()
-    .map(map_file)
+    .map(map_listed_file)
     .collect()
 }
 
@@ -378,10 +392,7 @@ pub async fn browse_files(
     let mut excerpts: HashMap<uuid::Uuid, Option<String>> = if matches.is_empty() {
         HashMap::new()
     } else {
-        sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
+        check_access_each(tx).await?;
         sqlx::query_as(
             "SELECT (m->>0)::uuid, context.page_match((m->>0)::uuid, (m->>1)::integer, (m->>2)::integer, $2)
              FROM jsonb_array_elements($1) m",
@@ -398,7 +409,7 @@ pub async fn browse_files(
         .iter()
         .map(|row| {
             Ok(FileMatch {
-                file: map_file(row)?,
+                file: map_listed_file(row)?,
                 page: shown_page(row.get("page"), row.get("extractor"))?,
                 excerpt: excerpts.remove(&row.get::<uuid::Uuid, _>("id")).flatten(),
             })
@@ -418,26 +429,56 @@ pub struct CannotSee {
     pub circles: Vec<myctx_types::CircleName>,
 }
 
+/// Call it in the transaction that attaches the file, so that a saved file never ends in an error.
 pub async fn cannot_see(
     tx: &mut Transaction<'_, Postgres>,
     document: RecordUuid,
     file: RecordUuid,
 ) -> Result<CannotSee, AppError> {
+    load_cannot_see(tx, document, Some(file), None).await
+}
+
+/// The same for an ordinary file that a link will add to this space, because the link itself cannot tell.
+pub async fn cannot_see_new(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+    space: &str,
+) -> Result<CannotSee, AppError> {
+    load_cannot_see(tx, document, None, Some(space)).await
+}
+
+async fn load_cannot_see(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+    file: Option<RecordUuid>,
+    space: Option<&str>,
+) -> Result<CannotSee, AppError> {
     let row = sqlx::query(
-        "SELECT ARRAY(
+        "WITH asks AS MATERIALIZED (
+           SELECT CASE WHEN $2::uuid IS NULL THEN context.has_scope('sharing:write') AND context.my_level('file') >= 3
+             ELSE context.may_share($2) END AS allowed
+         ), shown AS MATERIALIZED (
+           SELECT f.circle::text FROM context.record_circles f WHERE f.record_id = $2 UNION SELECT $3::text
+         )
+         SELECT ARRAY(
            SELECT u.username::text FROM context.record_members d JOIN context.user_directory u ON u.id = d.user_id
-           WHERE d.record_id = $1 AND context.may_share($2)
+           WHERE d.record_id = $1 AND (SELECT allowed FROM asks) AND d.user_id <> context.acting_user_id()
              AND NOT EXISTS (SELECT FROM context.record_members f WHERE f.record_id = $2 AND f.user_id = d.user_id)
-             AND NOT EXISTS (SELECT FROM context.record_circles f JOIN context.circle_members m ON m.circle = f.circle
-                             WHERE f.record_id = $2 AND m.user_id = d.user_id)
+             AND NOT EXISTS (SELECT FROM shown f
+                             JOIN context.circles c ON c.name = f.circle AND c.archived_at IS NULL
+                             JOIN context.circle_members m ON m.circle = c.name
+                             WHERE m.user_id = d.user_id)
            ORDER BY u.username) AS members,
          ARRAY(
-           SELECT d.circle::text FROM context.record_circles d WHERE d.record_id = $1 AND context.may_share($2)
-             AND NOT EXISTS (SELECT FROM context.record_circles f WHERE f.record_id = $2 AND f.circle = d.circle)
+           SELECT d.circle::text FROM context.record_circles d WHERE d.record_id = $1 AND (SELECT allowed FROM asks)
+             AND NOT EXISTS (SELECT FROM shown f WHERE f.circle = d.circle)
+             -- A circle that the caller is not in is not among their circles, but still counts.
+             AND NOT EXISTS (SELECT FROM context.circles c WHERE c.name = d.circle AND c.archived_at IS NOT NULL)
            ORDER BY d.circle) AS circles",
     )
     .bind(document.as_uuid())
-    .bind(file.as_uuid())
+    .bind(file.map(RecordUuid::into_uuid))
+    .bind(space)
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

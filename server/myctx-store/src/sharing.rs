@@ -7,7 +7,7 @@ use myctx_types::{
 };
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::MemberOrder;
+use crate::{MemberOrder, check_access_once};
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
 use crate::documents::{DocumentListRow, map_document_list_row};
 use crate::files::RecordName;
@@ -104,7 +104,7 @@ pub struct FileToShare {
     pub can_stop: bool,
 }
 
-pub async fn files_to_share(
+pub(crate) async fn files_to_share(
     tx: &mut Transaction<'_, Postgres>,
     document: RecordUuid,
     member: Option<&Username>,
@@ -191,16 +191,29 @@ pub async fn own_attached(
     .collect()
 }
 
-pub(crate) async fn files_not_shared(
+/// The same for a dialog, with one check of the access, because a document can have thousands of files.
+pub async fn list_files_to_share(
     tx: &mut Transaction<'_, Postgres>,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
+) -> Result<Vec<FileToShare>, AppError> {
+    check_access_once(tx).await?;
+    files_to_share(tx, document, member, circle).await
+}
+
+/// The files that the person or circle can still see (`shared`), or cannot.
+pub(crate) async fn files_by_share(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+    member: Option<&Username>,
+    circle: Option<&CircleName>,
+    shared: bool,
 ) -> Result<Vec<RecordName>, AppError> {
     Ok(files_to_share(tx, document, member, circle)
         .await?
         .into_iter()
-        .filter(|found| !found.shared)
+        .filter(|found| found.shared == shared)
         .map(|found| found.file)
         .collect())
 }
@@ -213,6 +226,7 @@ pub async fn shared_with(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<DocumentListRow>, AppError> {
+    check_access_once(tx).await?;
     sqlx::query(
         "SELECT i.id, i.kind, i.space, i.prefix, i.title, NULL::text AS snippet, i.tags,
                 context.record_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on,

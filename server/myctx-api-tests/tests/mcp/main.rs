@@ -307,6 +307,11 @@ async fn lists_read_one_page() -> Result<()> {
 }
 
 #[tokio::test]
+async fn lists_hide_sensitive_descriptions() -> Result<()> {
+    with_server(async |env| reading::lists_hide_sensitive_descriptions(env).await).await
+}
+
+#[tokio::test]
 async fn pages_of_files() -> Result<()> {
     with_server(async |env| reading::pages_of_files(env).await).await
 }

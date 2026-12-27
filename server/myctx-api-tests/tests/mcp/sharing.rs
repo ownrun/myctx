@@ -305,6 +305,20 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(shared_with(&alice).await?, 0);
     assert_eq!(shared_with(&kid).await?, 0);
 
+    // An assistant that stops sharing the document learns which files stay visible.
+    let jwt = env.alice_jwt()?;
+    let mut access = json!({
+        "id": document, "action": "remove_member", "member": env.bob_role, "reason": "test"
+    });
+    let stopped = env
+        .tool_ok(&jwt, "manage_document_access", access.clone())
+        .await?;
+    assert_eq!(stopped["files_still_shared"]["count"], 2, "{stopped}");
+    access["action"] = json!("add_member");
+    access["role"] = json!("read");
+    let shared = env.tool_ok(&jwt, "manage_document_access", access).await?;
+    assert!(shared.get("files_still_shared").is_none(), "{shared}");
+
     let stop = json!({ "ids": everything, "member": env.bob_role });
     bob.req_status(
         Method::DELETE,
@@ -390,6 +404,68 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
         .await?;
     assert!(get(title).await?["archived_at"].is_null());
 
+    // An archived document still shows the files that went with it. If they stay behind, the assistant hears it.
+    let change = json!({ "expected_revision": restored["revision"], "also": [title, photo] });
+    let archived = alice
+        .post_json(
+            &format!("{}/archive", path(document)),
+            change,
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(json_arr(&get(document).await?, "files")?.len(), 2);
+    let jwt = env.alice_jwt()?;
+    let open = json!({ "id": document, "include_archived": true });
+    let opened = env.tool_ok(&jwt, "get_document", open).await?;
+    assert!(opened["files"][0]["archived_at"].is_string(), "{opened}");
+    let restore = json!({
+        "id": document, "action": "restore", "expected_revision": archived["revision"], "reason": "test"
+    });
+    let restored = env.tool_ok(&jwt, "manage_document", restore).await?;
+    assert_eq!(restored["files_archived"]["count"], 2, "{restored}");
+    assert_eq!(get(document).await?["files"], json!([]));
+    for id in [title, photo] {
+        let revision = &get(id).await?["revision"];
+        let restore =
+            json!({ "id": id, "action": "restore", "expected_revision": revision, "reason": "test" });
+        let file = env.tool_ok(&jwt, "manage_document", restore).await?;
+        assert!(file.get("files_archived").is_none(), "{file}");
+    }
+
+    // A document can have thousands of files, and the request names all of them.
+    let many: Vec<_> = std::iter::repeat_with(RecordUuid::now_v7)
+        .take(3000)
+        .collect();
+    for (method, action) in [
+        (Method::POST, "archive"),
+        (Method::POST, "restore"),
+        (Method::POST, "delete"),
+        (Method::PUT, "sensitive"),
+        (Method::PUT, "space"),
+    ] {
+        let body = json!({
+            "expected_revision": restored["revision"], "also": many, "sensitive": true, "space": "family"
+        });
+        let body = body
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| match key.as_str() {
+                "sensitive" | "space" => key.as_str() == action,
+                _ => true,
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        alice
+            .req_status(
+                method,
+                &format!("{}/{action}", path(document)),
+                Some(Value::Object(body)),
+                StatusCode::BAD_REQUEST,
+            )
+            .await?;
+    }
+
     alice
         .put_json(
             &format!("{}/sensitive", path(document)),
@@ -442,6 +518,38 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
         "NOT_FOUND",
     )
     .await?;
+    // Somebody who may not share it gets no names.
+    let no_sharing = env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read vault:write",
+    )?;
+    let attached = env.tool_ok(&no_sharing, LINKS, call("link", hidden)).await?;
+    assert!(attached.get("cannot_see").is_none(), "{attached}");
+
+    // An archived circle shows nobody anything: Bob misses a file that only it has, and it misses nothing itself.
+    let club = json!({ "action": "create", "circle": "club", "reason": "test" });
+    env.tool_ok(&alice_jwt, "manage_circle", club).await?;
+    let invite = json!({
+        "action": "invite", "circle": "club", "member": env.bob_role, "role": "read", "reason": "test"
+    });
+    env.tool_ok(&alice_jwt, "manage_circle", invite).await?;
+    let old = add_scan(env, "old.txt", None).await?;
+    for id in [document, old] {
+        let share = json!({ "id": id, "action": "link_circle", "circle": "club", "reason": "test" });
+        env.tool_ok(&alice_jwt, "manage_document_access", share)
+            .await?;
+    }
+    let attached = env.tool_ok(&alice_jwt, LINKS, call("link", old)).await?;
+    assert!(attached.get("cannot_see").is_none(), "{attached}");
+    let archive = json!({ "action": "archive", "circle": "club", "reason": "test" });
+    env.tool_ok(&alice_jwt, "manage_circle", archive).await?;
+    for file in [old, hidden] {
+        let attached = env.tool_ok(&alice_jwt, LINKS, call("link", file)).await?;
+        assert_eq!(
+            attached["cannot_see"],
+            json!({ "members": [env.bob_role], "circles": [] })
+        );
+    }
 
     let no_files =
         env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read context:write vault:read")?;

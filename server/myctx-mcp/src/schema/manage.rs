@@ -3,7 +3,7 @@ use myctx_types::RecordUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::sharing::FilesNotSharedOutput;
+use super::sharing::AttachedFilesOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -36,11 +36,10 @@ pub struct MoveDocumentSpaceOutput {
     pub to_space: String,
     pub revision: i32,
     pub changed: bool,
-    pub audit_redaction: &'static str,
     pub sensitive: bool,
     pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_shared: Option<FilesNotSharedOutput>,
+    pub files_not_shared: Option<AttachedFilesOutput>,
 }
 
 /// A document or file after `archive` or `restore`.
@@ -54,6 +53,9 @@ pub struct ArchiveDocumentOutput {
     pub changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Timestamp>,
+    /// Attached files that did not come back with the document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_archived: Option<AttachedFilesOutput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,4 +64,6 @@ pub struct BulkArchiveOutput {
     pub archived_ids: Vec<RecordUuid>,
     pub already_archived_ids: Vec<RecordUuid>,
     pub skipped_ids: Vec<RecordUuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<&'static str>,
 }

@@ -90,6 +90,9 @@ pub struct CreateUploadLinkOutput {
     pub space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<RecordPrefix>,
+    /// The program that uploads does not learn this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_see: Option<CannotSeeOutput>,
     pub max_bytes: u64,
     pub accepted_types: &'static [&'static str],
 }

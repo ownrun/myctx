@@ -6,6 +6,7 @@ use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{AuthScope, LinkRelation, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::{Postgres, Row, Transaction};
 
+use crate::files::{CannotSee, cannot_see};
 use crate::lock_active_document_for_share;
 
 /// Typed directional link row joined with its target/source document metadata.
@@ -35,6 +36,8 @@ pub struct DocumentLinkMutationResult {
     pub created_by: String,
     pub created_at: Timestamp,
     pub changed: bool,
+    /// Who sees the document but not the file, after attaching one.
+    pub cannot_see: CannotSee,
 }
 
 /// Load outgoing and incoming explicit links from `context.record_links` (two-sided RLS applies). The files of a
@@ -235,6 +238,11 @@ pub async fn upsert_document_link(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
+                let cannot_see = if relation == "attachment" {
+                    cannot_see(tx, from_id, to_id).await?
+                } else {
+                    CannotSee::default()
+                };
 
                 Ok(DocumentLinkMutationResult {
                     from_id: row.entity_uuid("from_id")?,
@@ -244,6 +252,7 @@ pub async fn upsert_document_link(
                     created_by: row.get("created_by"),
                     created_at: row.timestamp("created_at"),
                     changed: row.get("changed"),
+                    cannot_see,
                 })
             })
         })

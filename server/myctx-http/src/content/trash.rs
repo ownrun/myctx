@@ -16,7 +16,7 @@ use super::dto::{
 };
 use super::mutations::{parse_version, reason_or_default};
 use crate::ConsoleState;
-use crate::http::{ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json};
+use crate::http::{ApiResult, ConsoleRouter, many_ids, no_cache_json, parse_document_id, parse_json};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -24,7 +24,10 @@ pub fn router() -> ConsoleRouter {
         .route("/api/trash", get(get_trash))
         .route("/api/trash/{id}/restore", post(restore))
         .route("/api/trash/{id}/delete-now", post(delete_now))
-        .route("/api/content/records/{id}/delete", post(delete_record))
+        .route(
+            "/api/content/records/{id}/delete",
+            post(delete_record).layer(many_ids()),
+        )
         .route(
             "/api/content/records/{id}/versions/{version}/delete",
             post(delete_version),

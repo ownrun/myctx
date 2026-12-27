@@ -295,9 +295,11 @@ async fn get_api_content_file(
     let tx_ctx = state.read_tx(session.user_id);
     let (file, contents) =
         open_contents(&state, &session, file_id, query.version, move |_| !is_head).await?;
+    // Without a tag the browser stores nothing, and a sensitive file must not stay on a computer after signing out.
     let etag = contents
         .checksum
         .as_ref()
+        .filter(|_| !file.sensitive)
         .map(|sum| build_content_file_etag(sum, contents.version, inline_requested));
 
     // Fast 304 Not Modified after PostgreSQL RLS authorization (0 S3 calls, 0 decryption).

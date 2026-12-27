@@ -488,6 +488,18 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         assert_eq!(create().await?, levels.map(|level| level == "edit"));
     }
 
+    // Below the level Edit it can still take the person out of a circle that has another owner.
+    set(4, "read", "find").await?;
+    let bob = env.bob_jwt()?;
+    let circle = |action: &str| json!({ "action": action, "circle": "garden", "reason": "test" });
+    env.tool_ok(&bob, "manage_circle", circle("create")).await?;
+    let mut invite = circle("invite");
+    invite["member"] = json!(env.alice_role);
+    invite["role"] = json!("owner");
+    env.tool_ok(&bob, "manage_circle", invite).await?;
+    env.tool_ok(&jwt, "manage_circle", circle("leave")).await?;
+    set(5, "edit", "find").await?;
+
     // The question still holds the document from when it was needed.
     let asked = ask(env, &jwt, &[document, file], &[]).await?;
     assert_eq!(status(&asked, document)?, "approved");
@@ -509,40 +521,75 @@ pub async fn asking_needs_a_scope(env: &TestServer) -> Result<()> {
     let Records {
         document, alone, ..
     } = sensitive_records(env).await?;
-    let expected = [
+    type Missing = [&'static [&'static str]; 2];
+    // The scopes of the sign-in, and those that it misses to read and to edit the document and the file.
+    let (document_edit, file_edit) = (["context:write"].as_slice(), ["vault:write"].as_slice());
+    let expected: [(_, Missing, Missing); 4] = [
         (
             "context:read",
-            ["pending", "not_allowed"],
-            ["not_allowed"; 2],
+            [&[], &["vault:read"]],
+            [document_edit, &["vault:read", "vault:write"]],
         ),
         (
             "context:read vault:read",
-            ["pending"; 2],
-            ["not_allowed"; 2],
+            [&[], &[]],
+            [document_edit, file_edit],
         ),
         (
             "context:read vault:read vault:write",
-            ["pending"; 2],
-            ["not_allowed", "pending"],
+            [&[], &[]],
+            [document_edit, &[]],
         ),
         (
             "context:read context:write",
-            ["pending", "not_allowed"],
-            ["pending", "not_allowed"],
+            [&[], &["vault:read"]],
+            [&[], &["vault:read", "vault:write"]],
         ),
     ];
     for (scopes, read, edit) in expected {
         let jwt = alice_with(env, &scopes.replace([' ', ':'], "-"), scopes)?;
-        let answer = async |read: &[RecordUuid], edit: &[RecordUuid]| {
-            let asked = ask(env, &jwt, read, edit).await?;
-            anyhow::Ok([
-                status(&asked, document)?.to_owned(),
-                status(&asked, alone)?.to_owned(),
-            ])
-        };
-        assert_eq!(answer(&[document, alone], &[]).await?, read, "{scopes}");
-        assert_eq!(answer(&[], &[document, alone]).await?, edit, "{scopes}");
+        for (key, missing) in [("read_ids", read), ("edit_ids", edit)] {
+            for (id, missing) in [document, alone].into_iter().zip(missing) {
+                let args = json!({ key: [id], "reason": "test" });
+                if missing.is_empty() {
+                    let asked = env.tool_ok(&jwt, "create_approval_link", args).await?;
+                    assert_eq!(status(&asked, id)?, "pending", "{scopes} {key}");
+                } else {
+                    let refused = env
+                        .tool_err(&jwt, "create_approval_link", args, "INSUFFICIENT_SCOPE")
+                        .await?;
+                    let scopes = &refused["error"]["details"]["required_scopes"];
+                    assert_eq!(*scopes, json!(missing), "{refused}");
+                }
+            }
+        }
     }
+    // The question about the others is taken back with the error, so the person gets one question in the end.
+    let jwt = alice_with(env, "partly", "context:read")?;
+    let questions = "SELECT count(DISTINCT question_id) FROM context.record_grants";
+    let before: i64 = sqlx::query_scalar(questions)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    let args = json!({ "read_ids": [document, alone], "reason": "test" });
+    env.tool_err(&jwt, "create_approval_link", args, "INSUFFICIENT_SCOPE")
+        .await?;
+    let after: i64 = sqlx::query_scalar(questions)
+        .fetch_one(&env.ephemeral_admin_pool)
+        .await?;
+    assert_eq!(before, after);
+    // More scopes cannot help Bob to edit what he may only read.
+    let shared = json!({ "member": env.bob_role, "role": "read", "confirm_share_sensitive": true });
+    env.alice_web()
+        .await?
+        .post_status(
+            &format!("/api/content/records/{document}/members"),
+            shared,
+            StatusCode::CREATED,
+        )
+        .await?;
+    let bob = env.mint_jwt_with_scopes("rauthy-sub-bob", "context:read")?;
+    let asked = ask(env, &bob, &[], &[document]).await?;
+    assert_eq!(status(&asked, document)?, "not_allowed");
     let jwt = env.alice_jwt()?;
     let ids = |count: usize| {
         std::iter::repeat_with(RecordUuid::now_v7)
@@ -769,6 +816,14 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
         "INSUFFICIENT_SCOPE",
     )
     .await?;
+    let create = json!({ "action": "create", "circle": "garden", "reason": "test" });
+    let refused = env
+        .tool_err(&jwt, "manage_circle", create, "WRITE_ACCESS_DENIED")
+        .await?;
+    assert!(
+        refused.to_string().contains("only some circles"),
+        "{refused}"
+    );
     let mut all = limits(4, false, json!([]), json!([]));
     all["files"] = json!("edit");
     alice.put_status(&path, all, StatusCode::OK).await?;
@@ -807,7 +862,13 @@ pub async fn opened_records_are_recorded(env: &TestServer) -> Result<()> {
         .req_status(Method::HEAD, &content, None, StatusCode::OK)
         .await?;
     assert_eq!(alice.get_json(&reads(records.alone)).await?, json!([]));
-    alice.get_status(&content, StatusCode::OK).await?;
+    // The browser keeps nothing of it.
+    let opened = alice.get_status(&content, StatusCode::OK).await?;
+    assert_eq!(
+        header_str(&opened, &header::CACHE_CONTROL)?,
+        "private, no-store"
+    );
+    assert!(!opened.headers().contains_key(header::ETAG));
     let seen = alice.get_json(&reads(records.alone)).await?;
     assert_eq!(seen.as_array().map(Vec::len), Some(1), "{seen}");
     assert_eq!(seen[0]["person"], env.alice_role);

@@ -7,6 +7,7 @@ use myctx_core::db::{DbPools, TxContext, add_blob};
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_store::files::{CannotSee, cannot_see};
 use myctx_types::{
     AuditReason, BlobPutResult, RecordKind, RecordLevel, RecordPrefix, RecordUuid, Sha256Hex,
     ShortDescription, SpaceName, UploadFilename, VersionUuid,
@@ -306,6 +307,8 @@ pub struct UploadedFileResult {
     pub checksum: Sha256Hex,
     pub created_by: String,
     pub created_at: Timestamp,
+    /// Who sees the document but not the file.
+    pub cannot_see: CannotSee,
 }
 
 /// Uploaded contents that are stored but not yet a file.
@@ -475,6 +478,10 @@ pub(crate) async fn uploaded_file(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    let cannot_see = match document_id {
+        Some(document) => cannot_see(tx, document, file.id).await?,
+        None => CannotSee::default(),
+    };
     Ok(UploadedFileResult {
         file_id: file.id,
         version_id: version,
@@ -491,6 +498,7 @@ pub(crate) async fn uploaded_file(
         checksum,
         created_by: row.get("saved_by"),
         created_at: row.timestamp("saved_at"),
+        cannot_see,
     })
 }
 

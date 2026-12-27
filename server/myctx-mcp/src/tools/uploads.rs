@@ -3,9 +3,9 @@ use myctx_core::types::AuthUser;
 use myctx_files::{
     DirectUploadRequest, MintUploadRequest, PlaceRequest, UploadPlace, store_direct_upload,
 };
-use myctx_store::files::cannot_see;
+use myctx_store::files::{CannotSee, cannot_see_new};
 use myctx_types::{
-    AuditReason, AuthScope, FileStorageKind, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
+    AuditReason, AuthScope, FileStorageKind, RecordPrefix, ShortDescription, SpaceName,
     UploadFilename,
 };
 use rmcp::model::CallToolResult;
@@ -53,21 +53,6 @@ fn upload_place(
     })
 }
 
-/// Who sees the document but not the file on it.
-pub(super) async fn who_cannot_see(
-    deps: &ToolDeps,
-    auth: &AuthUser,
-    document: RecordUuid,
-    file: RecordUuid,
-) -> Result<Option<CannotSeeOutput>, AppError> {
-    deps.pools
-        .with_user_tx(&ro_ctx(deps, auth), move |tx| {
-            Box::pin(cannot_see(tx, document, file))
-        })
-        .await
-        .map(CannotSeeOutput::new)
-}
-
 pub async fn create_upload_link(
     deps: &ToolDeps,
     auth: &AuthUser,
@@ -88,9 +73,27 @@ pub async fn create_upload_link(
     };
     let replace_file_id = request.replace_file_id;
 
-    let place = deps
+    let own_space = auth.db_role.as_str().to_owned();
+    let (place, cannot_see) = deps
         .pools
-        .with_user_tx(&ro_ctx(deps, auth), move |tx| Box::pin(request.resolve(tx)))
+        .with_user_tx(&ro_ctx(deps, auth), move |tx| {
+            Box::pin(async move {
+                let place = request.resolve(tx).await?;
+                let cannot_see = match &place {
+                    UploadPlace::New {
+                        attach_to: Some(document),
+                        space,
+                        sensitive: false,
+                        ..
+                    } => {
+                        let space = space.as_ref().map_or(own_space.as_str(), SpaceName::as_str);
+                        cannot_see_new(tx, *document, space).await?
+                    }
+                    _ => CannotSee::default(),
+                };
+                Ok((place, cannot_see))
+            })
+        })
         .await?;
     let document_id = place.attach_to();
     let (space, prefix) = match &place {
@@ -129,6 +132,7 @@ pub async fn create_upload_link(
         replace_file_id,
         space,
         prefix,
+        cannot_see: CannotSeeOutput::new(cannot_see),
         max_bytes: deps.config.files.max_blob_bytes,
         accepted_types: ACCEPTED_UPLOAD_MIME_TYPES,
     })
@@ -196,10 +200,6 @@ pub async fn upload_file(
         },
     )
     .await?;
-    let cannot_see = match uploaded.document_id {
-        Some(document) => who_cannot_see(deps, auth, document, uploaded.file_id).await?,
-        None => None,
-    };
 
     json_success(&UploadFileOutput {
         id: uploaded.file_id,
@@ -218,6 +218,6 @@ pub async fn upload_file(
         checksum: uploaded.checksum,
         created_by: uploaded.created_by,
         created_at: uploaded.created_at,
-        cannot_see,
+        cannot_see: CannotSeeOutput::new(uploaded.cannot_see),
     })
 }

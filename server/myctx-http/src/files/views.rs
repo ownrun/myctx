@@ -2,6 +2,7 @@
 use myctx_files::{
     MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse, UploadedFileResult,
 };
+use myctx_store::files::CannotSee;
 use myctx_types::FileStorageKind;
 use myctx_wire::content as wire;
 
@@ -59,6 +60,15 @@ pub fn status_view(row: MultipartStatusResponse) -> wire::MultipartStatusRespons
     }
 }
 
+/// `None` if everybody can see it.
+pub fn cannot_see_view(row: CannotSee) -> Option<wire::CannotSee> {
+    let view = wire::CannotSee {
+        members: row.members,
+        circles: row.circles,
+    };
+    (!view.is_empty()).then_some(view)
+}
+
 pub fn uploaded_file_view(row: UploadedFileResult) -> wire::UploadedFileView {
     wire::UploadedFileView {
         file_id: row.file_id,
@@ -75,7 +85,7 @@ pub fn uploaded_file_view(row: UploadedFileResult) -> wire::UploadedFileView {
         checksum: row.checksum,
         storage: FileStorageKind::Blob,
         external_uri: None,
-        cannot_see: None,
+        cannot_see: cannot_see_view(row.cannot_see),
         created_by: row.created_by,
         created_at: row.created_at,
     }

@@ -16,7 +16,7 @@ use crate::schema::manage::{
     MoveDocumentSpaceOutput,
 };
 use crate::schema::parse_uuid;
-use crate::schema::sharing::FilesNotSharedOutput;
+use crate::schema::sharing::AttachedFilesOutput;
 
 pub async fn manage_document(
     deps: &ToolDeps,
@@ -67,6 +67,10 @@ pub async fn manage_document(
             outcome: "bulk_archived",
             archived_ids: res.archived_ids,
             already_archived_ids: res.already_archived_ids,
+            // One answer for all, because it must not tell which of them exist.
+            skipped_reason: (!res.skipped_ids.is_empty()).then_some(
+                "Not found, not owned by the person, or not yours to change, such as sensitive ones. Archive one by `id` to see why.",
+            ),
             skipped_ids: res.skipped_ids,
         });
     }
@@ -96,7 +100,6 @@ pub async fn manage_document(
                 confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                 skip_confirm_space: None,
                 include_acl: false,
-                include_move_summary: true,
                 member_order: MemberOrder::UsernameAsc,
             },
         )
@@ -109,10 +112,9 @@ pub async fn manage_document(
             to_space: moved.to_space.into_inner(),
             revision: moved.revision,
             changed: moved.changed,
-            audit_redaction: moved.audit_redaction.unwrap_or("none"),
             sensitive: moved.sensitive,
             updated_at: moved.updated_at,
-            files_not_shared: FilesNotSharedOutput::new(moved.files_not_shared),
+            files_not_shared: AttachedFilesOutput::new(moved.files_not_shared),
         });
     }
 
@@ -137,5 +139,6 @@ pub async fn manage_document(
         archived: archive,
         changed: res.changed,
         archived_at: res.archived_at,
+        files_archived: AttachedFilesOutput::new(res.files_archived),
     })
 }

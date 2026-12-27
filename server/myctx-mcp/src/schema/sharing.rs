@@ -101,7 +101,7 @@ pub struct ManageDocumentLinksInput {
     pub action: ManageDocumentLinksAction,
     pub from_id: String,
     pub to_id: String,
-    /// `attachment` (to a file), `part_of`, `evidence_for`, `supersedes`, `related_to`.
+    /// `attachment` (puts a file on a document), `part_of`, `evidence_for`, `supersedes`, `related_to`.
     pub relation: String,
     pub note: Option<String>,
     pub reason: String,
@@ -166,24 +166,27 @@ pub struct ManageDocumentAccessOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub files_not_shared: Option<FilesNotSharedOutput>,
+    pub files_not_shared: Option<AttachedFilesOutput>,
+    /// Those that the removed person or circle can still see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_still_shared: Option<AttachedFilesOutput>,
 }
 
-/// Attached files that you could share too, and the new person or circle cannot see.
+/// Attached files that you could change too.
 #[derive(Debug, Serialize)]
-pub struct FilesNotSharedOutput {
+pub struct AttachedFilesOutput {
     pub count: usize,
     /// The first ones.
-    pub files: Vec<FileNotShared>,
+    pub files: Vec<AttachedFile>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct FileNotShared {
+pub struct AttachedFile {
     pub id: RecordUuid,
     pub filename: String,
 }
 
-impl FilesNotSharedOutput {
+impl AttachedFilesOutput {
     const SHOWN: usize = 20;
 
     /// `None` if there are none.
@@ -193,7 +196,7 @@ impl FilesNotSharedOutput {
             files: files
                 .into_iter()
                 .take(Self::SHOWN)
-                .map(|file| FileNotShared {
+                .map(|file| AttachedFile {
                     id: file.id,
                     filename: file.title,
                 })

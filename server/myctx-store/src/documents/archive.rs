@@ -9,7 +9,8 @@ use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::sharing::{check_assistant, with_attached};
+use crate::files::RecordName;
+use crate::sharing::{check_assistant, own_attached, with_attached};
 use crate::{VersionConflictDetails, VersionedMutationError};
 
 /// Outcome of `archive_document` or `restore_document`.
@@ -21,6 +22,8 @@ pub struct DocumentArchiveStateResult {
     pub revision: i32,
     pub archived_at: Option<Timestamp>,
     pub changed: bool,
+    /// Attached files that the caller could restore too, after a document was restored.
+    pub files_archived: Vec<RecordName>,
 }
 
 /// Outcome of `bulk_archive_documents`.
@@ -120,6 +123,7 @@ fn map_archive_row(row: &PgRow, changed: bool) -> Result<DocumentArchiveStateRes
         revision: row.get("revision"),
         archived_at: row.opt_timestamp("archived_at"),
         changed,
+        files_archived: Vec::new(),
     })
 }
 
@@ -164,7 +168,16 @@ pub async fn set_document_archived(
                         out = Some(result);
                     }
                 }
-                let out = out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
+                let mut out =
+                    out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
+                if !archive {
+                    out.files_archived = own_attached(tx, document_id)
+                        .await?
+                        .into_iter()
+                        .filter(|found| found.archived && found.kind == RecordKind::File)
+                        .map(|found| found.record)
+                        .collect();
+                }
                 Ok((out, changed))
             })
         })

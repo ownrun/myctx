@@ -124,6 +124,16 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     assert_eq!(ticket["prefix"], "");
     assert_eq!(ticket["document_id"], json!(id));
     assert!(ticket["cannot_see"].to_string().contains("family"));
+    // A link knows nothing about sharing, so the assistant hears it when it makes the link.
+    let family = json!({"members": [], "circles": ["family"]});
+    let place = json!({"document_id": id, "reason": "test"});
+    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    assert_eq!(link["cannot_see"], family);
+    let sent = created(put(env, &link, "d.txt", "d").await?).await?;
+    assert!(sent["cannot_see"].is_null(), "{sent}");
+    let place = json!({"document_id": id, "space": "family", "reason": "test"});
+    let link = env.tool_ok(&jwt, "create_upload_link", place).await?;
+    assert!(link.get("cannot_see").is_none(), "{link}");
     env.tool_err(
         &bob_jwt,
         "get_file",
@@ -142,12 +152,14 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     assert_eq!(beside["prefix"], "Trips");
     let web = created(upload(&alice, &format!("attach_to={id}"), "b.txt", "b").await?).await?;
     assert_eq!(web["space"], json!(env.alice_space));
+    assert_eq!(web["cannot_see"], family);
 
     // In the console an empty prefix is a choice.
     let place = format!("attach_to={id}&space=family&prefix=");
     let web = created(upload(&alice, &place, "c.txt", "c").await?).await?;
     assert_eq!(web["space"], "family");
     assert_eq!(web["prefix"], "");
+    assert!(web["cannot_see"].is_null(), "{web}");
 
     // A space that the caller cannot add to is refused before any bytes are stored.
     let before = count_disk_blobs(&env.blob_dir);

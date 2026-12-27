@@ -456,7 +456,7 @@ impl AppError {
                         ),
                         "attachment_kind" => Self::tool(
                             ErrorCode::InvalidInput,
-                            "The relation `attachment` goes from a document to a file, and no other link does.",
+                            "Only the relation `attachment` puts a file on a document. It goes from the document to the file.",
                         ),
                         "member_not_found" => {
                             Self::tool(ErrorCode::InvalidInput, "Target member does not exist.")

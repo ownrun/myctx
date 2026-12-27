@@ -78,8 +78,8 @@ Workflow:
 
 Writing:
 - Lead `body` with a short summary. Reuse tags and prefixes from `orient` and lowercase `external_key` slugs for `save_document` upserts.
-- Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search aliases. Exclude secrets and private chat details.
-- NEVER write raw SSNs, passport/visa/policy numbers, or PINs in titles, names, tags or ordinary documents.
+- Derive `search_aliases` only from the document. Use requested languages or infer them from the document and conversation. All readers can search them. Exclude secrets and private chat details.
+- Write ID, passport and policy numbers, PINs and passwords only into a sensitive document, never into titles, names or tags. Save it without them, ask the person to mark it sensitive, then use `create_approval_link`.
 - Pass `expected_revision` + `reason` on updates and `manage_document` (`archive`, `restore`, `move_space`).
 
 Access, Files & Sources:
@@ -610,7 +610,7 @@ mod tests {
         assert!(SERVER_INSTRUCTIONS.contains("search_aliases"));
         assert!(SERVER_INSTRUCTIONS.contains("document and conversation"));
         assert!(!SERVER_INSTRUCTIONS.contains("orient.search_languages"));
-        assert!(SERVER_INSTRUCTIONS.contains("NEVER write raw SSNs"));
+        assert!(SERVER_INSTRUCTIONS.contains("only into a sensitive document"));
         assert!(SERVER_INSTRUCTIONS.contains("create_approval_link"));
         assert!(SERVER_INSTRUCTIONS.contains("needs_approval"));
         assert!(!SERVER_INSTRUCTIONS.contains("get_secret"));

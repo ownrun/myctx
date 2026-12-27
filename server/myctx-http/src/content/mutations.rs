@@ -9,7 +9,7 @@ use axum::routing::{post, put};
 use myctx_oauth::WebSessionUser;
 use myctx_store::documents::archive::{bulk_archive_documents, set_document_archived};
 use myctx_store::documents::links::{delete_document_link, upsert_document_link};
-use myctx_store::files::{cannot_see, restore_version};
+use myctx_store::files::restore_version;
 use myctx_store::set_sensitive;
 use myctx_types::{AuditReason, MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use myctx_wire::content::DocumentLinkDirection;
@@ -19,11 +19,14 @@ use super::dto::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, SetSensitiveRequest,
-    VersionMutationRequest, cannot_see_view,
+    VersionMutationRequest,
 };
 use crate::ConsoleState;
+use crate::files::views::cannot_see_view;
 use crate::http::ConsoleRouter;
-use crate::http::{ApiErr, ApiResult, api_json, bad_request, parse_document_id, parse_json};
+use crate::http::{
+    ApiErr, ApiResult, api_json, bad_request, many_ids, parse_document_id, parse_json,
+};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -34,7 +37,7 @@ pub fn router() -> ConsoleRouter {
         )
         .route(
             "/api/content/records/{id}/sensitive",
-            put(put_record_sensitive),
+            put(put_record_sensitive).layer(many_ids()),
         )
         .route(
             "/api/content/records/bulk-archive",
@@ -42,11 +45,11 @@ pub fn router() -> ConsoleRouter {
         )
         .route(
             "/api/content/records/{id}/archive",
-            post(post_api_content_document_archive),
+            post(post_api_content_document_archive).layer(many_ids()),
         )
         .route(
             "/api/content/records/{id}/restore",
-            post(post_api_content_document_restore),
+            post(post_api_content_document_restore).layer(many_ids()),
         )
         .route(
             "/api/content/records/{id}/links",
@@ -256,19 +259,6 @@ async fn post_api_content_document_link(
         true,
     )
     .await?;
-    let cannot_see = if saved.relation.as_str() == "attachment" {
-        let (document, file) = (saved.from_id, saved.to_id);
-        state
-            .pools
-            .with_user_tx(&state.read_tx(session.user_id), move |tx| {
-                Box::pin(cannot_see(tx, document, file))
-            })
-            .await
-            .map(|found| Some(cannot_see_view(found)))?
-            .filter(|found| !found.is_empty())
-    } else {
-        None
-    };
     Ok(api_json(
         StatusCode::OK,
         &ContentDocumentLinkMutationResponse {
@@ -278,7 +268,7 @@ async fn post_api_content_document_link(
             note: saved.note,
             created_by: saved.created_by,
             created_at: saved.created_at,
-            cannot_see,
+            cannot_see: cannot_see_view(saved.cannot_see),
         },
     ))
 }

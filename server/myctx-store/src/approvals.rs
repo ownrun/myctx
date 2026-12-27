@@ -6,7 +6,7 @@ use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use myctx_types::{
-    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, QuestionUuid, RecordKind,
+    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, AuthScope, QuestionUuid, RecordKind,
     RecordLevel, RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName,
     StoredOidcIssuer, Username, VersionUuid,
 };
@@ -51,7 +51,7 @@ pub async fn ask_access(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                sqlx::query("SELECT * FROM context.ask_access($1, $2, $3)")
+                let asked = sqlx::query("SELECT * FROM context.ask_access($1, $2, $3)")
                     .bind(read)
                     .bind(edit)
                     .bind(why.as_ref().map(AuditReason::as_str))
@@ -68,10 +68,51 @@ pub async fn ask_access(
                             question: row.opt_entity_uuid("question_id")?,
                         })
                     })
-                    .collect()
+                    .collect::<Result<Vec<_>, AppError>>()?;
+                check_scopes(tx, &asked).await?;
+                Ok(asked)
             })
         })
         .await
+}
+
+/// Tell the assistant which scopes it has to ask for first. The error also takes back the question for the others.
+async fn check_scopes(
+    tx: &mut Transaction<'_, Postgres>,
+    asked: &[AskedRecord],
+) -> Result<(), AppError> {
+    let (ids, levels): (Vec<_>, Vec<_>) = asked
+        .iter()
+        .filter(|record| record.status == AskStatus::NotAllowed)
+        .map(|record| (record.id.into_uuid(), record.level.map(RecordLevel::as_str)))
+        .unzip();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Another assistant or a new sign-in cannot help a person who may only read it.
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT s.scope FROM unnest($1::uuid[], $2::text[]) a (id, level)
+         JOIN context.records r ON r.id = a.id
+         CROSS JOIN LATERAL unnest(CASE r.kind WHEN 'file' THEN ARRAY['vault:read', 'vault:write']
+           ELSE ARRAY['context:read', 'context:write'] END) WITH ORDINALITY s (scope, position)
+         WHERE (s.position = 1 OR a.level = 'edit') AND NOT context.has_scope(s.scope)
+           AND (a.level <> 'edit' OR context.my_record_access(r.id) >= 2)
+         ORDER BY s.scope",
+    )
+    .bind(ids)
+    .bind(levels)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let scopes = missing
+        .iter()
+        .map(|scope| scope.parse())
+        .collect::<Result<Vec<AuthScope>, _>>()
+        .map_err(|err| AppError::Internal(err.into()))?;
+    Err(AppError::insufficient_scope(&scopes))
 }
 
 /// One version of a record that the assistant may open only with an approval.

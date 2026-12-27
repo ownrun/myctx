@@ -69,6 +69,7 @@ pub struct CatalogEntry {
     pub space: String,
     pub tag: String,
     pub document_count: i64,
+    pub file_count: i64,
     pub latest_update: Option<Timestamp>,
     pub next_expiry: Option<Timestamp>,
 }
@@ -98,6 +99,7 @@ pub struct RecentDocumentSummary {
 #[derive(Debug, Serialize)]
 pub struct ExpiringDocumentSummary {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: String,
     pub title: String,
     pub tags: Vec<String>,

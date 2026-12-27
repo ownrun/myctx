@@ -121,6 +121,8 @@ pub struct SearchDocumentsQuery {
 
 /// Parameters for `query_expiring_documents` (`context.expiring_soon`).
 pub struct ExpiringDocumentsQuery<'a> {
+    /// `None` for documents and files.
+    pub kind: Option<RecordKind>,
     pub days: i32,
     pub include_overdue: bool,
     pub include_snippet: bool,
@@ -569,7 +571,7 @@ async fn lexical_with_timing(
     Ok((hits, access_us))
 }
 
-/// Documents that expire soon, from `context.expiring_soon`.
+/// Records that expire soon, from `context.expiring_soon`.
 pub async fn query_expiring_documents(
     tx: &mut Transaction<'_, Postgres>,
     q: &ExpiringDocumentsQuery<'_>,
@@ -604,6 +606,7 @@ pub async fn query_expiring_documents(
                      OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $6))
                    )
                    AND ($9::text IS NULL OR lower(i.prefix) = lower($9) OR starts_with(lower(i.prefix), lower($9) || '/'))
+                   AND ($10::text IS NULL OR i.kind = $10)
                  ORDER BY ",
                 $order,
                 " LIMIT $7 OFFSET $8"
@@ -650,6 +653,7 @@ pub async fn query_expiring_documents(
         .bind(q.limit)
         .bind(q.offset)
         .bind(q.prefix.map(RecordPrefix::as_str))
+        .bind(q.kind.map(RecordKind::as_str))
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;

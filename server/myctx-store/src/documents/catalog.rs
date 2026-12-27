@@ -221,7 +221,7 @@ pub async fn overview(
     let expiring_soon_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint
          FROM context.expiring_soon e JOIN context.records i ON i.id = e.id
-         WHERE e.days_left <= $1
+         WHERE i.kind = 'document' AND e.days_left <= $1
            AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
                  SELECT 1 FROM context.record_circles ic
                  WHERE ic.record_id = e.id AND ic.circle = $2
@@ -298,7 +298,7 @@ async fn load_related_tags(
            SELECT e.tags
            FROM context.expiring_soon e
            JOIN context.records i ON i.id = e.id
-           WHERE e.days_left <= $1
+           WHERE i.kind = 'document' AND e.days_left <= $1
              AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
                    SELECT 1 FROM context.record_circles ic
                    WHERE ic.record_id = e.id AND ic.circle = $2
@@ -525,6 +525,7 @@ pub async fn list(
                     let rows = super::query_expiring_documents(
                         tx,
                         &ExpiringDocumentsQuery {
+                            kind: Some(RecordKind::Document),
                             days,
                             include_overdue: true,
                             include_snippet: true,
@@ -577,6 +578,7 @@ pub struct CatalogRow {
     pub space: SpaceName,
     pub tag: String,
     pub document_count: i64,
+    pub file_count: i64,
     pub latest_update: Option<Timestamp>,
     pub next_expiry: Option<Timestamp>,
 }
@@ -596,6 +598,7 @@ pub struct RecentDocumentRow {
 #[derive(Debug)]
 pub struct ExpiringDocumentRow {
     pub id: RecordUuid,
+    pub kind: RecordKind,
     pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
@@ -613,10 +616,10 @@ pub async fn load_catalog(
 ) -> Result<(Vec<CatalogRow>, bool), AppError> {
     check_access_once(tx).await?;
     let rows = sqlx::query(
-        "SELECT space, tag, document_count, latest_update, next_expiry
+        "SELECT space, tag, document_count, file_count, latest_update, next_expiry
          FROM context.catalog
          WHERE ($1::text IS NULL OR space = $1)
-         ORDER BY space, document_count DESC, tag
+         ORDER BY space, document_count DESC, file_count DESC, tag
          LIMIT $2",
     )
     .bind(space)
@@ -633,6 +636,7 @@ pub async fn load_catalog(
                 space: r.validated("space")?,
                 tag: r.get("tag"),
                 document_count: r.get("document_count"),
+                file_count: r.get("file_count"),
                 latest_update: r.opt_timestamp("latest_update"),
                 next_expiry: r.opt_timestamp("next_expiry"),
             })
@@ -684,14 +688,14 @@ pub async fn load_recent_documents(
     .collect()
 }
 
-/// Load the next ten documents that expire within `days`, and whether there are more.
+/// Load the next ten documents and files that expire within `days`, and whether there are more.
 pub async fn load_expiring_soon(
     tx: &mut Transaction<'_, Postgres>,
     space: Option<&str>,
     days: i32,
 ) -> Result<(Vec<ExpiringDocumentRow>, bool), AppError> {
     let rows = sqlx::query(
-        "SELECT id, space, title, tags, starts_on, ends_on, days_left, updated_at
+        "SELECT id, kind, space, title, tags, starts_on, ends_on, days_left, updated_at
          FROM context.expiring_soon
          WHERE days_left <= $1
            AND (
@@ -717,6 +721,7 @@ pub async fn load_expiring_soon(
         .map(|r| {
             Ok(ExpiringDocumentRow {
                 id: r.entity_uuid("id")?,
+                kind: r.validated("kind")?,
                 space: r.validated("space")?,
                 title: r.get("title"),
                 tags: r.get("tags"),

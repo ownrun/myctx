@@ -9,16 +9,16 @@ use myctx_store::documents::links::{delete_document_link, upsert_document_link};
 use myctx_types::{AclRole, AuditReason, AuthScope, CircleName, LinkRelation, ShortDescription};
 use rmcp::model::CallToolResult;
 
-use super::uploads::who_cannot_see;
 use super::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::sharing::{
-    CircleLinkAccess, CircleMemberSummary, CircleSummary, FilesNotSharedOutput, ManageCircleAction,
+    CircleLinkAccess, CircleMemberSummary, CircleSummary, AttachedFilesOutput, ManageCircleAction,
     ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
     ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
+use crate::schema::uploads::CannotSeeOutput;
 use crate::schema::{normalize_member_role, parse_uuid};
 
 /// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive.
@@ -484,7 +484,8 @@ pub async fn manage_document_access(
         circles: acl.circles,
         sensitive: acl.sensitive,
         revision: acl.revision,
-        files_not_shared: FilesNotSharedOutput::new(acl.files_not_shared),
+        files_not_shared: AttachedFilesOutput::new(acl.files_not_shared),
+        files_still_shared: AttachedFilesOutput::new(acl.files_still_shared),
     })
 }
 
@@ -528,11 +529,6 @@ pub async fn manage_document_links(
             let saved =
                 upsert_document_link(&deps.pools, &ctx, from_id, to_id, relation, note, false)
                     .await?;
-            let cannot_see = if saved.relation.as_str() == "attachment" {
-                who_cannot_see(deps, auth, saved.from_id, saved.to_id).await?
-            } else {
-                None
-            };
             ManageDocumentLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,
@@ -540,7 +536,7 @@ pub async fn manage_document_links(
                 relation: saved.relation.into_inner(),
                 note: Some(saved.note),
                 changed: saved.changed,
-                cannot_see,
+                cannot_see: CannotSeeOutput::new(saved.cannot_see),
             }
         }
         ManageDocumentLinksAction::Unlink => {

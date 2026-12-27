@@ -1,6 +1,6 @@
 use myctx_store::documents::{catalog, history, relations};
 use myctx_store::{
-    DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, files, trash,
+    DocumentCircleRow, DocumentMemberRow, MyCircleRow, agents, approvals, trash,
 };
 use myctx_types::AUDIT_ACTOR_UI;
 use myctx_wire::agents::{
@@ -316,13 +316,6 @@ pub fn read_view(row: approvals::RecordRead) -> RecordReadView {
             }
             (None, None) => RecordReader::UnidentifiedApp,
         },
-    }
-}
-
-pub fn cannot_see_view(row: files::CannotSee) -> CannotSee {
-    CannotSee {
-        members: row.members,
-        circles: row.circles,
     }
 }
 

@@ -1707,6 +1707,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     assert_eq!(json_arr(&mcp_bulk, "archived_ids")?.len(), 2);
     assert_eq!(mcp_bulk["already_archived_ids"], json!([bulk_a_id]));
     assert_eq!(json_arr(&mcp_bulk, "skipped_ids")?.len(), 2);
+    assert!(json_str(&mcp_bulk, "skipped_reason")?.contains("sensitive"));
 
     // 14.5 MCP `manage_document(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(

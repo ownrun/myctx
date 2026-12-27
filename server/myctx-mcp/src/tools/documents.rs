@@ -116,6 +116,7 @@ pub async fn orient(
                         space: r.space.into_inner(),
                         tag: r.tag,
                         document_count: r.document_count,
+                        file_count: r.file_count,
                         latest_update: r.latest_update,
                         next_expiry: r.next_expiry,
                     })
@@ -159,6 +160,7 @@ pub async fn orient(
                     .into_iter()
                     .map(|r| ExpiringDocumentSummary {
                         id: r.id,
+                        kind: r.kind,
                         space: r.space.into_inner(),
                         title: r.title,
                         tags: r.tags,
@@ -294,6 +296,7 @@ pub async fn search_documents(
                     documents_domain::query_expiring_documents(
                         tx,
                         &ExpiringDocumentsQuery {
+                            kind: None,
                             days,
                             include_overdue,
                             include_snippet: false,
@@ -317,8 +320,9 @@ pub async fn search_documents(
             &ctx,
             &deps.config,
             SearchDocumentsQuery {
-                // Files would fill a list that nobody searched.
-                kind: query.is_none().then_some(RecordKind::Document),
+                // Files would fill a list of a whole space.
+                kind: (query.is_none() && prefix.is_none() && tags.is_none())
+                    .then_some(RecordKind::Document),
                 query,
                 space,
                 prefix,
@@ -391,6 +395,8 @@ pub async fn get_document(
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
+    let by_id = parsed_id.is_some();
+    let include_archived = input.include_archived.unwrap_or(false);
     let lookup = match (
         parsed_id,
         input.space.as_deref(),
@@ -398,10 +404,10 @@ pub async fn get_document(
     ) {
         (Some(id), None, None) => DocumentLookup::ById {
             id,
-            include_archived: input.include_archived.unwrap_or(false),
+            include_archived,
         },
         (None, Some(sp), Some(ext)) => {
-            if input.include_archived == Some(true) {
+            if include_archived {
                 return Err(AppError::tool(
                     ErrorCode::InvalidInput,
                     "`include_archived` is only supported when looking up by `id`.",
@@ -455,7 +461,18 @@ pub async fn get_document(
             include_links: true,
         },
     )
-    .await?;
+    .await
+    .map_err(|err| match err {
+        // The same for every ID, so that it tells nothing about hidden records.
+        AppError::Tool {
+            code: ErrorCode::NotFound,
+            ..
+        } if by_id && !include_archived => AppError::tool(
+            ErrorCode::NotFound,
+            "Document not found. If it may be archived, repeat with `include_archived: true`.",
+        ),
+        err => err,
+    })?;
     if rec.text.is_none() {
         let id = RecordOrVersionUuid::from(rec.id);
         let ctx = rw_ctx(deps, auth, "Read an approved record".to_string());

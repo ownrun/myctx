@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::Query;
+use axum::extract::{DefaultBodyLimit, Query};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -33,6 +33,11 @@ pub fn limited<S: Clone + Send + Sync + 'static>(
             StatusCode::REQUEST_TIMEOUT,
             timeout,
         ))
+}
+
+/// For a request that can name all files of a document.
+pub fn many_ids() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(1024 * 1024)
 }
 
 pub fn browser_headers(routes: ConsoleRouter) -> ConsoleRouter {

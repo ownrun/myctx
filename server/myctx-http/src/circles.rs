@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use crate::ConsoleState;
 use crate::content::{document_circle_view, document_member_view, record_ref};
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
-use crate::http::{api_error, api_json};
+use crate::http::{api_error, api_json, many_ids};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -49,7 +49,7 @@ pub fn router() -> ConsoleRouter {
         )
         .route(
             "/api/content/records/{id}/space",
-            put(put_api_move_document_space),
+            put(put_api_move_document_space).layer(many_ids()),
         )
         .route(
             "/api/content/records/{id}/members",
@@ -803,7 +803,6 @@ async fn put_api_move_document_space(
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
             skip_confirm_space: Some(personal_space),
             include_acl: true,
-            include_move_summary: false,
             member_order: MemberOrder::RoleThenUsername,
         },
     )

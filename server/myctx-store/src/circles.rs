@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::files::RecordName;
-use crate::sharing::{check_assistant, files_not_shared, with_attached};
+use crate::sharing::{check_assistant, files_by_share, with_attached};
 use crate::{
     DocumentCircleRow, DocumentMemberRow, MemberOrder, VersionConflictDetails,
-    VersionedMutationError, is_sensitive, load_document_acl_rows, resolve_enabled_user_id,
+    VersionedMutationError, check_access_each, check_access_once, is_sensitive,
+    load_document_acl_rows, resolve_enabled_user_id,
 };
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,8 @@ pub struct DocumentAclResult {
     pub sensitive: bool,
     /// Attached files that the caller could share, and the new person or circle cannot see.
     pub files_not_shared: Vec<RecordName>,
+    /// Attached files that the caller could share, and the removed person or circle can still see.
+    pub files_still_shared: Vec<RecordName>,
 }
 
 #[derive(Debug, Clone)]
@@ -136,8 +139,6 @@ pub struct MoveDocumentSpaceParams {
     pub skip_confirm_space: Option<SpaceName>,
     /// When true (Console), reload full document ACL after move.
     pub include_acl: bool,
-    /// When true (MCP), compute `audit_redaction` on an actual move.
-    pub include_move_summary: bool,
     pub member_order: MemberOrder,
 }
 
@@ -149,7 +150,6 @@ pub struct MoveDocumentSpaceResult {
     pub to_space: SpaceName,
     pub revision: i32,
     pub changed: bool,
-    pub audit_redaction: Option<&'static str>,
     pub sensitive: bool,
     pub updated_at: Timestamp,
     pub my_access: Option<AclRole>,
@@ -285,6 +285,7 @@ pub async fn load_circle_detail(
     let members = by_circle.remove(circle).unwrap_or_default();
 
     let counts = if options.include_counts {
+        check_access_once(tx).await?;
         let row = sqlx::query(
             "SELECT count(*) FILTER (WHERE i.kind = 'document') AS documents,
                     count(*) FILTER (WHERE i.kind = 'file') AS files
@@ -319,6 +320,7 @@ async fn count_detached_for_departure(
     circle: &CircleName,
     departing_user_id: UserId,
 ) -> Result<RecordCounts, AppError> {
+    check_access_once(tx).await?;
     let row = sqlx::query(
         "SELECT count(*) FILTER (WHERE i.kind = 'document') AS documents,
                 count(*) FILTER (WHERE i.kind = 'file') AS files
@@ -335,6 +337,7 @@ async fn count_detached_for_departure(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
+    check_access_each(tx).await?;
     Ok(RecordCounts::from_row(&row))
 }
 
@@ -552,6 +555,7 @@ pub async fn list_circles(
                 let (mut members_by_circle, mut my_roles) =
                     load_members_by_circle(tx, Some(&names), Some(caller_user_id), order).await?;
                 let raw_names: Vec<&str> = names.iter().map(CircleName::as_str).collect();
+                check_access_once(tx).await?;
                 let counts: HashMap<CircleName, RecordCounts> = sqlx::query(
                     "SELECT ic.circle, count(*) FILTER (WHERE i.kind = 'document') AS documents,
                             count(*) FILTER (WHERE i.kind = 'file') AS files
@@ -607,6 +611,17 @@ pub async fn create_circle(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
+                let selected_only: bool =
+                    sqlx::query_scalar("SELECT NOT context.agent_allows_circle(NULL::text)")
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                if selected_only {
+                    return Err(AppError::tool(
+                        ErrorCode::WriteAccessDenied,
+                        "The person lets this assistant use only some circles, so it cannot create one. They can change this in the console, on the page of the assistant.",
+                    ));
+                }
                 sqlx::query(
                     "INSERT INTO context.circles (name, description, auto_co_own) VALUES ($1, $2, $3)",
                 )
@@ -911,9 +926,7 @@ pub async fn leave_circle(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let circle_row = sqlx::query(
-                    "SELECT description, auto_co_own, archived_at,
-                            context.my_circle_access_any(name) AS my_access
-                     FROM context.circles WHERE name = $1",
+                    "SELECT description, auto_co_own, archived_at FROM context.circles WHERE name = $1",
                 )
                 .bind(circle.as_str())
                 .fetch_optional(&mut **tx)
@@ -921,18 +934,7 @@ pub async fn leave_circle(
                 .map_err(AppError::from_sqlx)?
                 .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Circle not found."))?;
 
-                if circle_row.get::<i16, _>("my_access") >= 3 {
-                    let _ =
-                        sqlx::query("SELECT name FROM context.circles WHERE name = $1 FOR UPDATE")
-                            .bind(circle.as_str())
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(AppError::from_sqlx)?
-                            .ok_or_else(|| {
-                                AppError::tool(ErrorCode::NotFound, "Circle not found.")
-                            })?;
-                }
-
+                // The trigger of the delete locks the circle. The lock here would need the right to change it.
                 let detached = count_detached_for_departure(tx, &circle, caller_user_id).await?;
                 let del = sqlx::query(
                     "DELETE FROM context.circle_members
@@ -1024,6 +1026,7 @@ async fn finish_document_acl(
             circles: Vec::new(),
             sensitive,
             files_not_shared: Vec::new(),
+            files_still_shared: Vec::new(),
         });
     }
     let (members, circles) = load_document_acl_rows(tx, document_id, order).await?;
@@ -1035,6 +1038,7 @@ async fn finish_document_acl(
         circles,
         sensitive,
         files_not_shared: Vec::new(),
+        files_still_shared: Vec::new(),
     })
 }
 
@@ -1142,7 +1146,8 @@ pub async fn add_document_member(
             Box::pin(async move {
                 let id = params.document_id;
                 let sensitive = add_member(tx, &params).await?;
-                let files_not_shared = files_not_shared(tx, id, Some(&params.member), None).await?;
+                let files_not_shared =
+                    files_by_share(tx, id, Some(&params.member), None, false).await?;
                 let acl = finish_document_acl(tx, id, params.member_order, sensitive).await?;
                 Ok(DocumentAclResult {
                     files_not_shared,
@@ -1247,7 +1252,13 @@ pub async fn remove_document_member(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let sensitive = remove_member(tx, document_id, &member).await?;
-                finish_document_acl(tx, document_id, order, sensitive).await
+                let files_still_shared =
+                    files_by_share(tx, document_id, Some(&member), None, true).await?;
+                let acl = finish_document_acl(tx, document_id, order, sensitive).await?;
+                Ok(DocumentAclResult {
+                    files_still_shared,
+                    ..acl
+                })
             })
         })
         .await
@@ -1376,7 +1387,8 @@ pub async fn link_document_circle(
             Box::pin(async move {
                 let id = params.document_id;
                 let sensitive = link_circle(tx, &params).await?;
-                let files_not_shared = files_not_shared(tx, id, None, Some(&params.circle)).await?;
+                let files_not_shared =
+                    files_by_share(tx, id, None, Some(&params.circle), false).await?;
                 let acl = finish_document_acl(tx, id, params.member_order, sensitive).await?;
                 Ok(DocumentAclResult {
                     files_not_shared,
@@ -1504,7 +1516,13 @@ pub async fn unlink_document_circle(
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 let sensitive = unlink_circle(tx, document_id, &circle).await?;
-                finish_document_acl(tx, document_id, order, sensitive).await
+                let files_still_shared =
+                    files_by_share(tx, document_id, None, Some(&circle), true).await?;
+                let acl = finish_document_acl(tx, document_id, order, sensitive).await?;
+                Ok(DocumentAclResult {
+                    files_still_shared,
+                    ..acl
+                })
             })
         })
         .await
@@ -1616,7 +1634,7 @@ async fn move_record(
 
     let sensitive = is_sensitive(tx, document_id).await?;
 
-    let (to_space, title, revision, updated_at, audit_redaction) = if is_move {
+    let (to_space, title, revision, updated_at) = if is_move {
         let skip_confirm = params
             .skip_confirm_space
             .as_ref()
@@ -1668,29 +1686,11 @@ async fn move_record(
         .await
         .map_err(AppError::from_sqlx)?;
 
-        let to_space: SpaceName = moved.validated("space")?;
-        let redaction = if params.include_move_summary {
-            let to_is_circle: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM context.circles WHERE name = $1)")
-                    .bind(to_space.as_str())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-            Some(if to_is_circle {
-                "old_data_redacted"
-            } else {
-                "new_data_redacted"
-            })
-        } else {
-            None
-        };
-
         (
-            to_space,
+            moved.validated("space")?,
             moved.get("title"),
             moved.get("revision"),
             moved.timestamp("updated_at"),
-            redaction,
         )
     } else {
         (
@@ -1698,7 +1698,6 @@ async fn move_record(
             title,
             current_revision,
             current_updated_at,
-            params.include_move_summary.then_some("none"),
         )
     };
 
@@ -1709,7 +1708,6 @@ async fn move_record(
         to_space,
         revision,
         changed: is_move,
-        audit_redaction,
         sensitive,
         updated_at,
         my_access: None,
@@ -1746,7 +1744,8 @@ pub async fn move_document_space(
                     && let Ok(circle) = CircleName::try_new(moved.to_space.as_str())
                     && document_circle_exists(tx, id, &circle).await?
                 {
-                    moved.files_not_shared = files_not_shared(tx, id, None, Some(&circle)).await?;
+                    moved.files_not_shared =
+                        files_by_share(tx, id, None, Some(&circle), false).await?;
                 }
                 if params.include_acl {
                     let acl =

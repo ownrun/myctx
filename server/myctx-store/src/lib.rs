@@ -9,7 +9,7 @@ pub mod trash;
 
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
     AclRole, AuthScope, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId,
     Username,
@@ -168,8 +168,17 @@ pub async fn has_scope(
 
 /// Check the access to all records once for the rest of the transaction, instead of for each row. The answers are
 /// the same. For lists and counts, not for one record.
-pub(crate) async fn check_access_once(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
+pub async fn check_access_once(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
     sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+/// The opposite, for a few single records after a list.
+pub(crate) async fn check_access_each(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
+    sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
         .execute(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -200,21 +209,20 @@ pub async fn set_sensitive(
     also: &[RecordUuid],
 ) -> Result<i32, AppError> {
     circles::require_document_owner(tx, record_id, "Only an owner can do this.", None).await?;
-    let records = sharing::with_attached(tx, record_id, expected_revision, also).await?;
-    let mut changed = expected_revision;
-    for (id, revision) in records {
-        let revision = sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3)")
-            .bind(id.as_uuid())
-            .bind(revision)
-            .bind(sensitive)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-        if id == record_id {
-            changed = revision;
-        }
-    }
-    Ok(changed)
+    // This also checks that they are attached.
+    let records: Vec<_> = sharing::with_attached(tx, record_id, expected_revision, also)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3, $4)")
+        .bind(record_id.as_uuid())
+        .bind(expected_revision)
+        .bind(sensitive)
+        .bind(to_raw_uuids(&records))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
 }
 
 /// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
@@ -297,6 +305,7 @@ pub async fn load_my_levels(
 pub async fn load_my_circles(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<Vec<MyCircleRow>, AppError> {
+    check_access_once(tx).await?;
     let rows = sqlx::query(
         "SELECT circle, role, auto_co_own, description, member_count, document_count, file_count
          FROM context.my_circles()",
