@@ -561,7 +561,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   ), strategy AS MATERIALIZED (
     SELECT u.limited AND NOT EXISTS (SELECT FROM sample OFFSET 128) AS narrow
     FROM caller u
-  ), best AS (
+  ), best AS MATERIALIZED (
+    -- Without statistics, the plan would otherwise find the grants again for each record.
     -- Drive both indexed grant lookups from the distinct selected IDs.
     -- A selection only restricts access. All current grants still compete
     -- for the strongest level, including grants from other active circles.

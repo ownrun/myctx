@@ -18,12 +18,12 @@ DECLARE
     direct_rows bigint := pg_temp.grant_rows('context.record_members');
     circle_rows bigint := pg_temp.grant_rows('context.record_circles');
 BEGIN
-    -- Exercise the result-level lookup as the restricted search role.
+    -- Exercise the lookup as the restricted search role.
     SET LOCAL ROLE myctx_user;
-    SELECT jsonb_agg(jsonb_build_array(doc,access_level) ORDER BY doc)
-    INTO actual FROM context.search_record_levels();
+    SELECT jsonb_agg(jsonb_build_array(record_id,access_level) ORDER BY record_id)
+    INTO actual FROM context.my_records();
     RESET ROLE;
-    -- Measure only the batch, before the independent per-document checks.
+    -- Measure only the batch, before the independent checks per record.
     -- Each probe touches a handful of tuples. The bulk plan reads grants
     -- for at least 509 documents on each side of this fixture.
     direct_rows := pg_temp.grant_rows('context.record_members')-direct_rows;
@@ -60,8 +60,7 @@ BEGIN
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.circles(name) VALUES ('batch_small'),('batch_large');
-    INSERT INTO context.records(space,title)
-        SELECT 'batch_owner','Note '||i FROM generate_series(1,512) i;
+    PERFORM context.add_record('document','batch_owner','Note '||i) FROM generate_series(1,512) i;
     SELECT id INTO STRICT direct FROM context.records WHERE title='Note 1';
     SELECT id INTO STRICT shared FROM context.records WHERE title='Note 2';
     SELECT id INTO STRICT combined FROM context.records WHERE title='Note 3';
@@ -82,13 +81,13 @@ BEGIN
         '{"client_id":"batch","issuer":"https://example.test","subject":"reader"}',
         extract(epoch FROM now())::bigint+600);
     SET LOCAL myctx.scopes='console:full';
-    IF NOT context.set_agent_access(aid,0,true,false,ARRAY[direct,combined],ARRAY['batch_small'])
+    IF NOT context.set_agent_access(aid,0,true,'edit','find',ARRAY[direct,combined],ARRAY['batch_small'])
         THEN RAISE EXCEPTION 'Small selection failed'; END IF;
     SET LOCAL myctx.scopes='context:read';
     PERFORM set_config('myctx.agent_id',aid,true);
     RESET ROLE;
     PERFORM pg_temp.check_access(3,true);
-    IF (SELECT access_level FROM context._search_access() WHERE doc=combined) IS DISTINCT FROM 2
+    IF (SELECT access_level FROM context.my_records() WHERE record_id=combined) IS DISTINCT FROM 2
         THEN RAISE EXCEPTION 'Lost stronger circle grant'; END IF;
 
     UPDATE context.circles SET archived_at=now() WHERE name='batch_small';
@@ -102,7 +101,7 @@ BEGIN
     SET LOCAL myctx.agent_id='';
     SET LOCAL myctx.scopes='console:full';
     SET LOCAL ROLE myctx_user;
-    IF NOT context.set_agent_access(aid,1,true,false,'{}',ARRAY['batch_large'])
+    IF NOT context.set_agent_access(aid,1,true,'edit','find','{}',ARRAY['batch_large'])
         THEN RAISE EXCEPTION 'Large circle selection failed'; END IF;
     RESET ROLE;
     PERFORM set_config('myctx.agent_id',aid,true);
@@ -113,7 +112,7 @@ BEGIN
         SET LOCAL myctx.agent_id='';
         SET LOCAL myctx.scopes='console:full';
         SET LOCAL ROLE myctx_user;
-        IF NOT context.set_agent_access(aid,revision,true,false,
+        IF NOT context.set_agent_access(aid,revision,true,'edit','find',
             ARRAY(SELECT id FROM context.records ORDER BY id LIMIT n),'{}')
             THEN RAISE EXCEPTION 'Selection failed at %',n; END IF;
         RESET ROLE;
@@ -123,16 +122,14 @@ BEGIN
         revision := revision+1;
     END LOOP;
     SET LOCAL myctx.scopes='vault:read';
-    IF EXISTS (SELECT FROM context._search_access())
-       OR EXISTS (SELECT FROM context.search_record_levels()) THEN RAISE EXCEPTION 'Missing read scope'; END IF;
+    IF EXISTS (SELECT FROM context.my_records()) THEN RAISE EXCEPTION 'Missing read scope'; END IF;
     SET LOCAL myctx.scopes='context:read';
     SET LOCAL myctx.agent_id='unknown';
     PERFORM pg_temp.check_access(0);
     SET LOCAL myctx.agent_id='';
     PERFORM pg_temp.check_access(510);
     UPDATE context.users SET enabled=false WHERE id=reader;
-    IF EXISTS (SELECT FROM context._search_access())
-       OR EXISTS (SELECT FROM context.search_record_levels()) THEN RAISE EXCEPTION 'Disabled user'; END IF;
+    IF EXISTS (SELECT FROM context.my_records()) THEN RAISE EXCEPTION 'Disabled user'; END IF;
 END;
 $$;
 ROLLBACK;
