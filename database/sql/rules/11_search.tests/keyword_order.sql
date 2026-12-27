@@ -93,14 +93,14 @@ SELECT set_config('myctx.scopes', 'console:full', true);
 SET LOCAL ROLE myctx_user;
 SELECT context.add_record('document', 'rank_owner', 'Index fixture', 'zx');
 RESET ROLE;
-ANALYZE context.records, context.record_texts;
+ANALYZE context.records, context.record_words;
 SET LOCAL ROLE myctx_user;
 SET LOCAL plan_cache_mode = force_custom_plan;
 SET LOCAL enable_seqscan = off;
 SET LOCAL jit = off;
 DO $$
 DECLARE
-    idx regclass := 'context.record_texts_search'::regclass;
+    idx regclass := 'context.record_words_terms'::regclass;
     initial bigint := pg_stat_get_xact_tuples_returned(idx);
 BEGIN
     IF (SELECT count(*) FROM context.search_records('zx'))<>1 OR pg_stat_get_xact_tuples_returned(idx)<=initial

@@ -454,6 +454,11 @@ file, keep the first matching page and check its checksum and extractor.
 Imported OCR can supply text without a physical page number. Only winning
 files need excerpts.
 
+**Long texts.** PostgreSQL allows 1 MB for the words of one row, so the words of a document text are saved
+in [overlapping parts](../../database/sql/rules/11_search.sql). A record matches with all its parts together,
+and its best part decides the rank and the excerpt. Most texts have one part. So a text needs no limit on
+its length.
+
 **Limits.** A page vector holds at most 1 MB of distinct words. For a
 larger page, index as much of its start as fits. Quoted phrases match
 within the first 16,383 words of a page. Single words match beyond that.

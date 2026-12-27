@@ -58,6 +58,11 @@ async fn who_may_save() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_text_of_a_million_characters() -> Result<()> {
+    with_server(async |env| saving::a_long_text(env).await).await
+}
+
+#[tokio::test]
 async fn saving_sensitive_records() -> Result<()> {
     with_server(async |env| saving::sensitive_records_need_an_approval(env).await).await
 }

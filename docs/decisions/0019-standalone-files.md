@@ -350,11 +350,12 @@ rights needed to read them differ. The picture shows the important columns, not 
 ```mermaid
 erDiagram
     accTitle: Tables for records, sharing, versions, chunks and contents
-    accDescr: All documents and files are rows of the table records, which holds title, space, sensitivity, archive and trash. The current text is in a table of its own. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
+    accDescr: All documents and files are rows of the table records, which holds title, space, sensitivity, archive and trash. The current text is in a table of its own, and its words for search are in another one. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
     records ||--o{ record_members : "shared with"
     records ||--o{ record_circles : "shared with"
     records ||--o{ record_links : "from and to"
     records ||--|| record_texts : "current text"
+    record_texts ||--o{ record_words : "found by"
     records ||--|{ record_versions : "all versions"
     blobs |o--o{ record_versions : "contents of a file"
     record_versions ||--o{ record_pages : "if a file"
@@ -376,7 +377,11 @@ erDiagram
     record_texts {
         uuid record_id PK
         text body "or description of a file"
-        tsvector search_tsv "words of title, tags and text"
+    }
+    record_words {
+        uuid record_id PK
+        integer part_no PK "a long text has several"
+        tsvector terms "words of title, tags and text"
     }
     record_members {
         uuid record_id FK

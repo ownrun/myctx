@@ -27,6 +27,18 @@ CREATE TABLE context.record_titles (
 );
 ALTER TABLE context.record_titles ENABLE ROW LEVEL SECURITY;
 
+-- The words of a text, with title, tags, other spellings and prefix in the first part. A tsvector holds at most
+-- 1 MB, so a long text has several parts. They follow the read rule of the text.
+CREATE TABLE context.record_words (
+  record_id uuid NOT NULL REFERENCES context.records (id) ON DELETE CASCADE,
+  part_no integer NOT NULL,
+  start_char integer NOT NULL,
+  terms tsvector NOT NULL,
+  PRIMARY KEY (record_id, part_no)
+);
+CREATE INDEX record_words_terms ON context.record_words USING gin (terms);
+ALTER TABLE context.record_words ENABLE ROW LEVEL SECURITY;
+
 -- Only the final page of results needs this map. Word sets disclose the text and follow its read rule.
 CREATE TABLE context.preview_passages (
   record_id uuid PRIMARY KEY REFERENCES context.records (id) ON DELETE CASCADE,

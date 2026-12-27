@@ -52,7 +52,7 @@ BEGIN
     -- The function that sets the languages also fills what an upgrade left empty, and counts as no change.
     DELETE FROM context.record_titles;
     DELETE FROM context.search_vocab;
-    UPDATE context.record_texts SET search_tsv='' WHERE record_id=doc;
+    DELETE FROM context.record_words WHERE record_id=doc;
     PERFORM context.search_set_languages(ARRAY['english']::regconfig[]);
     IF NOT EXISTS (SELECT FROM pg_temp.hits('others') WHERE id=doc AND match_type<>'fuzzy')
        OR NOT EXISTS (SELECT FROM pg_temp.hits('sumary') WHERE id=file)

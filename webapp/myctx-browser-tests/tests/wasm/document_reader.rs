@@ -1008,3 +1008,46 @@ async fn reader_matches_demo_browser_selectors_for_access_share_and_attachments(
 
     page.close().await
 }
+
+/// A text of two million characters, which is as long as a request can be.
+#[tokio::test]
+async fn a_very_long_text_can_be_read_and_edited_to_its_end() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f501")?;
+    let day = "The quiet garden path was dry again, and Lee found the blue kite. ".repeat(3);
+    let mut body: String = (0..9_500)
+        .map(|n| format!("## Day {n}\n\n{day}\n\n"))
+        .collect();
+    body.push_str("The very last line.");
+    let doc = document_detail(doc_id, "alice", "Diary", body)?;
+
+    page.route_json("**/api/me", signed_in_me()?).await?;
+    page.route_json("**/api/content/overview*", empty_overview()?)
+        .await?;
+    page.route(
+        format!("**/api/content/records/{doc_id}*"),
+        move |req: RouteRequest| {
+            let part = body_page(&doc, req.query_param("body_offset").as_deref());
+            async move { RouteAction::from_result(part.map(RouteAction::json)) }
+        },
+    )
+    .await?;
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+
+    page.get_by_role("button", Some(NameMatch::exact("Load full document")))
+        .click()
+        .await?;
+    page.wait_for_function(
+        "() => document.querySelector('.reader-prose')?.textContent.includes('The very last line.')",
+        Duration::from_millis(100),
+        Some(Duration::from_secs(60)),
+    )
+    .await?;
+
+    page.keyboard().press("e").await?;
+    let editor = page.get_by_label("Document Markdown body");
+    editor.wait_for().await?;
+    assert!(editor.input_value().await?.ends_with("The very last line."));
+    page.close().await
+}

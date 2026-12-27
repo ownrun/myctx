@@ -21,9 +21,9 @@ BEGIN
 
   SELECT count(*) INTO audit_before FROM context.audit_log WHERE record_id = doc;
   PERFORM pg_temp.save(doc, p_aliases => ARRAY['braces', 'брекеты']);
-  IF NOT EXISTS (SELECT 1 FROM context.records JOIN context.record_texts ON record_id = id
+  IF NOT EXISTS (SELECT 1 FROM context.records JOIN context.record_words ON record_id = id
                  WHERE id = doc AND revision = 1 AND tags = ARRAY['benefits']
-                   AND ts_filter(search_tsv, '{b}') @@ to_tsquery('simple', 'брекеты'))
+                   AND ts_filter(terms, '{b}') @@ to_tsquery('simple', 'брекеты'))
      OR (SELECT count(*) FROM context.audit_log WHERE record_id = doc) <> audit_before
      OR EXISTS (SELECT 1 FROM context.search('braces', p_tags => ARRAY['braces'])) THEN
     RAISE EXCEPTION 'Alias refresh must use tag weight without changing tags or history';

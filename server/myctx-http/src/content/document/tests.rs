@@ -168,11 +168,8 @@ fn update_document_request_validation_and_normalization() -> anyhow::Result<()> 
         );
     });
 
-    // Text that is too long or has a NUL byte.
-    [
-        "x".repeat(DocumentBody::MAX_CHARS + 1),
-        "hello\0world".to_string(),
-    ]
+    // Text with a NUL byte.
+    ["hello\0world".to_string()]
     .into_iter()
     .for_each(|bad_body| {
         assert!(

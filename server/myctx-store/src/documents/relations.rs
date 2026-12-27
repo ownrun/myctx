@@ -238,7 +238,7 @@ pub async fn load(
         }
     }
 
-    // Priority 2b: Incoming UUID references via GIN-indexed `search_tsv`.
+    // Priority 2b: Incoming UUID references via the GIN index of `context.record_words`.
     if related.len() < MAX_RELATED_DOCUMENTS {
         let document_id_str = document_id.to_string();
         let in_rows = sqlx::query(
@@ -248,8 +248,8 @@ pub async fn load(
              WHERE id <> $1::uuid
                AND archived_at IS NULL
                AND id = ANY(ARRAY(
-                 SELECT record_id FROM context.record_texts
-                 WHERE search_tsv @@ phraseto_tsquery('simple', context.search_norm($2::text))
+                 SELECT record_id FROM context.record_words
+                 WHERE terms @@ phraseto_tsquery('simple', context.search_norm($2::text))
                ))
              ORDER BY updated_at DESC, id DESC
              LIMIT $3",

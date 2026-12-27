@@ -102,8 +102,7 @@ pub fn MarkdownBodyView(
         <div class="md-body">
             {move || {
                 let parsed = parse_markdown_with(&source.get(), canonicalize_internal);
-                let truncated = parsed.truncated;
-                let content = if collapsible {
+                if collapsible {
                     render_collapsible_blocks(
                         parsed.blocks,
                         on_navigate_href,
@@ -119,14 +118,6 @@ pub fn MarkdownBodyView(
                         origin.as_deref(),
                         canonicalize_internal,
                     )
-                };
-                view! {
-                    {truncated.then(|| view! {
-                        <div class="banner banner-warn">
-                            <span>"Rendered Markdown was truncated for display."</span>
-                        </div>
-                    })}
-                    {content}
                 }
             }}
         </div>

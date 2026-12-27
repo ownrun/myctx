@@ -83,7 +83,7 @@ async fn gc_removes_what_is_overdue_and_then_its_contents() -> Result<()> {
         let sampled = || sqlx::query_scalar::<_, String>(SAMPLED).fetch_one(&db.admin);
         assert_eq!(
             sampled().await?,
-            "record_pages.body record_pages.terms record_texts.search_tsv record_titles.normalized record_titles.terms record_titles.words record_versions.title records.title search_vocab.word"
+            "record_pages.body record_pages.terms record_titles.normalized record_titles.terms record_titles.words record_versions.title record_words.terms records.title search_vocab.word"
         );
 
         let toml = config(dir.path());

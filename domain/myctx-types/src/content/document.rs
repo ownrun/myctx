@@ -166,13 +166,11 @@ impl RecordPrefix {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DocumentBodyError {
-    #[error("`body` exceeds maximum length of {max} characters.")]
-    TooLong { max: usize },
     #[error("`body` must not contain NUL bytes.")]
     NulByte,
 }
 
-/// The text of a document, kept as written.
+/// The text of a document, of any length and kept as written.
 #[nutype(
     validate(with = DocumentBody::validate, error = DocumentBodyError),
     derive(Debug, Clone, PartialEq, Eq, AsRef, TryFrom, Serialize, Deserialize)
@@ -180,15 +178,7 @@ pub enum DocumentBodyError {
 pub struct DocumentBody(String);
 
 impl DocumentBody {
-    /// Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
-    pub const MAX_CHARS: usize = 250_000;
-
     fn validate(s: &str) -> Result<(), DocumentBodyError> {
-        if s.chars().count() > Self::MAX_CHARS {
-            return Err(DocumentBodyError::TooLong {
-                max: Self::MAX_CHARS,
-            });
-        }
         if s.contains('\0') {
             return Err(DocumentBodyError::NulByte);
         }

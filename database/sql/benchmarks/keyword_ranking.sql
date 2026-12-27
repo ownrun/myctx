@@ -33,8 +33,8 @@ SELECT context.set_agent_access(:'agent',0,true,'read','read',ARRAY(
 ),'{}');
 RESET ROLE;
 -- Simulate a settled index after bulk loading, without committing the fixture.
-SELECT gin_clean_pending_list('context.record_texts_search');
-ANALYZE context.records,context.record_texts,context.record_members,context.record_titles;
+SELECT gin_clean_pending_list('context.record_words_terms');
+ANALYZE context.records,context.record_words,context.record_members,context.record_titles;
 -- What it costs when a record becomes sensitive or ordinary again.
 \timing on
 SELECT context.rebuild_vocabulary();
@@ -53,7 +53,7 @@ DECLARE
     hits uuid[];
     start_time timestamptz;
     elapsed numeric;
-    idx regclass := 'context.record_texts_search'::regclass;
+    idx regclass := 'context.record_words_terms'::regclass;
     initial bigint;
 BEGIN
     IF cardinality(readable)<>visible THEN

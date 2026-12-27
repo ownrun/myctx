@@ -1,7 +1,8 @@
+use std::collections::HashMap;
+
 use url::{Url, form_urlencoded};
 
 const MAX_NESTING_DEPTH: usize = 8;
-const MAX_PARSE_CHARS: usize = 250_000;
 const MAX_INLINE_SCAN: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +66,6 @@ pub enum BlockNode {
 pub struct ParsedMarkdown {
     pub blocks: Vec<BlockNode>,
     pub headings: Vec<HeadingEntry>,
-    pub truncated: bool,
 }
 
 struct InlineScanState {
@@ -634,7 +634,7 @@ fn parse_inlines_inner(
     out
 }
 
-fn slugify_heading(text: &str, used: &mut Vec<(String, usize)>) -> String {
+fn slugify_heading(text: &str, used: &mut HashMap<String, usize>) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
     text.chars().for_each(|ch| {
@@ -648,11 +648,11 @@ fn slugify_heading(text: &str, used: &mut Vec<(String, usize)>) -> String {
     });
     let base = slug.trim_matches('-');
     let base = if base.is_empty() { "section" } else { base };
-    if let Some((_, count)) = used.iter_mut().find(|(k, _)| k == base) {
+    if let Some(count) = used.get_mut(base) {
         *count += 1;
         format!("{base}-{}", *count)
     } else {
-        used.push((base.to_string(), 1));
+        used.insert(base.to_string(), 1);
         base.to_string()
     }
 }
@@ -795,14 +795,9 @@ pub fn parse_markdown_with(
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
 ) -> ParsedMarkdown {
     let normalized = src.replace("\r\n", "\n").replace('\r', "\n");
-    let (bounded, truncated) = match normalized.char_indices().nth(MAX_PARSE_CHARS) {
-        Some((byte_idx, _)) => (&normalized[..byte_idx], true),
-        None => (normalized.as_str(), false),
-    };
-
-    let lines: Vec<&str> = bounded.split('\n').collect();
+    let lines: Vec<&str> = normalized.split('\n').collect();
     let mut headings = Vec::new();
-    let mut used_slugs = Vec::new();
+    let mut used_slugs = HashMap::new();
     let blocks = parse_blocks(
         &lines,
         0,
@@ -810,11 +805,7 @@ pub fn parse_markdown_with(
         &mut headings,
         &mut used_slugs,
     );
-    ParsedMarkdown {
-        blocks,
-        headings,
-        truncated,
-    }
+    ParsedMarkdown { blocks, headings }
 }
 
 fn parse_blocks(
@@ -822,7 +813,7 @@ fn parse_blocks(
     depth: usize,
     canonicalize_internal: Option<InternalLinkCanonicalizer>,
     headings: &mut Vec<HeadingEntry>,
-    used_slugs: &mut Vec<(String, usize)>,
+    used_slugs: &mut HashMap<String, usize>,
 ) -> Vec<BlockNode> {
     let mut blocks = Vec::new();
     if depth >= MAX_NESTING_DEPTH {
@@ -1178,12 +1169,16 @@ let x = 1;
     }
 
     #[test]
-    fn truncates_oversized_markdown_cleanly_at_utf8_boundary() {
-        // Multi-byte Unicode characters past MAX_PARSE_CHARS (250_000) must truncate without panic.
-        let oversized = "\u{00E9}".repeat(MAX_PARSE_CHARS + 50);
-        let parsed = parse_markdown(&oversized);
-        assert!(parsed.truncated);
-        assert!(!parsed.blocks.is_empty());
+    fn long_text_is_parsed_to_its_end() {
+        let text: String = (0..20_000)
+            .map(|n| format!("## Day {n}\n\nA quiet garden path, and a \u{e9}clair for tea.\n\n"))
+            .collect();
+        let parsed = parse_markdown(&text);
+        assert_eq!(parsed.blocks.len(), 40_000);
+        assert_eq!(
+            parsed.headings.last().map(|h| h.id.as_str()),
+            Some("day-19999")
+        );
     }
 
     #[test]

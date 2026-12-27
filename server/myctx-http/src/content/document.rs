@@ -276,7 +276,7 @@ async fn patch_api_content_document(
     let req = UpdateContentDocumentRequest::try_from(raw).map_err(unprocessable_entity)?;
     let validated = validate_update_document_request(req).map_err(unprocessable_entity)?;
     let tx_ctx = state.write_tx(session.user_id, validated.reason);
-    let params = detail_params(document_id, 0, DocumentBody::MAX_CHARS as i32, true);
+    let params = detail_params(document_id, 0, i32::MAX, true);
     let raw = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {

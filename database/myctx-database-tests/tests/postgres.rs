@@ -345,14 +345,14 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
         for (save, stemmed) in [
             (
                 "SELECT context.add_record('document', 'ana', 'Sheds')",
-                "SELECT t.search_tsv @@ 'shed' AND n.terms @@ 'shed'
-                 FROM context.records r JOIN context.record_texts t ON t.record_id = r.id
+                "SELECT t.terms @@ 'shed' AND n.terms @@ 'shed'
+                 FROM context.records r JOIN context.record_words t ON t.record_id = r.id
                  JOIN context.record_titles n ON n.record_id = r.id WHERE r.title = 'Sheds'",
             ),
             (
                 "SELECT context.save_record(id, 1, NULL, NULL, p_body => 'Garages')
                  FROM context.records WHERE title = 'Garage'",
-                "SELECT search_tsv @@ 'garag' FROM context.record_texts WHERE body = 'Garages'",
+                "SELECT w.terms @@ 'garag' FROM context.record_words w JOIN context.record_texts USING (record_id) WHERE body = 'Garages'",
             ),
             (
                 "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
