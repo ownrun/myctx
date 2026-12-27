@@ -132,7 +132,8 @@ flowchart LR
 
 - **Only an explicit Replace makes a new version of a file.** Every other upload is a new file, also
   when the name or the contents are the same.
-- Replace keeps the name. If the type changes, the ending follows.
+- Replace keeps the name and the description. If the type changes, the ending follows.
+- The description of a file is the only part of a version that can change without a new one.
 - Equal contents are stored once, as in [decision 0015](0015-shared-contents.md). Here versions 1 and 3
   share theirs.
 - A person sees what was current when they got access, and everything after that. For files it is so
@@ -160,9 +161,8 @@ find and when it must ask. It does not change how the record is stored.
 - Two things stay hidden, because there is nobody it could ask or the person chose it: what the person
   cannot see, and, if the person limited the assistant to selected documents or circles, everything
   else.
-- An assistant cannot read the row of a sensitive record. The database gives it only title, prefix, tags
-  and dates through one function, as for the names of secret files today. The change log, the history
-  and previews follow the same rule. Only the console can make a record ordinary again.
+- Finding and reading are [two layers](#28-access-rules) in the database. The text is not in the row
+  that an assistant finds. Only the console can make a record ordinary again.
 - An approval is for one version. **Always allow** ends when there is a new one, or when the title or
   text of the record changes.
 - Making a record sensitive deletes its vectors from outside models and its search aliases.
@@ -327,7 +327,7 @@ rights needed to read them differ. The picture shows the important columns, not 
 ```mermaid
 erDiagram
     accTitle: Tables for records, sharing, versions, chunks and contents
-    accDescr: All documents and files are rows of the table records, which holds title, text, place, sensitivity, archive and trash. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file points to stored contents. Pages and chunks belong to a version.
+    accDescr: All documents and files are rows of the table records, which holds title, place, sensitivity, archive and trash. People, circles and links belong to a record. A record has versions. The version of a document holds its text, the version of a file holds its description and points to stored contents. Pages and chunks belong to a version.
     records ||--o{ record_members : "shared with"
     records ||--o{ record_circles : "shared with"
     records ||--o{ record_links : "from and to"
@@ -339,7 +339,6 @@ erDiagram
         uuid id PK
         text kind "document or file"
         text title "or file name"
-        text body "or description"
         text space
         text prefix "such as Travel/2026"
         text tags
@@ -373,7 +372,7 @@ erDiagram
         text kind "same as the record"
         integer version "1, 2, 3"
         text title "document only"
-        text body "document only"
+        text body "or description of a file"
         text tags "document only, also dates"
         text checksum FK "file only"
         text external_uri "file only, link instead of contents"
@@ -409,6 +408,7 @@ erDiagram
 | `records.id` | Sharing, links, place, sensitivity, archive and trash belong to it. They apply to all versions |
 | `records.kind` | Decides which rights an assistant needs to read it without asking. Lists filter by it. It never changes, and the versions of a record must have the same one |
 | `records.title` | 300 characters for a document and 1024 for a file, as today |
+| `record_versions.body` | The text is only here, not in `records`. So finding a record never shows its text |
 | `records.revision` | Finds two people who save at once, also when no version is made |
 | `records.prefix` | The place in the space. Only for sorting, so nothing is decided by this name |
 | `record_versions.id` | One exact version. Pages, chunks and the approvals of assistants point to it. An approval ends with the next version |
@@ -424,7 +424,7 @@ Compared with today:
 | --- | --- |
 | `records` | `documents` with a new name, and a row for each file |
 | `record_members`, `record_circles`, `record_links` | The tables of documents with a new name |
-| `record_versions` | `file_versions`, and a row for each version of a document. Earlier texts are in the change log today. The name and description of a file move to `records` |
+| `record_versions` | `file_versions`, and a row for each version of a document. The current text is in `documents` today, and earlier texts are in the change log. The name of a file moves to `records` |
 | `record_pages` | `file_pages` with a new name |
 | `record_chunks` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
 | `blobs` | Stays as it is |
@@ -443,6 +443,22 @@ Compared with today:
 The roles of the database stay: the server works as `myctx_user`, and PostgreSQL checks each row.
 **The rules for people stay too**: read, write or owner, given to a person or through a circle. They
 now look at the record itself, also for a file.
+
+**There are two layers, and each is a set of tables.** PostgreSQL hides rows and not columns, so what
+may be found and what may be read cannot be in one row.
+
+| Layer | Tables | An assistant gets a row if |
+| --- | --- | --- |
+| Find | `records` with its links and tags, and the search index of titles | The person can see the record, and it is within the limits of the assistant |
+| Read | `record_versions`, `record_pages`, `record_chunks`, `blobs`, and the search index of texts | It can find the record, **and** it has the right for this kind, the record is not sensitive, and the version was not replaced before the person got access |
+
+- The rules of the second layer ask the first one, so a mistake in a query cannot skip it.
+- For people in the console, both layers show the same records.
+- A sensitive record is refused to every assistant in the second layer. An approved read goes through
+  one function, which checks the approval and logs the read, as for secret files today.
+- Finding needs `context:read`. A token that has only `vault:read` finds only files.
+
+What changes:
 
 | Rule | Today | New |
 | --- | --- | --- |
@@ -488,6 +504,10 @@ A file that becomes a record does not count as a document in the quota.
   chunks and the trash all point to one exact version, and each would need two columns for it.
 - **Turn a file into its own document when it is needed alone.** Needs no new access rules. But a
   file still cannot be on two documents, and a folder of scans becomes many empty documents.
+- **Title and text in one row, and a function that returns only the title.** Search would need no join.
+  But each query, view and preview must remember to use the function.
+- **A database role for each layer.** A forgotten row rule would then still be stopped. But one request
+  often needs both, and [decision 0016](0016-vault-entries-and-versions.md) works with one role.
 - **Attaching gives access.** Less to click, but adding a file to a shared document would show it
   to people nobody thought of, and access would depend on every document it is on.
 - **A table of folders.** A folder could be empty, and renaming it would change one row. But it is one
@@ -513,6 +533,7 @@ A file that becomes a record does not count as a document in the quota.
   database with real sharing before it is merged.
 - The order of locks in [decision 0018](0018-locking.md) becomes circle, records by ID, version. Actions
   on many records must follow it.
+- Search and previews need a join to get the text. The prototype measures it.
 - Every list, search and tool for documents must leave out files, or show them on purpose. One
   forgotten place fills a list of documents with files.
 - **Passwords that are encrypted in fields today become plain text** in the database and in its
