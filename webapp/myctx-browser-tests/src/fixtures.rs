@@ -355,6 +355,7 @@ pub fn content_file_view(
         version: 1,
         revision: 1,
         sensitive: false,
+        my_access: AclRole::Owner,
         filename: filename.into(),
         description: String::new(),
         mime_type: mime_type.into(),

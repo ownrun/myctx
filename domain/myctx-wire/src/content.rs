@@ -479,6 +479,8 @@ pub struct ContentFileView {
     pub version: i32,
     pub revision: i32,
     pub sensitive: bool,
+    /// Of the person for the file, which can differ from the document that it is on.
+    pub my_access: AclRole,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
@@ -538,12 +540,28 @@ pub struct UnsharedFileView {
     pub file: RecordRef,
     /// The person or circle can see the file already.
     pub shared: bool,
+    /// Without their own share they would no longer see it. Not so for an owner, or if a circle shows it too.
+    pub can_stop: bool,
 }
 
 /// The attached files that the person may share.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsharedFilesResponse {
     pub files: Vec<UnsharedFileView>,
+}
+
+/// A file on a document, or the document with its former secret fields, that the person owns. It can be archived,
+/// moved, deleted or made sensitive together with the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedRecordView {
+    #[serde(flatten)]
+    pub record: RecordRef,
+    pub kind: RecordKind,
+    pub archived: bool,
+    /// The titles of the other documents that it is on and that the person can see.
+    pub also_on: Vec<String>,
+    /// The other people and the circles that it is shared with.
+    pub shared_with: Vec<String>,
 }
 
 /// Share records with one person (`member` and `role`) or one circle (`circle` and `access`), all or none.

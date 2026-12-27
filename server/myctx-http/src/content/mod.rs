@@ -53,6 +53,7 @@ fn file_view(f: FileRow) -> Option<ContentFileView> {
         version: contents.version,
         revision: f.revision,
         sensitive: f.sensitive,
+        my_access: f.my_access,
         filename: f.filename,
         size_bytes: contents.size_bytes(),
         downloadable,

@@ -387,6 +387,7 @@ mod tests {
             version_id: VersionUuid::now_v7(),
             version,
             revision: version,
+            my_access: myctx_types::AclRole::Owner,
             sensitive: false,
             id: RecordUuid::from_non_nil(Uuid::from_u128(id))?,
             filename: format!("file-{id}.pdf"),

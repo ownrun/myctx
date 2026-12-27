@@ -209,12 +209,12 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(
         json_arr(&offer, "files")?
             .iter()
-            .map(|file| (&file["id"], &file["shared"]))
+            .map(|file| (&file["id"], &file["shared"], &file["can_stop"]))
             .collect::<Vec<_>>(),
         [
-            (&json!(policy), &json!(false)),
-            (&json!(codes), &json!(false)),
-            (&json!(shown), &json!(true))
+            (&json!(policy), &json!(false), &json!(false)),
+            (&json!(codes), &json!(false), &json!(false)),
+            (&json!(shown), &json!(true), &json!(true))
         ]
     );
     alice
@@ -223,6 +223,24 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     // Bob cannot share them, so nothing is offered to him.
     let offer = bob.get_json(&unshared("circle=family")).await?;
     assert_eq!(offer["files"], json!([]));
+
+    // What can change with the document says where else it is and who else sees it, also only to its owner.
+    let other = add(env, RecordKind::Document, "Claims").await?;
+    let link = json!({ "to_id": shown, "relation": "attachment" });
+    alice
+        .post_json(&format!("{}/links", path(other)), link, StatusCode::OK)
+        .await?;
+    let attached = format!("{}/attached", path(document));
+    let own = alice.get_json(&attached).await?;
+    assert_eq!(own.as_array().map(Vec::len), Some(3), "{own}");
+    assert_eq!(
+        own[2],
+        json!({
+            "id": shown, "title": "c-shown.txt", "sensitive": false, "kind": "file", "archived": false,
+            "also_on": ["Claims"], "shared_with": [env.bob_role]
+        })
+    );
+    assert_eq!(bob.get_json(&attached).await?, json!([]));
 
     // All or none.
     let mut share = json!({ "ids": files, "member": env.bob_role, "role": "read" });

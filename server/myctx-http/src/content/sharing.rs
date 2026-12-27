@@ -7,14 +7,15 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use myctx_store::documents::load_file_counts;
 use myctx_store::sharing::{
-    ShareWith, UnshareWith, files_to_share, share_records, shared_with, unshare_records,
+    ShareWith, UnshareWith, files_to_share, own_attached, share_records, shared_with,
+    unshare_records,
 };
 use myctx_types::{CircleAccess, MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use myctx_wire::OkResponse;
 
 use super::dto::{
-    ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse, UnshareRecordsRequest,
-    UnsharedFileView, UnsharedFilesQuery, UnsharedFilesResponse,
+    AttachedRecordView, ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse,
+    UnshareRecordsRequest, UnsharedFileView, UnsharedFilesQuery, UnsharedFilesResponse,
 };
 use super::mutations::reason_or_default;
 use super::parsing::{DEFAULT_PAGE_SIZE, MAX_DOCUMENTS_OFFSET, MAX_DOCUMENTS_PAGE_SIZE};
@@ -38,6 +39,7 @@ pub fn router() -> ConsoleRouter {
             "/api/content/records/{id}/unshared-files",
             get(get_unshared_files),
         )
+        .route("/api/content/records/{id}/attached", get(get_attached))
 }
 
 async fn get_shared_records(
@@ -100,12 +102,39 @@ async fn get_unshared_files(
     Ok(no_cache_json(&UnsharedFilesResponse {
         files: files
             .into_iter()
-            .map(|(file, shared)| UnsharedFileView {
-                file: record_ref(file),
-                shared,
+            .map(|found| UnsharedFileView {
+                file: record_ref(found.file),
+                shared: found.shared,
+                can_stop: found.can_stop,
             })
             .collect(),
     }))
+}
+
+async fn get_attached(
+    State(state): State<Arc<ConsoleState>>,
+    Path(raw_id): Path<String>,
+    Session(session): Session,
+) -> ApiResult {
+    let id = parse_document_id(&raw_id)?;
+    let found = state
+        .pools
+        .with_user_tx(&state.read_tx(session.user_id), move |tx| {
+            Box::pin(own_attached(tx, id))
+        })
+        .await?;
+    Ok(no_cache_json(
+        &found
+            .into_iter()
+            .map(|found| AttachedRecordView {
+                record: record_ref(found.record),
+                kind: found.kind,
+                archived: found.archived,
+                also_on: found.also_on,
+                shared_with: found.shared_with,
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 async fn share(

@@ -24,6 +24,7 @@ fn sample_file(
         version_id: VersionUuid::now_v7(),
         version: 1,
         revision: 1,
+        my_access: myctx_types::AclRole::Owner,
         sensitive: false,
         id: file_id(id)?,
         filename: filename.to_string(),

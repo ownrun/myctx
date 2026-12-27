@@ -94,15 +94,24 @@ pub(crate) async fn with_attached<R: From<i32>>(
     Ok(found)
 }
 
-/// The attached files of a document that the caller can share, and whether the person or circle has each already.
+/// An attached file that the caller can share.
+#[derive(Debug, Clone)]
+pub struct FileToShare {
+    pub file: RecordName,
+    /// The person or circle has it already.
+    pub shared: bool,
+    /// It would be hidden from them without their own share. Not from an owner, or if a circle shows it too.
+    pub can_stop: bool,
+}
+
 pub async fn files_to_share(
     tx: &mut Transaction<'_, Postgres>,
     document: RecordUuid,
     member: Option<&Username>,
     circle: Option<&CircleName>,
-) -> Result<Vec<(RecordName, bool)>, AppError> {
+) -> Result<Vec<FileToShare>, AppError> {
     sqlx::query(
-        "SELECT r.id, r.title, r.sensitive, f.shared
+        "SELECT r.id, r.title, r.sensitive, f.shared, f.can_stop
          FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
          JOIN context.records r ON r.id = f.record_id
          ORDER BY lower(r.title), r.id",
@@ -115,12 +124,69 @@ pub async fn files_to_share(
     .map_err(AppError::from_sqlx)?
     .into_iter()
     .map(|row| {
-        let file = RecordName {
-            id: row.entity_uuid("id")?,
-            title: row.get("title"),
-            sensitive: row.get("sensitive"),
-        };
-        Ok((file, row.get("shared")))
+        Ok(FileToShare {
+            file: RecordName {
+                id: row.entity_uuid("id")?,
+                title: row.get("title"),
+                sensitive: row.get("sensitive"),
+            },
+            shared: row.get("shared"),
+            can_stop: row.get("can_stop"),
+        })
+    })
+    .collect()
+}
+
+/// What can change together with a document: its files, and the document with its former secret fields.
+#[derive(Debug, Clone)]
+pub struct AttachedRecord {
+    pub record: RecordName,
+    pub kind: RecordKind,
+    pub archived: bool,
+    /// The titles of the other documents it is attached to, as far as the caller can see them.
+    pub also_on: Vec<String>,
+    /// The other people and the circles that it is shared with.
+    pub shared_with: Vec<String>,
+}
+
+/// Only those that the caller owns, as [`with_attached`] accepts them.
+pub async fn own_attached(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+) -> Result<Vec<AttachedRecord>, AppError> {
+    sqlx::query(
+        "SELECT r.id, r.kind, r.title, r.sensitive, r.archived_at IS NOT NULL AS archived,
+                ARRAY(SELECT d.title::text FROM context.record_links o JOIN context.records d ON d.id = o.from_id
+                      WHERE o.to_id = r.id AND o.relation = 'attachment' AND d.id <> $1
+                      ORDER BY lower(d.title), d.id) AS also_on,
+                ARRAY(SELECT u.username::text FROM context.record_members m
+                      JOIN context.user_directory u ON u.id = m.user_id
+                      WHERE m.record_id = r.id AND m.user_id <> context.acting_user_id() ORDER BY 1)
+                || ARRAY(SELECT c.circle::text FROM context.record_circles c
+                         WHERE c.record_id = r.id ORDER BY 1) AS shared_with
+         FROM context.records r
+         WHERE context.my_record_access(r.id) = 3 AND r.id IN (
+           SELECT l.to_id FROM context.record_links l
+           WHERE l.from_id = $1 AND l.relation IN ('attachment', 'secret_fields'))
+         ORDER BY lower(r.title), r.id",
+    )
+    .bind(document.as_uuid())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        Ok(AttachedRecord {
+            record: RecordName {
+                id: row.entity_uuid("id")?,
+                title: row.get("title"),
+                sensitive: row.get("sensitive"),
+            },
+            kind: row.validated("kind")?,
+            archived: row.get("archived"),
+            also_on: row.get("also_on"),
+            shared_with: row.get("shared_with"),
+        })
     })
     .collect()
 }
@@ -134,8 +200,8 @@ pub(crate) async fn files_not_shared(
     Ok(files_to_share(tx, document, member, circle)
         .await?
         .into_iter()
-        .filter(|(_, shared)| !shared)
-        .map(|(file, _)| file)
+        .filter(|found| !found.shared)
+        .map(|found| found.file)
         .collect())
 }
 
