@@ -277,6 +277,10 @@ BEGIN
      AND context.my_record_access(NEW.record_id) < 3 THEN
     RAISE EXCEPTION 'permission denied: only an owner can share record %', NEW.record_id
       USING ERRCODE = '42501', DETAIL = 'owner_access_required';
+  -- It can also have become sensitive during the wait.
+  ELSIF pg_trigger_depth() = 1 AND NOT context.is_operator() AND NOT context.may_change(NEW.record_id) THEN
+    RAISE EXCEPTION 'permission denied: only a person can share record %', NEW.record_id
+      USING ERRCODE = '42501', DETAIL = 'person_required';
   END IF;
   RETURN NEW;
 END;
