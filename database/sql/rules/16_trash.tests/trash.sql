@@ -132,6 +132,8 @@ BEGIN
   END LOOP;
   PERFORM pg_temp.act('t_dad');
   ASSERT EXISTS (SELECT FROM context.records WHERE id = file), 'the file went too';
+  ASSERT pg_temp.refused(format('SELECT context.add_record(''file'', ''t_home'', ''late.pdf'', p_mime => ''application/pdf'', p_checksum => %L, p_attach_to => %L)',
+    (SELECT checksum FROM context.record_versions WHERE record_id = file), doc)), 'an upload that ends late';
   RESET ROLE;
   ASSERT (SELECT array_agg(record_id) FROM context.record_grants) = ARRAY[file], 'approvals of the record';
   ASSERT (SELECT count(*) FROM mcp.file_links) = 2, 'links to the record';
