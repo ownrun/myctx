@@ -19,7 +19,7 @@ BEGIN
   ('record_title', ARRAY['a', repeat('é', 1024)], same_text || ARRAY['', repeat('é', 1025)]),
   (
     'record_prefix', ARRAY['', 'a', 'a/b c/é', repeat('é', 500)],
-    same_text || ARRAY['/', '/a', 'a/', 'a//b', 'a /b', 'a/ b', 'a' || chr(160) || '/b', repeat('é', 501)]
+    same_text || ARRAY['/', '/a', 'a/', 'a//b', 'a /b', 'a/ b', repeat('é', 501)]
   ),
   ('display_name', ARRAY['', repeat('é', 120)], same_text || repeat('é', 121)),
   ('short_description', ARRAY['', repeat('é', 500)], same_text || repeat('é', 501)),

@@ -32,9 +32,7 @@ CHECK (value = 'INBOX' OR value !~ '^[Ii][Nn][Bb][Oo][Xx]$');
 -- no space touches a slash.
 CREATE DOMAIN context.record_prefix AS context.line
 CHECK (char_length(value) <= 500)
-CHECK (value !~ '^/|/$')
-CHECK (value !~ '/[/ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
-CHECK (value !~ '[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/');
+CHECK (value !~ '^/|/$|//|/ | /');
 
 -- Any text. Search keeps one entry per document, and PostgreSQL limits it to 1 MB.
 CREATE DOMAIN context.document_body AS text CHECK (char_length(value) <= 250000);

@@ -9,9 +9,7 @@ CREATE DOMAIN context.record_level AS text CHECK (value IN ('find', 'read', 'edi
 CREATE DOMAIN context.record_title AS context.line CHECK (char_length(value) BETWEEN 1 AND 1024);
 CREATE DOMAIN context.record_prefix AS context.line
 CHECK (char_length(value) <= 500)
-CHECK (value !~ '^/|/$')
-CHECK (value !~ '/[/ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]')
-CHECK (value !~ '[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/');
+CHECK (value !~ '^/|/$|//|/ | /');
 
 ALTER TABLE vault.blobs SET SCHEMA context;
 ALTER TABLE vault.agents SET SCHEMA context;

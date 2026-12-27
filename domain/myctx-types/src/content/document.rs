@@ -96,11 +96,13 @@ pub enum RecordPrefixError {
     TooLong { max: usize, actual: usize },
     #[error("prefix must not contain control characters")]
     ControlCharacters,
+    #[error("prefix must not have an empty part or a space beside a slash")]
+    EmptyPart,
 }
 
 /// The place of a record in its space, such as `Travel/2026`. Empty if it has none.
 #[nutype(
-    sanitize(with = without_empty_parts),
+    sanitize(with = without_empty_parts, trim),
     validate(with = RecordPrefix::validate, error = RecordPrefixError),
     default = "",
     derive(
@@ -144,6 +146,15 @@ impl RecordPrefix {
         }
         if s.chars().any(char::is_control) {
             return Err(RecordPrefixError::ControlCharacters);
+        }
+        // Never true after the clean-up. It tells dbtype-lint what the clean-up leaves.
+        if s.starts_with('/')
+            || s.ends_with('/')
+            || s.contains("//")
+            || s.contains(" /")
+            || s.contains("/ ")
+        {
+            return Err(RecordPrefixError::EmptyPart);
         }
         Ok(())
     }
