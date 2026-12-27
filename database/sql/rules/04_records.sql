@@ -372,6 +372,28 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
   WHERE record_id = p_id AND replaced_at IS NULL RETURNING version
 $$;
 
+-- Refuse a record that the caller may not add to a space. An upload also asks this before it stores any bytes.
+CREATE FUNCTION context.check_may_add(p_kind text, p_space text, p_attached boolean) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  -- An assistant limited to a selection can only add files to a document in it.
+  IF context.is_assistant() AND (
+    context.my_level(p_kind) < 3 OR NOT p_attached AND NOT context.agent_allows_circle(NULL::text)
+  ) THEN
+    RAISE EXCEPTION 'permission denied: this assistant cannot add a %', p_kind
+      USING ERRCODE = '42501', DETAIL = 'assistant_cannot_add';
+  END IF;
+  IF NOT coalesce(
+    context.my_level(p_kind) >= 3
+    AND (p_space = context.acting_user() OR context.my_circle_access(p_space) >= 2 AND context.agent_allows_circle(p_space)),
+    false)
+  THEN
+    RAISE EXCEPTION 'permission denied: cannot add a % in this space', p_kind USING ERRCODE = '42501';
+  END IF;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION context.check_may_add(text, text, boolean) TO myctx_user;
+
 -- Add a document or a file. A file has contents that add_blob recorded, a link to another system or both.
 -- p_version is the ID of the first version, which an upload reserves before. p_attach_to is the document that
 -- the file belongs to. Returns the ID of the record, or NULL if another active one already has the import key.
@@ -399,19 +421,9 @@ BEGIN
       RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
     END IF;
   END IF;
-  -- An assistant limited to a selection can only add files to a document in it.
-  IF context.is_assistant() AND (
-    context.my_level(p_kind) < 3 OR p_attach_to IS NULL AND NOT context.agent_allows_circle(NULL::text)
-  ) THEN
-    RAISE EXCEPTION 'permission denied: this assistant cannot add a %', p_kind
-      USING ERRCODE = '42501', DETAIL = 'assistant_cannot_add';
-  END IF;
-  IF NOT coalesce(
-    context.my_level(p_kind) >= 3
-    AND (p_space = context.acting_user() OR context.my_circle_access(p_space) >= 2 AND context.agent_allows_circle(p_space))
-    AND (NOT p_sensitive OR NOT context.is_assistant() OR doc.sensitive), false)
-  THEN
-    RAISE EXCEPTION 'permission denied: cannot add a % in this space', p_kind USING ERRCODE = '42501';
+  PERFORM context.check_may_add(p_kind, p_space, p_attach_to IS NOT NULL);
+  IF p_sensitive AND context.is_assistant() AND doc.sensitive IS NOT TRUE THEN
+    RAISE EXCEPTION 'permission denied: cannot add a sensitive %', p_kind USING ERRCODE = '42501';
   END IF;
 
   INSERT INTO context.records (kind, space, prefix, title, tags, sensitive, starts_on, ends_on, external_key)

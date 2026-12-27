@@ -52,7 +52,11 @@ impl PlaceRequest {
         self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<UploadPlace, AppError> {
-        let caller = require_file_scope(tx).await?;
+        let new_file = self
+            .replace_file_id
+            .is_none()
+            .then_some((self.space.as_ref(), self.attach_to.is_some()));
+        let caller = require_uploader(tx, new_file).await?;
         if let Some(file) = self.replace_file_id {
             if self.attach_to.is_some() || self.space.is_some() || self.prefix.is_some() {
                 return Err(AppError::BadRequest(
@@ -118,19 +122,23 @@ impl UploadPlace {
         pools
             .with_user_tx(ctx, move |tx| {
                 Box::pin(async move {
-                    require_file_scope(tx).await?;
+                    let new_file = match &place {
+                        Self::New {
+                            space, attach_to, ..
+                        } => Some((space.as_ref(), attach_to.is_some())),
+                        Self::Replace { .. } => None,
+                    };
+                    require_uploader(tx, new_file).await?;
                     match place {
                         Self::New {
                             attach_to: Some(document),
                             ..
-                        } => require_edit(tx, document, RecordKind::Document).await?,
-                        Self::New { .. } => return Ok(()),
-                        Self::Replace { version } => {
-                            file_to_replace(tx, version).await?;
-                            return Ok(());
-                        }
-                    };
-                    Ok(())
+                        } => require_edit(tx, document, RecordKind::Document)
+                            .await
+                            .map(drop),
+                        Self::New { .. } => Ok(()),
+                        Self::Replace { version } => file_to_replace(tx, version).await.map(drop),
+                    }
                 })
             })
             .await
@@ -155,11 +163,21 @@ struct Uploader {
     is_assistant: bool,
 }
 
-async fn require_file_scope(tx: &mut Transaction<'_, Postgres>) -> Result<Uploader, AppError> {
+/// Checked before any bytes are stored. `new_file` is the space of a new file and whether it goes to a document.
+async fn require_uploader(
+    tx: &mut Transaction<'_, Postgres>,
+    new_file: Option<(Option<&SpaceName>, bool)>,
+) -> Result<Uploader, AppError> {
+    let (space, attached) = new_file.unwrap_or_default();
     let caller: Uploader = sqlx::query_as(
-        "SELECT context.has_scope('vault:write') AS may_upload, coalesce(context.acting_user(), '') AS personal_space,
-                context.is_assistant() AS is_assistant",
+        "SELECT s.may_upload, coalesce(context.acting_user(), '') AS personal_space, context.is_assistant() AS is_assistant,
+                CASE WHEN s.may_upload AND $3
+                  THEN context.check_may_add('file', coalesce($1, context.acting_user()), $2) END
+         FROM (SELECT context.has_scope('vault:write') AS may_upload) s",
     )
+    .bind(space.map(SpaceName::as_str))
+    .bind(attached)
+    .bind(new_file.is_some())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
