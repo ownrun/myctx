@@ -52,7 +52,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use upload::{
     CommitUploadParams, DirectUploadRequest, ReplaceMissingBehavior, UploadDestination,
     UploadedFileResult, commit_staged_upload, commit_staged_upload_with_file_id,
-    store_direct_upload, store_direct_upload_with_registry,
+    store_direct_upload,
 };
 
 /// Holds capacity until the transfer finishes or is cancelled.

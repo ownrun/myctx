@@ -1,3 +1,5 @@
+use std::io::ErrorKind;
+
 use anyhow::{Context as _, Result};
 use myctx_types::blob::BoxFuture;
 use rustix::fs::FileType;
@@ -11,7 +13,7 @@ use crate::encrypted_store::{
     EnvelopeVersion, KeyEnvelopeBackend, ListedGenerations, VersionedEnvelope,
     classify_gen_envelope_filename, parse_gen_envelope_filename,
 };
-use crate::safe_fs::{SafeDir, StoreLockGuard, StoreLockHandle, StoreLockMode, WeakStoreLock};
+use crate::safe_fs::SafeDir;
 
 /// [`KeyEnvelopeBackend`] implementation backed by `<blob_dir>/keys/` via [`SafeDir`].
 ///
@@ -20,50 +22,15 @@ use crate::safe_fs::{SafeDir, StoreLockGuard, StoreLockHandle, StoreLockMode, We
 #[derive(Clone, Debug)]
 pub struct LocalKeyEnvelopeBackend {
     keys_dir: SafeDir,
-    lock_ref: Option<WeakStoreLock>,
 }
 
 impl LocalKeyEnvelopeBackend {
     pub fn new(keys_dir: SafeDir) -> Self {
-        Self {
-            keys_dir,
-            lock_ref: None,
-        }
-    }
-
-    /// Construct a `LocalKeyEnvelopeBackend` bound to an active exclusive [`StoreLockGuard`].
-    ///
-    /// Does not keep the lock alive while idle (holds a weak reference), and upgrades to a strong
-    /// [`StoreLockHandle`] inside every blocking mutation closure so async cancellation cannot
-    /// release the flock before an in-flight filesystem mutation completes.
-    pub fn with_lock(keys_dir: SafeDir, lock: &StoreLockGuard) -> Self {
-        Self {
-            keys_dir,
-            lock_ref: Some(lock.downgrade()),
-        }
+        Self { keys_dir }
     }
 
     pub fn keys_dir(&self) -> &SafeDir {
         &self.keys_dir
-    }
-
-    fn upgrade_lock_if_bound(&self) -> Result<Option<StoreLockHandle>> {
-        let Some(ref weak) = self.lock_ref else {
-            return Ok(None);
-        };
-        if weak.mode() != StoreLockMode::Exclusive {
-            anyhow::bail!(
-                "key envelope mutation on store {:?} requires an exclusive maintenance lock",
-                weak.store_name()
-            );
-        }
-        let handle = weak.upgrade().ok_or_else(|| {
-            anyhow::anyhow!(
-                "exclusive maintenance lock for store {:?} was released before key envelope mutation",
-                weak.store_name()
-            )
-        })?;
-        Ok(Some(handle))
     }
 
     fn read_envelope_sync(&self, gen_id: u32) -> Result<VersionedEnvelope> {
@@ -154,10 +121,8 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                     payload.len()
                 );
             }
-            let lock_handle = this.upgrade_lock_if_bound()?;
             let keys_dir = this.keys_dir.clone();
             tokio::task::spawn_blocking(move || -> Result<EnvelopeVersion> {
-                let _lock = lock_handle;
                 let final_name = format!("gen-{gen_id}.age");
                 let tmp_name = format!(".gen-{gen_id}.age.init-{}", Uuid::now_v7());
                 let _ = keys_dir
@@ -197,39 +162,48 @@ impl KeyEnvelopeBackend for LocalKeyEnvelopeBackend {
                     payload.len()
                 );
             }
-            let lock_handle = this.upgrade_lock_if_bound()?;
             tokio::task::spawn_blocking(move || -> Result<EnvelopeVersion> {
-                let _lock = lock_handle;
-                let current = this.read_envelope_sync(gen_id)?;
-                if !bool::from(
-                    current
-                        .version
-                        .as_str()
-                        .as_bytes()
-                        .ct_eq(expected_sha.as_bytes()),
-                ) {
-                    anyhow::bail!(
+                let final_name = format!("gen-{gen_id}.age");
+                // Only one command can create this file, so the check and the rename belong together.
+                let tmp_name = format!(".gen-{gen_id}.age.rewrap");
+                let keys_dir = &this.keys_dir;
+                let check = || {
+                    let current = this.read_envelope_sync(gen_id)?;
+                    anyhow::ensure!(
+                        bool::from(
+                            current
+                                .version
+                                .as_str()
+                                .as_bytes()
+                                .ct_eq(expected_sha.as_bytes())
+                        ),
                         "CAS mismatch replacing generation {gen_id} envelope {}: expected SHA-256 \
-                         {}, observed {}",
-                        this.keys_dir
-                            .path()
-                            .join(format!("gen-{gen_id}.age"))
-                            .display(),
-                        expected_sha,
+                         {expected_sha}, observed {}",
+                        keys_dir.path().join(&final_name).display(),
                         current.version.as_str()
                     );
-                }
-
-                let final_name = format!("gen-{gen_id}.age");
-                let tmp_name = format!(".gen-{gen_id}.age.rewrap-{}", Uuid::now_v7());
-                this.keys_dir
-                    .write_and_replace_atomic_0600(&tmp_name, &final_name, &payload)
-                    .with_context(|| {
+                    Ok(())
+                };
+                if let Err(err) =
+                    keys_dir.write_and_replace_atomic_0600(&tmp_name, &final_name, &payload, check)
+                {
+                    let running = err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == ErrorKind::AlreadyExists);
+                    return Err(err.context(if running {
+                        format!(
+                            "another command is replacing generation {gen_id}, or one stopped halfway. \
+                             The current key has not changed. If no command is running, delete {} and \
+                             try again",
+                            keys_dir.path().join(&tmp_name).display()
+                        )
+                    } else {
                         format!(
                             "failed replacing generation {gen_id} envelope {}",
-                            this.keys_dir.path().join(&final_name).display()
+                            keys_dir.path().join(&final_name).display()
                         )
-                    })?;
+                    }));
+                }
 
                 let new_sha = encode_hex_lower(&Sha256::digest(&payload));
                 Ok(EnvelopeVersion::LocalSha256(new_sha))

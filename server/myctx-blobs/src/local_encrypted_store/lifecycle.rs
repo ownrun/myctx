@@ -21,8 +21,7 @@ use crate::layout::{
     check_local_plaintext_no_encrypted_artifacts,
 };
 use crate::safe_fs::{
-    DEFAULT_LOCK_TIMEOUT, PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockMode,
-    acquire_store_lock, create_root_dir_0700_and_sync_parent,
+    PublishMethod, SafeDir, SafeEntryGuard, create_root_dir_0700_and_sync_parent,
     open_or_create_root_dir_and_sync_parent, sync_fd, validate_opened_local_store_dirfd_overlaps,
 };
 
@@ -84,10 +83,9 @@ pub struct LocalQualifyReport {
 /// 2. Open existing `<blob_dir>` (without modifying permissions) or create `<blob_dir>` (`0700`,
 ///    syncing parents), then validate the pinned [`SafeDir`] and its ancestor `(st_dev, st_ino)`
 ///    identities against `sibling_local_roots` BEFORE creating subdirectories or publishing artifacts.
-/// 3. Enforce `0700` on the validated `SafeDir`, create `keys/`, `blobs/`, `.tmp/` (`0700`), and
-///    `.maintenance.lock` (`0600`), then acquire exclusive `.maintenance.lock`.
-/// 4. Under exclusive lock, recheck preconditions: fail closed if `sha256`, `.myctx-store`,
-///    or `keys/gen-1.age` already exists (NEVER overwrites or regenerates, even with `--force`).
+/// 3. Enforce `0700` on the validated `SafeDir`, create `keys/`, `blobs/` and `.tmp/` (`0700`).
+/// 4. Recheck preconditions: fail closed if `sha256`, `.myctx-store`, or `keys/gen-1.age` already
+///    exists (NEVER overwrites or regenerates, even with `--force`).
 /// 5. Commit step A: publish `keys/gen-1.age` atomically (`EEXIST` fails closed).
 /// 6. Commit step B: publish `.myctx-store` atomically LAST (commit point).
 pub async fn init_local_encrypted_store(
@@ -102,7 +100,7 @@ pub async fn init_local_encrypted_store(
     let mut opened_root = open_or_create_root_dir_and_sync_parent(root)?;
 
     // Post-open Stage 2 overlap check on the pinned `root_dir` descriptor BEFORE chmod or
-    // creating any store subdirectories, lock file, `keys/gen-1.age`, or `.myctx-store`.
+    // creating any store subdirectories, `keys/gen-1.age`, or `.myctx-store`.
     if let Err(err) = validate_opened_local_store_dirfd_overlaps(
         store_name,
         &opened_root.dir,
@@ -129,18 +127,9 @@ pub async fn init_local_encrypted_store(
     let _blobs_dir = root_dir.ensure_child_dir_0700("blobs")?;
     let _tmp_dir = root_dir.ensure_child_dir_0700(".tmp")?;
 
-    let lock = acquire_store_lock(
-        &root_dir,
-        store_name,
-        StoreLockMode::Exclusive,
-        DEFAULT_LOCK_TIMEOUT,
-        true,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("keys init failed acquiring exclusive lock: {e}"))?;
     root_dir.sync()?;
 
-    // Recheck all preconditions under exclusive lock.
+    // For a clear message. Of two commands at once, only one can publish the files below.
     if root_dir.child_exists_lstat("sha256")? {
         anyhow::bail!(
             "refusing to initialize encrypted local store {:?} at {}: plaintext sha256 entry exists",
@@ -171,7 +160,7 @@ pub async fn init_local_encrypted_store(
     }
 
     // Commit step A: `keys/gen-1.age` first.
-    let backend = LocalKeyEnvelopeBackend::with_lock(keys_dir, &lock);
+    let backend = LocalKeyEnvelopeBackend::new(keys_dir);
     let _ = backend
         .create_envelope_exclusive(1, gen1_envelope_bytes)
         .await
@@ -197,10 +186,10 @@ pub async fn init_local_encrypted_store(
 }
 
 /// Recover an interrupted `keys init` (envelope-only root) or inspect an already-initialized root
-/// under exclusive `.maintenance.lock` (RFC 0008 Section 5.5).
+/// (RFC 0008 Section 5.5).
 ///
 /// Validates the pinned target [`SafeDir`] against `sibling_local_roots` before touching
-/// subdirectories, lock files, or `.myctx-store`, then uses
+/// subdirectories or `.myctx-store`, then uses
 /// [`decrypt_gen_kek_envelope_bootstrap`] to recover `store_id` and recompute the generation 1
 /// SHA-256 commitment from `keys/gen-1.age`:
 /// - If `.myctx-store` is missing, atomically commits it with `envelope.store_id`.
@@ -221,7 +210,7 @@ pub async fn recover_existing_local_encrypted_store(
         )
     })?;
     // Post-open Stage 2 overlap check on the pinned `root_dir` descriptor BEFORE touching
-    // subdirectories, `.maintenance.lock`, or `.myctx-store`.
+    // subdirectories or `.myctx-store`.
     validate_opened_local_store_dirfd_overlaps(store_name, &root_dir, sibling_local_roots)
         .with_context(|| {
             format!(
@@ -240,16 +229,6 @@ pub async fn recover_existing_local_encrypted_store(
     })?;
     let _blobs_dir = root_dir.ensure_child_dir_0700("blobs")?;
     let _tmp_dir = root_dir.ensure_child_dir_0700(".tmp")?;
-
-    let _lock = acquire_store_lock(
-        &root_dir,
-        store_name,
-        StoreLockMode::Exclusive,
-        DEFAULT_LOCK_TIMEOUT,
-        true,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("keys init --recover-existing failed acquiring lock: {e}"))?;
 
     if root_dir.child_exists_lstat("sha256")? {
         anyhow::bail!(
@@ -308,7 +287,7 @@ pub async fn recover_existing_local_encrypted_store(
 /// Strictly read-only inspection of a `LocalEncrypted` store's `keys/gen-<gen_id>.age` envelope
 /// and optional `.myctx-store` marker (RFC 0008 Section 5.5).
 ///
-/// Never mutates disk or creates lock files. If `.myctx-store` is present, asserts
+/// Never mutates disk. If `.myctx-store` is present, asserts
 /// `marker.store_id == envelope.store_id`.
 pub async fn inspect_local_encrypted_store(
     root: &Path,
@@ -350,12 +329,12 @@ pub async fn inspect_local_encrypted_store(
 }
 
 /// Open a [`LocalKeyEnvelopeBackend`] for maintenance (`keys rewrap`, `keys rotate-gen --init-only`)
-/// after validating `.myctx-store` and acquiring the exclusive `.maintenance.lock`.
-pub async fn open_local_key_envelope_backend_for_maintenance(
+/// after validating `.myctx-store`.
+pub fn open_local_key_envelope_backend_for_maintenance(
     root: &Path,
     store_name: &StoreName,
     expected_store_id: StoreId,
-) -> Result<(LocalKeyEnvelopeBackend, StoreLockGuard)> {
+) -> Result<LocalKeyEnvelopeBackend> {
     let (root_dir, _marker) = open_verified_local_root(
         root,
         store_name,
@@ -370,16 +349,7 @@ pub async fn open_local_key_envelope_backend_for_maintenance(
     let keys_dir = root_dir.open_child_dir("keys", true).with_context(|| {
         format!("failed opening 0700 keys/ in local encrypted store {store_name:?}")
     })?;
-    let lock = acquire_store_lock(
-        &root_dir,
-        store_name,
-        StoreLockMode::Exclusive,
-        DEFAULT_LOCK_TIMEOUT,
-        false,
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("failed acquiring exclusive maintenance lock: {e}"))?;
-    Ok((LocalKeyEnvelopeBackend::with_lock(keys_dir, &lock), lock))
+    Ok(LocalKeyEnvelopeBackend::new(keys_dir))
 }
 
 fn probe_publish_between(src_dir: &SafeDir, dst_dir: &SafeDir, label: &str) -> LocalQualifyCheck {
@@ -600,48 +570,7 @@ pub fn run_local_filesystem_qualification(
         symlink_check,
     ));
 
-    // 3. Advisory flock (try_lock / try_lock_shared) across independent fds
-    let lock_check = (|| -> Result<String> {
-        let lock_name = "probe.lock";
-        let f1 = probe_dir.open_or_create_lock_file_0600(lock_name)?;
-        let mut g_lock = SafeEntryGuard::file(probe_dir.clone(), lock_name.to_string());
-        let f2 = probe_dir.open_existing_lock_file(lock_name, true)?;
-        let f3 = probe_dir.open_existing_lock_file(lock_name, false)?;
-
-        f1.try_lock_shared()
-            .map_err(|e| anyhow::anyhow!("f1 try_lock_shared failed: {e:?}"))?;
-        f3.try_lock_shared()
-            .map_err(|e| anyhow::anyhow!("concurrent f3 try_lock_shared failed: {e:?}"))?;
-        match f2.try_lock() {
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            other => {
-                anyhow::bail!(
-                    "expected WouldBlock for exclusive lock while shared held, got {other:?}"
-                )
-            }
-        }
-        drop(f1);
-        drop(f3);
-        f2.try_lock()
-            .map_err(|e| anyhow::anyhow!("f2 try_lock failed after shared release: {e:?}"))?;
-        let f4 = probe_dir.open_existing_lock_file(lock_name, false)?;
-        match f4.try_lock_shared() {
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            other => {
-                anyhow::bail!(
-                    "expected WouldBlock for shared lock while exclusive held, got {other:?}"
-                )
-            }
-        }
-        drop(f2);
-        drop(f4);
-        probe_dir.unlink_child(lock_name)?;
-        g_lock.disarm();
-        Ok("File::try_lock / try_lock_shared enforce shared & exclusive exclusion across independent fds".to_string())
-    })();
-    checks.push(LocalQualifyCheck::from_result("advisory_flock", lock_check));
-
-    // 4. Atomic no-replace publish (`linkat` + `EEXIST` rejection) + `sync_fd`
+    // 3. Atomic no-replace publish (`linkat` + `EEXIST` rejection) + `sync_fd`
     if is_encrypted {
         // For initialized encrypted stores, probe staging-to-blobs publication from actual `.tmp/`
         // into a temporary probe shard beneath actual `blobs/` so cross-mount `EXDEV` is caught!

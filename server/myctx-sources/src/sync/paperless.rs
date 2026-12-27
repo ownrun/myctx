@@ -208,7 +208,7 @@ impl SourceSyncEngine {
             | ImportPreflight::ReadyToUpdate {
                 can_access_vault, ..
             } => {
-                let (pdf, write_lock, filename) = if can_access_vault && effective_save_pdf {
+                let (pdf, filename) = if can_access_vault && effective_save_pdf {
                     let downloaded = self
                         .paperless
                         .download_document_pdf(
@@ -218,11 +218,6 @@ impl SourceSyncEngine {
                             &self.config.sources.allowed_private_hosts,
                         )
                         .await?;
-                    // Hold the store lock until the commit below.
-                    let write_lock = match &self.registry {
-                        Some(registry) => registry.acquire_default_write_lock().await?,
-                        None => None,
-                    };
                     let pdf = self
                         .blobs
                         .put(
@@ -230,9 +225,9 @@ impl SourceSyncEngine {
                             self.config.files.max_blob_bytes,
                         )
                         .await?;
-                    (Some(pdf), write_lock, downloaded.filename)
+                    (Some(pdf), downloaded.filename)
                 } else {
-                    (None, None, prepared.filename)
+                    (None, prepared.filename)
                 };
 
                 let payload = OnDemandPaperlessInsert {
@@ -257,7 +252,6 @@ impl SourceSyncEngine {
                         move |tx| Box::pin(insert_on_demand_paperless_in_tx(tx, payload)),
                     )
                     .await?;
-                drop(write_lock);
 
                 if matches!(
                     outcome.outcome,

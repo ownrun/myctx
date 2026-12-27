@@ -85,12 +85,10 @@ pub use s3::{
 };
 pub use s3_store::{S3EncryptedBlobStore, S3EncryptedGcStore};
 pub use safe_fs::{
-    DEFAULT_LOCK_TIMEOUT, DirIdentity, MAINTENANCE_LOCK_FILE, OpenedOrCreatedRootDir,
-    PublishMethod, SafeDir, SafeEntryGuard, StoreLockGuard, StoreLockHandle, StoreLockMode,
-    WeakStoreLock, acquire_store_lock, checked_metadata_effective_timestamp,
-    checked_stat_effective_timestamp, create_root_dir_0700_and_sync_parent,
-    invalid_timestamp_sentinel, open_or_create_root_dir_and_sync_parent, sync_fd,
-    try_acquire_shared_store_lock_sync, validate_local_store_dirfd_overlaps,
+    DirIdentity, OpenedOrCreatedRootDir, PublishMethod, SafeDir, SafeEntryGuard,
+    checked_metadata_effective_timestamp, checked_stat_effective_timestamp,
+    create_root_dir_0700_and_sync_parent, invalid_timestamp_sentinel,
+    open_or_create_root_dir_and_sync_parent, sync_fd, validate_local_store_dirfd_overlaps,
     validate_opened_local_store_dirfd_overlaps, validate_pre_create_local_store_dirfd_overlaps,
     validate_single_component,
 };

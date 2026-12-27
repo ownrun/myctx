@@ -8,7 +8,6 @@ use axum::extract::{Multipart, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use myctx_blobs::BlobStore;
-use myctx_blobs::registry::StoreRegistry;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_files::security::resolve_and_enforce_upload_policy;
@@ -164,7 +163,6 @@ fn build_multipart_body(boundary: &str, parts: &[MultipartPartSpec<'_>]) -> Vec<
 #[derive(Clone)]
 struct SingleShotTestHarness {
     blobs: Arc<dyn BlobStore>,
-    registry: Option<Arc<StoreRegistry>>,
     max_bytes: u64,
     strict_mime: bool,
     captured: Option<Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>>>,
@@ -187,7 +185,6 @@ fn single_shot_test_router(harness: SingleShotTestHarness) -> axum::Router {
         };
         match parse_and_stage_single_shot_multipart(
             st.blobs.as_ref(),
-            st.registry.as_deref(),
             st.strict_mime,
             multipart,
             Default::default(),
@@ -262,7 +259,6 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
     let max_bytes: u64 = 256;
     let app = single_shot_test_router(SingleShotTestHarness {
         blobs: blobs.clone(),
-        registry: None,
         max_bytes,
         strict_mime: false,
         captured: None,
@@ -542,11 +538,11 @@ async fn single_shot_multipart_hygiene_limits_and_fragmented_prefix_replay() -> 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
+async fn single_shot_encrypted_local_store() -> anyhow::Result<()> {
     use std::collections::BTreeMap;
 
     use myctx_blobs::test_helpers::TestLocalEncFixture;
-    use myctx_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
+    use myctx_blobs::{LocalEncryptedBlobStore, StoreRegistry};
     use myctx_config::{Config, RecipientPolicy};
 
     let fix =
@@ -573,19 +569,17 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
     );
     let mut local_enc_map = BTreeMap::new();
     local_enc_map.insert(fix.store_name.clone(), store);
-    let registry = Arc::new(StoreRegistry::from_all_parts(
+    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::from_all_parts(
         fix.store_name.clone(),
         None,
         local_enc_map,
         BTreeMap::new(),
     )?);
-    let blobs: Arc<dyn BlobStore> = registry.clone();
 
     let captured: Arc<tokio::sync::Mutex<Option<ParsedSingleShotUpload>>> =
         Arc::new(tokio::sync::Mutex::new(None));
     let app = single_shot_test_router(SingleShotTestHarness {
         blobs: blobs.clone(),
-        registry: Some(registry),
         max_bytes: 1024 * 1024,
         strict_mime: true,
         captured: Some(captured.clone()),
@@ -598,8 +592,7 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
     pdf_bytes.extend_from_slice(secret_marker);
     pdf_bytes.extend_from_slice(b"\n%%EOF\n");
 
-    // 1. Valid encrypted upload succeeds, holds shared lock,
-    //    writes ciphertext (never plaintext) to disk, and decrypts back identically.
+    // 1. Valid encrypted upload succeeds, writes ciphertext (never plaintext) to disk, and decrypts back identically.
     let body = build_multipart_body(
         boundary,
         &[(
@@ -620,16 +613,6 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
     assert_eq!(parsed.reason, DEFAULT_SINGLE_SHOT_UPLOAD_REASON);
     assert_eq!(parsed.filename, "secret-doc.pdf");
     assert_eq!(parsed.mime_type, "application/pdf");
-
-    // Shared write lock MUST currently be held until dropped (exclusive try_lock fails).
-    let lock_file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
-    assert!(
-        lock_file.try_lock().is_err(),
-        "exclusive lock must be blocked while single-shot shared write lock is held"
-    );
 
     let BlobRef::StoreV1 { store, blob_id } = &parsed.staged.blob_ref else {
         anyhow::bail!("expected an encrypted blob");
@@ -659,13 +642,6 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
     let mut decrypted = Vec::new();
     opened.reader.read_to_end(&mut decrypted).await?;
     assert_eq!(decrypted, pdf_bytes);
-
-    // Dropping parsed releases the shared write lock so exclusive maintenance lock succeeds.
-    drop(parsed);
-    lock_file
-        .try_lock()
-        .context("exclusive lock must succeed once shared write lock drops")?;
-    drop(lock_file);
 
     // 2. Reject bad metadata after staging and delete the uncommitted encrypted blob.
     for (name, value) in [
@@ -721,7 +697,7 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
     );
 
     // 3. Failed `commit_staged_upload` (e.g. lost PG commit ACK or DB error) MUST NOT
-    //    delete the staged `StoreV1` ciphertext blob, while still releasing the shared lock.
+    //    delete the staged `StoreV1` ciphertext blob.
     let commit_err_body = build_multipart_body(
         boundary,
         &[(
@@ -783,15 +759,6 @@ async fn single_shot_encrypted_local_store_write_lock() -> anyhow::Result<()> {
         .read_to_end(&mut preserved_plaintext)
         .await?;
     assert_eq!(preserved_plaintext, pdf_bytes);
-
-    // Shared write lock must be released once `commit_single_shot_upload` returns.
-    let lock_file_after_err = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
-    lock_file_after_err
-        .try_lock()
-        .context("exclusive lock must succeed after commit_single_shot_upload error")?;
 
     Ok(())
 }
@@ -875,7 +842,6 @@ async fn single_shot_streaming_pump_aborts_immediately_when_blob_store_fails() -
         let blobs: Arc<dyn BlobStore> = Arc::new(FailAfterPrefixBlobStore { read_before_fail });
         let app = single_shot_test_router(SingleShotTestHarness {
             blobs,
-            registry: None,
             max_bytes: 1024 * 1024,
             strict_mime: false,
             captured: None,
@@ -959,145 +925,6 @@ async fn single_shot_error_payload_contracts() -> anyhow::Result<()> {
             serde_json::from_slice(&to_bytes(err_resp.into_body(), 4096).await?)?;
         assert!(err_json["error"]["message"].as_str().is_some());
         assert!(err_json["error"]["code"].as_str().is_some());
-    }
-
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn single_shot_commit_timeout_retains_write_lock_until_inner_commit_completes()
--> anyhow::Result<()> {
-    use std::collections::BTreeMap;
-
-    use axum::Router;
-    use axum::middleware;
-    use axum::routing::post;
-    use myctx_blobs::test_helpers::TestLocalEncFixture;
-    use myctx_blobs::{LocalEncryptedBlobStore, MAINTENANCE_LOCK_FILE, StoreRegistry};
-    use myctx_config::{Config, RecipientPolicy};
-    use tower::ServiceExt as _;
-
-    let fix = TestLocalEncFixture::open_new(
-        "console-lock-handoff",
-        "local_enc",
-        RecipientPolicy::PqRequired,
-    )
-    .await?;
-    let files_toml = format!(
-        "[files]\n\
-         default_store = \"local_enc\"\n\
-         max_blob_bytes = 1048576\n\n\
-         {}",
-        fix.toml_block()
-    );
-    let files_cfg = Config::from_toml_files_only(&files_toml)?;
-    let store = Arc::new(
-        LocalEncryptedBlobStore::open(
-            fix.store_name.clone(),
-            fix.config.clone(),
-            &files_cfg,
-            &fix.identities_raw,
-        )
-        .await?,
-    );
-    let mut local_enc_map = BTreeMap::new();
-    local_enc_map.insert(fix.store_name.clone(), store);
-    let registry = Arc::new(StoreRegistry::from_all_parts(
-        fix.store_name.clone(),
-        None,
-        local_enc_map,
-        BTreeMap::new(),
-    )?);
-
-    let (commit_started_tx, commit_started_rx) = tokio::sync::oneshot::channel::<()>();
-    let (release_commit_tx, release_commit_rx) = tokio::sync::oneshot::channel::<()>();
-    let (commit_done_tx, commit_done_rx) = tokio::sync::oneshot::channel::<()>();
-
-    let channels = Arc::new(tokio::sync::Mutex::new(Some((
-        commit_started_tx,
-        release_commit_rx,
-        commit_done_tx,
-    ))));
-
-    let app = Router::new()
-        .route(
-            "/commit",
-            post(move || {
-                let registry = registry.clone();
-                let channels = channels.clone();
-                async move {
-                    let Ok(write_lock) = registry.acquire_default_write_lock().await else {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    };
-                    let Some((started_tx, release_rx, done_tx)) = channels.lock().await.take()
-                    else {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    };
-                    if run_commit_holding_write_lock(write_lock, async move {
-                        assert!(started_tx.send(()).is_ok());
-                        assert!(release_rx.await.is_ok());
-                        assert!(done_tx.send(()).is_ok());
-                        Ok(())
-                    })
-                    .await
-                    .is_err()
-                    {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                    }
-                    StatusCode::CREATED.into_response()
-                }
-            }),
-        )
-        .layer(middleware::from_fn_with_state(
-            Duration::from_millis(30),
-            single_shot_timeout_middleware,
-        ));
-
-    let resp_fut = app.oneshot(
-        axum::http::Request::builder()
-            .method(Method::POST)
-            .uri("/commit")
-            .body(Body::empty())?,
-    );
-
-    // Drive both the timed-out HTTP request and the inner commit-started signal together.
-    let (resp, started_res) = tokio::join!(resp_fut, commit_started_rx);
-    started_res.context("inner commit task must start before timeout")?;
-    let resp = resp?;
-    assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
-
-    // Even after the outer HTTP future was dropped by `single_shot_timeout_middleware`,
-    // the spawned commit task MUST still hold the shared `.maintenance.lock`.
-    tokio::task::yield_now().await;
-    let lock_file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fix.root.join(MAINTENANCE_LOCK_FILE))?;
-    assert!(
-        lock_file.try_lock().is_err(),
-        "exclusive lock must remain blocked while detached commit task is unresolved"
-    );
-
-    // Allow the inner commit to finish; once it returns, `_write_lock` must be dropped.
-    release_commit_tx
-        .send(())
-        .map_err(|()| anyhow::anyhow!("release_commit_rx dropped unexpectedly"))?;
-    commit_done_rx
-        .await
-        .context("inner commit task must run to completion")?;
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        if lock_file.try_lock().is_ok() {
-            break;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!(
-                "exclusive lock must succeed once detached commit task completes and drops _write_lock"
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
     Ok(())

@@ -96,7 +96,7 @@ enum Command {
     MigrateBlobs(MigrateBlobsArgs),
     /// Run S3 provider qualification probes (conditional CAS, Range+If-Match, multipart, ListV2, DeleteObjects)
     S3Qualify(S3QualifyArgs),
-    /// Run local POSIX filesystem qualification probes (0700 perms, O_NOFOLLOW, flock, atomic linkat, fsync)
+    /// Run local POSIX filesystem qualification probes (0700 perms, O_NOFOLLOW, atomic linkat, fsync)
     LocalQualify(LocalQualifyArgs),
     /// Validate local store roots/markers/keys and emit read-only backup paths (JSON or --null)
     BackupManifest(BackupManifestArgs),
@@ -702,17 +702,19 @@ impl Runtime {
         let files = Arc::new(FilesState::with_registry(
             config.clone(),
             pools.clone(),
-            store_registry.clone(),
+            store_registry,
         ));
         let sync = if config.sources.enabled {
             let key = config.secrets.parse_sources_key()?.context(
                 "sources.enabled = true requires MYCTX_SOURCES_KEY_FILE or MYCTX_SOURCES_KEY",
             )?;
             let cipher = Arc::new(SourceCipher::new(&key)?);
-            Some(Arc::new(
-                SourceSyncEngine::new(config.clone(), pools.clone(), blobs.clone(), cipher)
-                    .with_registry(store_registry),
-            ))
+            Some(Arc::new(SourceSyncEngine::new(
+                config.clone(),
+                pools.clone(),
+                blobs.clone(),
+                cipher,
+            )))
         } else {
             None
         };
@@ -1541,14 +1543,12 @@ async fn cmd_sync_sources(args: SyncSourcesArgs) -> Result<()> {
     config.verify_runtime_prereqs()?;
     let (pools, _enabled_users) = connect_database(&config).await?;
 
-    let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);
-    let blobs: Arc<dyn BlobStore> = store_registry.clone();
+    let blobs: Arc<dyn BlobStore> = Arc::new(StoreRegistry::open_from_config(&config).await?);
     // Drop and zeroize all raw age private identities immediately after eager boot validation.
     config.secrets.drop_store_identities();
     let config = Arc::new(config);
     let cipher = Arc::new(SourceCipher::new(&key)?);
-    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs, cipher)
-        .with_registry(store_registry);
+    let engine = SourceSyncEngine::new(config.clone(), pools.clone(), blobs, cipher);
 
     let mut failed = 0usize;
     if let Some(source_id) = args.source {

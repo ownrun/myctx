@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use myctx_blobs::blob_store::{BlobStoreGc, LocalPlaintextBlobStore};
 use myctx_blobs::local_encrypted_store::{LocalEncryptedGcStore, TmpSweepStats};
 use myctx_blobs::s3_store::S3EncryptedGcStore;
-use myctx_blobs::safe_fs::{StoreLockGuard, validate_local_store_dirfd_overlaps};
+use myctx_blobs::safe_fs::validate_local_store_dirfd_overlaps;
 use myctx_config::{Config, FilesConfig, StoreConfig, normalize_database_url};
 use myctx_core::RowEntityUuid;
 use myctx_core::owner::assert_owner;
@@ -197,15 +197,12 @@ impl PreparedGcStore {
 /// 2. Opens all targeted GC handles BEFORE connecting to PostgreSQL (validating
 ///    `.myctx-store` `store_id` AND strict `initial_store_name == configured store_name` on
 ///    every `LocalEncrypted` store, with zero `age` private identities required).
-/// 3. Acquires exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
-///    deterministic ascending `StoreName` order BEFORE capturing `cutoff_now` or taking the
-///    PostgreSQL snapshot.
-/// 4. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
+/// 3. Captures `cutoff_now` BEFORE opening the single `REPEATABLE READ READ ONLY` PostgreSQL
 ///    snapshot transaction (asserting `current_user == "context"`).
-/// 5. Fails closed if any `vault.blobs` `store:*` URI or non-terminal `mcp.blob_uploads` row is
+/// 4. Fails closed if any `vault.blobs` `store:*` URI or non-terminal `mcp.blob_uploads` row is
 ///    unparseable, references an unconfigured store name, or has a mismatched `store_id`.
-/// 6. Sweeps unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted` stores) under the
-///    held exclusive lock(s), strictly skipping invalid or future timestamps even at zero grace.
+/// 5. Sweeps unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted` stores), strictly
+///    skipping invalid or future timestamps even at zero grace.
 pub async fn run_gc_blobs_with_options(
     config: &Config,
     db_url: &str,
@@ -314,22 +311,10 @@ pub async fn run_gc_blobs_with_options(
             .context("gc-blobs refused: Stage 2 local directory overlap detected")?;
     }
 
-    // 2. Acquire exclusive `.maintenance.lock` on all targeted `LocalEncrypted` stores in
-    //    deterministic ascending `StoreName` order BEFORE taking `cutoff_now` or DB snapshot.
-    let mut exclusive_locks: HashMap<StoreName, StoreLockGuard> = HashMap::new();
-    for (store_name, gc_store) in &prepared {
-        if let PreparedGcStore::LocalEncrypted(local_enc) = gc_store {
-            let guard = local_enc.acquire_exclusive_lock().await.with_context(|| {
-                format!("gc-blobs failed acquiring exclusive maintenance lock for {store_name:?}")
-            })?;
-            exclusive_locks.insert(store_name.clone(), guard);
-        }
-    }
-
-    // 3. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.
+    // 2. Capture `cutoff_now` BEFORE opening the PostgreSQL `REPEATABLE READ READ ONLY` snapshot.
     let cutoff_now = SystemTime::now();
 
-    // 4. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
+    // 3. Strict RLS data-loss guard + single atomic MVCC snapshot of live references.
     let normalized = normalize_database_url(db_url);
     let pool = PgPoolOptions::new()
         .max_connections(2)
@@ -389,8 +374,7 @@ pub async fn run_gc_blobs_with_options(
     pool.close().await;
     let mut live_refs_by_store = snapshot_res?;
 
-    // 5. Sweep unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted`) under the held
-    //    exclusive locks, then release locks on return.
+    // 4. Sweep unreferenced blobs (and `.tmp/*.part` orphans on `LocalEncrypted`).
     let mut store_reports = Vec::with_capacity(prepared.len());
     let mut totals = GcStats::default();
 
@@ -409,11 +393,8 @@ pub async fn run_gc_blobs_with_options(
 
         let tmp_orphans = match &gc_store {
             PreparedGcStore::LocalEncrypted(local_enc) => {
-                let lock = exclusive_locks.get(&store_name).with_context(|| {
-                    format!("missing exclusive lock for local encrypted store {store_name:?}")
-                })?;
                 let tmp_stats = local_enc
-                    .sweep_tmp_orphans(lock, effective_grace, cutoff_now, opts.dry_run)
+                    .sweep_tmp_orphans(effective_grace, cutoff_now, opts.dry_run)
                     .await
                     .with_context(|| {
                         format!("gc-blobs .tmp/*.part sweep failed for store {store_name:?}")
@@ -452,8 +433,6 @@ pub async fn run_gc_blobs_with_options(
             tmp_orphans,
         ));
     }
-
-    drop(exclusive_locks);
 
     Ok(GcBlobsReport {
         dry_run: opts.dry_run,
@@ -1538,7 +1517,7 @@ required_scopes = ["context:read"]
     }
 
     #[tokio::test]
-    async fn local_encrypted_gc_sweep_and_lock_serialization() -> Result<()> {
+    async fn local_encrypted_gc_sweep_keeps_new_contents() -> Result<()> {
         let fx = myctx_blobs::test_helpers::TestLocalEncFixture::open_new(
             "gc-lenc",
             "local_enc",
@@ -1558,17 +1537,18 @@ required_scopes = ["context:read"]
         // Identity-free GC handle opens with zero age identities
         let gc_store = LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
 
-        // Concurrent writer holding shared lock blocks GC's exclusive lock until released
-        let write_lock = fx.store.acquire_write_lock().await?;
-        assert!(
-            gc_store
-                .acquire_exclusive_lock_with_timeout(Duration::from_millis(60))
-                .await
-                .is_err()
-        );
-        drop(write_lock);
+        // An upload stores the contents first and saves the file later. Nothing refers to them yet.
+        let during_upload = sweep_unreferenced_blobs_with_options(
+            &gc_store,
+            &HashSet::from([kept.blob_ref.clone()]),
+            GC_GRACE_PERIOD,
+            SystemTime::now(),
+            false,
+        )
+        .await?;
+        assert_eq!(during_upload.deleted, 0);
+        assert!(fx.store.stat(&orphan.blob_ref).await?.is_some());
 
-        let gc_lock = gc_store.acquire_exclusive_lock().await?;
         let mut referenced = HashSet::new();
         referenced.insert(kept.blob_ref.clone());
 
@@ -1589,7 +1569,6 @@ required_scopes = ["context:read"]
         // keys/gen-1.age MUST remain completely untouched
         assert!(fx.root.join("keys/gen-1.age").exists());
 
-        drop(gc_lock);
         Ok(())
     }
 
@@ -1653,13 +1632,12 @@ required_scopes = ["context:read"]
                 fs::write(&orphan_part, b"stuck-orphan-bytes")?;
                 let gc_store =
                     LocalEncryptedGcStore::open(fx.store_name.clone(), fx.config.clone())?;
-                let lock = gc_store.acquire_exclusive_lock().await?;
 
                 // Make `.tmp/` read-only so unlink_child fails with EACCES.
                 fs::set_permissions(fx.root.join(".tmp"), fs::Permissions::from_mode(0o500))?;
                 let cutoff = SystemTime::now() + Duration::from_secs(7200);
                 let live_tmp = gc_store
-                    .sweep_tmp_orphans(&lock, Duration::from_secs(60), cutoff, false)
+                    .sweep_tmp_orphans(Duration::from_secs(60), cutoff, false)
                     .await?;
                 fs::set_permissions(fx.root.join(".tmp"), fs::Permissions::from_mode(0o700))?;
 
@@ -1668,8 +1646,6 @@ required_scopes = ["context:read"]
                 let mut live_totals = GcStats::default();
                 accumulate_store_gc_totals(&mut live_totals, &GcStats::default(), Some(live_tmp));
                 assert_eq!(live_totals.failed, 1);
-
-                drop(lock);
             }
         }
 

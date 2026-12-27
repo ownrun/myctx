@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use http::request::Parts;
-use myctx_blobs::{BlobStore, StoreRegistry};
+use myctx_blobs::BlobStore;
 use myctx_config::Config;
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
@@ -96,18 +96,10 @@ impl MyctxMcpServer {
                 config,
                 pools,
                 blobs,
-                registry: None,
                 sources,
             },
             tool_router,
         }
-    }
-
-    /// Attach a [`StoreRegistry`] so direct MCP `upload_file` holds per-operation `.maintenance.lock`
-    /// shared write locks on `LocalEncrypted` stores from staging through PostgreSQL commit.
-    pub fn with_registry(mut self, registry: Arc<StoreRegistry>) -> Self {
-        self.deps.registry = Some(registry);
-        self
     }
 
     // Keep rmcp's unpaginated response and version-dependent cache hints.
@@ -563,18 +555,6 @@ pub fn streamable_http_service(
     blobs: Arc<dyn BlobStore>,
     sources: Option<SourcesHandle>,
 ) -> Result<StreamableHttpService<MyctxMcpServer, NeverSessionManager>> {
-    streamable_http_service_with_registry(config, pools, blobs, None, sources)
-}
-
-/// Build the stateless JSON Streamable HTTP MCP service with an optional [`StoreRegistry`] for
-/// coordinated `LocalEncrypted` write locking in `upload_file`.
-pub fn streamable_http_service_with_registry(
-    config: Arc<Config>,
-    pools: DbPools,
-    blobs: Arc<dyn BlobStore>,
-    registry: Option<Arc<StoreRegistry>>,
-    sources: Option<SourcesHandle>,
-) -> Result<StreamableHttpService<MyctxMcpServer, NeverSessionManager>> {
     let public_host = config.server.public_host()?;
     let rmcp_origins = config.server.rmcp_allowed_origins()?;
     let max_body = config.server.mcp_max_request_body_bytes;
@@ -586,10 +566,7 @@ pub fn streamable_http_service_with_registry(
         .with_allowed_origins(rmcp_origins)
         .with_max_request_body_bytes(max_body);
 
-    let mut server = MyctxMcpServer::new(config, pools, blobs, sources);
-    if let Some(reg) = registry {
-        server = server.with_registry(reg);
-    }
+    let server = MyctxMcpServer::new(config, pools, blobs, sources);
 
     Ok(StreamableHttpService::new(
         move || Ok(server.clone()),

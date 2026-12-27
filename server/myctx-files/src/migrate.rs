@@ -509,14 +509,6 @@ async fn migrate_one_row_inner(
 ) -> Result<RowMigrateOutcome> {
     let size = row.size_bytes.map(u64::try_from).transpose()?;
 
-    // Hold destination shared write lock from staging/copy through PostgreSQL commit (RFC 0008 Section 5.5).
-    let write_lock = registry
-        .acquire_write_lock(to_store)
-        .await
-        .with_context(|| {
-            format!("migrate-blobs failed acquiring shared write lock for {to_store:?}")
-        })?;
-
     let put = if let Some(uri) = &row.uri {
         let source = BlobRef::parse(uri).with_context(|| format!("invalid address {uri:?}"))?;
         copy_and_verify_single_blob(registry, &source, to_store, size, Some(&row.sha256), verify)
@@ -554,7 +546,6 @@ async fn migrate_one_row_inner(
     .execute(pool)
     .await
     .context("failed updating vault.blobs")?;
-    drop(write_lock);
 
     if res.rows_affected() == 0 {
         Ok(RowMigrateOutcome::SkippedAlreadyMigrated)
