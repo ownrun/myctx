@@ -29,6 +29,8 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
 
     let place = parse_single_shot_place(SingleShotUploadQuery::default())?;
     assert!(place.attach_to.is_none() && place.replace_file_id.is_none() && place.space.is_none());
+    // Without a prefix the file gets that of its document. An empty one is a choice.
+    assert_eq!(place.prefix, None);
 
     let target = RecordUuid::now_v7();
     let place = parse_single_shot_place(SingleShotUploadQuery {
@@ -39,7 +41,7 @@ fn single_shot_body_limit_and_query_parsing() -> anyhow::Result<()> {
         ..Default::default()
     })?;
     assert_eq!(place.space.as_ref().map(SpaceName::as_str), Some("family"));
-    assert_eq!(place.prefix, None);
+    assert_eq!(place.prefix, Some(RecordPrefix::default()));
     assert_eq!(place.attach_to, Some(target));
     assert!(place.sensitive);
 
