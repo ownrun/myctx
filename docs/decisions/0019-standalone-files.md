@@ -890,14 +890,13 @@ flowchart LR
 
 | Key | Type | Where it is |
 | --- | --- | --- |
-| Server key | `age` identity, MLKEM768-X25519 | A file on the server, never in the database or a backup |
+| Server key | `age` identity, MLKEM768-X25519 | A file on the server, or [handed over](#key-keeper) after each start. Never in the database or a backup |
 | Recovery key | `age` identity, MLKEM768-X25519 | With the person, in two places. The server has only its public half |
 | Database key | 32 random bytes | In the database, sealed for the server key and the recovery key |
 | Files key | 32 random bytes | In the file store, sealed in the same way, as today |
 
 - **`age` only seals the data keys, and XChaCha20-Poly1305 encrypts the data.** myctx uses no other encryption for
-  data of its own. `age` cannot bind a text to its record, and it would add some kilobytes to every value. The
-  server opens the data keys when it starts and keeps them in memory.
+  data of its own. `age` cannot bind a text to its record, and it would add some kilobytes to every value.
 - **One files key covers a whole store.** It opens the key that each file has of its own. The
   [storage guide](../operations/storage.md) and the commands call it the generation key, because a new
   generation replaces it after a leak.
@@ -928,6 +927,37 @@ flowchart LR
 - The server is stopped while data is encrypted again. The old data key is removed only after every version and
   login was opened with the new one, and after a new backup.
 - A backup from before a leak brings the leaked data keys back. After restoring one, they are replaced again.
+
+<a name="key-keeper"></a>
+
+#### The key keeper
+
+The web part of myctx talks to the internet, so it should not hold keys. **A small process of its own, the key
+keeper, holds them.** It is the same program with its own system user and without a network. The web part asks it
+over a local socket.
+
+```mermaid
+flowchart LR
+    accTitle: The key keeper
+    accDescr: The server key comes from a file or from the command myctx keys unlock. The key keeper opens the data keys with it and keeps them in memory. The web part asks the key keeper to open one text, login or file key at a time.
+    F["Key file"] --> K["Key keeper<br/>data keys in memory"]
+    U["myctx keys unlock"] --> K
+    W["Web part<br/>no keys"] -- "open one text" --> K
+```
+
+- It encrypts or opens one text, one login, or the key of one file. It never gives out a data key.
+- It writes a log without texts, and limits how many texts can be opened in a minute. So someone who takes over the
+  web part can still ask for texts, but slowly and visibly, and cannot take a key away.
+- It does not check who may read a record. PostgreSQL does that before, as for every read.
+- It reads the server key once, opens the data keys and wipes the server key from memory.
+- **The server key comes in one of two ways:** from a file at the start, or later from `myctx keys unlock`, which
+  reads it from its input. With the second, the disk of the server holds no key. Another machine or a person brings it
+  after each start. myctx does not fetch it, because the login for that would be on the same disk.
+- Without the server key, ordinary texts work. Sensitive texts, encrypted files and imports wait for it.
+- Where a platform cannot connect two processes, the web part holds the keys itself.
+
+The first version opens all texts in one place in the code, still inside the web part. Then this place becomes a
+process of its own. The stored data stays the same.
 
 <a name="make-the-recovery-key"></a>
 
@@ -968,7 +998,8 @@ who opens the backup can read everything in it.
 | A copy of the database or a dump, without the key | No |
 | A login that can only read the database | No |
 | The recovery key and a copy of the database or a backup | Yes |
-| The whole disk of the server, or a copy that also holds the server key | Yes |
+| The whole disk of the server | Yes, if the server key is in a file on it. No, if it is handed over after each start |
+| Control of the web part of myctx | One at a time, while it lasts, if the key keeper is a process of its own |
 | Control of the server | Yes |
 
 Copies from before a record became sensitive still hold its text in readable form. So do the log of PostgreSQL
@@ -1024,6 +1055,9 @@ server can then encrypt the texts again with new keys. Old backups would still o
 - With only the recovery key and a backup, an empty server works again, with its files and sign-in. With only the
   recovery key and a dump, a sensitive text and a login can be read. With only the dump, neither.
 - The private half of the recovery key is in no request to the server.
+- The web part cannot get a data key from the key keeper, and too many requests are refused.
+- Without the server key, myctx starts, ordinary texts work, and nothing sensitive is saved. After `myctx keys unlock`
+  everything works.
 - A data key that does not match its commitment is refused.
 - After a lost server key, a new one opens everything. After a leak, the old data keys open nothing new.
 - Making a record sensitive and ordinary again keeps every version of its text.
