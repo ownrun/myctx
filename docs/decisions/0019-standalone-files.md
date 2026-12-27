@@ -861,12 +861,12 @@ method that [encrypted file stores](0003-blob-encryption.md) have today, now als
 ```mermaid
 flowchart LR
     accTitle: Keys for sensitive texts, logins and files
-    accDescr: The server key and the recovery key each open two data keys. The database key opens sensitive texts and logins, and the generation key opens files.
+    accDescr: The server key and the recovery key each open two data keys. The database key opens sensitive texts and logins, and the files key opens files.
     SK["Server key<br/>on the server"]
     RK["Recovery key<br/>offline, with a person"]
     subgraph sealed["Data keys, sealed for both"]
         D["Database key"]
-        G["Generation key"]
+        G["Files key"]
     end
     SK --> D & G
     RK --> D & G
@@ -886,11 +886,14 @@ flowchart LR
 | Server key | `age` identity, MLKEM768-X25519 | A file on the server, never in the database or a backup |
 | Recovery key | `age` identity, MLKEM768-X25519 | With the person, in two places. The server has only its public half |
 | Database key | 32 random bytes | In the database, sealed for the server key and the recovery key |
-| Generation key | 32 random bytes | In the file store, sealed in the same way, as today |
+| Files key | 32 random bytes | In the file store, sealed in the same way, as today |
 
 - **`age` only seals the data keys, and XChaCha20-Poly1305 encrypts the data.** myctx uses no other encryption for
   data of its own. `age` cannot bind a text to its record, and it would add some kilobytes to every value. The
   server opens the data keys when it starts and keeps them in memory.
+- **One files key covers a whole store.** It opens the key that each file has of its own. The
+  [storage guide](../operations/storage.md) and the commands call it the generation key, because a new
+  generation replaces it after a leak.
 - **The recovery key is made on the device of the person**, not by the installer. There it would stay in logs or
   snapshots. The server never gets its private half. [How](#make-the-recovery-key).
 - Before the first record can be sensitive, the person opens the real sealed keys once with the recovery key.
