@@ -166,6 +166,19 @@ jobs:
         uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           grype-version: v0.124.0
+      # Anchore publishes a new list during the day, so the cache is named after its checksum.
+      - name: Find the current vulnerability list
+        id: list
+        run: |
+          checksum=$(curl -fsSL --retry 3 https://grype.anchore.io/databases/v6/latest.json | jq -er .checksum)
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+      - name: Load the vulnerability list from the cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: grype-${{ runner.os }}-v0.124.0-${{ steps.list.outputs.checksum }}
+      # Downloads the list if it was not in the cache.
       - name: Scan the amd64 image
         env:
           GRYPE: ${{ steps.grype.outputs.cmd }}
@@ -180,6 +193,12 @@ jobs:
         run: |
           gunzip -c dist/myctx-image-linux-arm64.tar.gz > "$RUNNER_TEMP/arm64.tar"
           "$GRYPE" "docker-archive:$RUNNER_TEMP/arm64.tar" --only-fixed --fail-on high
+      - name: Save the vulnerability list to the cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grype/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Rehearse publishing both platforms to a disposable registry
         run: bash .github/release/verify_registry.sh
       - name: Render demo and checksum the release
