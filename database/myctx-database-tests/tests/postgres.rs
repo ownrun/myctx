@@ -884,6 +884,60 @@ async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
     .await
 }
 
+// An upload locks its contents and then the counters of the quota, so an earlier version with the same contents must
+// come back in this order too.
+#[tokio::test]
+async fn an_upload_and_an_earlier_version_with_the_same_contents_do_not_deadlock() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute(
+            "SELECT context.add_blob(repeat(x, 64), 5, 'store:local/v1/' || x) FROM unnest('{a,b}'::text[]) x;
+             SELECT context.add_record('file', 'ana', 'scan.pdf', p_mime => 'application/pdf', p_checksum => repeat('a', 64));
+             SELECT context.replace_file(id, revision, 'application/pdf', repeat('b', 64)) FROM context.records",
+        )
+        .await?;
+        tx.commit().await?;
+
+        let mut upload = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        upload
+            .execute("SELECT context.add_blob(repeat('a', 64), 5, 'store:local/v1/new')")
+            .await?;
+        let mut restore = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (uploaded, restored) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    upload
+                        .execute(
+                            "SELECT context.add_record('file', 'ben', 'copy.pdf', p_mime => 'application/pdf',
+                                 p_checksum => repeat('a', 64))",
+                        )
+                        .await?;
+                    upload.commit().await
+                },
+                async {
+                    restore
+                        .execute(
+                            "SELECT context.restore_version(r.id, r.revision, v.id)
+                             FROM context.records r JOIN context.record_versions v ON v.record_id = r.id AND v.version = 1",
+                        )
+                        .await?;
+                    restore.commit().await
+                }
+            )
+        })
+        .await
+        .context("going back never waited for the upload")?;
+        uploaded?;
+        restored?;
+        Ok(())
+    })
+    .await
+}
+
 // An assistant shares an ordinary record at the moment when the person makes it sensitive.
 #[tokio::test]
 async fn an_assistant_cannot_share_a_record_that_becomes_sensitive() -> Result<()> {

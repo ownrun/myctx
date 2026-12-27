@@ -102,6 +102,8 @@ BEGIN
   IF NOT context.is_console() THEN
     RAISE EXCEPTION 'Only a person in the console can go back to an earlier version' USING ERRCODE = '42501';
   END IF;
+  -- An upload of the same contents locks them before the counters of the quota.
+  PERFORM FROM context.blobs WHERE sha256 = (SELECT checksum FROM context.record_versions WHERE id = p_version) FOR KEY SHARE;
   PERFORM context._lock_for_edit(p_id, p_revision);
   SELECT * INTO v FROM context.record_versions x
   WHERE x.id = p_version AND x.record_id = p_id AND x.purge_at IS NULL

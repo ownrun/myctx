@@ -44,22 +44,23 @@ A transaction takes only the locks it needs, and skips the rest:
 | Order | What | Which one first, if there are several |
 | --- | --- | --- |
 | 1 | The upload link that is being used | |
-| 2 | What one person allows their assistants: questions, answers and settings | |
-| 3 | Circles | By name |
-| 4 | Records | By ID |
-| 5 | Versions of a record | |
-| 6 | Approvals | |
-| 7 | The counter for stored bytes. One lock for the whole server | |
-| 8 | Jobs for search by meaning | By model, then record |
-| 9 | Stored contents | |
+| 2 | Stored contents | By checksum |
+| 3 | What one person allows their assistants: questions, answers and settings | |
+| 4 | Circles | By name |
+| 5 | Records | By ID |
+| 6 | Versions of a record | |
+| 7 | Approvals | By ID |
+| 8 | The counter for stored bytes. One lock for the whole server | |
+| 9 | Jobs for search by meaning | By model, then record |
 
 - **After saving a record, a transaction does nothing slow.** From then on it holds the counter, and every
   other save on the server waits for it. So contents are written to the file store before.
 - To change several records, lock them all in one statement with `ORDER BY id`.
 - A few rare actions still take two of these locks in the other order. PostgreSQL then stops one of
   them, and nothing is lost: choosing records for an assistant while the daily clean-up removes
-  one of them, deleting a document in the moment its upload link is used, and an upload and an import
-  of the same contents to the same document.
+  one of them, deleting a document in the moment its upload link is used, going back to an earlier version
+  of a file while somebody uploads the same contents to it, and moving a record into a circle that has it
+  already while its owner is removed from that circle.
 
 ### 2.2 Slow work
 
