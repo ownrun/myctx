@@ -932,7 +932,7 @@ flowchart LR
 | Server key lost | Make a new one and seal the data keys again with the recovery key: `myctx db key reseal --recovery-key-file` | Readable |
 | Recovery key lost | Make a new one, seal the data keys again and make a new backup | Readable. Older backups can be opened only with the server key of their time |
 | Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
-| One of them leaked | Replace it, and the server key in any case. Make new data keys and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Delete old backups and change the passwords | Readable. Copies that were already taken stay open. In the first version, later ones too |
+| One of them leaked | Replace it. Make new data keys, always with a new server key, and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Delete old backups and change the passwords | Readable. Copies that were already taken stay open. In the first version, later ones too |
 
 - **The first version cannot make a new database key.** After a leak, the person seals it for a new server or recovery
   key, changes the passwords and deletes the old backups. **That does not lock a thief out.** The database key stays
@@ -1025,9 +1025,10 @@ and unused space in its files, until they are written over. **A password that le
 ### 8.4 Three things that must come with it
 
 A lost note is worse than a readable one. **Encryption is not released without all three.** A command to test the
-recovery key and the notes in the guide are there. The hints in the console of 2 and 3 and the test on an empty server
-are not. Two smaller hints in the console are also missing: that reasons and notes on links stay readable, and that
-making a record sensitive deletes text that came with an import.
+recovery key, the notes in the guide and the hints in the console of 2 and 3 are there. The
+[test on an empty server](https://github.com/ownrun/myctx/issues/377) is not. Two smaller hints in the console are also
+missing: that reasons and notes on links stay readable, and that making a record sensitive deletes text that came with
+an import.
 
 1. **The recovery is tested, not assumed.** A database key cannot be made without a recovery key, and `myctx db key show`
    lists the public halves to compare with the paper copy. `myctx doctor` does the same later for file stores. It cannot
