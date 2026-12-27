@@ -170,6 +170,46 @@ pub fn format_relative_future_ts(ts: Timestamp) -> String {
     format_ts_iso(ts)
 }
 
+/// `today, 14:18`, `tomorrow, 14:18` or `Dec 29, 14:18`, in the time zone of the browser.
+pub fn format_day_time(ts_ms: f64) -> String {
+    let (date, now) = (js_sys::Date::new(&ts_ms.into()), js_sys::Date::new_0());
+    let midnight = |day: &js_sys::Date| {
+        let (month, date) = (day.get_month() as i32, day.get_date() as i32);
+        js_sys::Date::new_with_year_month_day(day.get_full_year(), month, date).get_time()
+    };
+    let opts = js_sys::Object::new();
+    [("hour", "numeric"), ("minute", "2-digit")]
+        .into_iter()
+        .for_each(|(key, val)| {
+            crate::ui::report_browser_error(
+                js_sys::Reflect::set(&opts, &key.into(), &val.into()),
+                "format time option",
+            );
+        });
+    let time = String::from(date.to_locale_string("default", &opts));
+    // A day with a clock change has 23 or 25 hours.
+    let days = ((midnight(&date) - midnight(&now)) / 86_400_000.0).round() as i64;
+    let day = match days {
+        -1 => "yesterday".to_string(),
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        _ => {
+            let month = SHORT_MONTHS.get(date.get_month() as usize).unwrap_or(&"");
+            let (day, year) = (date.get_date(), date.get_full_year());
+            if year == now.get_full_year() {
+                format!("{month} {day}")
+            } else {
+                format!("{month} {day}, {year}")
+            }
+        }
+    };
+    format!("{day}, {time}")
+}
+
+pub fn format_day_time_ts(ts: Timestamp) -> String {
+    format_day_time(ts.as_millisecond() as f64)
+}
+
 pub fn format_email_date_ts(ts: Timestamp) -> String {
     format_email_date(&format_ts_iso(ts))
 }

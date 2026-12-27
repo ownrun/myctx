@@ -273,7 +273,14 @@ pub(super) fn SignedInRouteView(
                 }
                 .into_any(),
                 ActivePage::Question { id } => view! {
-                    <QuestionView api id on_navigate on_auth_err=app_on_auth_err />
+                    <QuestionView
+                        api
+                        id
+                        username=session.username.clone()
+                        on_navigate
+                        on_pending_count=Callback::new(move |count| state.set_open_question_count.set(count))
+                        on_auth_err=app_on_auth_err
+                    />
                 }
                 .into_any(),
                 ActivePage::Files => view! {
