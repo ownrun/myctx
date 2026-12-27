@@ -4,27 +4,21 @@ on:
   pull_request:
     paths:
       - ".github/workflows/examples.yml"
-      # The demo Dockerfile copies the workspace members by name.
-      - "Cargo.toml"
-      - "examples/**"
-      # The demos create their databases from these files.
+      - "examples/compose.postgres.yaml"
+      - "examples/demo/**"
+      # The page shows records from a database made with these files.
       - "database/sql/migrations/**"
       - "database/sql/rules/**"
       - "database/sql/setup.sql"
-      - "database/sql/check.sql"
   push:
     branches: [main]
     paths:
       - ".github/workflows/examples.yml"
-      - "Cargo.toml"
-      - "examples/**"
+      - "examples/compose.postgres.yaml"
+      - "examples/demo/**"
       - "database/sql/migrations/**"
       - "database/sql/rules/**"
       - "database/sql/setup.sql"
-      - "database/sql/check.sql"
-  schedule:
-    # Weekly, for other server changes
-    - cron: "0 7 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -35,49 +29,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  browser:
-    name: Browser demo
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
-      - name: Build the console with Trunk
-        uses: ./.github/actions/build-web
-      - name: Check the ARM64 configuration
-        run: DOCKER_DEFAULT_PLATFORM=linux/arm64 ./examples/demo/compose.sh config -q
-      - name: Start the demo
-        run: ./examples/demo/compose.sh up --build --wait
-      - name: Show the logs
-        if: failure()
-        run: ./examples/demo/compose.sh logs --tail 60
-
-  agent:
-    name: Agent demo
-    runs-on: ubuntu-26.04
-    defaults:
-      run:
-        working-directory: examples/integrations/rauthy-external-as
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Start the demo
-        run: docker compose up --build --wait
-      - name: List the accounts
-        run: docker compose run --rm --no-deps admin users list
-      - name: Start it again with the same data
-        run: |
-          docker compose down
-          docker compose up --wait
-      - name: Show the logs
-        if: failure()
-        run: docker compose logs --tail 60
-
   page:
     name: Offline page
     runs-on: ubuntu-26.04

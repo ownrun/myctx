@@ -29,13 +29,16 @@ bash examples/demo/preview/render.sh > demo.html
 
 ## 2. Compose demo
 
-You need Git, a POSIX shell and Docker Compose. If you already have a checkout, run the last command from the repository root.
+You need Git, a POSIX shell and Docker Compose. The demo runs the published image of the latest release, so use the files of the same release:
 
 ```sh
 git clone https://github.com/ownrun/myctx.git
 cd myctx
-./examples/demo/compose.sh up --build --wait
+git checkout "$(git describe --tags --abbrev=0)"
+./examples/demo/compose.sh up --wait
 ```
+
+To try other code, [build an image](../../CONTRIBUTING.md#mcp-end-to-end) from it and set `MYCTX_IMAGE` to its name.
 
 [The launcher](compose.sh) selects the AMD64 or ARM64 image for the Docker engine and respects `DOCKER_DEFAULT_PLATFORM` if set. Stopping the database erases its records.
 

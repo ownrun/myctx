@@ -1,7 +1,6 @@
 # Local demo only. Keep the public test accounts and credentials on loopback.
 x-myctx: &myctx
-  image: myctx-agent-demo:local
-  pull_policy: never
+  image: ${MYCTX_IMAGE:-ghcr.io/ownrun/myctx:latest}
   networks: [internal]
 
 services:
@@ -41,9 +40,7 @@ services:
       DATABASE_URL: postgresql://context:${CONTEXT_OWNER_PASSWORD:-demo-only-context-password}@postgres:5432/context
 
   rauthy:
-    build:
-      context: .
-      dockerfile: Dockerfile.rauthy
+    image: ghcr.io/sebadob/rauthy:0.38.5
     restart: unless-stopped
     ports:
       - "127.0.0.1:8085:8085"
@@ -56,6 +53,8 @@ services:
       HQL_SECRET_RAFT: ${RAUTHY_HQL_SECRET_RAFT:-LocalDevRaftSecret123456}
       HQL_SECRET_API: ${RAUTHY_HQL_SECRET_API:-LocalDevApiSecret1234567}
     volumes:
+      - ./rauthy.toml:/app/rauthy.toml:ro
+      - ./bootstrap:/app/bootstrap:ro
       - rauthy_data:/app/data
     security_opt:
       - no-new-privileges:true
@@ -66,10 +65,6 @@ services:
 
   myctx:
     <<: *myctx
-    build:
-      context: ../../..
-      dockerfile: examples/demo/Dockerfile
-      target: agent
     healthcheck:
       test: ["CMD", "/usr/local/bin/myctx", "healthcheck", "--addr", "127.0.0.1:8090"]
       interval: 2s
@@ -89,6 +84,7 @@ services:
       MYCTX_SECRETS_KEY: ${MYCTX_SECRETS_KEY:-dededededededededededededededededededededededededededededededede}
       RUST_LOG: info,myctx=info,myctx_oauth=debug,sqlx=warn
     volumes:
+      - ./myctx.toml:/etc/myctx/config.toml:ro
       - myctx_state:/var/lib/myctx
     read_only: true
     tmpfs:

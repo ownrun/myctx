@@ -9,12 +9,4 @@ case "$platform" in
 esac
 
 dir=$(dirname "$0")
-case "${1:-}" in
-  up|build)
-    if [ ! -f "$dir/../../webapp/myctx-web/dist/myctx-web_bg.wasm" ]; then
-      echo "Missing webapp/myctx-web/dist/myctx-web_bg.wasm; run trunk build --locked --release in webapp/myctx-web first." >&2
-      exit 1
-    fi
-    ;;
-esac
 exec docker compose -f "$dir/compose.yaml" -f "$dir/compose.$arch.yaml" "$@"
