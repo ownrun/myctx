@@ -11,7 +11,6 @@ use myctx_types::{
     AuditReason, BlobPutResult, DocumentTitle, DocumentUuid, FileStorageKind, FileUuid, Sha256Hex,
     ShortDescription, SpaceName, UploadFilename,
 };
-use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -31,8 +30,7 @@ pub struct DirectUploadRequest {
 }
 
 /// Metadata returned after a file has been stored and committed to `vault.file_versions`.
-/// Used directly as the `201 Created` JSON payload of `PUT /u/{tok}/raw` and by MCP `upload_file`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct UploadedFileResult {
     pub file_id: FileUuid,
     pub document_id: DocumentUuid,
@@ -43,7 +41,6 @@ pub struct UploadedFileResult {
     pub size_bytes: u64,
     pub checksum: Sha256Hex,
     pub storage: FileStorageKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_file_id: Option<FileUuid>,
     pub created_by: String,
     pub created_at: Timestamp,

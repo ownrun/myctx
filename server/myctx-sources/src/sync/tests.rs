@@ -24,7 +24,7 @@ use super::feed::{
 use super::import::{normalize_attachment_indices, parse_email_for_import};
 use super::locks::{InFlightGuard, advisory_lock_key};
 use super::*;
-use crate::email::{EmailAttachmentMeta, compute_external_key_from_message_id};
+use crate::email::compute_external_key_from_message_id;
 use crate::imap::ImapSearchHit;
 use crate::paperless::PaperlessDocumentSummary;
 use crate::store::{SourceKind, format_paperless_external_key};
@@ -696,16 +696,6 @@ fn selective_attachment_indices_filtering_validation_and_backward_compat() -> Re
     let parsed_compat_false =
         parse_email_for_import(raw_multi.as_bytes(), Some(false), None, 1024)?;
     assert!(parsed_compat_false.attachments.is_empty());
-
-    // EmailAttachmentMeta serializes is_inline
-    let info_json = serde_json::to_value(EmailAttachmentMeta {
-        filename: "logo.png".to_string(),
-        mime_type: "image/png".to_string(),
-        size_bytes: 8,
-        importable: true,
-        is_inline: true,
-    })?;
-    assert_eq!(info_json["is_inline"], true);
     Ok(())
 }
 

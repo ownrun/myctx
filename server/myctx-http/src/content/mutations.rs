@@ -31,7 +31,8 @@ use super::dto::{
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DeleteDocumentLinkResponse, FileProtectionRequest, PutSecretRequest,
     PutSecretResponse, RestoreFileVersionResponse, RevealedFieldView, SecretRevealRequest,
-    SecretRevealResponse, SecretVersionState, SecretVersionView,
+    SecretRevealResponse, SecretVersionState, SecretVersionView, agent_documents_view, agent_view,
+    approval_view, inactive_agent_view,
 };
 use super::parsing::parse_file_id;
 use crate::ConsoleState;
@@ -570,7 +571,12 @@ async fn get_agents(
     Session(session): Session,
 ) -> ApiResult {
     let ctx = state.read_tx(session.user_id);
-    Ok(no_cache_json(&agents::directory(&state.pools, &ctx).await?))
+    let agents: Vec<_> = agents::directory(&state.pools, &ctx)
+        .await?
+        .into_iter()
+        .map(agent_view)
+        .collect();
+    Ok(no_cache_json(&agents))
 }
 
 async fn get_agent_defaults(
@@ -613,9 +619,8 @@ async fn get_agent_documents(
         offset: page.offset,
         edit: page.edit,
     };
-    Ok(no_cache_json(
-        &agents::documents(&state.pools, &ctx, agent, filter).await?,
-    ))
+    let page = agents::documents(&state.pools, &ctx, agent, filter).await?;
+    Ok(no_cache_json(&agent_documents_view(page)))
 }
 
 async fn put_agent_access(
@@ -681,14 +686,17 @@ async fn get_approvals(
     Session(session): Session,
 ) -> ApiResult {
     let tx = state.read_tx(session.user_id);
-    let rows = secrets_domain::approvals(
+    let approvals: Vec<_> = secrets_domain::approvals(
         &state.pools,
         secrets_domain::SecretCipher::from_config(&state.config).map_err(AppError::Internal)?,
         &tx,
         filter.document_id,
     )
-    .await?;
-    Ok(no_cache_json(&rows))
+    .await?
+    .into_iter()
+    .map(approval_view)
+    .collect();
+    Ok(no_cache_json(&approvals))
 }
 
 async fn get_inactive_agents(
@@ -696,9 +704,12 @@ async fn get_inactive_agents(
     Session(session): Session,
 ) -> ApiResult {
     let tx = state.read_tx(session.user_id);
-    Ok(no_cache_json(
-        &secrets_domain::inactive_agents(&state.pools, &tx).await?,
-    ))
+    let agents: Vec<_> = secrets_domain::inactive_agents(&state.pools, &tx)
+        .await?
+        .into_iter()
+        .map(inactive_agent_view)
+        .collect();
+    Ok(no_cache_json(&agents))
 }
 
 async fn forget_agent(
