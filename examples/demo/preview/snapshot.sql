@@ -30,9 +30,18 @@ SELECT id, :'dad'::uuid, 'read' FROM context.records WHERE title = 'Kitchen filt
 SET LOCAL myctx.user_id = :'dad';
 EXECUTE snapshot('Dad after sharing');
 
--- The preview shows the text that the agent reads after Dad allows it, and that this ends.
-\set seed_wifi on
-\ir ../approval.sql
+-- Dad's home agent asks for a sensitive document. The preview shows the text that the agent reads
+-- after Dad allows it, and that this ends.
+SET LOCAL myctx.actor = 'demo-console';
+SELECT context.add_record('document', 'demo_dad', 'Home Wi-Fi', 'The guest network is Maple. Password: DEMO-maple-42',
+  p_sensitive => true) AS wifi \gset
+SET LOCAL myctx.actor = 'home-agent';
+SET LOCAL myctx.scopes = 'context:read';
+SELECT id AS agent_id FROM context.observe_agent(
+  '{"issuer":"https://id.example.com","subject":"dad","client_id":"home-agent"}',
+  extract(epoch FROM now() + interval '1 hour')::bigint) \gset
+SET LOCAL myctx.agent_id = :'agent_id';
+SELECT status, question_id AS question FROM context.ask_access(ARRAY[:'wifi'::uuid], NULL, 'To set up a new speaker') \gset
 SELECT count(*) = 0 AS unread FROM context.read_approved(:'wifi') \gset
 SET LOCAL myctx.agent_id = '';
 SET LOCAL myctx.scopes = 'console:full';

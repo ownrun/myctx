@@ -36,7 +36,6 @@ updates:
       [
         "/e2e",
         "/examples",
-        "/examples/demo",
         "/examples/integrations/rauthy-external-as",
         "/one-click-deploy",
       ]
@@ -44,5 +43,4 @@ updates:
       interval: "weekly"
     allow:
       - dependency-name: "pgvector/pgvector"
-      - dependency-name: "dexidp/dex"
       - dependency-name: "sebadob/rauthy"

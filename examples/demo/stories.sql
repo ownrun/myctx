@@ -1,4 +1,4 @@
--- Both runners start psql in the directory containing the sample policy.
+-- run.sh starts psql in the directory containing the sample policy.
 \set policy_pdf `base64 < home-policy.pdf`
 SELECT set_config('demo.policy_pdf', :'policy_pdf', true) IS NOT NULL AS loaded \gset
 INSERT INTO context.blobs (sha256, size_bytes, data)

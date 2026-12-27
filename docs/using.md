@@ -120,4 +120,6 @@ If a password was in an ordinary note before, assistants may have read it. Chang
 
 ## 7. Terms
 
+![Anatomy of a Home insurance 2026 record showing its text, two attached files with their own access, Household access, and a supersedes link to Home insurance 2025](assets/record-anatomy.svg)
+
 A **document** is a versioned note with a title, text, tags, dates and a prefix. A **file** is a PDF, picture or any other file, with a name, a description and versions. It can be on several documents or on none. Both have an ID that never changes and that the console and MCP share. Their **space** is your personal space or a shared group called a **circle**. A document or file is **sensitive** if an assistant has to ask before it opens it.

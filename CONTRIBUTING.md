@@ -39,7 +39,7 @@ Follow the [project rules](AGENTS.md#hard-rules). Then run the steps of the [CI]
 | `Cargo.toml` or `Cargo.lock` | Lint / Dependencies and licenses | `cargo-machete` and `cargo-deny` |
 | `server.json`, Docker or release files | Lint / Docs, workflows and scripts and [Package](.github/workflows/package.yml) | Nothing. CI runs these for you |
 | `e2e/` | Package / Use the image as an agent | [An image](#mcp-end-to-end) |
-| A demo in `examples/` | Package / Start the demos, and Offline page in [Examples](.github/workflows/examples.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
+| A demo in `examples/` | Package / Start the demo, and Offline page in [Examples](.github/workflows/examples.yml) | [An image](#mcp-end-to-end) in `MYCTX_IMAGE` |
 
 Some checks run differently on your machine:
 
