@@ -653,6 +653,70 @@ async fn two_uploads_to_one_document_do_not_deadlock() -> Result<()> {
     .await
 }
 
+// An upload to a document counts the file and then the text. A new document counts them the other way round.
+#[tokio::test]
+async fn two_uploads_do_not_deadlock_on_the_quota() -> Result<()> {
+    const ATTACH: &str = "SELECT context.add_record('file', context.acting_user(), 'scan.pdf',
+             p_mime => 'application/pdf', p_checksum => repeat('b', 64), p_attach_to => id)
+         FROM context.records WHERE title = 'Of ' || context.acting_user()";
+    const SAVE: &str = "SELECT context.save_record(id, revision, NULL, NULL, p_body => 'New')
+         FROM context.records WHERE title = 'Of ana'";
+    const ADD: &str =
+        "SELECT context.add_record('document', 'ben', 'Of ben', p_body => 'Some text')";
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let ben = db.create_user("ben").await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.blobs (sha256, size_bytes, uri) VALUES (repeat('b', 64), 5, 'store:local/v1/b')",
+            )
+            .await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Of ana')")
+            .await?;
+        tx.commit().await?;
+
+        let mut first = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        first.execute(ATTACH).await?;
+        let mut second = begin_role_tx(&db.admin, "myctx_user", ben).await?;
+        let (one, two) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    first.execute(SAVE).await?;
+                    first.commit().await
+                },
+                async {
+                    second.execute(ADD).await?;
+                    second.execute(ATTACH).await?;
+                    second.commit().await
+                }
+            )
+        })
+        .await
+        .context("the second upload never waited for the first")?;
+        one?;
+        two?;
+        let used: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT resource::text, used FROM context.quota_usage WHERE user_id IS NULL ORDER BY 1",
+        )
+        .fetch_all(&db.admin)
+        .await?;
+        // "Of ana" and "New", "Of ben" and "Some text".
+        assert_eq!(
+            used,
+            [
+                ("content_bytes".to_string(), 24),
+                ("documents".to_string(), 2),
+                ("file_bytes".to_string(), 10)
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
 // Ben leaves the circle while Ana saves a document of the circle, or uploads to one.
 #[tokio::test]
 async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> Result<()> {

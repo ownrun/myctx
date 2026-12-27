@@ -9,6 +9,8 @@ DECLARE
   total BIGINT;
 BEGIN
   IF delta = 0 THEN RETURN; END IF;
+  -- One request can charge the counters in another order than the next one, so take a lock for all of them.
+  IF p_resource <> 'embedding_bytes' THEN PERFORM pg_advisory_xact_lock(509); END IF;
   SELECT * INTO limits FROM context._quota_limits(p_user, p_resource);
   FOREACH account IN ARRAY ARRAY[NULL::uuid, p_user] LOOP
     INSERT INTO context.quota_usage(user_id, resource, used)
