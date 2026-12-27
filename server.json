@@ -3,7 +3,7 @@
   "name": "io.github.ownrun/myctx",
   "title": "myctx",
   "description": "Self-hosted MCP server for shared notes and encrypted files, with approval for sensitive ones.",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "websiteUrl": "https://ownrun.github.io/myctx/",
   "repository": {
     "url": "https://github.com/ownrun/myctx",
