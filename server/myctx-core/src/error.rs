@@ -318,7 +318,7 @@ impl AppError {
                         } else {
                             Self::tool(
                                 ErrorCode::SpaceAccessDenied,
-                                "Space/circle does not exist or you lack write access/scope. Call `orient` to view `allowed_spaces` and `effective_scopes`.",
+                                "Space or circle does not exist, or you do not have write access to it.",
                             )
                         }
                     }
@@ -454,7 +454,7 @@ impl AppError {
                     // query_canceled (statement_timeout)
                     "57014" => Self::tool(
                         ErrorCode::QueryTimeout,
-                        "Query timed out; narrow filters using `space` or `tags` and retry.",
+                        "Query timed out. Narrow the search by space or tag and retry.",
                     ),
                     // lock_not_available (lock_timeout)
                     "55P03" => Self::tool(
@@ -547,15 +547,6 @@ impl AppError {
                 details,
             },
         }
-    }
-
-    /// Serialize into an MCP tool-level JSON error payload so the LLM can self-correct.
-    pub fn mcp_error_json(&self) -> String {
-        let payload = self.mcp_error_payload();
-        serde_json::to_string(&payload).unwrap_or_else(|_| {
-            r#"{"error":{"code":"INTERNAL_ERROR","message":"An internal server error occurred."}}"#
-                .to_string()
-        })
     }
 }
 

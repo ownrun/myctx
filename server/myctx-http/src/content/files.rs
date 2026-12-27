@@ -19,6 +19,7 @@ use myctx_wire::auth::ConsoleFlashError;
 use super::dto::{ContentFileTextResponse, FileDownloadQuery};
 use super::parsing::{is_text_preview_allowed, parse_file_id};
 use crate::ConsoleState;
+use crate::cookies::AuthCookie;
 use crate::files::download::ManagedBlob;
 use crate::files::headers::build_content_disposition;
 use crate::files::links::html_error_page;
@@ -26,7 +27,6 @@ use crate::http::ConsoleRouter;
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, parse_query, redirect_found, redirect_with_err,
 };
-use crate::http_util::extract_cookie;
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {
@@ -173,7 +173,7 @@ pub(super) async fn open_file(
     let Ok(file_id) = raw_id.parse::<FileUuid>() else {
         return unavailable();
     };
-    let session = match extract_cookie(&headers, state.oauth.web_session_cookie_name()) {
+    let session = match AuthCookie::WebSession.read(&state.config, &headers) {
         Some(raw) => state.oauth.verify_web_session(raw).await,
         None => Err(ConsoleSessionError::Unauthorized),
     };

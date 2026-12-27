@@ -8,9 +8,9 @@ use axum::response::Response;
 use myctx_oauth::{ConsoleSessionError, WebSessionUser};
 
 use crate::ConsoleState;
+use crate::cookies::AuthCookie;
 use crate::files::headers::verify_same_origin;
 use crate::http::{ConsoleRouter, api_error, api_reauth_error};
-use crate::http_util::extract_cookie;
 
 pub fn protected(routes: ConsoleRouter, state: &Arc<ConsoleState>) -> ConsoleRouter {
     routes.route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -54,7 +54,7 @@ async fn verify_console_session(
     state: &ConsoleState,
     headers: &HeaderMap,
 ) -> Result<WebSessionUser, Response> {
-    let Some(raw) = extract_cookie(headers, state.oauth.web_session_cookie_name()) else {
+    let Some(raw) = AuthCookie::WebSession.read(&state.config, headers) else {
         return Err(api_error(StatusCode::UNAUTHORIZED, "Sign in required."));
     };
     match state.oauth.verify_web_session(raw).await {

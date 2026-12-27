@@ -26,7 +26,8 @@ const MAX_USER_AGENT_CHARS: usize = 256;
 
 pub struct SignIn {
     pub return_to: String,
-    pub session_cookie: Option<String>,
+    /// The token of the new session. Missing when an identity was linked to an existing one.
+    pub session_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,7 +432,7 @@ async fn complete_identity_link_callback(
         .await;
     Ok(SignIn {
         return_to: tx.return_to.clone(),
-        session_cookie: None,
+        session_token: None,
     })
 }
 
@@ -664,9 +665,8 @@ async fn mint_callback_web_session(
         )
         .await;
 
-    let session_cookie = state.build_web_session_cookie(&raw_session_token);
     Ok(SignIn {
         return_to: ctx.tx.return_to.clone(),
-        session_cookie: Some(session_cookie),
+        session_token: Some(raw_session_token),
     })
 }

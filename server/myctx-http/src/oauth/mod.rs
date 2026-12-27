@@ -21,8 +21,9 @@ use myctx_wire::auth::ConsoleFlashError;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
+use crate::cookies::AuthCookie;
 use crate::error::HttpError as _;
-use crate::http_util::{add_no_store_headers, escape_html, extract_cookie};
+use crate::http_util::{add_no_store_headers, escape_html};
 
 #[cfg(test)]
 mod tests;
@@ -253,15 +254,16 @@ async fn oauth_callback(
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    let cookie = extract_cookie(&headers, state.auth_tx_cookie_name());
+    let cookie = AuthCookie::AuthTx.read(state.config(), &headers);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     let mut resp = match complete_callback(&state, cookie, user_agent, &q).await {
         Ok(sign_in) => {
             let mut resp = redirect_see_other(&sign_in.return_to);
-            if let Some(cookie) = sign_in.session_cookie
-                && let Ok(value) = HeaderValue::from_str(&cookie)
+            if let Some(token) = sign_in.session_token
+                && let Ok(value) =
+                    HeaderValue::from_str(&AuthCookie::WebSession.set(state.config(), &token))
             {
                 resp.headers_mut().append(header::SET_COOKIE, value);
             }
@@ -283,7 +285,7 @@ async fn oauth_callback(
             error_html_response(err.status_code(), title, &err.to_string())
         }
     };
-    let clear_tx_cookie = state.build_clear_auth_tx_cookie();
+    let clear_tx_cookie = AuthCookie::AuthTx.clear(state.config());
     if let Ok(val) = HeaderValue::from_str(&clear_tx_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
@@ -429,7 +431,8 @@ async fn invite_get(State(state): State<Arc<OAuthState>>, Path(token): Path<Stri
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
         ),
     );
-    if let Ok(val) = HeaderValue::from_str(&state.build_invite_csrf_cookie(&csrf_token)) {
+    if let Ok(val) = HeaderValue::from_str(&AuthCookie::InviteCsrf.set(state.config(), &csrf_token))
+    {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     add_no_store_headers(&mut resp);
@@ -448,7 +451,7 @@ async fn invite_accept(
     headers: HeaderMap,
     Form(form): Form<InviteAcceptForm>,
 ) -> Response {
-    let clear_csrf = state.build_clear_invite_csrf_cookie();
+    let clear_csrf = AuthCookie::InviteCsrf.clear(state.config());
     let attach_clear = |mut resp: Response| -> Response {
         if let Ok(val) = HeaderValue::from_str(&clear_csrf) {
             resp.headers_mut().append(header::SET_COOKIE, val);
@@ -480,7 +483,7 @@ async fn invite_accept(
             "Missing CSRF token.",
         ));
     };
-    let Some(cookie_csrf) = extract_cookie(&headers, state.invite_csrf_cookie_name()) else {
+    let Some(cookie_csrf) = AuthCookie::InviteCsrf.read(state.config(), &headers) else {
         return attach_clear(error_html_response(
             StatusCode::BAD_REQUEST,
             "Invalid invite request",
@@ -528,8 +531,9 @@ async fn invite_accept(
             "Identity provider mismatch",
             "This invite link is restricted to a different identity provider.",
         )),
-        Ok((authorize_url, set_tx_cookie)) => {
-            let mut resp = redirect_found(&authorize_url);
+        Ok(start) => {
+            let mut resp = redirect_found(&start.authorize_url);
+            let set_tx_cookie = AuthCookie::AuthTx.set(state.config(), &start.tx_token);
             if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
                 resp.headers_mut().append(header::SET_COOKIE, val);
             }

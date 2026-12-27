@@ -18,6 +18,7 @@ use super::{
     web_session_view,
 };
 use crate::ConsoleState;
+use crate::cookies::AuthCookie;
 use crate::http::ConsoleRouter;
 use crate::http::{ApiResult, api_error, api_json, bad_request, parse_json, parse_uuid};
 use crate::session::Session;
@@ -147,7 +148,7 @@ async fn post_api_auth_link_identity(
         return Err(bad_request("Unknown identity provider."));
     }
 
-    let (authorize_url, set_tx_cookie) = state
+    let start = state
         .oauth
         .begin_identity_link(session.user_id, provider_id, "/?tab=auth")
         .await
@@ -158,7 +159,13 @@ async fn post_api_auth_link_identity(
                 "Unable to start provider link flow. Please retry.",
             )
         })?;
-    let mut resp = api_json(StatusCode::OK, &LinkIdentityResponse { authorize_url });
+    let mut resp = api_json(
+        StatusCode::OK,
+        &LinkIdentityResponse {
+            authorize_url: start.authorize_url,
+        },
+    );
+    let set_tx_cookie = AuthCookie::AuthTx.set(&state.config, &start.tx_token);
     if let Ok(val) = HeaderValue::from_str(&set_tx_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }

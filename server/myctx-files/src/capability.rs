@@ -23,12 +23,6 @@ fn generate_token_256() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-pub fn generate_nonce_128() -> String {
-    let mut bytes = [0u8; 16];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
 /// Stored with the link. Never expose the grant or sign-in binding in a URL.
 #[derive(Debug, Clone)]
 pub struct ApprovedDownload {

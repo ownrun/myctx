@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use super::*;
 
 #[test]
@@ -31,33 +29,6 @@ fn pkce_s256_and_identity_id_roundtrip() {
             " user-sub-123"
         ))
         .is_none()
-    );
-}
-
-#[test]
-fn auth_cookie_builds_exact_security_attributes_for_http_and_https() {
-    let https_set = AuthCookie::WebSession.build_set(true, "lc_ws_abc", Duration::from_secs(3600));
-    assert_eq!(
-        https_set,
-        "__Host-lc_session=lc_ws_abc; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=3600"
-    );
-
-    let http_set = AuthCookie::AuthTx.build_set(false, "lc_tx_xyz", Duration::from_secs(300));
-    assert_eq!(
-        http_set,
-        "lc_tx=lc_tx_xyz; HttpOnly; SameSite=Lax; Path=/; Max-Age=300"
-    );
-
-    let http_clear = AuthCookie::AuthTx.build_clear(false);
-    assert_eq!(
-        http_clear,
-        "lc_tx=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
-    );
-
-    let https_clear = AuthCookie::InviteCsrf.build_clear(true);
-    assert_eq!(
-        https_clear,
-        "__Host-lc_invite_csrf=; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=0"
     );
 }
 
