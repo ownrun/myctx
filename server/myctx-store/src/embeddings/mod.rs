@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_types::{EmbeddingModelKey, FileUuid, SearchMatch};
+use myctx_types::{EmbeddingModelKey, RecordKind, RecordPrefix};
 use sqlx::Row;
 use tokio::sync::Semaphore;
 
@@ -17,7 +17,7 @@ pub use self::index::run_indexer;
 use self::provider::EmbeddingProvider;
 pub use self::provider::{ProviderCheck, check_provider, model_identity};
 use crate::documents::{
-    DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row,
+    DocumentListRow, SearchDocumentsQuery, SearchPreview, map_document_list_row, shown_page,
 };
 
 const QUERY_TIMEOUT: Duration = Duration::from_millis(900);
@@ -91,13 +91,13 @@ async fn set_search_scope(
     };
     let scope: Option<(String, String, bool)> = sqlx::query_as(include_str!("scope.sql"))
         .bind(key.map(EmbeddingModelKey::as_str))
-        .bind(&q.space)
-        .bind(&q.tags)
-        .bind(myctx_types::FILE_EXTRACTOR_VERSION)
-        .bind(myctx_types::IMPORTED_OCR_VERSION)
-        .bind(q.include_archived)
         .bind(trusted)
         .bind(resolve)
+        .bind(&q.space)
+        .bind(q.prefix.as_ref().map(RecordPrefix::as_str))
+        .bind(q.kind.map(RecordKind::as_str))
+        .bind(&q.tags)
+        .bind(q.include_archived)
         .fetch_optional(conn)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -229,74 +229,36 @@ async fn try_search(
     Some(
         rows.into_iter()
             .filter_map(|r| {
-                let start: Option<i32> = r.get("start_char");
-                let end: Option<i32> = r.get("end_char");
-                let evidence = r.get("semantic_evidence");
+                let start_char: i32 = r.get("start_char");
+                let end_char: i32 = r.get("end_char");
+                let page: Option<i32> = r.get("page");
+                let extractor: i32 = r.get("extractor");
                 let mut row = map_document_list_row(r, true).ok()?;
-                row.semantic_evidence = evidence;
-                row.preview = start
-                    .zip(end)
-                    .map(|(start_char, end_char)| SearchPreview::Passage {
+                row.page = shown_page(page, Some(extractor)).ok()?;
+                row.preview = Some(match page {
+                    None => SearchPreview::Passage {
                         start_char,
                         end_char,
-                    });
+                    },
+                    Some(page) => SearchPreview::PagePassage {
+                        extractor,
+                        page,
+                        start_char,
+                        end_char,
+                    },
+                });
                 Some(row)
             })
             .collect(),
     )
 }
 
-// A document can match keywords in its body and semantics on an attachment.
+// A record can match keywords in its name and semantics on a page.
 fn merge_matches(hit: &mut DocumentListRow, other: DocumentListRow) {
-    if hit.version == other.version {
-        if hit.preview.is_none() {
-            hit.preview = other.preview;
-        }
-        hit.semantic_evidence = other.semantic_evidence;
+    if hit.revision == other.revision && hit.page.is_none() && (other.page.is_some() || hit.preview.is_none()) {
+        hit.page = other.page;
+        hit.preview = other.preview;
     }
-    merge_targets(hit, other.matches);
-}
-
-#[derive(PartialEq, Eq, Hash)]
-enum MatchIdentity {
-    File(FileUuid),
-    SecretField(String),
-}
-
-fn match_identity(m: &SearchMatch) -> MatchIdentity {
-    match m {
-        SearchMatch::SecretField { key } => MatchIdentity::SecretField(key.clone()),
-        SearchMatch::SecretFile { file_id, .. } | SearchMatch::File { file_id, .. } => {
-            MatchIdentity::File(*file_id)
-        }
-    }
-}
-
-pub(crate) fn merge_targets(hit: &mut DocumentListRow, other: Option<Vec<SearchMatch>>) {
-    let Some(extra) = other else {
-        return;
-    };
-    if extra.is_empty() {
-        return;
-    }
-    let matches = hit.matches.get_or_insert_with(Vec::new);
-    let mut positions: HashMap<MatchIdentity, usize> = matches
-        .iter()
-        .enumerate()
-        .map(|(i, target)| (match_identity(target), i))
-        .collect();
-    extra.into_iter().for_each(|target| {
-        let id = match_identity(&target);
-        if let Some(&index) = positions.get(&id) {
-            let same = &mut matches[index];
-            if same.page().is_none() && target.page().is_some() {
-                *same = target;
-            }
-        } else {
-            positions.insert(id, matches.len());
-            matches.push(target);
-        }
-    });
 }
 
 pub(crate) fn fuse(
@@ -355,21 +317,19 @@ pub(crate) fn fuse(
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::{DocumentUuid, PageNumber};
+    use myctx_types::{PageNumber, RecordUuid};
 
     use super::*;
 
-    fn doc_id(id: u128) -> anyhow::Result<DocumentUuid> {
-        Ok(DocumentUuid::from_non_nil(uuid::Uuid::from_u128(id))?)
-    }
-
-    fn file_id(id: u128) -> anyhow::Result<FileUuid> {
-        Ok(FileUuid::from_non_nil(uuid::Uuid::from_u128(id))?)
+    fn doc_id(id: u128) -> anyhow::Result<RecordUuid> {
+        Ok(RecordUuid::from_non_nil(uuid::Uuid::from_u128(id))?)
     }
 
     fn hit(id: u128, source: &str) -> anyhow::Result<DocumentListRow> {
         Ok(DocumentListRow {
             id: doc_id(id)?,
+            kind: RecordKind::File,
+            prefix: RecordPrefix::try_new("")?,
             space: myctx_types::SpaceName::try_new("example")?,
             title: "example".into(),
             snippet: None,
@@ -381,17 +341,18 @@ mod tests {
             starts_on: None,
             ends_on: None,
             days_left: None,
-            version: 1,
+            revision: 1,
+            sensitive: false,
             updated_at: jiff::Timestamp::now(),
             updated_by: "test".into(),
             archived_at: None,
             my_access: Some(myctx_types::AclRole::Owner),
+            can_read: true,
             exact_title: false,
             score: Some(0.7),
             match_type: Some(source.into()),
-            matches: None,
-            evidence: None,
-            semantic_evidence: None,
+            page: None,
+            excerpt: None,
         })
     }
 
@@ -412,19 +373,18 @@ mod tests {
     }
 
     #[test]
-    fn fusion_only_carries_semantic_evidence_for_the_same_version() -> anyhow::Result<()> {
+    fn fusion_only_carries_the_page_of_the_same_revision() -> anyhow::Result<()> {
         let mut dense = hit(1, "semantic")?;
-        let evidence = Some(serde_json::json!([{"label":"report.pdf"}]));
-        dense.semantic_evidence = evidence.clone();
+        dense.page = Some(PageNumber::try_new(4)?);
         let result = fuse(vec![hit(1, "fts")?], vec![dense.clone()], 1);
-        assert_eq!(result[0].semantic_evidence, evidence);
-        assert!(matches!(
-            result[0].preview,
-            Some(SearchPreview::Headline { .. })
-        ));
-        dense.version += 1;
+        assert_eq!(result[0].page, dense.page);
+        let mut lexical = hit(1, "page")?;
+        lexical.page = Some(PageNumber::try_new(2)?);
+        let result = fuse(vec![lexical.clone()], vec![dense.clone()], 1);
+        assert_eq!(result[0].page, lexical.page);
+        dense.revision += 1;
         let result = fuse(vec![hit(1, "fts")?], vec![dense], 1);
-        assert!(result[0].semantic_evidence.is_none());
+        assert!(result[0].page.is_none());
         Ok(())
     }
 
@@ -450,86 +410,6 @@ mod tests {
         let rows = || -> anyhow::Result<Vec<_>> { Ok(vec![hit(1, "fts")?, hit(2, "fts")?]) };
         assert_eq!(fuse(rows()?, vec![], 1).len(), 1);
         assert_eq!(fuse(vec![], rows()?, 1).len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn fusion_preserves_file_pages_and_deduplicates_labels() -> anyhow::Result<()> {
-        let file_a = file_id(0xa)?;
-        let file_b = file_id(0xb)?;
-        let mut lexical = hit(1, "fts")?;
-        lexical.matches = Some(vec![
-            SearchMatch::File {
-                file_id: file_a,
-                filename: "a.pdf".to_string(),
-                page: None,
-                excerpt: None,
-            },
-            SearchMatch::SecretField {
-                key: "pin".to_string(),
-            },
-        ]);
-        let mut dense = hit(1, "semantic")?;
-        dense.matches = Some(vec![
-            SearchMatch::File {
-                file_id: file_a,
-                filename: "a.pdf".to_string(),
-                page: PageNumber::try_new(4).ok(),
-                excerpt: None,
-            },
-            SearchMatch::SecretField {
-                key: "pin".to_string(),
-            },
-            SearchMatch::File {
-                file_id: file_b,
-                filename: "b.pdf".to_string(),
-                page: None,
-                excerpt: None,
-            },
-        ]);
-        let result = fuse(vec![lexical], vec![dense], 1);
-        assert_eq!(
-            result[0].matches,
-            Some(vec![
-                SearchMatch::File {
-                    file_id: file_a,
-                    filename: "a.pdf".to_string(),
-                    page: PageNumber::try_new(4).ok(),
-                    excerpt: None,
-                },
-                SearchMatch::SecretField {
-                    key: "pin".to_string(),
-                },
-                SearchMatch::File {
-                    file_id: file_b,
-                    filename: "b.pdf".to_string(),
-                    page: None,
-                    excerpt: None,
-                },
-            ])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn fusion_keeps_all_matching_attachments() -> anyhow::Result<()> {
-        let mut a = hit(1, "fts")?;
-        let mut b = hit(1, "semantic")?;
-        let targets = |range: std::ops::Range<u128>| -> anyhow::Result<Vec<_>> {
-            range
-                .map(|i| {
-                    Ok(SearchMatch::File {
-                        file_id: file_id(i + 1)?,
-                        filename: format!("f{i}.pdf"),
-                        page: None,
-                        excerpt: None,
-                    })
-                })
-                .collect()
-        };
-        a.matches = Some(targets(0..40)?);
-        b.matches = Some(targets(20..60)?);
-        assert_eq!(fuse(vec![a], vec![b], 1)[0].matches, Some(targets(0..60)?));
         Ok(())
     }
 

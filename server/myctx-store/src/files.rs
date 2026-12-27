@@ -1,372 +1,70 @@
-//! Queries and changes of files under the caller's RLS policies.
+//! Files: records whose contents are in the file store.
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
-use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    DocumentUuid, FILE_EXTRACTOR_VERSION, FileKind, FileStorageKind, FileUuid, PageNumber,
-    SpaceName,
+    AclRole, FILE_EXTRACTOR_VERSION, FileKind, FileStorageKind, PageNumber, RecordOrVersionUuid,
+    RecordPrefix, RecordUuid, Sha256Hex, SpaceName, VersionUuid,
 };
+use serde::Deserialize;
+use sqlx::postgres::PgRow;
+use sqlx::types::Json;
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::{can_read_vault, lock_active_document_for_share, require_vault_read};
+use crate::access_role;
+use crate::documents::shown_page;
 
-#[derive(Debug)]
-pub struct ArchivedFile {
-    pub id: FileUuid,
-    pub document_id: DocumentUuid,
-    pub filename: String,
-    pub archived_at: Timestamp,
-    pub changed: bool,
+/// A document or file by name, where the rest does not matter.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RecordName {
+    pub id: RecordUuid,
+    pub title: String,
+    pub sensitive: bool,
 }
 
-#[derive(Debug)]
-pub struct RestoredFile {
-    pub id: FileUuid,
-    pub document_id: DocumentUuid,
-    pub filename: String,
-    pub changed: bool,
-}
-
-/// The active file an upload will replace.
-#[derive(Debug)]
-pub struct ReplacedFile {
-    pub id: FileUuid,
-    pub filename: String,
-    pub mime_type: String,
-}
-
-#[derive(Debug)]
-pub struct UploadDocument {
-    pub space: SpaceName,
-    /// Only with `context:read`.
-    pub title: Option<String>,
-    pub replacing: Option<ReplacedFile>,
-}
-
-/// Archive an active file, optionally only if it belongs to `document_id`.
-pub async fn archive_file(
-    pools: &DbPools,
-    ctx: &TxContext,
-    file_id: FileUuid,
-    document_id: Option<DocumentUuid>,
-) -> Result<ArchivedFile, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                require_vault_read(
-                    tx,
-                    "Your account does not have vault access to archive files.",
-                )
-                .await?;
-
-                let updated = sqlx::query(
-                    "UPDATE vault.entries e
-                     SET archived_at = now()
-                     -- The lock waits for a new version that is being saved.
-                     FROM (SELECT v.id, v.entry_id, v.filename FROM vault.file_versions v
-                           WHERE v.id = $1::uuid AND v.replaced_at IS NULL FOR SHARE) f
-                     WHERE f.entry_id = e.id
-                       AND ($2::uuid IS NULL OR e.document_id = $2::uuid)
-                       AND e.archived_at IS NULL
-                     RETURNING f.id, e.document_id, f.filename, e.archived_at",
-                )
-                .bind(file_id.as_uuid())
-                .bind(document_id.map(DocumentUuid::into_uuid))
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                if let Some(row) = updated {
-                    return Ok(ArchivedFile {
-                        id: row.entity_uuid("id")?,
-                        document_id: row.entity_uuid("document_id")?,
-                        filename: row.get("filename"),
-                        archived_at: row.timestamp("archived_at"),
-                        changed: true,
-                    });
-                }
-
-                let existing = sqlx::query(
-                    "SELECT f.id, e.document_id, f.filename, coalesce(f.replaced_at, e.archived_at) AS archived_at,
-                            context.my_document_access(e.document_id) AS my_access
-                     FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                     WHERE f.id = $1::uuid
-                       AND ($2::uuid IS NULL OR e.document_id = $2::uuid)",
-                )
-                .bind(file_id.as_uuid())
-                .bind(document_id.map(DocumentUuid::into_uuid))
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match existing {
-                    Some(row) => {
-                        let my_access: i16 = row.get("my_access");
-                        if my_access < 2 {
-                            return Err(AppError::tool(
-                                ErrorCode::WriteAccessDenied,
-                                "You only have read access to this document and cannot archive its files.",
-                            ));
-                        }
-                        let archived_at: Option<Timestamp> = row.opt_timestamp("archived_at");
-                        if let Some(archived_at) = archived_at {
-                            Ok(ArchivedFile {
-                                id: row.entity_uuid("id")?,
-                                document_id: row.entity_uuid("document_id")?,
-                                filename: row.get("filename"),
-                                archived_at,
-                                changed: false,
-                            })
-                        } else {
-                            Err(AppError::tool(ErrorCode::NotFound, "File not found."))
-                        }
-                    }
-                    None => Err(AppError::tool(ErrorCode::NotFound, "File not found.")),
-                }
-            })
-        })
-        .await
-}
-
-/// Restore an archived file of an active document. Superseded versions stay hidden.
-pub async fn restore_file(
-    pools: &DbPools,
-    ctx: &TxContext,
-    file_id: FileUuid,
-) -> Result<RestoredFile, AppError> {
-    let out = pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                require_vault_read(
-                    tx,
-                    "Your account does not have vault access to restore files.",
-                )
-                .await?;
-
-                // Plain SELECT first so read-only callers get WriteAccessDenied instead of NotFound.
-                let existing = sqlx::query(
-                    "SELECT f.id, e.document_id, f.filename, e.archived_at,
-                            (i.archived_at IS NOT NULL) AS document_archived,
-                            context.my_document_access(e.document_id) AS my_access
-                     FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                     JOIN context.documents i ON i.id = e.document_id
-                     WHERE f.id = $1::uuid AND f.replaced_at IS NULL",
-                )
-                .bind(file_id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))?;
-
-                let my_access: i16 = existing.get("my_access");
-                if my_access < 2 {
-                    return Err(AppError::tool(
-                        ErrorCode::WriteAccessDenied,
-                        "You only have read access to this document and cannot restore its files.",
-                    ));
-                }
-                let document_archived: bool = existing.get("document_archived");
-                if document_archived {
-                    return Err(AppError::tool(
-                        ErrorCode::DocumentArchived,
-                        "Cannot restore a file while its parent document is archived; restore the document first.",
-                    ));
-                }
-
-                let document_id: DocumentUuid = existing.entity_uuid("document_id")?;
-                let unchanged = RestoredFile {
-                    id: file_id,
-                    document_id,
-                    filename: existing.get("filename"),
-                    changed: false,
-                };
-                if existing.opt_timestamp("archived_at").is_none() {
-                    return Ok(unchanged);
-                }
-
-                // Lock parent document FOR SHARE (write access confirmed) to serialize against concurrent document archive.
-                lock_active_document_for_share(
-                    tx,
-                    document_id,
-                    "Cannot restore a file while its parent document is archived; restore the document first.",
-                )
-                .await?;
-
-                let updated = sqlx::query(
-                    "UPDATE vault.entries e
-                     SET archived_at = NULL
-                     FROM vault.file_versions f
-                     WHERE f.id = $1::uuid AND f.entry_id = e.id AND f.replaced_at IS NULL
-                       AND e.archived_at IS NOT NULL
-                     RETURNING f.id, e.document_id, f.filename",
-                )
-                .bind(file_id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                match updated {
-                    Some(row) => Ok(RestoredFile {
-                        id: row.entity_uuid("id")?,
-                        document_id: row.entity_uuid("document_id")?,
-                        filename: row.get("filename"),
-                        changed: true,
-                    }),
-                    None => Ok(unchanged),
-                }
-            })
-        })
-        .await?;
-    if out.changed {
-        pools.wake_file_indexing();
-    }
-    Ok(out)
-}
-
-/// Check that the caller may attach a file to this active document, or replace `replace_file_id`
-/// on it, before minting an upload link.
-pub async fn check_upload_document(
-    pools: &DbPools,
-    ctx: &TxContext,
-    document_id: DocumentUuid,
-    replace_file_id: Option<FileUuid>,
-) -> Result<UploadDocument, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let priv_row = sqlx::query(
-                    "SELECT
-                       context.has_scope('vault:write') AS has_vault_write,
-                       context.has_scope('context:read') AS has_context_read",
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let has_vault_write: bool = priv_row.get("has_vault_write");
-                let has_context_read: bool = priv_row.get("has_context_read");
-                if !has_vault_write {
-                    return Err(AppError::tool(
-                        ErrorCode::VaultAccessDenied,
-                        "This access does not include adding files. It needs the scope `vault:write`.",
-                    ));
-                }
-
-                // Q2: Verify active parent document & write access via `context.vault_parent_document_meta`
-                // so `vault:read` + `vault:write` tokens work without `context:read`.
-                let meta_row = sqlx::query(
-                    "SELECT space, archived_at IS NOT NULL AS is_archived
-                     FROM context.vault_parent_document_meta($1::uuid, true)",
-                )
-                .bind(document_id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-
-                let Some(meta_row) = meta_row else {
-                    let readable = sqlx::query(
-                        "SELECT 1 FROM context.vault_parent_document_meta($1::uuid, false)",
-                    )
-                    .bind(document_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                    if readable.is_some() {
-                        return Err(AppError::tool(
-                            ErrorCode::WriteAccessDenied,
-                            "You only have read access to this document and cannot upload files to it.",
-                        ));
-                    }
-                    return Err(AppError::tool(
-                        ErrorCode::NotFound,
-                        "Active document not found.",
-                    ));
-                };
-
-                if meta_row.get::<bool, _>("is_archived") {
-                    return Err(AppError::tool(
-                        ErrorCode::NotFound,
-                        "Active document not found.",
-                    ));
-                }
-
-                let space: SpaceName = meta_row.validated("space")?;
-                let title: Option<String> = if has_context_read {
-                    sqlx::query_scalar("SELECT title FROM context.documents WHERE id = $1::uuid")
-                        .bind(document_id.as_uuid())
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?
-                } else {
-                    None
-                };
-
-                // Q3: Optional replacement target must be an active file on the exact same document
-                let replacing = if let Some(rep_id) = replace_file_id {
-                    let rf = sqlx::query(
-                        "SELECT f.id, f.filename, f.mime_type
-                         FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                         WHERE f.id = $1::uuid AND e.document_id = $2::uuid
-                           AND f.replaced_at IS NULL AND e.archived_at IS NULL",
-                    )
-                    .bind(rep_id.as_uuid())
-                    .bind(document_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(|| {
-                        AppError::tool(
-                            ErrorCode::NotFound,
-                            "Replacement target `replace_file_id` was not found on this document.",
-                        )
-                    })?;
-
-                    Some(ReplacedFile {
-                        id: rf.entity_uuid("id")?,
-                        filename: rf.get("filename"),
-                        mime_type: rf.get("mime_type"),
-                    })
-                } else {
-                    None
-                };
-
-                Ok(UploadDocument {
-                    space,
-                    title,
-                    replacing,
-                })
-            })
-        })
-        .await
-}
-
-/// Metadata for a visible, active attachment.
+/// A file with one of its versions.
 #[derive(Debug, Clone)]
-pub struct RawFileRow {
-    pub revision: i32,
-    pub is_secret: bool,
-    pub id: FileUuid,
-    pub document_id: DocumentUuid,
+pub struct FileRow {
+    pub id: RecordUuid,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
     pub filename: String,
+    pub tags: Vec<String>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub sensitive: bool,
+    pub revision: i32,
+    pub my_access: AclRole,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    /// The documents it is attached to, as far as the caller can see them.
+    pub attached_to: Vec<RecordName>,
+    /// Missing if the caller can only find the file.
+    pub contents: Option<FileContents>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileContents {
+    pub version_id: VersionUuid,
+    pub version: i32,
+    pub is_current: bool,
     pub description: String,
     pub mime_type: String,
     /// A link to another system, such as `paperless:doc/142`.
     pub external_uri: Option<String>,
     size_bytes: Option<i64>,
-    /// Empty for a link without stored contents.
-    pub checksum: String,
+    /// Missing for a link without stored contents.
+    pub checksum: Option<Sha256Hex>,
     pub created_by: String,
     pub created_at: Timestamp,
 }
 
-impl RawFileRow {
+impl FileContents {
     pub fn storage(&self) -> FileStorageKind {
-        if self.checksum.is_empty() {
-            FileStorageKind::External
-        } else {
-            FileStorageKind::Blob
+        match self.checksum {
+            Some(_) => FileStorageKind::Blob,
+            None => FileStorageKind::External,
         }
     }
 
@@ -375,37 +73,140 @@ impl RawFileRow {
     }
 }
 
-/// Active file metadata joined with parent document summary.
-#[derive(Debug, Clone)]
-pub struct ActiveFileMeta {
-    pub raw: RawFileRow,
-    pub space: SpaceName,
-    /// Parent document title when caller also holds `context:read`; `None` for vault-only tokens.
-    pub document_title: Option<String>,
-    pub document_archived: bool,
+/// The columns of `FileRow` from the record `r` and its version `v`.
+macro_rules! file_columns {
+    () => {
+        "r.id, r.space, r.prefix, coalesce(CASE WHEN v.replaced_at IS NOT NULL THEN v.title END, r.title) AS filename,
+         r.tags, r.starts_on, r.ends_on, r.sensitive, r.revision, r.updated_at, r.archived_at,
+         context.my_record_access(r.id) AS my_access,
+         ARRAY(SELECT jsonb_build_object('id', d.id, 'title', d.title, 'sensitive', d.sensitive)
+               FROM context.record_links l JOIN context.records d ON d.id = l.from_id
+               WHERE l.to_id = r.id AND l.relation = 'attachment' AND d.archived_at IS NULL
+               ORDER BY lower(d.title), d.id) AS attached_to,
+         v.id AS version_id, v.version, v.replaced_at IS NULL AS is_current,
+         CASE WHEN v.replaced_at IS NULL
+           THEN (SELECT t.body FROM context.record_texts t WHERE t.record_id = r.id) ELSE v.body END AS description,
+         v.mime_type, v.external_uri, v.size_bytes, v.checksum,
+         context.person_name(v.created_by) AS created_by, v.created_at"
+    };
 }
 
-fn map_raw_file_row(r: &sqlx::postgres::PgRow) -> Result<RawFileRow, AppError> {
-    Ok(RawFileRow {
-        revision: r.get("revision"),
-        is_secret: r.get("is_secret"),
-        id: r.entity_uuid("id")?,
-        document_id: r.entity_uuid("document_id")?,
-        filename: r.get("filename"),
-        description: r.get("description"),
-        mime_type: r.get("mime_type"),
-        external_uri: r.get("external_uri"),
-        size_bytes: r.get("size_bytes"),
-        checksum: r.get::<Option<String>, _>("checksum").unwrap_or_default(),
-        created_by: r.get("created_by"),
-        created_at: r.timestamp("created_at"),
+fn map_file(row: &PgRow) -> Result<FileRow, AppError> {
+    let version_id: Option<VersionUuid> = row.opt_entity_uuid("version_id")?;
+    Ok(FileRow {
+        id: row.entity_uuid("id")?,
+        space: row.validated("space")?,
+        prefix: row.validated("prefix")?,
+        filename: row.get("filename"),
+        tags: row.get("tags"),
+        starts_on: row.opt_timestamp("starts_on"),
+        ends_on: row.opt_timestamp("ends_on"),
+        sensitive: row.get("sensitive"),
+        revision: row.get("revision"),
+        my_access: access_role(row.get("my_access")),
+        updated_at: row.timestamp("updated_at"),
+        archived_at: row.opt_timestamp("archived_at"),
+        attached_to: row
+            .get::<Vec<Json<RecordName>>, _>("attached_to")
+            .into_iter()
+            .map(|Json(document)| document)
+            .collect(),
+        contents: version_id
+            .map(|version_id| {
+                Ok::<_, AppError>(FileContents {
+                    version_id,
+                    version: row.get("version"),
+                    is_current: row.get("is_current"),
+                    description: row.get("description"),
+                    mime_type: row.get("mime_type"),
+                    external_uri: row.get("external_uri"),
+                    size_bytes: row.get("size_bytes"),
+                    checksum: row.opt_validated("checksum")?,
+                    created_by: row.get("created_by"),
+                    created_at: row.timestamp("created_at"),
+                })
+            })
+            .transpose()?,
     })
 }
 
+/// Load a file, also an archived one, by its own ID or by the ID of one of its versions. A version that is not there
+/// is `None`, like a file.
+pub async fn load_file(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+) -> Result<Option<FileRow>, AppError> {
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        file_columns!(),
+        " FROM context.records r
+          LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.purge_at IS NULL AND CASE
+            WHEN $2::integer IS NOT NULL THEN v.version = $2
+            WHEN r.id = $1 THEN v.replaced_at IS NULL
+            ELSE v.id = $1 END
+          WHERE r.id IN ($1, (SELECT record_id FROM context.record_versions WHERE id = $1)) AND r.kind = 'file'"
+    ))
+    .bind(id.as_uuid())
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let Some(file) = row.as_ref().map(map_file).transpose()? else {
+        return Ok(None);
+    };
+    if version.is_some() && file.contents.is_none() && may_read(tx, file.id).await? {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
+
+async fn may_read(tx: &mut Transaction<'_, Postgres>, id: RecordUuid) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT context.may_read($1)")
+        .bind(id.as_uuid())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
+}
+
+/// Load the active files attached to a document.
+pub async fn load_document_files(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: RecordUuid,
+    newest_first: bool,
+) -> Result<Vec<FileRow>, AppError> {
+    const MAX_DETAIL_FILES: i64 = 50;
+    macro_rules! attached_sql {
+        ($order:literal) => {
+            concat!(
+                "SELECT ",
+                file_columns!(),
+                " FROM context.record_links a JOIN context.records r ON r.id = a.to_id
+                  LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
+                  WHERE a.from_id = $1 AND a.relation = 'attachment' AND r.archived_at IS NULL ORDER BY ",
+                $order,
+                " LIMIT $2"
+            )
+        };
+    }
+    let sql = if newest_first {
+        attached_sql!("a.created_at DESC, r.id DESC")
+    } else {
+        attached_sql!("a.created_at, r.id")
+    };
+    sqlx::query(sql)
+        .bind(document_id.as_uuid())
+        .bind(MAX_DETAIL_FILES)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .iter()
+        .map(map_file)
+        .collect()
+}
+
 pub struct FileMatch {
-    pub file: RawFileRow,
-    pub title: Option<String>,
-    pub space: SpaceName,
+    pub file: FileRow,
     pub page: Option<PageNumber>,
     pub excerpt: Option<String>,
 }
@@ -427,19 +228,26 @@ pub enum FileSearchError {
     Cursor,
 }
 
+#[derive(Default)]
+pub struct FileFilter {
+    pub kind: Option<FileKind>,
+    pub space: Option<String>,
+    pub prefix: Option<RecordPrefix>,
+    /// Only files on a document, or only files on none.
+    pub attached: Option<bool>,
+}
+
 pub struct FileSearch {
     query: Option<String>,
-    kind: Option<FileKind>,
-    space: Option<String>,
-    before: Option<(Timestamp, FileUuid)>,
+    filter: FileFilter,
+    before: Option<(Timestamp, RecordUuid)>,
     limit: i64,
 }
 
 impl FileSearch {
     pub fn new(
         query: Option<String>,
-        kind: Option<FileKind>,
-        space: Option<String>,
+        filter: FileFilter,
         cursor: Option<String>,
         limit: i64,
     ) -> Result<Self, FileSearchError> {
@@ -456,15 +264,14 @@ impl FileSearch {
             .map(|s| {
                 s.split_once(',')
                     .and_then(|(ts, id)| {
-                        Some((ts.parse::<Timestamp>().ok()?, id.parse::<FileUuid>().ok()?))
+                        Some((ts.parse::<Timestamp>().ok()?, id.parse::<RecordUuid>().ok()?))
                     })
                     .ok_or(FileSearchError::Cursor)
             })
             .transpose()?;
         Ok(Self {
             query,
-            kind,
-            space,
+            filter,
             before,
             limit,
         })
@@ -479,322 +286,131 @@ impl FileSearch {
     }
 }
 
-// Keep the three attachment queries on one RLS-filtered metadata projection.
-// A listing never needs to know where the contents are.
-macro_rules! active_files_sql {
-    ($sql:literal $(,)?) => {
-        active_files_sql!("f.replaced_at IS NULL", $sql)
-    };
-    ($filter:literal, $sql:literal $(,)?) => {
-        concat!(
-            "WITH active_files AS (
-                SELECT f.id, e.document_id, f.revision, f.filename, f.description, f.mime_type, f.external_uri,
-                       f.size_bytes, f.checksum,
-                       context.person_name(f.created_by) AS created_by, f.created_at, e.is_secret
-                  FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
-                 WHERE e.archived_at IS NULL AND ",
-            $filter,
-            ") ",
-            $sql
-        )
-    };
-}
-
-/// Query only metadata and the first matching page. A vault-only client can see
-/// the restricted parent metadata but cannot search or retrieve document titles.
+/// List files, those changed last first, or those that match a search.
 pub async fn browse_files(
     tx: &mut Transaction<'_, Postgres>,
     search: FileSearch,
 ) -> Result<FilePage, AppError> {
-    if !can_read_vault(tx).await? {
-        return Err(AppError::tool(
-            ErrorCode::VaultAccessDenied,
-            "Vault access required.",
-        ));
-    }
-    // Resolve the caller's documents once. Otherwise the page policy repeats the
-    // access check for every page. It has no effect without context:read.
+    // Resolve the access to all records once, instead of for each row.
     sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
         .execute(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
-    let (created_at, id) = search.before.unzip();
-    let mut rows = sqlx::query(active_files_sql!(
-        "SELECT f.*, i.title, m.space, hit.page_no, context.page_excerpt(hit.body, $1, hit.sections) AS excerpt
-         FROM active_files f
-         CROSS JOIN (SELECT nullif(context.search_norm($1), '') AS needle OFFSET 0) q
-         CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
-         LEFT JOIN context.documents i ON i.id = f.document_id AND context.has_scope('context:read')
-         LEFT JOIN LATERAL (
-             SELECT CASE WHEN p.extractor=$7 THEN p.page_no END AS page_no, p.body, p.sections
-             FROM vault.file_pages p
-             WHERE $1::text IS NOT NULL AND NOT f.is_secret AND p.file_id = f.id AND p.checksum = f.checksum
-               AND p.extractor IN ($7,$8) AND p.terms @@ (SELECT context.page_query($1))
-             ORDER BY p.page_no LIMIT 1
-         ) hit ON true
-         WHERE m.archived_at IS NULL
-           AND ($1::text IS NULL OR strpos(context.search_norm(f.filename), q.needle) > 0
-                OR (NOT f.is_secret AND strpos(context.search_norm(f.description), q.needle) > 0)
-                OR strpos(context.search_norm(i.title), q.needle) > 0 OR hit.body IS NOT NULL)
-           AND ($2::text IS NULL OR $2 = CASE
-                WHEN lower(f.mime_type) = 'application/pdf' THEN 'pdf'
-                WHEN lower(f.mime_type) LIKE 'image/%' THEN 'image'
-                WHEN lower(f.mime_type) LIKE 'text/%' THEN 'text'
-                ELSE 'other' END)
-           AND ($3::text IS NULL OR m.space = $3)
-           AND ($4::timestamptz IS NULL OR (f.created_at, f.id) < ($4, $5::uuid))
-         ORDER BY f.created_at DESC, f.id DESC LIMIT $6",
+    let (updated_at, id) = search.before.unzip();
+    let mut rows = sqlx::query(concat!(
+        "WITH hits AS MATERIALIZED (
+            SELECT h.* FROM context.search_records(
+              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_limit => 100, p_extractor => $9) h
+            WHERE $1::text IS NOT NULL
+         )
+         SELECT h.page, h.extractor, context.page_match(r.id, h.extractor, h.page, $1) AS excerpt, ",
+        file_columns!(),
+        " FROM context.records r
+          LEFT JOIN hits h ON h.record_id = r.id
+          LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
+          WHERE r.kind = 'file' AND r.archived_at IS NULL AND ($1::text IS NULL OR h.record_id IS NOT NULL)
+            AND ($2::text IS NULL OR v.id IS NOT NULL AND $2 = CASE
+                 WHEN lower(v.mime_type) = 'application/pdf' THEN 'pdf'
+                 WHEN lower(v.mime_type) LIKE 'image/%' THEN 'image'
+                 WHEN lower(v.mime_type) LIKE 'text/%' THEN 'text'
+                 ELSE 'other' END)
+            AND ($3::text IS NULL OR r.space = $3 OR EXISTS (
+                 SELECT FROM context.record_circles c WHERE c.record_id = r.id AND c.circle = $3))
+            AND ($4::text IS NULL OR lower(r.prefix) = lower($4) OR starts_with(lower(r.prefix), lower($4) || '/'))
+            AND ($5::boolean IS NULL OR $5 = EXISTS (
+                 SELECT FROM context.record_links a WHERE a.to_id = r.id AND a.relation = 'attachment'))
+            AND ($6::timestamptz IS NULL OR (r.updated_at, r.id) < ($6, $7::uuid))
+          ORDER BY r.updated_at DESC, r.id DESC LIMIT $8"
     ))
     .bind(search.query.as_deref().map(str::trim).filter(|q| !q.is_empty()))
-    .bind(search.kind.map(FileKind::as_str))
-    .bind(search.space)
-    .bind(created_at.map(ToSqlx::to_sqlx))
-    .bind(id.map(FileUuid::into_uuid))
+    .bind(search.filter.kind.map(FileKind::as_str))
+    .bind(search.filter.space)
+    .bind(search.filter.prefix.as_ref().map(RecordPrefix::as_str))
+    .bind(search.filter.attached)
+    .bind(updated_at.map(ToSqlx::to_sqlx))
+    .bind(id.map(RecordUuid::into_uuid))
     .bind(search.limit + 1)
     .bind(FILE_EXTRACTOR_VERSION)
-    .bind(myctx_types::IMPORTED_OCR_VERSION)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
     let more = rows.len() > search.limit as usize;
     rows.truncate(search.limit as usize);
-    let files: Vec<_> = rows
+    let files = rows
         .iter()
-        .map(|r| {
+        .map(|row| {
             Ok(FileMatch {
-                file: map_raw_file_row(r)?,
-                title: r.get("title"),
-                space: r.validated("space")?,
-                page: r
-                    .get::<Option<i32>, _>("page_no")
-                    .map(PageNumber::try_new)
-                    .transpose()
-                    .map_err(|e| AppError::Internal(e.into()))?,
-                excerpt: r.get("excerpt"),
+                file: map_file(row)?,
+                page: shown_page(row.get("page"), row.get("extractor"))?,
+                excerpt: row.get("excerpt"),
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     let next_cursor = files
         .last()
         .filter(|_| more)
-        .map(|r| format!("{},{}", r.file.created_at, r.file.id));
+        .map(|hit| format!("{},{}", hit.file.updated_at, hit.file.id));
     Ok(FilePage { files, next_cursor })
 }
 
-/// Load active file attachments for a document. Callers MUST confirm `can_access_vault` first.
-pub async fn load_document_files(
-    tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
-    newest_first: bool,
-    focus_file: Option<FileUuid>,
-) -> Result<Vec<RawFileRow>, AppError> {
-    const MAX_DETAIL_FILES: i64 = 50;
-    let sql = if newest_first {
-        active_files_sql!(
-            "SELECT * FROM active_files WHERE document_id = $1 ORDER BY (id = $3::uuid) DESC, created_at DESC, id DESC LIMIT $2"
-        )
-    } else {
-        active_files_sql!(
-            "SELECT * FROM active_files WHERE document_id = $1 ORDER BY (id = $3::uuid) DESC, created_at, id LIMIT $2"
-        )
-    };
-    let rows = sqlx::query(sql)
-        .bind(document_id.as_uuid())
-        .bind(MAX_DETAIL_FILES)
-        .bind(focus_file.map(FileUuid::into_uuid))
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
-    rows.iter().map(map_raw_file_row).collect()
+/// People and circles that can see a document but not a file on it. Empty for a caller who may not share the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CannotSee {
+    pub members: Vec<myctx_types::Username>,
+    pub circles: Vec<myctx_types::CircleName>,
 }
 
-pub const FILE_HISTORY_PAGE_SIZE: usize = 50;
-
-/// Only reachable through the authenticated Console. Both the current row
-/// and earlier versions are filtered by the caller's RLS policies.
-pub async fn file_history(
+pub async fn cannot_see(
     tx: &mut Transaction<'_, Postgres>,
-    current: FileUuid,
-    version_id: Option<FileUuid>,
-    before: Option<i32>,
-) -> Result<Vec<RawFileRow>, AppError> {
-    if !can_read_vault(tx).await? {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query(active_files_sql!(
-        "f.replaced_at IS NOT NULL AND context.has_scope('console:full')
-         AND f.entry_id = (
-             SELECT h.entry_id FROM vault.file_versions h
-             WHERE h.id=$1 AND h.replaced_at IS NULL
-         )",
-        "SELECT * FROM active_files
-         WHERE ($2::uuid IS NULL OR id=$2) AND ($3::integer IS NULL OR revision<$3)
-         ORDER BY revision DESC LIMIT $4"
-    ))
-    .bind(current.as_uuid())
-    .bind(version_id.map(FileUuid::into_uuid))
-    .bind(before)
-    .bind(FILE_HISTORY_PAGE_SIZE as i64 + 1)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-    rows.iter().map(map_raw_file_row).collect()
-}
-
-/// Copy a visible older version, replacing exactly the version the user reviewed.
-pub async fn restore_file_revision(
-    tx: &mut Transaction<'_, Postgres>,
-    current: FileUuid,
-    source: FileUuid,
-) -> Result<FileUuid, AppError> {
-    let conflict =
-        || AppError::Conflict("File changed or version unavailable. Refresh and retry.".into());
-    let document: DocumentUuid = sqlx::query(
-        "SELECT e.document_id FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
-          WHERE f.id=$1 AND f.replaced_at IS NULL AND e.archived_at IS NULL
-            AND context.has_scope('console:full') AND context.my_document_access(e.document_id)>=2",
-    )
-    .bind(current.as_uuid())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?
-    .ok_or_else(conflict)?
-    .entity_uuid("document_id")?;
-    lock_active_document_for_share(tx, document, "Restore the document first.").await?;
-    sqlx::query(
-        "SELECT vault.save_file($1, old.filename, old.mime_type, old.checksum, false, old.description,
-                                old.external_uri, p_replaces => new.id) AS id
-           FROM vault.file_versions old JOIN vault.file_versions new USING (entry_id)
-          WHERE old.id=$2 AND old.replaced_at IS NOT NULL AND new.id=$3",
+    document: RecordUuid,
+    file: RecordUuid,
+) -> Result<CannotSee, AppError> {
+    let row = sqlx::query(
+        "SELECT ARRAY(
+           SELECT u.username::text FROM context.record_members d JOIN context.user_directory u ON u.id = d.user_id
+           WHERE d.record_id = $1 AND context.may_share($2)
+             AND NOT EXISTS (SELECT FROM context.record_members f WHERE f.record_id = $2 AND f.user_id = d.user_id)
+             AND NOT EXISTS (SELECT FROM context.record_circles f JOIN context.circle_members m ON m.circle = f.circle
+                             WHERE f.record_id = $2 AND m.user_id = d.user_id)
+           ORDER BY u.username) AS members,
+         ARRAY(
+           SELECT d.circle::text FROM context.record_circles d WHERE d.record_id = $1 AND context.may_share($2)
+             AND NOT EXISTS (SELECT FROM context.record_circles f WHERE f.record_id = $2 AND f.circle = d.circle)
+           ORDER BY d.circle) AS circles",
     )
     .bind(document.as_uuid())
-    .bind(source.as_uuid())
-    .bind(current.as_uuid())
-    .fetch_optional(&mut **tx)
+    .bind(file.as_uuid())
+    .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?
-    .ok_or_else(conflict)?
-    .entity_uuid("id")
+    .map_err(AppError::from_sqlx)?;
+    Ok(CannotSee {
+        members: row.validated_vec("members")?,
+        circles: row.validated_vec("circles")?,
+    })
 }
 
-/// Load metadata for a single active file (checks vault USAGE + `vault:read` first; returns `Ok(None)` when absent or no vault access).
-/// Uses `context.vault_parent_document_meta(f.document_id, false)` so `vault:read`-only callers work without `context:read`.
-pub async fn load_active_file_meta(
+/// Make an earlier version of a file the current one. Nothing else about the file changes. Returns the new revision.
+pub async fn restore_version(
     tx: &mut Transaction<'_, Postgres>,
-    file_id: FileUuid,
-    require_vault_error: Option<&'static str>,
-) -> Result<Option<ActiveFileMeta>, AppError> {
-    if !can_read_vault(tx).await? {
-        if let Some(msg) = require_vault_error {
-            return Err(AppError::tool(ErrorCode::VaultAccessDenied, msg));
-        }
-        return Ok(None);
-    }
-
-    let row = sqlx::query(active_files_sql!(
-        "SELECT f.*, m.space, (m.archived_at IS NOT NULL) AS document_archived,
-                context.has_scope('context:read') AS has_context_read
-         FROM active_files f
-         CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, false) m
-         WHERE f.id = $1::uuid",
-    ))
-    .bind(file_id.as_uuid())
+    id: RecordUuid,
+    expected_revision: i32,
+    version: i32,
+) -> Result<i32, AppError> {
+    let source: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(version)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-
-    let Some(r) = row else {
-        return Ok(None);
-    };
-
-    let raw = map_raw_file_row(&r)?;
-    let has_context_read: bool = r.get("has_context_read");
-    let document_title = if has_context_read {
-        sqlx::query_scalar::<_, String>("SELECT title FROM context.documents WHERE id = $1::uuid")
-            .bind(raw.document_id.as_uuid())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-    } else {
-        None
-    };
-
-    Ok(Some(ActiveFileMeta {
-        raw,
-        space: r.validated("space")?,
-        document_title,
-        document_archived: r.get("document_archived"),
-    }))
-}
-
-/// Only an owner may make an existing attachment available to ordinary file clients.
-pub async fn protect_file(
-    pools: &DbPools,
-    ctx: &TxContext,
-    id: FileUuid,
-    secret: bool,
-) -> Result<(), AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                // Uploads lock the document first too, so the two never wait for each other. A stronger
-                // lock would also stop a removal of the file that queues the document for indexing.
-                sqlx::query(
-                    "SELECT FROM context.documents WHERE id = (
-                       SELECT e.document_id FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
-                       WHERE v.id = $1) FOR NO KEY UPDATE",
-                )
-                .bind(id.as_uuid())
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                let changed = sqlx::query(
-                    "UPDATE vault.entries e SET is_secret = $2
-                     -- The lock waits for a new version that is being saved.
-                     FROM (SELECT v.entry_id, v.checksum FROM vault.file_versions v
-                           WHERE v.id = $1 AND v.replaced_at IS NULL FOR SHARE) f
-                     WHERE f.entry_id = e.id
-                       AND e.archived_at IS NULL AND e.is_secret <> $2
-                       AND context.has_scope('console:full') AND context.my_document_access(e.document_id) >= 3
-                       AND EXISTS (SELECT FROM context.documents i WHERE i.id = e.document_id
-                                   AND i.archived_at IS NULL)
-                       AND f.checksum IS NOT NULL",
-                )
-                .bind(id.as_uuid())
-                .bind(secret)
-                .execute(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if changed.rows_affected() != 1 {
-                    return Err(AppError::Conflict(
-                        "File changed or unavailable. Only document owners can change protection.".into(),
-                    ));
-                }
-                Ok(())
-            })
-        })
-        .await?;
-    if !secret {
-        pools.wake_file_indexing();
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_search_errors_identify_the_invalid_input() {
-        let bad_limit = FileSearch::new(None, None, None, None, 0);
-        assert!(matches!(bad_limit, Err(FileSearchError::PageSize)));
-        let bad_kind = FileSearch::parse_kind(Some("unknown".into()));
-        assert!(matches!(bad_kind, Err(FileSearchError::FileType)));
-        assert_eq!(
-            FileSearch::parse_kind(Some("pdf".into())),
-            Ok(Some(FileKind::Pdf))
-        );
-        let bad_cursor = FileSearch::new(None, None, None, Some("broken".into()), 1);
-        assert!(matches!(bad_cursor, Err(FileSearchError::Cursor)));
-    }
+    let source =
+        source.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?;
+    sqlx::query_scalar("SELECT context.restore_version($1, $2, $3)")
+        .bind(id.as_uuid())
+        .bind(expected_revision)
+        .bind(source)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)
 }

@@ -6,16 +6,15 @@ use myctx_config::Config;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{DocumentUuid, SourcePrefix, SpaceName};
+use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName};
 pub use myctx_types::{ListingMode, OriginFilter};
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{
-    BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, DocumentsVaultCounts,
-    ExpiringDocumentsQuery, ExpiringSearchFilter, SearchDocumentsQuery,
-    load_documents_vault_counts,
+    BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
+    ExpiringSearchFilter, SearchDocumentsQuery, load_file_counts,
 };
-use crate::{MyCircleRow, can_read_vault, load_my_circles, load_whoami};
+use crate::{MyCircleRow, load_my_circles, load_whoami};
 
 const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: i64 = 20;
@@ -24,20 +23,33 @@ const OVERVIEW_TAGS_LIMIT: i64 = 200;
 #[derive(Debug)]
 pub struct DocumentOverview {
     pub allowed_spaces: Vec<SpaceName>,
-    pub can_access_vault: bool,
     pub total_documents: i64,
+    pub total_files: i64,
     pub email_count: i64,
     pub archived_count: i64,
+    pub archived_file_count: i64,
     pub expiring_soon_count: i64,
     pub circles: Vec<MyCircleRow>,
     pub spaces: Vec<SpaceSummary>,
     pub tags: Vec<TagSummary>,
+    /// Only if a space was asked for.
+    pub prefixes: Vec<PrefixSummary>,
+}
+
+/// A prefix that is in use, with what is directly under it.
+#[derive(Debug)]
+pub struct PrefixSummary {
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub document_count: i64,
+    pub file_count: i64,
 }
 
 #[derive(Debug)]
 pub struct SpaceSummary {
     pub space: SpaceName,
     pub document_count: i64,
+    pub file_count: i64,
     pub latest_updated_at: Option<Timestamp>,
 }
 
@@ -51,6 +63,7 @@ pub struct TagSummary {
 pub struct ListingParams {
     pub query: Option<String>,
     pub space: Option<String>,
+    pub prefix: Option<RecordPrefix>,
     pub tags: Vec<String>,
     pub origin: Option<OriginFilter>,
     pub source_prefix: Option<SourcePrefix>,
@@ -68,20 +81,22 @@ pub async fn overview(
 ) -> Result<DocumentOverview, AppError> {
     let who = load_whoami(tx).await?;
     let allowed_spaces = who.allowed_spaces;
-    let can_access_vault = can_read_vault(tx).await?;
 
     let circles = load_my_circles(tx).await?;
 
     let counts_row = sqlx::query(
         "SELECT
-           COUNT(*) FILTER (WHERE archived_at IS NULL)::bigint AS total_documents,
+           COUNT(*) FILTER (WHERE kind = 'document' AND archived_at IS NULL)::bigint AS total_documents,
+           COUNT(*) FILTER (WHERE kind = 'file' AND archived_at IS NULL)::bigint AS total_files,
            COUNT(*) FILTER (
-             WHERE archived_at IS NULL
+             WHERE kind = 'document'
+               AND archived_at IS NULL
                AND external_key IS NOT NULL
                AND starts_with(external_key, 'email:')
            )::bigint AS email_count,
-           COUNT(*) FILTER (WHERE archived_at IS NOT NULL)::bigint AS archived_count
-         FROM context.documents",
+           COUNT(*) FILTER (WHERE kind = 'document' AND archived_at IS NOT NULL)::bigint AS archived_count,
+           COUNT(*) FILTER (WHERE kind = 'file' AND archived_at IS NOT NULL)::bigint AS archived_file_count
+         FROM context.records",
     )
     .fetch_one(&mut **tx)
     .await
@@ -90,24 +105,27 @@ pub async fn overview(
     let total_documents: i64 = counts_row.get("total_documents");
     let email_count: i64 = counts_row.get("email_count");
     let archived_count: i64 = counts_row.get("archived_count");
+    let total_files: i64 = counts_row.get("total_files");
+    let archived_file_count: i64 = counts_row.get("archived_file_count");
 
-    // Circle-aware space counts covering primary `i.space` and `context.document_circles`.
+    // Count each record in its own space and in the circles it is shared with.
     let space_rows = sqlx::query(
         "WITH memberships AS (
-           SELECT i.id, i.space AS sp, i.updated_at, TRUE AS is_primary
-           FROM context.active_documents i
+           SELECT i.id, i.kind, i.space AS sp, i.updated_at, TRUE AS is_primary
+           FROM context.records i WHERE i.archived_at IS NULL
            UNION ALL
-           SELECT i.id, ic.circle AS sp, i.updated_at, FALSE AS is_primary
-           FROM context.active_documents i
-           JOIN context.document_circles ic ON ic.document_id = i.id
+           SELECT i.id, i.kind, ic.circle AS sp, i.updated_at, FALSE AS is_primary
+           FROM context.records i
+           JOIN context.record_circles ic ON ic.record_id = i.id WHERE i.archived_at IS NULL
          ),
          dedup AS (
-           SELECT id, sp, MAX(updated_at) AS updated_at, BOOL_OR(is_primary) AS has_primary
+           SELECT id, kind, sp, MAX(updated_at) AS updated_at, BOOL_OR(is_primary) AS has_primary
            FROM memberships
-           GROUP BY id, sp
+           GROUP BY id, kind, sp
          )
          SELECT sp AS space,
-                COUNT(*)::bigint AS document_count,
+                COUNT(*) FILTER (WHERE kind = 'document')::bigint AS document_count,
+                COUNT(*) FILTER (WHERE kind = 'file')::bigint AS file_count,
                 MAX(updated_at) AS latest_updated_at,
                 BOOL_OR(has_primary) AS has_primary
          FROM dedup
@@ -117,7 +135,7 @@ pub async fn overview(
     .await
     .map_err(AppError::from_sqlx)?;
 
-    let mut space_stats: HashMap<SpaceName, (i64, Option<Timestamp>)> =
+    let mut space_stats: HashMap<SpaceName, (i64, i64, Option<Timestamp>)> =
         HashMap::with_capacity(space_rows.len());
     let circle_spaces: Vec<SpaceName> = circles
         .iter()
@@ -140,17 +158,19 @@ pub async fn overview(
             if has_primary {
                 candidate_spaces.insert(sp.clone());
             }
-            space_stats.insert(sp, (cnt, latest));
+            space_stats.insert(sp, (cnt, r.get("file_count"), latest));
             Ok(())
         })?;
 
     let mut spaces: Vec<SpaceSummary> = candidate_spaces
         .into_iter()
         .map(|sp| {
-            let (document_count, latest) = space_stats.get(&sp).copied().unwrap_or((0, None));
+            let (document_count, file_count, latest) =
+                space_stats.get(&sp).copied().unwrap_or((0, 0, None));
             SpaceSummary {
                 space: sp,
                 document_count,
+                file_count,
                 latest_updated_at: latest,
             }
         })
@@ -168,8 +188,8 @@ pub async fn overview(
          FROM context.active_documents i
          CROSS JOIN LATERAL unnest(i.tags) AS t(tag)
          WHERE ($1::text IS NULL OR i.space = $1 OR EXISTS (
-                 SELECT 1 FROM context.document_circles ic
-                 WHERE ic.document_id = i.id AND ic.circle = $1
+                 SELECT 1 FROM context.record_circles ic
+                 WHERE ic.record_id = i.id AND ic.circle = $1
                ))
            AND ($2::text[] IS NULL OR i.tags @> $2::text[])
            AND t.tag <> '(untagged)'
@@ -197,8 +217,8 @@ pub async fn overview(
          FROM context.expiring_soon e
          WHERE e.days_left <= $1
            AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                 SELECT 1 FROM context.document_circles ic
-                 WHERE ic.document_id = e.id AND ic.circle = $2
+                 SELECT 1 FROM context.record_circles ic
+                 WHERE ic.record_id = e.id AND ic.circle = $2
                ))
            AND ($3::text[] IS NULL OR e.tags @> $3::text[])",
     )
@@ -209,37 +229,70 @@ pub async fn overview(
     .await
     .map_err(AppError::from_sqlx)?;
 
+    let prefixes = match space_filter.as_deref() {
+        Some(space) => load_prefixes(tx, Some(space)).await?,
+        None => Vec::new(),
+    };
+
     Ok(DocumentOverview {
         allowed_spaces,
-        can_access_vault,
         total_documents,
+        total_files,
         email_count,
         archived_count,
+        archived_file_count,
         expiring_soon_count,
         circles,
         spaces,
         tags,
+        prefixes,
     })
+}
+
+/// The prefixes in use, of one space or of all.
+pub async fn load_prefixes(
+    tx: &mut Transaction<'_, Postgres>,
+    space: Option<&str>,
+) -> Result<Vec<PrefixSummary>, AppError> {
+    // shortcut: 500 prefixes, page them when somebody has more.
+    sqlx::query(
+        "SELECT space, prefix,
+                count(*) FILTER (WHERE kind = 'document') AS document_count,
+                count(*) FILTER (WHERE kind = 'file') AS file_count
+         FROM context.records
+         WHERE archived_at IS NULL AND prefix <> '' AND ($1::text IS NULL OR space = $1)
+         GROUP BY space, prefix ORDER BY space, lower(prefix) LIMIT 500",
+    )
+    .bind(space)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|r| {
+        Ok(PrefixSummary {
+            space: r.validated("space")?,
+            prefix: r.validated("prefix")?,
+            document_count: r.get("document_count"),
+            file_count: r.get("file_count"),
+        })
+    })
+    .collect()
 }
 
 async fn load_related_tags(
     tx: &mut Transaction<'_, Postgres>,
-    expiring_days: Option<i32>,
-    include_archived: bool,
-    space: Option<&str>,
-    tags: Option<&[String]>,
-    origin: Option<OriginFilter>,
-    source_prefix: Option<&SourcePrefix>,
+    params: &ListingParams,
 ) -> Result<Vec<TagSummary>, AppError> {
-    let sql = if expiring_days.is_some() {
+    let tags = (!params.tags.is_empty()).then_some(&params.tags);
+    let sql = if params.expiring_days.is_some() {
         "WITH matched AS (
            SELECT e.tags
            FROM context.expiring_soon e
-           JOIN context.documents i ON i.id = e.id
+           JOIN context.records i ON i.id = e.id
            WHERE e.days_left <= $1
              AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
-                   SELECT 1 FROM context.document_circles ic
-                   WHERE ic.document_id = e.id AND ic.circle = $2
+                   SELECT 1 FROM context.record_circles ic
+                   WHERE ic.record_id = e.id AND ic.circle = $2
                  ))
              AND ($3::text[] IS NULL OR e.tags @> $3::text[])
              AND (
@@ -251,6 +304,7 @@ async fn load_related_tags(
                $5::text IS NULL
                OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
              )
+             AND ($8::text IS NULL OR lower(i.prefix) = lower($8) OR starts_with(lower(i.prefix), lower($8) || '/'))
            ORDER BY e.ends_on ASC, e.id ASC
            LIMIT $6
          )
@@ -265,11 +319,11 @@ async fn load_related_tags(
     } else {
         "WITH matched AS (
            SELECT i.tags
-           FROM context.documents i
-           WHERE ($1::boolean OR i.archived_at IS NULL)
+           FROM context.records i
+           WHERE i.kind = 'document' AND ($1::boolean OR i.archived_at IS NULL)
              AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
-                   SELECT 1 FROM context.document_circles ic
-                   WHERE ic.document_id = i.id AND ic.circle = $2
+                   SELECT 1 FROM context.record_circles ic
+                   WHERE ic.record_id = i.id AND ic.circle = $2
                  ))
              AND ($3::text[] IS NULL OR i.tags @> $3::text[])
              AND (
@@ -281,6 +335,7 @@ async fn load_related_tags(
                $5::text IS NULL
                OR (i.external_key IS NOT NULL AND starts_with(i.external_key, $5))
              )
+             AND ($8::text IS NULL OR lower(i.prefix) = lower($8) OR starts_with(lower(i.prefix), lower($8) || '/'))
            ORDER BY i.updated_at DESC, i.id DESC
            LIMIT $6
          )
@@ -295,18 +350,24 @@ async fn load_related_tags(
     };
 
     let q = sqlx::query(sql);
-    let q = if let Some(days) = expiring_days {
+    let q = if let Some(days) = params.expiring_days {
         q.bind(days)
     } else {
-        q.bind(include_archived)
+        q.bind(params.include_archived)
     };
     let rows = q
-        .bind(space)
+        .bind(&params.space)
         .bind(tags)
-        .bind(origin.map(OriginFilter::as_str))
-        .bind(source_prefix.map(SourcePrefix::email_external_key_prefix))
+        .bind(params.origin.map(OriginFilter::as_str))
+        .bind(
+            params
+                .source_prefix
+                .as_ref()
+                .map(SourcePrefix::email_external_key_prefix),
+        )
         .bind(RELATED_TAGS_SLICE_LIMIT)
         .bind(RELATED_TAGS_LIMIT)
+        .bind(params.prefix.as_ref().map(RecordPrefix::as_str))
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)?;
@@ -324,7 +385,7 @@ pub struct DocumentPage {
     pub mode: ListingMode,
     pub sort: SortOrder,
     pub rows: Vec<DocumentListRow>,
-    pub counts: DocumentsVaultCounts,
+    pub file_counts: HashMap<RecordUuid, i64>,
     pub related_tags: Vec<TagSummary>,
     pub has_more: bool,
 }
@@ -364,12 +425,12 @@ async fn page(
     let has_more = rows.len() > limit;
     rows.truncate(limit);
     let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-    let counts = load_documents_vault_counts(tx, &ids).await?;
+    let file_counts = load_file_counts(tx, &ids).await?;
     Ok(DocumentPage {
         mode,
         sort,
         rows,
-        counts,
+        file_counts,
         related_tags,
         has_more,
     })
@@ -390,7 +451,7 @@ pub async fn list(
         .checked_add(1)
         .ok_or_else(|| AppError::BadRequest("Invalid document limit.".into()))?;
     let origin = params.origin;
-    let tags = (!params.tags.is_empty()).then_some(params.tags);
+    let tags = (!params.tags.is_empty()).then(|| params.tags.clone());
     if let Some(query) = params.query {
         let sort = params.sort.unwrap_or(SortOrder::Relevance);
         let rows = super::query_search_documents(
@@ -399,7 +460,9 @@ pub async fn list(
             config,
             SearchDocumentsQuery {
                 query: Some(query),
+                kind: Some(RecordKind::Document),
                 space: params.space,
+                prefix: params.prefix,
                 tags: tags.clone(),
                 include_archived: params.include_archived,
                 sql_limit: super::SEARCH_CANDIDATES,
@@ -425,7 +488,7 @@ pub async fn list(
                 mode: ListingMode::Search,
                 sort,
                 rows,
-                counts: DocumentsVaultCounts::default(),
+                file_counts: HashMap::new(),
                 related_tags: related,
                 has_more: false,
             });
@@ -442,6 +505,7 @@ pub async fn list(
                 let space = params.space.as_deref();
                 let tags = tags.as_deref();
                 let source_prefix = params.source_prefix.as_ref();
+                let prefix = params.prefix.as_ref();
                 let (mode, sort, rows) = if let Some(days) = params.expiring_days {
                     let sort = match params.sort {
                         None | Some(SortOrder::Expiring | SortOrder::Relevance) => {
@@ -456,6 +520,7 @@ pub async fn list(
                             include_overdue: true,
                             include_snippet: true,
                             space,
+                            prefix,
                             tags,
                             origin,
                             source_prefix,
@@ -478,6 +543,7 @@ pub async fn list(
                         &BrowseDocumentsQuery {
                             include_archived: params.include_archived,
                             space,
+                            prefix,
                             tags,
                             origin,
                             source_prefix,
@@ -489,16 +555,7 @@ pub async fn list(
                     .await?;
                     (ListingMode::Browse, sort, rows)
                 };
-                let related = load_related_tags(
-                    tx,
-                    params.expiring_days,
-                    params.include_archived,
-                    space,
-                    tags,
-                    origin,
-                    source_prefix,
-                )
-                .await?;
+                let related = load_related_tags(tx, &params).await?;
                 page(tx, mode, sort, rows, limit, related).await
             })
         })
@@ -517,19 +574,19 @@ pub struct CatalogRow {
 
 #[derive(Debug)]
 pub struct RecentDocumentRow {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
     pub ends_on: Option<Timestamp>,
-    pub version: i32,
+    pub revision: i32,
     pub updated_at: Timestamp,
 }
 
 #[derive(Debug)]
 pub struct ExpiringDocumentRow {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
@@ -582,15 +639,15 @@ pub async fn load_recent_documents(
 ) -> Result<Vec<RecentDocumentRow>, AppError> {
     sqlx::query(
         "SELECT id, space, title, tags,
-                context.document_key(id, space, external_key) AS external_key,
-                ends_on, version, updated_at
+                context.record_key(id, space, external_key) AS external_key,
+                ends_on, revision, updated_at
          FROM context.active_documents
          WHERE (
            $1::text IS NULL
            OR space = $1
            OR EXISTS (
-             SELECT 1 FROM context.document_circles ic
-             WHERE ic.document_id = context.active_documents.id AND ic.circle = $1
+             SELECT 1 FROM context.record_circles ic
+             WHERE ic.record_id = context.active_documents.id AND ic.circle = $1
            )
          )
          ORDER BY updated_at DESC
@@ -610,7 +667,7 @@ pub async fn load_recent_documents(
             tags: r.get("tags"),
             external_key: r.get("external_key"),
             ends_on: r.opt_timestamp("ends_on"),
-            version: r.get("version"),
+            revision: r.get("revision"),
             updated_at: r.timestamp("updated_at"),
         })
     })
@@ -631,8 +688,8 @@ pub async fn load_expiring_soon(
              $2::text IS NULL
              OR space = $2
              OR EXISTS (
-               SELECT 1 FROM context.document_circles ic
-               WHERE ic.document_id = context.expiring_soon.id AND ic.circle = $2
+               SELECT 1 FROM context.record_circles ic
+               WHERE ic.record_id = context.expiring_soon.id AND ic.circle = $2
              )
            )
          ORDER BY ends_on ASC

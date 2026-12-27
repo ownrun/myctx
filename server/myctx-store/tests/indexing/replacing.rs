@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_store::files::{archive_file, protect_file};
-use myctx_types::{AgentId, EffectiveScopes, FileUuid};
+use myctx_types::{AgentId, EffectiveScopes, VersionUuid};
 use sqlx::{Executor as _, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -16,7 +16,7 @@ async fn replace(tx: &mut Transaction<'_, Postgres>, old: Uuid) -> sqlx::Result<
     sqlx::query_scalar(
         "SELECT vault.save_file(e.document_id, 'plan.pdf', 'application/pdf', NULL,
                                 p_external_uri => 'paperless:doc/1', p_replaces => $1)
-         FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id WHERE v.id = $1",
+         FROM context.record_versions v JOIN vault.entries e ON e.id = v.entry_id WHERE v.id = $1",
     )
     .bind(old)
     .fetch_one(&mut **tx)
@@ -66,7 +66,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     let mut saving = env.begin_vault_tx().await?;
     let second = replace(&mut saving, first).await?;
     let console = context(EffectiveScopes::console_full());
-    let seen = FileUuid::from_non_nil(first)?;
+    let seen = VersionUuid::from_non_nil(first)?;
     let (committed, removed) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
             commit_once_blocked(db, saving),
@@ -91,7 +91,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     tx.commit().await?;
     let mut saving = env.begin_vault_tx().await?;
     replace(&mut saving, secret).await?;
-    let seen = FileUuid::from_non_nil(secret)?;
+    let seen = VersionUuid::from_non_nil(secret)?;
     let (committed, opened) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
             commit_once_blocked(db, saving),
@@ -109,14 +109,14 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     // Everyone locks the document, then the version, then the entry. In another order, two people
     // can wait for each other, and PostgreSQL stops one of them.
     let current: Uuid = sqlx::query_scalar(
-        "SELECT v.id FROM vault.file_versions v JOIN vault.entries e ON e.id = v.entry_id
+        "SELECT v.id FROM context.record_versions v JOIN vault.entries e ON e.id = v.entry_id
          WHERE e.is_secret AND v.replaced_at IS NULL",
     )
     .fetch_one(db)
     .await?;
     let mut reading = db.begin().await?;
     let mut saving = env.begin_vault_tx().await?;
-    sqlx::query("SELECT FROM vault.file_versions WHERE id = $1 FOR NO KEY UPDATE")
+    sqlx::query("SELECT FROM context.record_versions WHERE id = $1 FOR NO KEY UPDATE")
         .bind(current)
         .execute(&mut *saving)
         .await?;
@@ -146,15 +146,15 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         .await?;
     tx.commit().await?;
     let mut removing = env.begin_vault_tx().await?;
-    sqlx::query("SELECT FROM vault.file_versions WHERE id = $1 FOR NO KEY UPDATE")
+    sqlx::query("SELECT FROM context.record_versions WHERE id = $1 FOR NO KEY UPDATE")
         .bind(note)
         .execute(&mut *removing)
         .await?;
-    let seen = FileUuid::from_non_nil(note)?;
+    let seen = VersionUuid::from_non_nil(note)?;
     let (removed, protected) = tokio::join!(
         async {
             someone_waits(db).await?;
-            sqlx::query("SELECT FROM context.documents WHERE id = $1 FOR KEY SHARE")
+            sqlx::query("SELECT FROM context.records WHERE id = $1 FOR KEY SHARE")
                 .bind(doc)
                 .execute(&mut *removing)
                 .await?;
@@ -166,7 +166,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     protected.context("the change of protection and removing waited for each other")?;
 
     let mut saving = env.begin_vault_tx().await?;
-    sqlx::query("SELECT FROM context.documents WHERE id = $1 FOR SHARE")
+    sqlx::query("SELECT FROM context.records WHERE id = $1 FOR SHARE")
         .bind(doc)
         .execute(&mut *saving)
         .await?;
@@ -179,7 +179,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
         protect_file(
             &env.pools,
             &console,
-            FileUuid::from_non_nil(current)?,
+            VersionUuid::from_non_nil(current)?,
             false
         )
     );
@@ -190,7 +190,7 @@ pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     removing
         .execute(
             "UPDATE vault.entries e SET archived_at = now()
-             FROM (SELECT entry_id FROM vault.file_versions WHERE replaced_at IS NULL FOR SHARE) f
+             FROM (SELECT entry_id FROM context.record_versions WHERE replaced_at IS NULL FOR SHARE) f
              WHERE f.entry_id = e.id",
         )
         .await?;

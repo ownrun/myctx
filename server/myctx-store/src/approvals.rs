@@ -1,88 +1,371 @@
-//! Requests of agents for secrets, the decisions about them, and the names of agents.
-use anyhow::Context as _;
+//! Questions of assistants to a person, the answers, and the names of assistants.
 use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_core::{RowEntityUuid, to_raw_uuids};
-pub use myctx_types::ApprovalDecision as SecretApprovalDecision;
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, collect_entity_uuids, to_raw_uuids};
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, ConnectionId, DocumentUuid, EncryptedValue, FileUuid,
-    SecretFieldId, SecretFieldKey, SecretRequestUuid, SpaceName, StoredOidcIssuer,
+    AgentId, AgentName, ApprovalTime, AskStatus, AuditReason, QuestionUuid, RecordKind, RecordLevel,
+    RecordOrVersionUuid, RecordPrefix, RecordUuid, Sha256Hex, SpaceName, StoredOidcIssuer, Username,
+    VersionUuid,
 };
 use serde::Deserialize;
-use serde_json::Value;
 use sqlx::types::Json;
+use sqlx::{Postgres, Row, Transaction};
 
-use crate::secrets::SecretCipher;
+use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
-pub enum SecretTarget {
-    Field(SecretFieldKey),
-    File(FileUuid),
+/// The answer for one record that an assistant asked for.
+#[derive(Debug, Clone)]
+pub struct AskedRecord {
+    pub id: RecordUuid,
+    pub status: AskStatus,
+    /// What the assistant may do with it if it is approved.
+    pub level: Option<RecordLevel>,
+    /// The end of the approval, of the question or of the denial.
+    pub ends_at: Option<Timestamp>,
+    pub question: Option<QuestionUuid>,
 }
 
-// Internal replies are intentionally not serializable or printable. Only the
-// public response constructed by the MCP tool can leave the server.
-#[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SecretReply {
-    Pending {
-        request_id: SecretRequestUuid,
-        review_id: ApprovalUuid,
-        expires_at: String,
-    },
-    Approved(ApprovedSecret),
-    Denied,
-    RateLimited,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum ApprovedSecret {
-    Field { key: String, value: Value },
-    File { grant_id: ApprovalUuid },
-}
-
-pub async fn request_target(
+/// Ask the person for up to 20 records. One question covers all that are not answered yet.
+pub async fn ask_access(
     pools: &DbPools,
-    cipher: Option<SecretCipher>,
     ctx: &TxContext,
-    document: DocumentUuid,
-    target: &SecretTarget,
-    request: Option<SecretRequestUuid>,
-) -> Result<SecretReply, AppError> {
-    let (key, file) = match target {
-        SecretTarget::Field(key) => (Some(key.as_str().to_owned()), None),
-        SecretTarget::File(id) => (None, Some(id.into_uuid())),
-    };
+    read: &[RecordUuid],
+    edit: &[RecordUuid],
+    why: Option<AuditReason>,
+) -> Result<Vec<AskedRecord>, AppError> {
+    let (read, edit) = (to_raw_uuids(read), to_raw_uuids(edit));
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let reply = sqlx::query_scalar::<_, sqlx::types::Json<SecretReply>>(
-                    "SELECT vault.request_secret_target($1,$2,$3,$4)",
+                sqlx::query("SELECT * FROM context.ask_access($1, $2, $3)")
+                    .bind(read)
+                    .bind(edit)
+                    .bind(why.as_ref().map(AuditReason::as_str))
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?
+                    .into_iter()
+                    .map(|row| {
+                        Ok(AskedRecord {
+                            id: row.entity_uuid("record_id")?,
+                            status: row.validated("status")?,
+                            level: row.opt_validated("level")?,
+                            ends_at: row.opt_timestamp("ends_at"),
+                            question: row.opt_entity_uuid("question_id")?,
+                        })
+                    })
+                    .collect()
+            })
+        })
+        .await
+}
+
+/// One version of a record that the assistant may open only with an approval.
+#[derive(Debug, Clone)]
+pub struct ApprovedRecord {
+    pub record_id: RecordUuid,
+    pub version_id: VersionUuid,
+    pub version: i32,
+    pub title: String,
+    pub body: String,
+    pub tags: Option<Vec<String>>,
+    pub starts_on: Option<Timestamp>,
+    pub ends_on: Option<Timestamp>,
+    pub mime_type: Option<String>,
+    pub external_uri: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub checksum: Option<Sha256Hex>,
+    /// Where the contents of a file are. `data` holds them if they are in the database.
+    pub uri: Option<String>,
+    pub data: Option<Vec<u8>>,
+}
+
+/// Read a record with an approval that is in force, and log it. It needs a transaction that can write, and locks the
+/// approval, so call it after a save.
+pub async fn read_approved(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordOrVersionUuid,
+    version: Option<i32>,
+) -> Result<Option<ApprovedRecord>, AppError> {
+    sqlx::query("SELECT * FROM context.read_approved($1, $2)")
+        .bind(id.as_uuid())
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .map(|row| {
+            Ok(ApprovedRecord {
+                record_id: row.entity_uuid("record_id")?,
+                version_id: row.entity_uuid("version_id")?,
+                version: row.get("version"),
+                title: row.get("title"),
+                body: row.get("body"),
+                tags: row.get("tags"),
+                starts_on: row.opt_timestamp("starts_on"),
+                ends_on: row.opt_timestamp("ends_on"),
+                mime_type: row.get("mime_type"),
+                external_uri: row.get("external_uri"),
+                size_bytes: row.get("size_bytes"),
+                checksum: row.opt_validated("checksum")?,
+                uri: row.get("uri"),
+                data: row.get("data"),
+            })
+        })
+        .transpose()
+}
+
+/// Log that somebody opened a version of a sensitive record in the console.
+pub async fn log_opened(
+    tx: &mut Transaction<'_, Postgres>,
+    version: VersionUuid,
+) -> Result<(), AppError> {
+    sqlx::query("SELECT context.log_opened($1)")
+        .bind(version.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordRead {
+    pub read_at: Timestamp,
+    pub person: Username,
+    /// Missing once the version is gone.
+    pub version: Option<i32>,
+    pub actor_app: Option<String>,
+    /// Missing if a person read it in the console.
+    pub agent_id: Option<String>,
+    pub agent_name: Option<AgentName>,
+}
+
+/// Who opened a sensitive record, for its owners in the console.
+pub async fn record_reads(
+    tx: &mut Transaction<'_, Postgres>,
+    record: RecordUuid,
+) -> Result<Vec<RecordRead>, AppError> {
+    sqlx::query("SELECT * FROM context.record_reads($1)")
+        .bind(record.as_uuid())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .into_iter()
+        .map(|row| {
+            Ok(RecordRead {
+                read_at: row.timestamp("read_at"),
+                person: row.validated("person")?,
+                version: row.get("version"),
+                actor_app: row.get("actor_app"),
+                agent_id: row.get("agent_id"),
+                agent_name: row.opt_validated("agent_name")?,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Question {
+    pub id: QuestionUuid,
+    pub agent_id: AgentId,
+    pub agent_name: String,
+    pub reported_name: Option<String>,
+    pub client: String,
+    pub issuer: StoredOidcIssuer,
+    /// Nobody can tell this app apart from others.
+    pub unidentified: bool,
+    pub why: Option<String>,
+    pub asked_at: Timestamp,
+    pub answer_until: Timestamp,
+    pub records: Vec<QuestionRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionRecord {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub sensitive: bool,
+    pub asked: RecordLevel,
+    pub members: Vec<DocumentMemberRow>,
+    pub circles: Vec<DocumentCircleRow>,
+}
+
+/// A question that waits for the person, with the records that they can still see. `None` once it is answered, its
+/// time is over, or it belongs to somebody else.
+pub async fn question(
+    tx: &mut Transaction<'_, Postgres>,
+    id: QuestionUuid,
+) -> Result<Option<Question>, AppError> {
+    let rows = sqlx::query(
+        "SELECT g.agent_id, coalesce(a.custom_name, a.default_name, 'Unidentified app') AS agent_name,
+                g.reported_name, a.client_id, a.issuer, a.client_id = 'external-as' AS unidentified,
+                g.why, g.asked_at, g.answer_until,
+                r.id, r.kind, r.title, r.space, r.prefix, r.sensitive, g.asked
+         FROM context.record_grants g
+         JOIN context.agents a USING (user_id, agent_id)
+         JOIN context.records r ON r.id = g.record_id
+         WHERE g.question_id = $1 AND g.level IS NULL AND g.denied_at IS NULL AND r.archived_at IS NULL
+         ORDER BY r.kind, lower(r.title), r.id",
+    )
+    .bind(id.as_uuid())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let mut records = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let record: RecordUuid = row.entity_uuid("id")?;
+        let (members, circles) =
+            load_document_acl_rows(tx, record, MemberOrder::RoleThenUsername).await?;
+        records.push(QuestionRecord {
+            id: record,
+            kind: row.validated("kind")?,
+            title: row.get("title"),
+            space: row.validated("space")?,
+            prefix: row.validated("prefix")?,
+            sensitive: row.get("sensitive"),
+            asked: row.validated("asked")?,
+            members,
+            circles,
+        });
+    }
+    Ok(Some(Question {
+        id,
+        agent_id: first.validated("agent_id")?,
+        agent_name: first.get("agent_name"),
+        reported_name: first.get("reported_name"),
+        client: first.get("client_id"),
+        issuer: first.validated("issuer")?,
+        unidentified: first.get("unidentified"),
+        why: first.get("why"),
+        asked_at: first.timestamp("asked_at"),
+        answer_until: first.timestamp("answer_until"),
+        records,
+    }))
+}
+
+/// Allow some records of a question and deny the others for a day. Returns those that were allowed, or `None` if the
+/// question is no longer open.
+pub async fn answer_question(
+    pools: &DbPools,
+    ctx: &TxContext,
+    id: QuestionUuid,
+    allow: Vec<(RecordUuid, RecordLevel, ApprovalTime)>,
+) -> Result<Option<Vec<RecordUuid>>, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                let ids: Vec<_> = allow.iter().map(|(id, ..)| id.into_uuid()).collect();
+                let levels: Vec<_> = allow.iter().map(|(_, level, _)| level.as_str()).collect();
+                let times: Vec<_> = allow.iter().map(|(.., time)| time.as_str()).collect();
+                let allowed: Option<Vec<uuid::Uuid>> =
+                    sqlx::query_scalar("SELECT context.answer_question($1, $2, $3, $4)")
+                        .bind(id.as_uuid())
+                        .bind(ids)
+                        .bind(levels)
+                        .bind(times)
+                        .fetch_one(&mut **tx)
+                        .await
+                        .map_err(AppError::from_sqlx)?;
+                allowed.map(collect_entity_uuids).transpose()
+            })
+        })
+        .await
+}
+
+/// What the person allowed or denied one assistant.
+#[derive(Debug, Clone)]
+pub struct Approval {
+    pub record_id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub sensitive: bool,
+    /// What it asked for if this is a denial.
+    pub level: RecordLevel,
+    pub ends_at: Option<Timestamp>,
+    pub decided_at: Timestamp,
+    pub last_read_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Approvals {
+    pub approvals: Vec<Approval>,
+    /// Without the limit.
+    pub total: i64,
+    pub denied: Vec<Approval>,
+}
+
+pub async fn approvals(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: &AgentId,
+    limit: Option<u32>,
+) -> Result<Approvals, AppError> {
+    let rows = sqlx::query(
+        "SELECT g.record_id, r.kind, r.title, r.space, r.sensitive, coalesce(g.level, g.asked) AS level,
+                g.denied_at IS NOT NULL AS denied,
+                CASE WHEN g.denied_at IS NULL THEN g.ends_at ELSE g.answer_until END AS ends_at,
+                coalesce(g.granted_at, g.denied_at) AS decided_at, g.last_read_at
+         FROM context.record_grants g JOIN context.records r ON r.id = g.record_id
+         WHERE g.agent_id = $1 AND (g.level IS NOT NULL OR g.denied_at IS NOT NULL)
+         ORDER BY decided_at DESC, g.record_id",
+    )
+    .bind(agent.as_str())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let (denied, approved): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.get("denied"));
+    let map = |row: &sqlx::postgres::PgRow| {
+        Ok(Approval {
+            record_id: row.entity_uuid("record_id")?,
+            kind: row.validated("kind")?,
+            title: row.get("title"),
+            space: row.validated("space")?,
+            sensitive: row.get("sensitive"),
+            level: row.validated("level")?,
+            ends_at: row.opt_timestamp("ends_at"),
+            decided_at: row.timestamp("decided_at"),
+            last_read_at: row.opt_timestamp("last_read_at"),
+        })
+    };
+    let shown = limit.map_or(usize::MAX, |limit| limit as usize);
+    Ok(Approvals {
+        total: approved.len() as i64,
+        approvals: approved
+            .into_iter()
+            .take(shown)
+            .map(map)
+            .collect::<Result<_, AppError>>()?,
+        denied: denied.into_iter().map(map).collect::<Result<_, AppError>>()?,
+    })
+}
+
+/// End the approvals and denials of an assistant for one record or for all. Returns how many there were.
+pub async fn end_approvals(
+    pools: &DbPools,
+    ctx: &TxContext,
+    agent: AgentId,
+    record: Option<RecordUuid>,
+) -> Result<i32, AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                sqlx::query_scalar(
+                    "SELECT context.end_approvals(ARRAY(
+                       SELECT id FROM context.record_grants
+                       WHERE agent_id = $1 AND ($2::uuid IS NULL OR record_id = $2)
+                         AND (level IS NOT NULL OR denied_at IS NOT NULL)))",
                 )
-                .bind(document.as_uuid())
-                .bind(key)
-                .bind(request.map(SecretRequestUuid::into_uuid))
-                .bind(file)
+                .bind(agent.as_str())
+                .bind(record.map(RecordUuid::into_uuid))
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(AppError::from_sqlx)?
-                .0;
-                // An error here rolls back, so it does not use up a one-time approval.
-                match reply {
-                    SecretReply::Approved(ApprovedSecret::Field { key, value }) => {
-                        let stored: EncryptedValue = value
-                            .as_str()
-                            .unwrap_or_default()
-                            .parse()
-                            .map_err(anyhow::Error::from)?;
-                        let value = cipher
-                            .context("no key for secret fields")?
-                            .open(document, &key, &stored)?;
-                        Ok(SecretReply::Approved(ApprovedSecret::Field { key, value }))
-                    }
-                    reply => Ok(reply),
-                }
+                .map_err(AppError::from_sqlx)
             })
         })
         .await
@@ -106,7 +389,7 @@ pub async fn remember_client_name(
     }
     let name = name.to_owned();
     let query = if ctx.secret_client.is_some() {
-        "SELECT vault.remember_agent_name($1)"
+        "SELECT context.remember_agent_name($1)"
     } else {
         "SELECT context.name_agent($1)"
     };
@@ -124,142 +407,10 @@ pub async fn remember_client_name(
         .await
 }
 
-/// Pending and granted reads. The tests check how many history entries it reads.
-pub const APPROVALS: &str = "SELECT jsonb_build_object(
-                'id', a.id, 'document_id', a.document_id, 'title', i.title, 'space', i.space,
-                'key', coalesce(a.key_name,f.filename,'Unavailable file'), 'file_id', a.file_id, 'issuer', n.issuer, 'client_id', n.client_id,
-                'connection_id', encode(sha256(convert_to(a.binding,'UTF8')),'hex'),
-                'agent_id', a.agent_id,
-                'access_agent_id', vault.secret_agent_id(n.user_id, jsonb_build_object(
-                  'issuer',n.issuer,'subject',n.subject,'client_id',n.client_id)),
-                'default_name', n.default_name, 'custom_name', n.custom_name,
-                'field_id', CASE WHEN a.key_name IS NULL THEN encode(sha256(uuid_send(a.file_id)),'hex') ELSE encode(sha256(convert_to(jsonb_build_array(a.user_id, a.document_id,
-                    a.key_name)::text,'UTF8')),'hex') END,
-                'can_remember', n.client_id <> 'external-as',
-                'decision', a.decision, 'requested_at', a.requested_at,
-                'granted_at', a.granted_at,
-                'expires_at', CASE WHEN a.decision <> 'always' THEN a.request_until END,
-                'available', e.id IS NOT NULL AND i.archived_at IS NULL,
-                'earlier_title', CASE WHEN a.decision = 'pending' THEN nullif(past.title,i.title) END)
-                || CASE WHEN a.reported_name IS NULL THEN '{}'::jsonb
-                        ELSE jsonb_build_object('reported_name', a.reported_name) END,
-                CASE WHEN e.id IS NOT NULL THEN v.value::text END
-             FROM vault.secret_approvals a
-             JOIN vault.agents n ON n.user_id = a.user_id
-               AND n.agent_id = a.agent_id
-             LEFT JOIN context.documents i ON i.id = a.document_id
-             LEFT JOIN vault.file_versions f ON f.id = a.file_id AND f.replaced_at IS NULL
-             LEFT JOIN vault.field_versions v ON v.id = a.field_id AND v.replaced_at IS NULL
-             LEFT JOIN vault.entries e ON e.id = coalesce(f.entry_id, v.entry_id) AND e.document_id = i.id
-               AND e.is_secret AND e.archived_at IS NULL
-             -- The first change after the secret was saved, or after this person got access, still has
-             -- the title from before it. Later renames cannot hide it. The start time is a
-             -- subquery so that the index skips older entries, which an agent could pile up.
-             LEFT JOIN LATERAL (
-               SELECT coalesce(l.old_data ->> 'title', l.new_data ->> 'title') AS title
-               FROM context.audit_log l
-               WHERE a.decision = 'pending' AND l.document_id = i.id AND l.table_name = 'context.documents'
-                 AND l.action = 'UPDATE' AND l.changed_at > (SELECT greatest(context.my_document_added_at(i.id), f.created_at, v.created_at))
-                 AND coalesce(l.old_data ->> 'title', l.new_data ->> 'title') IS NOT NULL
-               ORDER BY l.changed_at, l.id LIMIT 1) past ON true
-             WHERE (a.decision = 'always' OR a.request_until > now())
-               AND ($1::uuid IS NULL OR (a.document_id = $1 AND a.decision <> 'pending'))
-               AND (a.decision = 'pending' OR e.id IS NOT NULL OR i.id IS NULL)
-             ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC";
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SecretApprovalEntry {
-    pub id: ApprovalUuid,
-    pub document_id: DocumentUuid,
-    pub title: Option<String>,
-    pub space: Option<SpaceName>,
-    pub key: String,
-    pub file_id: Option<FileUuid>,
-    pub issuer: StoredOidcIssuer,
-    pub client_id: String,
-    pub connection_id: ConnectionId,
-    pub agent_id: AgentId,
-    pub access_agent_id: Option<AgentId>,
-    pub default_name: Option<String>,
-    pub custom_name: Option<String>,
-    #[serde(default)]
-    pub reported_name: Option<String>,
-    pub field_id: SecretFieldId,
-    pub can_remember: bool,
-    pub decision: SecretApprovalDecision,
-    pub requested_at: Timestamp,
-    pub granted_at: Option<Timestamp>,
-    pub expires_at: Option<Timestamp>,
-    pub available: bool,
-    /// Whether the field holds several values. PostgreSQL cannot tell, so it is set after decryption.
-    pub nested: Option<bool>,
-    pub earlier_title: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct InactiveAgent {
     pub agent_id: AgentId,
     pub name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SingleApprovalAction {
-    Once,
-    Always,
-    Deny,
-    Revoke,
-}
-
-impl SingleApprovalAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Once => "once",
-            Self::Always => "always",
-            Self::Deny => "deny",
-            Self::Revoke => "revoke",
-        }
-    }
-}
-
-/// Console-only metadata. Never return the MCP nonce, token binding, or a secret value.
-pub async fn approvals(
-    pools: &DbPools,
-    cipher: Option<SecretCipher>,
-    ctx: &TxContext,
-    document_id: Option<DocumentUuid>,
-) -> Result<Vec<SecretApprovalEntry>, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                let rows: Vec<(Json<SecretApprovalEntry>, Option<String>)> = sqlx::query_as(APPROVALS)
-                    .bind(document_id.map(DocumentUuid::into_uuid))
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-                Ok(rows
-                    .into_iter()
-                    .map(|(Json(mut entry), stored)| {
-                        entry.nested = stored.map(|stored| {
-                            let Some(cipher) = &cipher else {
-                                return true;
-                            };
-                            stored
-                                .parse()
-                                .map_err(anyhow::Error::from)
-                                .and_then(|stored| {
-                                    cipher.open(entry.document_id, &entry.key, &stored)
-                                })
-                                .inspect_err(|error| {
-                                    tracing::warn!(document_id = %entry.document_id, ?error, "cannot read a secret value for its approval");
-                                })
-                                .map_or(true, |value| value.is_object() || value.is_array())
-                        });
-                        entry
-                    })
-                    .collect())
-            })
-        })
-        .await
 }
 
 /// Show retained names independently of the active access directory.
@@ -270,17 +421,16 @@ pub async fn inactive_agents(
     pools.with_user_tx(ctx, |tx| Box::pin(async move {
         let rows: Vec<Json<InactiveAgent>> = sqlx::query_scalar(
             "SELECT jsonb_build_object('agent_id',g.agent_id,'name',coalesce(g.custom_name,g.default_name))
-             FROM vault.agents g WHERE g.default_name IS NOT NULL AND NOT (g.selected_only AND NOT (
-               vault.new_agents_limited()
-               AND NOT EXISTS (SELECT FROM vault.agent_documents d WHERE d.user_id = g.user_id AND d.agent_id = g.agent_id)
-               AND NOT EXISTS (SELECT FROM vault.agent_circles c WHERE c.user_id = g.user_id AND c.agent_id = g.agent_id)))
-             AND g.files_enabled AND NOT EXISTS (
-               SELECT FROM vault.agent_scopes s WHERE s.user_id = g.user_id
+             FROM context.agents g WHERE g.default_name IS NOT NULL AND NOT (g.selected_only AND NOT (
+               context.new_agents_limited()
+               AND NOT EXISTS (SELECT FROM context.agent_records d WHERE d.user_id = g.user_id AND d.agent_id = g.agent_id)
+               AND NOT EXISTS (SELECT FROM context.agent_circles c WHERE c.user_id = g.user_id AND c.agent_id = g.agent_id)))
+             AND g.documents_level = 'edit' AND g.files_level = 'edit' AND NOT EXISTS (
+               SELECT FROM context.agent_scopes s WHERE s.user_id = g.user_id
                  AND s.agent_id = g.agent_id AND s.expires_at > now()
              ) AND NOT EXISTS (
-               SELECT FROM vault.secret_approvals a
+               SELECT FROM context.record_grants a
                WHERE a.user_id = g.user_id AND a.agent_id = g.agent_id
-                 AND (a.decision = 'always' OR a.request_until > now())
              ) ORDER BY lower(coalesce(g.custom_name,g.default_name))"
         ).fetch_all(&mut **tx).await.map_err(AppError::from_sqlx)?;
         Ok(rows.into_iter().map(|row| row.0).collect())
@@ -295,7 +445,7 @@ pub async fn forget_agent(
     pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let removed: bool = sqlx::query_scalar("SELECT vault.forget_agent($1)")
+                let removed: bool = sqlx::query_scalar("SELECT context.forget_agent($1)")
                     .bind(agent.as_str())
                     .fetch_one(&mut **tx)
                     .await
@@ -324,10 +474,10 @@ pub async fn name_agent(
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
                 .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
             let result = sqlx::query(
-                "UPDATE vault.agents n SET custom_name = nullif($2, default_name)
+                "UPDATE context.agents n SET custom_name = nullif($2, default_name)
                  WHERE agent_id = $1 AND user_id = context.acting_user_id()
                    AND default_name IS NOT NULL AND NOT EXISTS (
-                     SELECT FROM vault.agents other
+                     SELECT FROM context.agents other
                      WHERE other.user_id = n.user_id AND other.agent_id <> n.agent_id
                        AND (lower(other.default_name) = lower($2) OR lower(other.custom_name) = lower($2))
                    )",
@@ -343,158 +493,4 @@ pub async fn name_agent(
             Ok(())
         })
     }).await
-}
-
-pub async fn decide_approval(
-    pools: &DbPools,
-    ctx: &TxContext,
-    id: ApprovalUuid,
-    action: SingleApprovalAction,
-) -> Result<bool, AppError> {
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                sqlx::query_scalar("SELECT vault.decide_secret_request($1,$2)")
-                    .bind(id.as_uuid())
-                    .bind(action.as_str())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)
-            })
-        })
-        .await
-}
-
-pub enum RevokeScope {
-    Agent,
-    Connection,
-    Field,
-}
-
-/// Revoke the reviewed set atomically. The display fingerprint is never authority.
-/// Match the complete agent, connection or field identity under the same Console RLS as the list.
-pub async fn revoke_approvals(
-    pools: &DbPools,
-    ctx: &TxContext,
-    id: ApprovalUuid,
-    scope: RevokeScope,
-    mut expected_ids: Vec<ApprovalUuid>,
-) -> Result<(), AppError> {
-    expected_ids.sort_unstable();
-    pools
-        .with_user_tx(ctx, move |tx| {
-            Box::pin(async move {
-                // Serialize the comparison with new decisions as well as reads.
-                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(context.acting_user_id()::text, 507))")
-                    .execute(&mut **tx).await.map_err(AppError::from_sqlx)?;
-                let ids: Vec<ApprovalUuid> = sqlx::query(
-                    "SELECT a.id FROM vault.secret_approvals a
-                     LEFT JOIN context.documents i ON i.id = a.document_id
-                     LEFT JOIN vault.file_versions f ON f.id = a.file_id AND f.replaced_at IS NULL
-                     LEFT JOIN vault.field_versions v ON v.id = a.field_id AND v.replaced_at IS NULL
-                     LEFT JOIN vault.entries e ON e.id = coalesce(f.entry_id, v.entry_id) AND e.document_id = i.id
-                       AND e.is_secret AND e.archived_at IS NULL
-                     JOIN vault.secret_approvals anchor ON anchor.id = $1
-                     WHERE CASE $2::text
-                       WHEN 'agent' THEN a.user_id = anchor.user_id
-                         AND a.agent_id = anchor.agent_id
-                       WHEN 'connection' THEN a.agent_id = anchor.agent_id AND a.binding = anchor.binding
-                       WHEN 'field' THEN a.file_id = anchor.file_id OR a.field_id = anchor.field_id
-                       END
-                       AND a.decision IN ('once','always') AND (a.decision = 'always' OR a.request_until > now())
-                       AND (e.id IS NOT NULL OR i.id IS NULL)
-                     ORDER BY a.id",
-                )
-                .bind(id.as_uuid())
-                .bind(match scope {
-                    RevokeScope::Agent => "agent",
-                    RevokeScope::Connection => "connection",
-                    RevokeScope::Field => "field",
-                })
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?
-                .into_iter()
-                .map(|r| r.entity_uuid("id"))
-                .collect::<Result<Vec<_>, AppError>>()?;
-                let changed = || {
-                    AppError::Conflict(
-                        "Access changed. Refresh and review the grants again.".into(),
-                    )
-                };
-                if !ids.contains(&id) || ids != expected_ids {
-                    return Err(changed());
-                }
-                // Reuse the locked, audited decision path for each grant. An
-                // intervening read or revocation rolls back the whole batch.
-                let all_revoked: bool = sqlx::query_scalar(
-                    "SELECT bool_and(vault.decide_secret_request(grant_id,'revoke'))
-                     FROM unnest($1::uuid[]) AS grants(grant_id)",
-                )
-                .bind(to_raw_uuids(&ids))
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                if !all_revoked {
-                    return Err(changed());
-                }
-                Ok(())
-            })
-        })
-        .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HEX_A: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const HEX_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-
-    #[test]
-    fn secret_approval_entry_decodes_nullable_fields() -> anyhow::Result<()> {
-        let id = ApprovalUuid::now_v7();
-        let doc_id = DocumentUuid::now_v7();
-        let entry: SecretApprovalEntry = serde_json::from_value(serde_json::json!({
-            "id": id,
-            "document_id": doc_id,
-            "title": "Home Network",
-            "space": "family",
-            "key": "wifi_password",
-            "file_id": null,
-            "issuer": "https://idp.example.com",
-            "client_id": "dyn$bot",
-            "connection_id": HEX_B,
-            "agent_id": HEX_A,
-            "access_agent_id": HEX_A,
-            "default_name": "Assistant",
-            "custom_name": null,
-            "field_id": HEX_B,
-            "can_remember": true,
-            "decision": "pending",
-            "requested_at": "2026-12-20T12:00:00.250+00:00",
-            "granted_at": null,
-            "expires_at": "2026-12-20T12:10:00+00:00",
-            "available": true,
-            "nested": null,
-            "earlier_title": null
-        }))?;
-        assert_eq!(entry.decision, SecretApprovalDecision::Pending);
-        assert_eq!(entry.reported_name, None);
-        assert_eq!(entry.nested, None);
-
-        let inactive: InactiveAgent = serde_json::from_value(serde_json::json!({
-            "agent_id": HEX_A,
-            "name": "Retired Bot"
-        }))?;
-        assert_eq!(inactive.agent_id.as_str(), HEX_A);
-        assert!(
-            serde_json::from_value::<InactiveAgent>(serde_json::json!({
-                "agent_id": "invalid",
-                "name": "Retired Bot"
-            }))
-            .is_err()
-        );
-        Ok(())
-    }
 }

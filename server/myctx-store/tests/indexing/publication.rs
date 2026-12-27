@@ -129,7 +129,7 @@ pub async fn publication(env: &StoreFixture) -> Result<()> {
 pub async fn insert_document(env: &StoreFixture, title: &str) -> Result<Uuid> {
     let mut tx = env.begin_vault_tx().await?;
     let doc = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title) VALUES (context.acting_user(),$1) RETURNING id",
+        "INSERT INTO context.records(space,title) VALUES (context.acting_user(),$1) RETURNING id",
     )
     .bind(title)
     .fetch_one(&mut *tx)

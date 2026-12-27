@@ -1,72 +1,106 @@
 //! Version list metadata. Historical bodies are read separately.
 use jiff::Timestamp;
 use myctx_core::error::AppError;
-use myctx_core::{RowTimestamp, RowValidated};
-use myctx_types::{DocumentUuid, SpaceName};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
+use myctx_types::{RecordKind, RecordUuid, Sha256Hex, VersionUuid};
+use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
 #[derive(Debug)]
 pub struct DocumentHistory {
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub current_version: i32,
+    pub revision: i32,
     pub hidden_earlier_versions: bool,
     pub versions: Vec<VersionSummary>,
 }
 
 #[derive(Debug)]
 pub struct VersionSummary {
+    pub version_id: VersionUuid,
     pub version: i32,
     pub changed_at: Timestamp,
     pub changed_by: String,
     pub actor_app: Option<String>,
     pub change_reason: Option<String>,
     pub changed_fields: Vec<String>,
-    pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub starts_on: Option<Timestamp>,
     pub ends_on: Option<Timestamp>,
-    pub archived_at: Option<Timestamp>,
     pub body_chars: i32,
+    /// Only for a version of a file.
+    pub contents: Option<VersionContents>,
+}
+
+/// The contents of one version of a file.
+#[derive(Debug, Clone)]
+pub struct VersionContents {
+    pub mime_type: Option<String>,
+    /// A link to another system, such as `paperless:doc/142`.
+    pub external_uri: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub checksum: Option<Sha256Hex>,
+}
+
+impl VersionContents {
+    pub(super) fn from_row(row: &PgRow) -> Result<Option<Self>, AppError> {
+        let kind: RecordKind = row.validated("kind")?;
+        if kind == RecordKind::Document {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            mime_type: row.get("mime_type"),
+            external_uri: row.get("external_uri"),
+            size_bytes: row.get("size_bytes"),
+            checksum: row.opt_validated("checksum")?,
+        }))
+    }
 }
 
 const MAX_VERSIONS_LIST_LIMIT: i64 = 100;
 
 pub async fn list(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
 ) -> Result<Option<DocumentHistory>, AppError> {
-    let current_version: Option<i32> =
-        sqlx::query_scalar("SELECT version FROM context.documents WHERE id = $1::uuid")
-            .bind(document_id.as_uuid())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-
-    let Some(current_version) = current_version else {
+    let current = sqlx::query(
+        "SELECT r.revision, v.version FROM context.records r
+         JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
+         WHERE r.id = $1",
+    )
+    .bind(document_id.as_uuid())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    let Some(current) = current else {
         return Ok(None);
     };
+    let current_version: i32 = current.get("version");
 
-    // Strictly omit `body` and `changed_from` (`old_data`) from the list query.
+    // Leave the body out of the list.
     let rows = sqlx::query(
         "SELECT
+           version_id,
+           kind,
            version,
            changed_at,
            changed_by,
            actor_app,
            change_reason,
-           changed_fields,
-           COALESCE(space, '') AS space,
-           COALESCE(title, '') AS title,
-           COALESCE(tags, '{}'::text[]) AS tags,
+           COALESCE(changed_fields, '{}') AS changed_fields,
+           title,
+           tags,
            starts_on,
            ends_on,
-           archived_at,
-           char_length(COALESCE(body, ''))::integer AS body_chars
-         FROM context.document_versions
-         WHERE document_id = $1::uuid
-           AND version IS NOT NULL
-         ORDER BY version DESC, changed_at DESC
+           mime_type,
+           external_uri,
+           size_bytes,
+           checksum,
+           char_length(body)::integer AS body_chars
+         FROM context.record_history
+         WHERE record_id = $1
+         ORDER BY version DESC
          LIMIT $2",
     )
     .bind(document_id.as_uuid())
@@ -79,18 +113,18 @@ pub async fn list(
         .into_iter()
         .map(|r| {
             Ok(VersionSummary {
+                contents: VersionContents::from_row(&r)?,
+                version_id: r.entity_uuid("version_id")?,
                 version: r.get("version"),
                 changed_at: r.timestamp("changed_at"),
                 changed_by: r.get("changed_by"),
                 actor_app: r.get("actor_app"),
                 change_reason: r.get("change_reason"),
                 changed_fields: r.get("changed_fields"),
-                space: r.validated("space")?,
                 title: r.get("title"),
                 tags: r.get("tags"),
                 starts_on: r.opt_timestamp("starts_on"),
                 ends_on: r.opt_timestamp("ends_on"),
-                archived_at: r.opt_timestamp("archived_at"),
                 body_chars: r.get("body_chars"),
             })
         })
@@ -104,6 +138,7 @@ pub async fn list(
     Ok(Some(DocumentHistory {
         document_id,
         current_version,
+        revision: current.get("revision"),
         hidden_earlier_versions,
         versions,
     }))

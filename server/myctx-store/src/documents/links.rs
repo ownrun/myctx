@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
-use myctx_types::{DocumentUuid, LinkRelation, SpaceName};
+use myctx_types::{LinkRelation, RecordKind, RecordUuid, SpaceName};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::lock_active_document_for_share;
@@ -11,11 +11,12 @@ use crate::lock_active_document_for_share;
 /// Typed directional link row joined with its target/source document metadata.
 #[derive(Debug, Clone)]
 pub struct DocumentLinkDetailRow {
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub external_key: Option<String>,
-    pub version: i32,
+    pub kind: RecordKind,
+    pub revision: i32,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     pub relation: LinkRelation,
@@ -27,8 +28,8 @@ pub struct DocumentLinkDetailRow {
 /// Outcome of `upsert_document_link`.
 #[derive(Debug, Clone)]
 pub struct DocumentLinkMutationResult {
-    pub from_id: DocumentUuid,
-    pub to_id: DocumentUuid,
+    pub from_id: RecordUuid,
+    pub to_id: RecordUuid,
     pub relation: LinkRelation,
     pub note: String,
     pub created_by: String,
@@ -36,10 +37,10 @@ pub struct DocumentLinkMutationResult {
     pub changed: bool,
 }
 
-/// Load outgoing and incoming explicit links from `context.document_links` (two-sided RLS applies).
+/// Load outgoing and incoming explicit links from `context.record_links` (two-sided RLS applies).
 pub async fn load_document_links_by_dir(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     order_by_created_desc: bool,
 ) -> Result<(Vec<DocumentLinkDetailRow>, Vec<DocumentLinkDetailRow>), AppError> {
     const MAX_LINKS_PER_DIRECTION: i64 = 50;
@@ -48,10 +49,10 @@ pub async fn load_document_links_by_dir(
             concat!(
                 "SELECT l.relation, l.note, context.person_name(l.created_by) AS created_by, l.created_at,
                         i.id AS document_id, i.space, i.title,
-                        context.document_key(i.id, i.space, i.external_key) AS external_key,
-                        i.version, i.updated_at, i.archived_at
-                 FROM context.document_links l
-                 JOIN context.documents i ON i.id = l.",
+                        context.record_key(i.id, i.space, i.external_key) AS external_key,
+                        i.kind, i.revision, i.updated_at, i.archived_at
+                 FROM context.record_links l
+                 JOIN context.records i ON i.id = l.",
                 $join_col,
                 " WHERE l.",
                 $where_col,
@@ -88,7 +89,8 @@ pub async fn load_document_links_by_dir(
             space: r.validated("space")?,
             title: r.get("title"),
             external_key: r.get("external_key"),
-            version: r.get("version"),
+            kind: r.validated("kind")?,
+            revision: r.get("revision"),
             updated_at: r.timestamp("updated_at"),
             archived_at: r.opt_timestamp("archived_at"),
             relation: r.validated("relation")?,
@@ -123,11 +125,11 @@ pub async fn load_document_links_by_dir(
 
 async fn require_document_visible(
     tx: &mut Transaction<'_, Postgres>,
-    id: DocumentUuid,
+    id: RecordUuid,
     err_msg: &'static str,
 ) -> Result<(), AppError> {
     let exists: Option<i32> =
-        sqlx::query_scalar("SELECT 1 FROM context.documents WHERE id = $1::uuid")
+        sqlx::query_scalar("SELECT 1 FROM context.records WHERE id = $1::uuid")
             .bind(id.as_uuid())
             .fetch_optional(&mut **tx)
             .await
@@ -138,12 +140,12 @@ async fn require_document_visible(
     Ok(())
 }
 
-/// Create or update an explicit typed directional link in `context.document_links`.
+/// Create or update an explicit typed directional link in `context.record_links`.
 pub async fn upsert_document_link(
     pools: &DbPools,
     ctx: &TxContext,
-    from_id: DocumentUuid,
-    to_id: DocumentUuid,
+    from_id: RecordUuid,
+    to_id: RecordUuid,
     relation: String,
     note: String,
     reject_archived_source: bool,
@@ -153,8 +155,8 @@ pub async fn upsert_document_link(
             Box::pin(async move {
                 let from_row = sqlx::query(
                     "SELECT archived_at IS NOT NULL AS is_archived,
-                            context.my_document_access(id) AS my_access
-                     FROM context.documents WHERE id = $1::uuid",
+                            context.my_record_access(id) AS my_access
+                     FROM context.records WHERE id = $1::uuid",
                 )
                 .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
@@ -190,7 +192,7 @@ pub async fn upsert_document_link(
 
                 // PostgreSQL 18 `RETURNING old/new` atomically reports whether the link was inserted or modified.
                 let row = sqlx::query(
-                    "INSERT INTO context.document_links (from_id, to_id, relation, note)
+                    "INSERT INTO context.record_links (from_id, to_id, relation, note)
                      VALUES ($1::uuid, $2::uuid, $3, $4)
                      ON CONFLICT (from_id, to_id, relation) DO UPDATE SET note = EXCLUDED.note
                      RETURNING from_id, to_id, relation, note,
@@ -219,12 +221,12 @@ pub async fn upsert_document_link(
         .await
 }
 
-/// Remove an explicit typed directional link from `context.document_links`.
+/// Remove an explicit typed directional link from `context.record_links`.
 pub async fn delete_document_link(
     pools: &DbPools,
     ctx: &TxContext,
-    from_id: DocumentUuid,
-    to_id: DocumentUuid,
+    from_id: RecordUuid,
+    to_id: RecordUuid,
     relation: String,
     check_to_id_first: bool,
     check_to_id_after: bool,
@@ -237,7 +239,7 @@ pub async fn delete_document_link(
                 }
 
                 let from_access: Option<i16> = sqlx::query_scalar(
-                    "SELECT context.my_document_access(id) FROM context.documents WHERE id = $1::uuid",
+                    "SELECT context.my_record_access(id) FROM context.records WHERE id = $1::uuid",
                 )
                 .bind(from_id.as_uuid())
                 .fetch_optional(&mut **tx)
@@ -265,7 +267,7 @@ pub async fn delete_document_link(
                 }
 
                 let res = sqlx::query(
-                    "DELETE FROM context.document_links
+                    "DELETE FROM context.record_links
                      WHERE from_id = $1::uuid AND to_id = $2::uuid AND relation = $3",
                 )
                 .bind(from_id.as_uuid())

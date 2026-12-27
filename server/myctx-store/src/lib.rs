@@ -4,13 +4,14 @@ pub mod circles;
 pub mod documents;
 pub mod embeddings;
 pub mod files;
-pub mod secrets;
+pub mod trash;
 
 use jiff::Timestamp;
 use myctx_core::error::{AppError, ErrorCode};
-use myctx_core::{RowEntityUuid, RowValidated};
+use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AclRole, AuthScope, CircleAccess, CircleName, DocumentUuid, SpaceName, UserId, Username,
+    AclRole, AuthScope, CircleAccess, CircleName, RecordLevel, RecordUuid, SpaceName, UserId,
+    Username,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,38 +49,32 @@ pub struct MyCircleRow {
     pub description: String,
     pub member_count: i64,
     pub document_count: i64,
+    pub file_count: i64,
 }
 
-/// Direct user membership row on a document (`context.document_members`).
+/// Direct user membership row on a document (`context.record_members`).
 /// MCP tools return it as it is. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentMemberRow {
     pub member: Username,
     pub role: AclRole,
-    pub from_version: i32,
+    pub added_at: Timestamp,
 }
 
-/// Linked circle row on a document (`context.document_circles`).
+/// Linked circle row on a document (`context.record_circles`).
 /// MCP tools return it as it is. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentCircleRow {
     pub circle: CircleName,
     pub access: CircleAccess,
-    pub from_version: i32,
-}
-
-/// Vault table privileges checked AFTER confirming schema USAGE.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct VaultSecretPrivileges {
-    pub can_select_secrets: bool,
-    pub can_write_secrets: bool,
+    pub added_at: Timestamp,
 }
 
 /// Structured optimistic-lock conflict details returned by versioned document mutations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionConflictDetails {
-    pub expected_version: i32,
-    pub current_version: i32,
+    pub expected_revision: i32,
+    pub current_revision: i32,
     pub updated_by: String,
     pub updated_at: Timestamp,
 }
@@ -87,8 +82,8 @@ pub struct VersionConflictDetails {
 impl VersionConflictDetails {
     pub fn to_json(&self) -> Value {
         json!({
-            "expected_version": self.expected_version,
-            "current_version": self.current_version,
+            "expected_revision": self.expected_revision,
+            "current_revision": self.current_revision,
             "updated_by": self.updated_by,
             "updated_at": self.updated_at,
         })
@@ -97,12 +92,12 @@ impl VersionConflictDetails {
     pub fn into_app_error(&self, recovery_guidance: Option<&str>) -> AppError {
         let message = match recovery_guidance {
             Some(hint) if !hint.is_empty() => format!(
-                "Document was modified concurrently (expected v{}, current v{}). {hint}",
-                self.expected_version, self.current_version
+                "It was changed in the meantime (expected revision {}, current revision {}). {hint}",
+                self.expected_revision, self.current_revision
             ),
             _ => format!(
-                "Document was modified concurrently (expected v{}, current v{}).",
-                self.expected_version, self.current_version
+                "It was changed in the meantime (expected revision {}, current revision {}).",
+                self.expected_revision, self.current_revision
             ),
         };
         AppError::tool_with_details(ErrorCode::VersionConflict, message, self.to_json())
@@ -124,7 +119,7 @@ impl VersionConflictDetails {
 /// formats recovery guidance appropriate for its surface while preserving structured details.
 #[derive(Debug, thiserror::Error)]
 pub enum VersionedMutationError {
-    #[error("Document version conflict")]
+    #[error("it was changed in the meantime")]
     VersionConflict(VersionConflictDetails),
     #[error("{0}")]
     Other(#[source] AppError),
@@ -170,79 +165,45 @@ pub async fn has_scope(
         .map_err(AppError::from_sqlx)
 }
 
-pub async fn can_read_vault(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
-    has_scope(tx, AuthScope::VaultRead).await
-}
-
-/// Tell a caller without `vault:read` why, instead of finding no file.
-pub async fn require_vault_read(
+/// Whether sharing the record needs a confirmation.
+pub async fn is_sensitive(
     tx: &mut Transaction<'_, Postgres>,
-    err_msg: &'static str,
-) -> Result<(), AppError> {
-    if !can_read_vault(tx).await? {
-        return Err(AppError::tool(ErrorCode::VaultAccessDenied, err_msg));
-    }
-    Ok(())
-}
-
-/// Check the table privileges on secret fields AND Console access.
-pub async fn vault_secret_privileges(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<VaultSecretPrivileges, AppError> {
-    let row = sqlx::query(
-        "SELECT
-           (
-             pg_catalog.has_table_privilege(current_user, 'vault.field_versions', 'SELECT')
-             AND context.has_scope('console:full')
-           ) AS can_select_secrets,
-           (
-             pg_catalog.has_table_privilege(current_user, 'vault.field_versions', 'SELECT')
-             AND pg_catalog.has_table_privilege(current_user, 'vault.field_versions', 'INSERT')
-             AND context.has_scope('console:full')
-           ) AS can_write_secrets",
+    record_id: RecordUuid,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar(
+        "SELECT coalesce((SELECT sensitive FROM context.records WHERE id = $1), false)",
     )
+    .bind(record_id.as_uuid())
     .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
-
-    Ok(VaultSecretPrivileges {
-        can_select_secrets: row.get("can_select_secrets"),
-        can_write_secrets: row.get("can_write_secrets"),
-    })
+    .map_err(AppError::from_sqlx)
 }
 
-/// Existence-only check for an attached vault secret via `context.document_has_secret(uuid)`.
-/// Works for any caller with read access to the document even without `vault:read` scope,
-/// and never touches a value.
-pub async fn check_document_has_secret(
+/// Make a document or file sensitive or ordinary, as one of its owners. Returns the new revision.
+pub async fn set_sensitive(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
-) -> Result<Option<bool>, AppError> {
-    let exists: bool = sqlx::query_scalar("SELECT context.document_has_secret($1::uuid)")
-        .bind(document_id.as_uuid())
+    record_id: RecordUuid,
+    expected_revision: i32,
+    sensitive: bool,
+) -> Result<i32, AppError> {
+    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3)")
+        .bind(record_id.as_uuid())
+        .bind(expected_revision)
+        .bind(sensitive)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
-    Ok(Some(exists))
-}
-
-/// Fail-closed existence check for sharing/move confirmation gates via `context.document_has_secret(uuid)`.
-pub async fn check_document_has_secret_strict(
-    tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
-) -> Result<Option<bool>, AppError> {
-    check_document_has_secret(tx, document_id).await
+        .map_err(AppError::from_sqlx)
 }
 
 /// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent
 /// archive or space move. Fails closed with `DocumentArchived` if archived or `WriteAccessDenied` if vanished.
 pub async fn lock_active_document_for_share(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     archived_msg: &'static str,
 ) -> Result<(), AppError> {
     let locked_active: Option<bool> = sqlx::query_scalar(
-        "SELECT archived_at IS NULL FROM context.documents WHERE id = $1::uuid FOR SHARE",
+        "SELECT archived_at IS NULL FROM context.records WHERE id = $1::uuid FOR SHARE",
     )
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
@@ -293,12 +254,29 @@ pub async fn load_whoami(tx: &mut Transaction<'_, Postgres>) -> Result<WhoamiRow
     })
 }
 
+/// What the caller may do with ordinary documents and files without asking. `None` hides them.
+pub async fn load_my_levels(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(Option<RecordLevel>, Option<RecordLevel>), AppError> {
+    let (documents, files): (i16, i16) =
+        sqlx::query_as("SELECT context.my_level('document'), context.my_level('file')")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+    let level = |rank: i16| {
+        usize::try_from(rank - 1)
+            .ok()
+            .and_then(|index| RecordLevel::VARIANTS.get(index).copied())
+    };
+    Ok((level(documents), level(files)))
+}
+
 /// Load active circle memberships from `context.my_circles()`.
 pub async fn load_my_circles(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<Vec<MyCircleRow>, AppError> {
     let rows = sqlx::query(
-        "SELECT circle, role, auto_co_own, description, member_count, document_count
+        "SELECT circle, role, auto_co_own, description, member_count, document_count, file_count
          FROM context.my_circles()",
     )
     .fetch_all(&mut **tx)
@@ -313,6 +291,7 @@ pub async fn load_my_circles(
                 description: r.get("description"),
                 member_count: r.get("member_count"),
                 document_count: r.get("document_count"),
+                file_count: r.get("file_count"),
             })
         })
         .collect()
@@ -321,14 +300,14 @@ pub async fn load_my_circles(
 /// Load direct member and circle ACL rows for a document.
 pub async fn load_document_acl_rows(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     order: MemberOrder,
 ) -> Result<(Vec<DocumentMemberRow>, Vec<DocumentCircleRow>), AppError> {
     let mut members: Vec<DocumentMemberRow> = sqlx::query(
-        "SELECT u.username AS member, im.role, im.from_version
-         FROM context.document_members im
+        "SELECT u.username AS member, im.role, im.added_at
+         FROM context.record_members im
          JOIN context.user_directory u ON u.id = im.user_id
-         WHERE im.document_id = $1::uuid
+         WHERE im.record_id = $1::uuid
          ORDER BY u.username ASC",
     )
     .bind(document_id.as_uuid())
@@ -340,7 +319,7 @@ pub async fn load_document_acl_rows(
         Ok(DocumentMemberRow {
             member: r.validated("member")?,
             role: r.validated("role")?,
-            from_version: r.get("from_version"),
+            added_at: r.timestamp("added_at"),
         })
     })
     .collect::<Result<Vec<_>, AppError>>()?;
@@ -362,9 +341,9 @@ pub async fn load_document_acl_rows(
 
     // Do NOT inner-join `context.circles` so linked circles the viewer is not a member of remain visible.
     let circles = sqlx::query(
-        "SELECT circle, access, from_version
-         FROM context.document_circles
-         WHERE document_id = $1::uuid
+        "SELECT circle, access, added_at
+         FROM context.record_circles
+         WHERE record_id = $1::uuid
          ORDER BY circle ASC",
     )
     .bind(document_id.as_uuid())
@@ -376,7 +355,7 @@ pub async fn load_document_acl_rows(
         Ok(DocumentCircleRow {
             circle: r.validated("circle")?,
             access: r.validated("access")?,
-            from_version: r.get("from_version"),
+            added_at: r.timestamp("added_at"),
         })
     })
     .collect::<Result<Vec<_>, AppError>>()?;
@@ -408,8 +387,8 @@ mod tests {
     fn version_conflict_details_roundtrip_and_adapter_messages() -> anyhow::Result<()> {
         let updated_at = "2026-12-15T00:00:00Z".parse::<Timestamp>()?;
         let details = VersionConflictDetails {
-            expected_version: 2,
-            current_version: 5,
+            expected_revision: 2,
+            current_revision: 5,
             updated_by: "alice".to_string(),
             updated_at,
         };
@@ -426,7 +405,7 @@ mod tests {
         assert_eq!(console_payload.error.code, ErrorCode::VersionConflict);
         assert_eq!(
             console_payload.error.message,
-            "Document was modified concurrently (expected v2, current v5). Reload and try again."
+            "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
         );
         assert!(!console_payload.error.message.contains("get_document"));
         assert_eq!(
@@ -434,7 +413,7 @@ mod tests {
                 .error
                 .details
                 .as_ref()
-                .context("missing version conflict details")?["current_version"],
+                .context("missing version conflict details")?["current_revision"],
             5
         );
 

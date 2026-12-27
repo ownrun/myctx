@@ -34,13 +34,13 @@ async fn seed_documents(env: &StoreFixture, model: &str) -> Result<(Uuid, Uuid)>
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_vault_tx().await?;
     let article: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title,body)
+        "INSERT INTO context.records(space,title,body)
              VALUES(context.acting_user(),'Guide','Useful steps') RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     let retained: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title,body)
+        "INSERT INTO context.records(space,title,body)
              VALUES(context.acting_user(),'Message','Please review repo changes') RETURNING id",
     )
     .fetch_one(&mut *tx)
@@ -135,7 +135,7 @@ async fn seed_attachment_pages(env: &StoreFixture, protected: bool) -> Result<Tx
     let mut tx = env.begin_vault_tx().await?;
     let sample = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "sample").await?;
     sqlx::query(
-        "SELECT vault.save_file(id, 'review.txt', 'text/plain', $2, $1) FROM context.documents",
+        "SELECT vault.save_file(id, 'review.txt', 'text/plain', $2, $1) FROM context.records",
     )
     .bind(protected)
     .bind(sample)
@@ -147,7 +147,7 @@ async fn seed_attachment_pages(env: &StoreFixture, protected: bool) -> Result<Tx
             (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
             SELECT d.document_id,d.model,f.id,f.filename,3,$1,0,0,6,ARRAY[0,0,0,1]::real[]
             FROM context.document_embeddings d JOIN vault.entries e USING (document_id)
-            JOIN vault.file_versions f ON f.entry_id = e.id",
+            JOIN context.record_versions f ON f.entry_id = e.id",
     )
     .bind(FILE_EXTRACTOR_VERSION)
     .execute(&env.ephemeral_admin_pool)
@@ -193,8 +193,8 @@ async fn check_file_only(
     .execute(db)
     .await?;
     sqlx::query(
-        "INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-         SELECT id,checksum,$1,p,'zircon page '||p FROM vault.file_versions CROSS JOIN generate_series(1,2) p
+        "INSERT INTO context.record_pages(file_id,checksum,extractor,page_no,body)
+         SELECT id,checksum,$1,p,'zircon page '||p FROM context.record_versions CROSS JOIN generate_series(1,2) p
          WHERE filename='report.pdf'",
     )
     .bind(FILE_EXTRACTOR_VERSION)
@@ -204,7 +204,7 @@ async fn check_file_only(
         "INSERT INTO context.target_embeddings
              (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
          SELECT e.document_id,$2,f.id,f.filename,t.page,t.extractor,0,0,0,t.embedding::real[]
-         FROM vault.entries e JOIN vault.file_versions f ON f.entry_id=e.id JOIN (VALUES
+         FROM vault.entries e JOIN context.record_versions f ON f.entry_id=e.id JOIN (VALUES
             ('report.pdf',1,$3,ARRAY[0,0,1,2]),
             ('report.pdf',2,$3,ARRAY[0,0,0,1]),
             ('scan.pdf',7,$4,ARRAY[0,0,1,3]),
@@ -343,7 +343,7 @@ async fn check_attachments(
     tx.execute(
         "SET LOCAL myctx.scopes='console:full';
          SELECT vault.save_file(e.document_id, 'other.txt', f.mime_type, f.checksum, p_replaces => f.id)
-         FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id",
+         FROM vault.entries e JOIN context.record_versions f ON f.entry_id = e.id",
     )
     .await?;
     let mut renamed = pending;
@@ -470,7 +470,7 @@ async fn check_search_timing(
     // An exact title must beat the existing body match even on a one-result page.
     let mut tx = env.begin_vault_tx().await?;
     let winner: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents(space,title,body)
+        "INSERT INTO context.records(space,title,body)
          VALUES(context.acting_user(),$1,'Release notes') RETURNING id",
     )
     .bind(text)

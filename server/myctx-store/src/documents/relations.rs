@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
-    DocumentLinkDirection, DocumentUuid, LinkRelation, RelatedDocumentKind, SpaceName,
+    DocumentLinkDirection, LinkRelation, RecordKind, RecordUuid, RelatedDocumentKind, SpaceName,
 };
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl
 
 #[derive(Debug)]
 pub struct DocumentRelations {
-    pub document_id: DocumentUuid,
+    pub document_id: RecordUuid,
     pub access: DocumentAccessSummary,
     pub links: Vec<DocumentLink>,
     pub related: Vec<RelatedDocument>,
@@ -33,11 +33,12 @@ pub struct DocumentLink {
 
 #[derive(Debug)]
 pub struct LinkTarget {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub external_key: Option<String>,
-    pub version: i32,
+    pub kind: RecordKind,
+    pub revision: i32,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
 }
@@ -50,12 +51,13 @@ pub struct DocumentAccessSummary {
 
 #[derive(Debug)]
 pub struct RelatedDocument {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub space: SpaceName,
     pub title: String,
     pub tags: Vec<String>,
     pub external_key: Option<String>,
-    pub version: i32,
+    pub kind: RecordKind,
+    pub revision: i32,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     pub relation_kind: RelatedDocumentKind,
@@ -69,15 +71,15 @@ const MAX_SHARED_TAGS_CANDIDATES: i64 = 24;
 
 pub async fn load(
     tx: &mut Transaction<'_, Postgres>,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
 ) -> Result<Option<DocumentRelations>, AppError> {
     let target = sqlx::query(
-        "SELECT id, space, body, tags,
-                COALESCE(external_key, (
-                  SELECT key FROM context.document_keys WHERE document_id = $1::uuid
+        "SELECT r.id, r.space, t.body, r.tags,
+                COALESCE(r.external_key, (
+                  SELECT key FROM context.record_keys WHERE record_id = $1::uuid
                 )) AS external_key
-         FROM context.documents
-         WHERE id = $1::uuid",
+         FROM context.records r LEFT JOIN context.record_texts t ON t.record_id = r.id
+         WHERE r.id = $1::uuid",
     )
     .bind(document_id.as_uuid())
     .fetch_optional(&mut **tx)
@@ -89,14 +91,15 @@ pub async fn load(
     };
 
     let target_space: String = target.get("space");
-    let target_body: String = target.get("body");
+    // Only someone who may read the text learns what it refers to.
+    let target_body: Option<String> = target.get("body");
     let target_tags: Vec<String> = target.get("tags");
     let target_external_key: Option<String> = target.get("external_key");
 
     let (members, circles) =
         load_document_acl_rows(tx, document_id, MemberOrder::RoleAlphaThenUsername).await?;
 
-    // Explicit typed directional links (`context.document_links` two-sided RLS).
+    // Explicit typed directional links (`context.record_links` two-sided RLS).
     let (outgoing_links, incoming_links) =
         load_document_links_by_dir(tx, document_id, true).await?;
     let links: Vec<DocumentLink> = [
@@ -116,20 +119,21 @@ pub async fn load(
             space: l.space,
             title: l.title,
             external_key: l.external_key,
-            version: l.version,
+            kind: l.kind,
+            revision: l.revision,
             updated_at: l.updated_at,
             archived_at: l.archived_at,
         },
     })
     .collect();
 
-    let mut seen: HashSet<DocumentUuid> = HashSet::new();
+    let mut seen: HashSet<RecordUuid> = HashSet::new();
     seen.insert(document_id);
     let mut related: Vec<RelatedDocument> = Vec::with_capacity(MAX_RELATED_DOCUMENTS);
 
     let push_related = |rows: Vec<sqlx::postgres::PgRow>,
                         related: &mut Vec<RelatedDocument>,
-                        seen: &mut HashSet<DocumentUuid>,
+                        seen: &mut HashSet<RecordUuid>,
                         relation_kind: RelatedDocumentKind,
                         direction: Option<DocumentLinkDirection>,
                         has_shared_tags: bool|
@@ -138,14 +142,15 @@ pub async fn load(
         let parsed: Vec<RelatedDocument> = rows
             .into_iter()
             .map(|r| {
-                let id: DocumentUuid = r.entity_uuid("id")?;
+                let id: RecordUuid = r.entity_uuid("id")?;
                 Ok(RelatedDocument {
                     id,
                     space: r.validated("space")?,
                     title: r.get("title"),
                     tags: r.get("tags"),
                     external_key: r.get("external_key"),
-                    version: r.get("version"),
+                    kind: r.validated("kind")?,
+                    revision: r.get("revision"),
                     updated_at: r.timestamp("updated_at"),
                     archived_at: r.opt_timestamp("archived_at"),
                     relation_kind,
@@ -167,14 +172,14 @@ pub async fn load(
         && !ext_key.is_empty()
     {
         let pred_rows = sqlx::query(
-            "SELECT id, space, title, tags, context.document_key(id, space, external_key) AS external_key,
-                    version, updated_at, archived_at
-             FROM context.documents
+            "SELECT id, space, title, tags, context.record_key(id, space, external_key) AS external_key,
+                    kind, revision, updated_at, archived_at
+             FROM context.records
              WHERE id <> $1::uuid
                AND id = ANY(ARRAY(
-                 SELECT document_id FROM context.document_keys WHERE key = $2::text
+                 SELECT record_id FROM context.record_keys WHERE key = $2::text
                  UNION ALL
-                 SELECT id FROM context.documents WHERE external_key = $2::text
+                 SELECT id FROM context.records WHERE external_key = $2::text
                ))
              ORDER BY archived_at NULLS FIRST, updated_at DESC, id DESC
              LIMIT $3",
@@ -198,12 +203,16 @@ pub async fn load(
     // Priority 2a: Outgoing UUID references extracted from target body (PK lookup).
     if related.len() < MAX_RELATED_DOCUMENTS {
         let outgoing_uuids =
-            extract_body_uuids(&target_body, document_id, MAX_REFERENCE_LIMIT as usize);
+            extract_body_uuids(
+            target_body.as_deref().unwrap_or_default(),
+            document_id,
+            MAX_REFERENCE_LIMIT as usize,
+        );
         if !outgoing_uuids.is_empty() {
             let out_rows = sqlx::query(
-                "SELECT id, space, title, tags, context.document_key(id, space, external_key) AS external_key,
-                    version, updated_at, archived_at
-                 FROM context.documents
+                "SELECT id, space, title, tags, context.record_key(id, space, external_key) AS external_key,
+                    kind, revision, updated_at, archived_at
+                 FROM context.records
                  WHERE id = ANY($1::uuid[])
                    AND id <> $2::uuid
                  ORDER BY updated_at DESC, id DESC
@@ -230,12 +239,15 @@ pub async fn load(
     if related.len() < MAX_RELATED_DOCUMENTS {
         let document_id_str = document_id.to_string();
         let in_rows = sqlx::query(
-            "SELECT id, space, title, tags, context.document_key(id, space, external_key) AS external_key,
-                    version, updated_at, archived_at
-             FROM context.documents
+            "SELECT id, space, title, tags, context.record_key(id, space, external_key) AS external_key,
+                    kind, revision, updated_at, archived_at
+             FROM context.records
              WHERE id <> $1::uuid
                AND archived_at IS NULL
-               AND search_tsv @@ phraseto_tsquery('simple', context.search_norm($2::text))
+               AND id = ANY(ARRAY(
+                 SELECT record_id FROM context.record_texts
+                 WHERE search_tsv @@ phraseto_tsquery('simple', context.search_norm($2::text))
+               ))
              ORDER BY updated_at DESC, id DESC
              LIMIT $3",
         )
@@ -265,14 +277,14 @@ pub async fn load(
             let tag_rows = sqlx::query(
                 "SELECT
                    i.id, i.space, i.title, i.tags,
-                   context.document_key(i.id, i.space, i.external_key) AS external_key,
-                   i.version, i.updated_at, i.archived_at,
+                   context.record_key(i.id, i.space, i.external_key) AS external_key,
+                   i.kind, i.revision, i.updated_at, i.archived_at,
                    ARRAY(
                      SELECT t FROM unnest(i.tags) AS t
                      WHERE t = ANY($2::text[])
                      ORDER BY t
                    ) AS shared_tags
-                 FROM context.documents i
+                 FROM context.records i
                  WHERE i.id <> $1::uuid
                    AND i.archived_at IS NULL
                    AND i.tags && $2::text[]
@@ -311,7 +323,7 @@ pub async fn load(
 
 /// Linear-time scanner extracting up to `max_count` distinct canonical hyphenated UUIDs
 /// (`8-4-4-4-12` hex) from a document body, excluding `exclude`.
-fn extract_body_uuids(body: &str, exclude: DocumentUuid, max_count: usize) -> Vec<DocumentUuid> {
+fn extract_body_uuids(body: &str, exclude: RecordUuid, max_count: usize) -> Vec<RecordUuid> {
     let bytes = body.as_bytes();
     if bytes.len() < 36 || max_count == 0 {
         return Vec::new();
@@ -325,7 +337,7 @@ fn extract_body_uuids(body: &str, exclude: DocumentUuid, max_count: usize) -> Ve
             .then(|| {
                 Uuid::try_parse_ascii(&bytes[start..end])
                     .ok()
-                    .and_then(|u| DocumentUuid::from_non_nil(u).ok())
+                    .and_then(|u| RecordUuid::from_non_nil(u).ok())
             })
             .flatten()
     };
@@ -347,10 +359,10 @@ mod tests {
     use super::*;
     #[test]
     fn extract_body_uuids_handles_dedup_self_exclusion_and_boundaries() -> anyhow::Result<()> {
-        let self_id = DocumentUuid::parse("019450a1-0000-7000-8000-000000000001")?;
-        let ref_a = DocumentUuid::parse("019450a1-0000-7000-8000-000000000002")?;
-        let ref_b = DocumentUuid::parse("019450a1-0000-7000-8000-000000000003")?;
-        let ref_c = DocumentUuid::parse("019450a1-0000-7000-8000-000000000004")?;
+        let self_id = RecordUuid::parse("019450a1-0000-7000-8000-000000000001")?;
+        let ref_a = RecordUuid::parse("019450a1-0000-7000-8000-000000000002")?;
+        let ref_b = RecordUuid::parse("019450a1-0000-7000-8000-000000000003")?;
+        let ref_c = RecordUuid::parse("019450a1-0000-7000-8000-000000000004")?;
 
         let body = format!(
             "Self: {self_id}\nSee also [{ref_a}](documents/{ref_a}) and ({ref_b}).\n\
