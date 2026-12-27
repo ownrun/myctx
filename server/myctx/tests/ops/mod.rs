@@ -3,6 +3,7 @@ mod bootstrap;
 mod cli;
 pub mod gc;
 pub mod local_encrypted;
+mod models;
 pub mod s3;
 mod trash;
 mod upgrade;
