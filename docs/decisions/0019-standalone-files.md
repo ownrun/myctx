@@ -267,11 +267,15 @@ flowchart LR
 | Page | The pages inside one version of a file. A document has only page 0, its title and text. For a file, page 0 is its name and description | Never. A new version has its own pages |
 | Chunk | The pieces of one page, or of the title and text of an item. Each has one vector | The text it was cut from changes |
 
-- **Pages and chunks belong to a version, not to the item.** So a result always comes from exactly one
+- **Pages and chunks point to a version, and have no version of their own.** So a result always comes from exactly one
   version, and an old chunk cannot be taken for a new one.
+- **A chunk is a fixed number of characters**, and starts a little before the end of the one before
+  it, so a sentence at the edge is not lost. The [indexer](../../server/myctx-store/src/embeddings/index.rs)
+  sets both sizes. The title goes to the model with each chunk. The row keeps only the positions
+  and the vector, not the text.
+- Chunks are made from the text and can be made again at any time. Nobody edits them.
 - Search uses only the current version.
-- Long texts are cut into overlapping chunks already today. This stays, and becomes the same for
-  every item. A result shows the page and the chunk that matched.
+- Long texts are cut like this already today. This stays, and becomes the same for every item. A result shows the page and the chunk that matched.
 - Sensitive items get vectors only from a model that runs on the same server, and assistants do not
   get matches from them.
 
@@ -342,6 +346,8 @@ erDiagram
         uuid version_id FK
         integer page_no "0 is the title and text"
         integer chunk_no "piece of that page"
+        integer start_char "where it starts"
+        integer end_char "where it ends"
         real embedding "one vector"
     }
     blobs {
