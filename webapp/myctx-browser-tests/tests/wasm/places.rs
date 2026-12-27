@@ -142,6 +142,24 @@ async fn the_tree_of_prefixes_leads_through_a_space() -> Result<()> {
 }
 
 #[tokio::test]
+async fn on_a_phone_the_tree_is_in_the_drawer() -> Result<()> {
+    let (_env, page) = open("/?space=alice&prefix=Travel/2026").await?;
+    page.set_viewport_size(390, 844).await?;
+    page.get_by_role("button", Some(NameMatch::contains("Open navigation")))
+        .click()
+        .await?;
+    let rome = page
+        .get_by_role("dialog", None)
+        .locator(".rail-prefix-item")
+        .filter_has_text("Rome");
+    rome.wait_for().await?;
+    rome.click().await?;
+    page.get_by_text("Prefix: Travel/2026/Rome").wait_for().await?;
+    rome.wait_for_detached().await?;
+    page.close().await
+}
+
+#[tokio::test]
 async fn the_filter_menu_and_an_address_choose_a_prefix() -> Result<()> {
     let (env, page) = open("/?space=alice&prefix=Travel/2026").await?;
     // A link opens the tree down to its prefix.
@@ -395,6 +413,7 @@ async fn places_of_others_stay_out_of_the_rail_and_overdue_records_have_no_names
     let input = page.get_by_role("combobox", None);
     input.fill("spaces").await?;
     page.get_by_text("Spaces / family").wait_for().await?;
+    page.screenshots("palette").await?;
     assert_eq!(page.get_by_text("Spaces / mom").count().await?, 0);
     page.close().await
 }
