@@ -49,7 +49,6 @@ jobs:
               - server.json
               - .github/workflows/package.yml
               - .github/workflows/release.yml
-              - .github/actions/setup-grype/**
               - .github/release/**
               - database/**
               - e2e/**
