@@ -43,6 +43,7 @@ $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 
 -- Who joins a circle can open all its documents and files, so an assistant needs the level Edit for both.
+-- The triggers below also refuse an assistant that invites to a circle with a sensitive record, or restores it.
 CREATE FUNCTION context.may_open_circles() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant() OR EXISTS (
@@ -163,6 +164,10 @@ BEGIN
       RAISE EXCEPTION 'Cannot add members to archived circle %', NEW.circle
         USING ERRCODE = '23514', DETAIL = 'circle_archived';
     END IF;
+    IF context.is_assistant() AND context.circle_has_sensitive(NEW.circle) THEN
+      RAISE EXCEPTION 'Only a person can invite to circle %, because it holds a sensitive record', NEW.circle
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
 
     IF NEW.user_id IS NULL OR NOT EXISTS (SELECT 1 FROM context.users WHERE id = NEW.user_id) THEN
       RAISE EXCEPTION 'User % does not exist', NEW.user_id
@@ -269,6 +274,11 @@ BEGIN
     NEW.name       := OLD.name;
     NEW.created_by := OLD.created_by;
     NEW.created_at := OLD.created_at;
+    IF OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL
+      AND context.is_assistant() AND context.circle_has_sensitive(OLD.name) THEN
+      RAISE EXCEPTION 'Only a person can restore circle %, because it holds a sensitive record', OLD.name
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
     IF pg_trigger_depth() = 1 THEN
       NEW.acl_ready := OLD.acl_ready;
     END IF;

@@ -257,6 +257,14 @@ impl AppError {
         )
     }
 
+    /// Assistants never open sensitive records to more people. An approval does not change that.
+    pub fn person_required() -> Self {
+        Self::tool(
+            ErrorCode::WriteAccessDenied,
+            "This would open or change something sensitive, so only the person can do it, in the console.",
+        )
+    }
+
     pub fn quota_exceeded(resource: QuotaResource) -> Self {
         let message = match resource {
             QuotaResource::Documents => "Document count quota exceeded.",
@@ -317,6 +325,8 @@ impl AppError {
                                 ErrorCode::InvalidInput,
                                 "`external_key` values in the `email:`, `thread:` and `paperless:` source formats are reserved for records imported by the owner of that source. Use a different key, or update the record by `id` without changing `external_key`.",
                             )
+                        } else if detail == "person_required" {
+                            Self::person_required()
                         } else if detail == "sharing_scope_required" {
                             Self::insufficient_scope(&[AuthScope::SharingWrite])
                         } else {
