@@ -31,7 +31,7 @@ use myctx_wire::circles::{
     UpdateCircleRequest,
 };
 use myctx_wire::content::{
-    AgentNameRequest, ContentBulkArchiveRequest, ContentBulkArchiveResponse,
+    AgentNameRequest, AttachedRecordView, ContentBulkArchiveRequest, ContentBulkArchiveResponse,
     ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse,
     ContentDocumentRelationsResponse, ContentDocumentVersionsResponse, ContentDocumentsResponse,
@@ -279,6 +279,13 @@ impl ConsoleApi {
         self.call(ApiRequest::get(format!(
             "/api/content/records/{id}/unshared-files?{}",
             ser.finish()
+        )))
+    }
+
+    /// What the person owns of a document and can change together with it.
+    pub fn attached(&self, id: RecordUuid) -> ApiCall<Vec<AttachedRecordView>> {
+        self.call(ApiRequest::get(format!(
+            "/api/content/records/{id}/attached"
         )))
     }
 

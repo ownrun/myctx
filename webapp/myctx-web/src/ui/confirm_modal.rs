@@ -25,8 +25,15 @@ pub struct PendingConfirm<A> {
 pub fn ConfirmModal(
     spec: ConfirmDialogSpec,
     busy: Signal<bool>,
+    /// Something has to be chosen first.
+    #[prop(optional, into)]
+    confirm_disabled: Signal<bool>,
+    #[prop(optional, default = "Cancel")] cancel_label: &'static str,
     on_confirm: Callback<()>,
     on_cancel: Callback<()>,
+    /// More to choose, below the text.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let dialog_ref = NodeRef::<leptos::html::Div>::new();
     let cancel_ref = NodeRef::<leptos::html::Button>::new();
@@ -84,6 +91,7 @@ pub fn ConfirmModal(
         >
             <h2 id="confirm-modal-title" class="modal-title">{spec.title}</h2>
             <p id="confirm-modal-body" class="modal-body">{spec.body}</p>
+            {children.map(|children| children())}
             <div class="modal-actions">
                 <button
                     node_ref=cancel_ref
@@ -94,12 +102,12 @@ pub fn ConfirmModal(
                         let _ = on_cancel.try_run(());
                     }
                 >
-                    "Cancel"
+                    {cancel_label}
                 </button>
                 <button
                     type="button"
                     class=confirm_class
-                    disabled=move || busy.get()
+                    disabled=move || busy.get() || confirm_disabled.get()
                     on:click=move |_| {
                         let _ = on_confirm.try_run(());
                     }
@@ -133,8 +141,8 @@ fn busy_label_for(confirm_label: &str) -> &'static str {
         "Restoring..."
     } else if lower.starts_with("mark as sensitive") {
         "Saving..."
-    } else if lower.starts_with("unprotect") {
-        "Unprotecting..."
+    } else if lower.starts_with("move") {
+        "Moving..."
     } else if lower.starts_with("share") {
         "Sharing..."
     } else if lower.starts_with("reload") {
@@ -165,7 +173,7 @@ mod tests {
         assert_eq!(busy_label_for("Forget"), "Forgetting...");
         assert_eq!(busy_label_for("Restore v2"), "Restoring...");
         assert_eq!(busy_label_for("Mark as sensitive"), "Saving...");
-        assert_eq!(busy_label_for("Unprotect file"), "Unprotecting...");
+        assert_eq!(busy_label_for("Move & share"), "Moving...");
         assert_eq!(busy_label_for("Share sensitive record"), "Sharing...");
         assert_eq!(busy_label_for("Reload latest"), "Reloading...");
         assert_eq!(busy_label_for("Step down"), "Updating...");

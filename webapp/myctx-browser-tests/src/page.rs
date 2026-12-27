@@ -444,6 +444,62 @@ impl Page {
     }
 
     /// Remove previously registered route handlers matching `pattern`.
+    /// Answer every request of this method with the same JSON, and keep the bodies that were sent.
+    pub async fn record_json(
+        &self,
+        pattern: impl Into<String>,
+        method: &'static str,
+        answer: impl serde::Serialize,
+    ) -> Result<Arc<Mutex<Vec<Value>>>> {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let keep = Arc::clone(&sent);
+        let answer = serde_json::to_value(answer).context("serialize recorded route answer")?;
+        self.route(pattern, move |req| {
+            let (keep, answer) = (Arc::clone(&keep), answer.clone());
+            async move {
+                if req.method != method {
+                    return RouteAction::method_not_allowed(&req.method);
+                }
+                RouteAction::from_result(match req.post_data_json() {
+                    Ok(body) => {
+                        keep.lock().await.push(body);
+                        Ok(RouteAction::json(answer))
+                    }
+                    Err(err) => Err(err),
+                })
+            }
+        })
+        .await?;
+        Ok(sent)
+    }
+
+    /// With `MYCTX_SCREENSHOTS`, save the page into this directory, wide and as a phone, light and dark.
+    pub async fn screenshots(&self, name: &str) -> Result<()> {
+        let Some(directory) = std::env::var_os("MYCTX_SCREENSHOTS").map(PathBuf::from) else {
+            return Ok(());
+        };
+        tokio::fs::create_dir_all(&directory).await?;
+        for (look, width, height, scheme) in [
+            ("wide-light", 1440, 960, "light"),
+            ("wide-dark", 1440, 960, "dark"),
+            ("phone-light", 390, 844, "light"),
+            ("phone-dark", 390, 844, "dark"),
+        ] {
+            self.set_viewport_size(width, height).await?;
+            self.emulate_color_scheme(scheme).await?;
+            // Let colors and sizes finish their transitions.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let shot = self
+                .cdp_send("Page.captureScreenshot", json!({ "format": "png" }))
+                .await?;
+            let data = shot["data"].as_str().context("screenshot has no data")?;
+            tokio::fs::write(directory.join(format!("{name}-{look}.png")), BASE64.decode(data)?)
+                .await?;
+        }
+        self.set_viewport_size(1440, 960).await?;
+        self.emulate_color_scheme("light").await
+    }
+
     pub async fn unroute(&self, pattern: &str) -> Result<()> {
         let mut routes = self.inner.routes.lock().await;
         routes.retain(|r| r.pattern != pattern);

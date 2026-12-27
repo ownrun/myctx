@@ -17,6 +17,7 @@ mod mascot;
 mod modal;
 mod quiet_controls;
 mod section;
+mod tick_list;
 
 pub(crate) use confirm_modal::{ConfirmDialogSpec, ConfirmModal, PendingConfirm};
 pub(crate) use copy_button::{CopyButton, CopyFeedback};
@@ -48,6 +49,7 @@ pub(crate) use mascot::MascotScene;
 pub(crate) use modal::{InspectorDrawerShell, ModalShell};
 pub(crate) use quiet_controls::{FlushRadioRow, QuietCheckbox, SensitiveFileOption, ToggleSwitch};
 pub(crate) use section::{EmptyState, LoadingBox, SectionHead};
+pub(crate) use tick_list::{TickList, TickRow};
 
 /// Best-effort browser effects must not log user data or JavaScript exceptions.
 pub fn report_browser_error<T, E>(result: Result<T, E>, action: &'static str) {

@@ -830,6 +830,7 @@ pub fn DocumentReaderView(
                                                         doc=doc_sig
                                                         current_username=username_store.get_value()
                                                         allowed_spaces=allowed_spaces
+                                                        on_navigate=on_navigate
                                                         on_reload_doc=on_reload_doc
                                                         on_flash=on_flash_cb
                                                         on_auth_err=on_auth_err_cb

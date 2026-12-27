@@ -1,0 +1,124 @@
+use std::sync::atomic::Ordering;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use myctx_types::{RecordKind, RecordUuid};
+use myctx_wire::content::{RecordRef, SetSensitiveRequest};
+
+use super::offer::AlsoFiles;
+use crate::api::{ApiClientError, ConsoleApi};
+use crate::routes::FlashMessage;
+use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
+
+/// The record that becomes sensitive, or ordinary if it is sensitive now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SensitiveChange {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub revision: i32,
+    pub sensitive: bool,
+}
+
+#[component]
+pub(crate) fn SensitiveDialog(
+    api_store: StoredValue<ConsoleApi>,
+    change: RwSignal<Option<SensitiveChange>>,
+    on_done: Callback<()>,
+    on_flash: Callback<FlashMessage>,
+    on_auth_err: Callback<ApiClientError>,
+) -> impl IntoView {
+    let alive = AliveGuard::new();
+    let busy = RwSignal::new(false);
+    let also = RwSignal::new(Vec::<RecordRef>::new());
+    let confirm = Callback::new(move |()| {
+        let (Some(record), Some(client), Some(alive_tok)) =
+            (change.get_untracked(), api_store.try_get_value(), alive.token())
+        else {
+            return;
+        };
+        let req = SetSensitiveRequest {
+            expected_revision: record.revision,
+            sensitive: !record.sensitive,
+            also: also.get_untracked().into_iter().map(|file| file.id).collect(),
+            reason: None,
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let res = client.set_sensitive(record.id, &req).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                crate::ui::report_browser_error(res, "change whether a record is sensitive");
+                return;
+            }
+            busy.set(false);
+            change.set(None);
+            match res {
+                Ok(_) => {
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "The {} is {} sensitive.",
+                        record.kind.as_str(),
+                        if record.sensitive { "no longer" } else { "now" }
+                    )));
+                    let _ = on_done.try_run(());
+                }
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
+                Err(err) => {
+                    let _ = on_flash.try_run(FlashMessage::err(err.message));
+                }
+            }
+        });
+    });
+
+    move || {
+        change.get().map(|record| {
+            also.set(Vec::new());
+            let kinds = match record.kind {
+                RecordKind::Document => "documents",
+                RecordKind::File => "files",
+            };
+            let spec = if record.sensitive {
+                ConfirmDialogSpec {
+                    title: format!("Mark {} as not sensitive?", record.title),
+                    body: format!(
+                        "Assistants that may read your {kinds} can then read it without asking."
+                    ),
+                    confirm_label: "Mark as not sensitive".to_string(),
+                    danger: true,
+                }
+            } else {
+                ConfirmDialogSpec {
+                    title: format!("Mark {} as sensitive?", record.title),
+                    body: "Assistants then have to ask you before they read it. People it is shared with can still open it.".to_string(),
+                    confirm_label: "Mark as sensitive".to_string(),
+                    danger: false,
+                }
+            };
+            let was_sensitive = record.sensitive;
+            view! {
+                <ConfirmModal
+                    spec=spec
+                    busy=busy.into()
+                    on_confirm=confirm
+                    on_cancel=Callback::new(move |()| change.set(None))
+                >
+                    {(record.kind == RecordKind::Document).then(|| view! {
+                        <AlsoFiles
+                            api_store=api_store
+                            document_id=record.id
+                            legend="Also its files"
+                            keep=if was_sensitive {
+                                |found| !found.archived && found.record.sensitive
+                            } else {
+                                |found| !found.archived && !found.record.sensitive
+                            }
+                            also=also
+                            on_auth_err=on_auth_err
+                        />
+                    })}
+                </ConfirmModal>
+            }
+        })
+    }
+}

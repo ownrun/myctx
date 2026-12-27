@@ -1,4 +1,7 @@
+mod assistants;
 mod model;
+mod offer;
+mod sensitive;
 #[cfg(test)]
 mod tests;
 
@@ -7,27 +10,32 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{CircleName, RecordUuid, SpaceName, Username};
+use myctx_types::{CircleName, RecordKind, RecordUuid, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
 };
-use myctx_wire::content::ContentDocumentDetailResponse;
+use myctx_wire::content::{ContentDocumentDetailResponse, RecordRef, UnsharedFilesQuery};
 
+use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};
+pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog};
+use self::offer::ShareTarget;
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::FlashMessage;
+use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, ConfirmDialogSpec, ConfirmModal, DropdownAlign, DropdownMenu, DropdownOption,
     DropdownSize, DropdownVariant, FlashError, Icon, IconName, IconSize, SectionHead,
 };
 
+/// Who can see a document or file, and which assistants can open it.
 #[component]
 pub fn AccessPanel(
     api: ConsoleApi,
     doc: Signal<ContentDocumentDetailResponse>,
     current_username: Username,
     allowed_spaces: Signal<Vec<SpaceName>>,
+    on_navigate: Callback<ConsoleRoute>,
     on_reload_doc: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -49,6 +57,44 @@ pub fn AccessPanel(
     let (busy, set_busy) = signal(false);
     let (busy_row, set_busy_row) = signal(Option::<String>::None);
     let (pending_action, set_pending_action) = signal(Option::<PendingAccessAction>::None);
+    let offer = RwSignal::new(Option::<SharingOffer>::None);
+    // The files that move with the document.
+    let also = RwSignal::new(Vec::<RecordRef>::new());
+    let noun = move || doc.with(|d| d.kind.as_str());
+
+    // After a document is no longer shared, ask about the files that the other side still sees.
+    let offer_to_stop = move |with: ShareTarget| {
+        let doc_now = doc.get_untracked();
+        let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
+            return;
+        };
+        if doc_now.kind == RecordKind::File {
+            return;
+        }
+        spawn_local(async move {
+            let (member, circle) = match with.clone() {
+                ShareTarget::Member(member) => (Some(member), None),
+                ShareTarget::Circle(circle) => (None, Some(circle)),
+            };
+            let query = UnsharedFilesQuery { member, circle };
+            let res = client.unshared_files(doc_now.id, &query).await;
+            if !alive_tok.load(Ordering::Acquire) {
+                return;
+            }
+            match res {
+                Ok(found) => offer.set(SharingOffer::stop_files(&with, found.files)),
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
+                }
+                Err(err) => {
+                    let _ = on_flash.try_run(FlashMessage::err(format!(
+                        "Could not check who can still see its files: {}",
+                        err.message
+                    )));
+                }
+            }
+        });
+    };
 
     // Load known_users and active circles (with member lists for circle-inherited people view).
     Effect::new(move || {
@@ -98,7 +144,6 @@ pub fn AccessPanel(
     let is_archived = Memo::new(move |_| doc.get().archived_at.is_some());
     let is_owner = Memo::new(move |_| doc.get().my_access.is_owner());
     let can_manage = Memo::new(move |_| is_owner.get() && !is_archived.get());
-    let sensitive = Memo::new(move |_| doc.get().sensitive);
     let owner_count = Memo::new(move |_| {
         doc.get()
             .members
@@ -142,7 +187,7 @@ pub fn AccessPanel(
         let req = MoveDocumentSpaceRequest {
             space: sp,
             confirm_share_sensitive: confirm_share_sensitive.then_some(true),
-            also: Vec::new(),
+            also: also.get_untracked().into_iter().map(|file| file.id).collect(),
             reason: None,
         };
         set_busy.set(true);
@@ -158,7 +203,10 @@ pub fn AccessPanel(
             let _ = set_pending_action.try_set(None);
             match res {
                 Ok(_) => {
-                    let _ = on_flash.try_run(FlashMessage::ok("Moved document to new space."));
+                    let _ = on_flash.try_run(FlashMessage::ok(format!(
+                        "Moved {} to new space.",
+                        doc_now.kind.as_str()
+                    )));
                     let _ = on_reload_doc.try_run(());
                 }
                 Err(err) => {
@@ -166,7 +214,10 @@ pub fn AccessPanel(
                         let _ = on_auth_err.try_run(err);
                     } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
                         let _ = set_pending_action.try_set(Some(
-                            PendingAccessAction::ConfirmMoveSpace { space: sp_retry },
+                            PendingAccessAction::ConfirmMoveSpace {
+                                space: sp_retry,
+                                sensitive: true,
+                            },
                         ));
                     } else {
                         let _ = set_panel_error.try_set(Some(err.message));
@@ -186,13 +237,18 @@ pub fn AccessPanel(
         };
         let doc_now = doc.get_untracked();
         if sp == doc_now.space {
-            set_panel_error.set(Some("Document is already in that space.".to_string()));
+            set_panel_error.set(Some(format!("This {} is already in that space.", doc_now.kind.as_str())));
             return;
         }
         let is_own_personal = current_user_store.with_value(|me| sp.as_str() == me.as_str());
-        if doc_now.sensitive && !is_own_personal {
-            set_pending_action.set(Some(PendingAccessAction::ConfirmMoveSpace { space: sp }));
+        let sensitive = doc_now.sensitive && !is_own_personal;
+        if sensitive || !doc_now.files.is_empty() {
+            set_pending_action.set(Some(PendingAccessAction::ConfirmMoveSpace {
+                space: sp,
+                sensitive,
+            }));
         } else {
+            also.set(Vec::new());
             execute_move_space(sp, false);
         }
     };
@@ -206,6 +262,7 @@ pub fn AccessPanel(
         };
         let doc_now = doc.get_untracked();
         let member_retry = member.clone();
+        let with = ShareTarget::Member(member.clone());
         let req = AddDocumentMemberRequest {
             member,
             role,
@@ -222,7 +279,8 @@ pub fn AccessPanel(
             let _ = set_busy.try_set(false);
             let _ = set_pending_action.try_set(None);
             match res {
-                Ok(_) => {
+                Ok(shared) => {
+                    offer.set(SharingOffer::share_files(&with, shared.files_not_shared));
                     let _ = set_member_name.try_set(String::new());
                     let _ = set_member_role.try_set(AclRole::Read);
                     let _ = on_flash.try_run(FlashMessage::ok("Member added."));
@@ -282,6 +340,7 @@ pub fn AccessPanel(
             };
             let doc_now = doc.get_untracked();
             let circle_retry = circle.clone();
+            let with = ShareTarget::Circle(circle.clone());
             let req = LinkDocumentCircleRequest {
                 circle,
                 access: Some(access),
@@ -298,7 +357,8 @@ pub fn AccessPanel(
                 let _ = set_busy.try_set(false);
                 let _ = set_pending_action.try_set(None);
                 match res {
-                    Ok(_) => {
+                    Ok(shared) => {
+                        offer.set(SharingOffer::share_files(&with, shared.files_not_shared));
                         let _ = set_circle_name.try_set(String::new());
                         let _ = set_circle_access.try_set(CircleAccess::Write);
                         let _ = on_flash.try_run(FlashMessage::ok("Circle linked."));
@@ -395,8 +455,9 @@ pub fn AccessPanel(
             return;
         };
         match action {
-            PendingAccessAction::ConfirmMoveSpace { space } => {
-                execute_move_space(space, true);
+            PendingAccessAction::ConfirmMoveSpace { space, sensitive } => {
+                let sensitive = sensitive || also.with(|files| files.iter().any(|f| f.sensitive));
+                execute_move_space(space, sensitive);
             }
             PendingAccessAction::ConfirmAddMember {
                 member,
@@ -435,10 +496,13 @@ pub fn AccessPanel(
                     match res {
                         Ok(_) => {
                             let _ = on_flash.try_run(FlashMessage::ok(if is_self {
-                                "Left document."
+                                "You left."
                             } else {
                                 "Removed member."
                             }));
+                            if !is_self {
+                                offer_to_stop(ShareTarget::Member(member));
+                            }
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
@@ -473,6 +537,7 @@ pub fn AccessPanel(
                     match res {
                         Ok(_) => {
                             let _ = on_flash.try_run(FlashMessage::ok("Unlinked circle."));
+                            offer_to_stop(ShareTarget::Circle(circle));
                             let _ = on_reload_doc.try_run(());
                         }
                         Err(err) => {
@@ -490,15 +555,28 @@ pub fn AccessPanel(
 
     let confirm_modal_spec = Signal::derive(move || {
         pending_action.get().map(|act| match act {
-            PendingAccessAction::ConfirmMoveSpace { space } => ConfirmDialogSpec {
-                title: format!("Move sensitive document to \"{}\"?", space.as_str()),
-                body: format!(
-                    "Members of \"{}\" will be able to read this document.",
-                    space.as_str()
-                ),
-                confirm_label: "Move & share".to_string(),
-                danger: true,
-            },
+            PendingAccessAction::ConfirmMoveSpace { space, sensitive } => {
+                let own = current_user_store.with_value(|me| space.as_str() == me.as_str());
+                ConfirmDialogSpec {
+                    title: format!(
+                        "Move {}{} to \"{space}\"?",
+                        if sensitive { "sensitive " } else { "" },
+                        noun()
+                    ),
+                    body: match (own, doc.with(|d| d.files.is_empty())) {
+                        (true, _) => "Its files stay where they are, unless you tick them.".to_string(),
+                        (false, true) => {
+                            format!("Members of \"{space}\" will be able to read this {}.", noun())
+                        }
+                        (false, false) => format!(
+                            "Members of \"{space}\" will be able to read this {}. Its files stay where they are, unless you tick them.",
+                            noun()
+                        ),
+                    },
+                    confirm_label: if sensitive { "Move & share" } else { "Move" }.to_string(),
+                    danger: sensitive,
+                }
+            }
             PendingAccessAction::ConfirmAddMember {
                 member,
                 role,
@@ -509,8 +587,9 @@ pub fn AccessPanel(
                         title: format!("Add {} as joint owner?", member.as_str()),
                         body: if sensitive {
                             format!(
-                                "Joint owners cannot be removed by another owner, and {} can read this sensitive document.",
-                                member.as_str()
+                                "Joint owners cannot be removed by another owner, and {} can read this sensitive {}.",
+                                member.as_str(),
+                                noun()
                             )
                         } else {
                             "Joint owners have full control and cannot be removed by another owner."
@@ -521,11 +600,12 @@ pub fn AccessPanel(
                     }
                 } else {
                     ConfirmDialogSpec {
-                        title: format!("Share sensitive document with {}?", member.as_str()),
+                        title: format!("Share sensitive {} with {}?", noun(), member.as_str()),
                         body: format!(
-                            "With {1} access, {0} will be able to read this document.",
+                            "With {1} access, {0} will be able to read this {2}.",
                             member.as_str(),
-                            role.as_str()
+                            role.as_str(),
+                            noun()
                         ),
                         confirm_label: "Share".to_string(),
                         danger: true,
@@ -533,11 +613,12 @@ pub fn AccessPanel(
                 }
             }
             PendingAccessAction::ConfirmLinkCircle { circle, access } => ConfirmDialogSpec {
-                title: format!("Share sensitive document with \"{}\"?", circle.as_str()),
+                title: format!("Share sensitive {} with \"{}\"?", noun(), circle.as_str()),
                 body: format!(
-                    "Members of \"{}\" ({}) will be able to read this document.",
+                    "Members of \"{}\" ({}) will be able to read this {}.",
                     circle.as_str(),
-                    access.as_str()
+                    access.as_str(),
+                    noun()
                 ),
                 confirm_label: "Link & share".to_string(),
                 danger: true,
@@ -551,7 +632,7 @@ pub fn AccessPanel(
                     ConfirmDialogSpec {
                         title: "Step down as owner?".to_string(),
                         body: format!(
-                            "Switch your role to \"{}\"? You will no longer manage sharing or archiving.",
+                            "Switch your role to \"{}\"? You will no longer manage sharing, archiving or deleting.",
                             new_role.as_str()
                         ),
                         confirm_label: "Step down".to_string(),
@@ -560,8 +641,10 @@ pub fn AccessPanel(
                 } else {
                     ConfirmDialogSpec {
                         title: format!("Make {member} an owner?"),
-                        body: "Owners can share, move and archive this document, and choose whether it is sensitive."
-                            .to_string(),
+                        body: format!(
+                            "Owners can share, move, archive and delete this {}, and choose whether it is sensitive.",
+                            noun()
+                        ),
                         confirm_label: "Make owner".to_string(),
                         danger: true,
                     }
@@ -569,7 +652,7 @@ pub fn AccessPanel(
             }
             PendingAccessAction::RemoveMember { member, is_self } => ConfirmDialogSpec {
                 title: if is_self {
-                    "Leave this document?".to_string()
+                    format!("Leave this {}?", noun())
                 } else {
                     format!("Remove {member}'s direct access?")
                 },
@@ -718,7 +801,7 @@ pub fn AccessPanel(
 
             <Show when=move || is_archived.get()>
                 <p class="flush-note">
-                    "Restore document to change access."
+                    {move || format!("Restore this {} to change access.", noun())}
                 </p>
             </Show>
 
@@ -743,9 +826,11 @@ pub fn AccessPanel(
                                 </span>
                                 <span class="row-title"><code>{move || doc.get().space.into_inner()}</code></span>
                             </div>
-                            <div class="access-space-desc">
-                                "Moving to a shared circle hides earlier drafts."
-                            </div>
+                            <Show when=move || can_manage.get()>
+                                <div class="access-space-desc">
+                                    "People there see it from the version that is current when you move it. It keeps its prefix."
+                                </div>
+                            </Show>
                         </div>
 
                         <Show when=move || can_manage.get()>
@@ -757,7 +842,7 @@ pub fn AccessPanel(
                                             .unwrap_or_else(|| doc.get().space)
                                             .into_inner()
                                     })
-                                    aria_label="Move document to space"
+                                    aria_label="Move to space"
                                     sheet_title="Move to space"
                                     variant=DropdownVariant::Select
                                     size=DropdownSize::Sm
@@ -906,12 +991,12 @@ pub fn AccessPanel(
                     }}
                 </div>
 
-                <Show when=move || sensitive.get()>
+                <Show when=move || can_manage.get() && doc.with(|d| !d.prefix.as_str().is_empty())>
                     <div class="flush-inline-note">
-                        <span class="access-exposure-icon" aria-hidden="true">
-                            <Icon name=IconName::Lock size=IconSize::Sm />
-                        </span>
-                        <span>"Sensitive. The people above can read it. Assistants have to ask first."</span>
+                        {move || format!(
+                            "Everybody you share it with also sees its prefix: {}",
+                            doc.with(|d| d.prefix.to_string())
+                        )}
                     </div>
                 </Show>
 
@@ -1166,14 +1251,49 @@ pub fn AccessPanel(
                 </Show>
             </section>
 
-            {move || confirm_modal_spec.get().map(|spec| view! {
-                <ConfirmModal
-                    spec=spec
-                    busy=Signal::derive(move || busy.get() || busy_row.get().is_some())
-                    on_confirm=confirm_pending_action
-                    on_cancel=Callback::new(move |()| set_pending_action.set(None))
-                />
+            <AssistantAccess
+                api_store=api_store
+                doc=doc
+                on_navigate=on_navigate
+                on_reload_doc=on_reload_doc
+                on_flash=on_flash
+                on_auth_err=on_auth_err
+            />
+
+            {move || confirm_modal_spec.get().map(|spec| {
+                let moves = matches!(
+                    pending_action.get_untracked(),
+                    Some(PendingAccessAction::ConfirmMoveSpace { .. })
+                );
+                let with_files = moves && doc.with_untracked(|d| !d.files.is_empty());
+                also.set(Vec::new());
+                view! {
+                    <ConfirmModal
+                        spec=spec
+                        busy=Signal::derive(move || busy.get() || busy_row.get().is_some())
+                        on_confirm=confirm_pending_action
+                        on_cancel=Callback::new(move |()| set_pending_action.set(None))
+                    >
+                        {with_files.then(|| view! {
+                            <AlsoFiles
+                                api_store=api_store
+                                document_id=doc.get_untracked().id
+                                legend="Move its files too"
+                                keep=|found| !found.archived
+                                also=also
+                                on_auth_err=on_auth_err
+                            />
+                        })}
+                    </ConfirmModal>
+                }
             })}
+            <SharingOfferDialog
+                api_store=api_store
+                offer=offer
+                on_done=on_reload_doc
+                on_flash=on_flash
+                on_auth_err=on_auth_err
+            />
         </div>
     }
 }

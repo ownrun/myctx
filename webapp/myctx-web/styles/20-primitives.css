@@ -974,3 +974,13 @@ input[type="text"].link-search-input {
 @media (max-width: 639px) {
   .menu-trigger-select, .menu-trigger-md { height: 36px; font-size: 13.5px; }
 }
+
+/* Rows with a box to tick, in a dialog or a confirm bar */
+.tick-list { margin: 0 0 20px; padding: 0; border: none; min-width: 0; font-size: 13px; text-align: left; }
+.tick-list legend { padding: 0; font-weight: 500; }
+.tick-rows { max-height: 260px; margin-top: 8px; overflow-y: auto; border-top: 1px solid var(--border); }
+.tick-row { display: flex; align-items: flex-start; gap: 9px; padding: 9px 2px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.tick-row:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
+.tick-row input { flex-shrink: 0; margin: 2px 0 0; }
+.tick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.tick-text small { color: var(--muted); }
