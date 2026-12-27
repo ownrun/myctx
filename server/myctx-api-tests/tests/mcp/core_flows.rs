@@ -685,7 +685,7 @@ pub async fn file_transfers(
         .tool_ok(
             alice_jwt,
             "manage_document",
-            json!({ "action": "archive", "file_id": archived_file_id, "reason": "superseded scan" }),
+            json!({ "action": "archive", "id": archived_file_id, "expected_revision": 1, "reason": "superseded scan" }),
         )
         .await?;
     assert_eq!(arch_f["archived"], true);
@@ -820,15 +820,17 @@ async fn seed_flow5_inline_files(
         ("tiny.png", "Tiny PNG", "image/png", TINY_PNG),
     ] {
         let checksum = myctx_database_tests::store_blob(pool, data).await?;
-        let id: Uuid =
-            sqlx::query_scalar("SELECT vault.save_file($1, $2, $4, $5, p_description => $3)")
-                .bind(priv_document_uuid)
-                .bind(filename)
-                .bind(desc)
-                .bind(mime)
-                .bind(checksum)
-                .fetch_one(&mut *tx)
-                .await?;
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('file', context.acting_user(), $2, $3, p_mime => $4,
+                                       p_checksum => $5, p_attach_to => $1)",
+        )
+        .bind(priv_document_uuid)
+        .bind(filename)
+        .bind(desc)
+        .bind(mime)
+        .bind(checksum)
+        .fetch_one(&mut *tx)
+        .await?;
         ids.push(id);
     }
     tx.commit().await?;

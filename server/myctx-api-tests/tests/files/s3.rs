@@ -169,7 +169,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert!(!is_err, "local upload_file failed: {local_up}");
     let local_file_id = Uuid::parse_str(local_up["id"].as_str().context("missing local file id")?)?;
     let local_uri: String =
-        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1")
             .bind(local_file_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -564,7 +564,7 @@ recipients = [{recipients_toml}]
     let large_row = sqlx::query(
         "SELECT b.uri, f.size_bytes, f.checksum
          FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
-         WHERE f.id = $1",
+         WHERE f.record_id = $1",
     )
     .bind(large_file_id)
     .fetch_one(&env.ephemeral_admin_pool)
@@ -1053,7 +1053,7 @@ recipients = [{recipients_toml}]
     // too: it goes to a new address, and both files use it.
     let png_uri = || {
         sqlx::query_scalar::<_, String>(
-            "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1",
+            "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.record_id = $1",
         )
         .bind(png_file_id)
         .fetch_one(&owner_pool)

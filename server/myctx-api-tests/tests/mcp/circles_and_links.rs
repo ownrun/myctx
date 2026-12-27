@@ -1017,7 +1017,8 @@ pub async fn mcp_uploads(
     assert_eq!(up_txt["mime_type"], "text/plain");
     assert_eq!(up_txt["storage"], "blob");
     assert_eq!(up_txt["size_bytes"], text_payload.len() as u64);
-    assert!(up_txt["replaced_file_id"].is_null());
+    assert_eq!(up_txt["version"], 1);
+    assert_eq!(up_txt["sensitive"], false);
     let txt_checksum = json_str(&up_txt, "checksum")?;
     assert_eq!(txt_checksum.len(), 64);
     assert!(up_txt.get("external_uri").is_none());
@@ -1068,19 +1069,21 @@ pub async fn mcp_uploads(
             alice_jwt,
             "upload_file",
             json!({
-                "document_id": up_document_id,
                 "filename": "scan-v2.pdf",
                 "content_base64": B64_STD.encode(pdf_v2_bytes),
-                "description": "Replaced PDF scan",
                 "replace_file_id": pdf_v1_id,
+                "expected_revision": up_pdf1["revision"],
                 "reason": "replace scan v1 with v2"
             }),
         )
         .await?;
-    assert_eq!(up_pdf2["replaced_file_id"], pdf_v1_id);
+    // It is the same file with the same name and description, and a new version.
+    assert_eq!(up_pdf2["id"], pdf_v1_id);
+    assert_eq!(up_pdf2["version"], 2);
+    assert_eq!(up_pdf2["filename"], "scan-v1.pdf");
+    assert_eq!(up_pdf2["description"], "Initial PDF scan");
     assert_eq!(up_pdf2["mime_type"], "application/pdf");
     assert_eq!(up_pdf2["size_bytes"], pdf_v2_bytes.len() as u64);
-    let pdf_v2_uuid = json_uuid(&up_pdf2, "id")?;
 
     let up_document_got = env
         .tool_ok(alice_jwt, "get_document", json!({ "id": up_document_id }))
@@ -1092,19 +1095,18 @@ pub async fn mcp_uploads(
     assert_eq!(active_names.len(), 3);
     assert!(active_names.contains(&"notes.txt"));
     assert!(active_names.contains(&"tiny.png"));
-    assert!(active_names.contains(&"scan-v2.pdf"));
-    assert!(!active_names.contains(&"scan-v1.pdf"));
+    assert!(active_names.contains(&"scan-v1.pdf"));
 
-    let v1_archived: bool =
-        sqlx::query_scalar("SELECT replaced_at IS NOT NULL FROM context.record_versions WHERE id = $1")
-            .bind(pdf_v1_uuid)
-            .fetch_one(&env.ephemeral_admin_pool)
-            .await?;
-    assert!(v1_archived, "the earlier version must stay and end");
-
-    let pdf_v2_dl = env.download_raw(alice_jwt, pdf_v2_uuid).await?;
-    assert_eq!(pdf_v2_dl.status(), StatusCode::OK);
-    assert_eq!(pdf_v2_dl.bytes().await?.as_ref(), pdf_v2_bytes);
+    // The file opens with its current contents, and the earlier version stays.
+    let v1_version = json_uuid(&up_pdf1, "version_id")?;
+    for (id, bytes) in [
+        (pdf_v1_uuid, pdf_v2_bytes.as_slice()),
+        (v1_version, pdf_v1_bytes),
+    ] {
+        let dl = env.download_raw(alice_jwt, id).await?;
+        assert_eq!(dl.status(), StatusCode::OK);
+        assert_eq!(dl.bytes().await?.as_ref(), bytes);
+    }
 
     // 11.3 `upload_file` rejection cases - ALL must leave zero new blobs on disk!
     let blobs_before_rejects = count_disk_blobs(&env.blob_dir);
@@ -1131,15 +1133,39 @@ pub async fn mcp_uploads(
         alice_jwt,
         "upload_file",
         json!({
-            "document_id": up_document_id,
             "filename": "missing-repl.txt",
             "content_text": "unique-never-stored-missing-repl",
             "replace_file_id": Uuid::now_v7().to_string(),
+            "expected_revision": 1,
             "reason": "missing replace_file_id must fail"
         }),
         "NOT_FOUND",
     )
     .await?;
+    // It needs the revision that the assistant saw, and keeps its place and description.
+    for (extra, revision, code) in [
+        (json!({}), json!(null), "INVALID_INPUT"),
+        (json!({}), up_pdf1["revision"].clone(), "VERSION_CONFLICT"),
+        (
+            json!({"document_id": up_document_id}),
+            up_pdf2["revision"].clone(),
+            "INVALID_INPUT",
+        ),
+        (
+            json!({"description": "Other"}),
+            up_pdf2["revision"].clone(),
+            "INVALID_INPUT",
+        ),
+    ] {
+        let mut args = json!({
+            "filename": "refused.txt", "content_text": "unique-never-stored-refused",
+            "replace_file_id": pdf_v1_id, "expected_revision": revision, "reason": "must fail"
+        });
+        args.as_object_mut()
+            .context("arguments")?
+            .extend(extra.as_object().context("extra")?.clone());
+        env.tool_err(alice_jwt, "upload_file", args, code).await?;
+    }
     env.tool_err(
         bob_jwt,
         "upload_file",

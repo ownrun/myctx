@@ -621,7 +621,7 @@ async fn part_boundaries(env: &TestServer, fixture: UploadFixture) -> Result<()>
     let vf_row = sqlx::query(
         "SELECT b.uri, f.size_bytes, f.checksum, r.sensitive
          FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
-         JOIN context.records r ON r.id = f.record_id WHERE f.id = $1",
+         JOIN context.records r ON r.id = f.record_id WHERE r.id = $1",
     )
     .bind(file_12m_id)
     .fetch_one(&env.ephemeral_admin_pool)
@@ -1637,7 +1637,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         .json()
         .await?;
     let up_5b = Uuid::parse_str(init_5b["upload_id"].as_str().context("up_5b")?)?;
-    let file_5b_id = Uuid::parse_str(init_5b["file_id"].as_str().context("file_5b_id")?)?;
+    let file_5b_id = Uuid::parse_str(init_5b["version_id"].as_str().context("file_5b_id")?)?;
     let p1_5b = env
         .http
         .put(format!(
@@ -1717,7 +1717,7 @@ async fn publisher_and_sweeper(env: &TestServer, fixture: UploadFixture) -> Resu
         &write_ctx,
         CommitUploadParams {
             place: myctx_files::UploadPlace::New {
-                space: myctx_types::SpaceName::try_new(&env.bob_role)?,
+                space: None,
                 prefix: myctx_types::RecordPrefix::default(),
                 sensitive: false,
                 attach_to: Some(myctx_types::RecordUuid::from_non_nil(bob_document)?),
@@ -1888,22 +1888,20 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         "upload_file",
         json!({
             "document_id": document_a, "filename":"private.txt",
-            "content_text":"private note", "reason":"require confirmation before sharing"
+            "content_text":"private note", "reason":"stays private"
         }),
     )
     .await?;
     assert!(!failed, "upload failed: {uploaded}");
     let id = uploaded["id"].as_str().context("file id")?;
+    let revision = &uploaded["revision"];
     let protected = env
         .http
-        .put(format!(
-            "{}/api/content/files/{id}/protection",
-            srv.base_url
-        ))
+        .put(format!("{}/api/content/records/{id}/sensitive", srv.base_url))
         .header(header::COOKIE, &alice_cookie)
         .header(header::ORIGIN, &srv.base_url)
         .header("x-csrf-token", &alice_csrf)
-        .json(&json!({"is_secret":true}))
+        .json(&json!({"expected_revision": revision, "sensitive": true}))
         .send()
         .await?;
     assert_eq!(protected.status(), StatusCode::OK);
@@ -1922,16 +1920,19 @@ async fn access_revocation(env: &TestServer, fixture: UploadFixture) -> Result<(
         .json(&json!({ "member": env.bob_role, "role": "write" }))
         .send()
         .await?;
-    assert_eq!(grant_resp.status(), StatusCode::CONFLICT);
-    let grant_resp = share()
-        .json(&json!({ "member": env.bob_role, "role": "write", "confirm_share_sensitive":true }))
-        .send()
-        .await?;
     assert!(
         grant_resp.status().is_success(),
         "failed granting Bob write on document_a: {}",
         grant_resp.status()
     );
+    // Sharing a document shares no file on it, so nothing asks about the sensitive one.
+    let hidden = env
+        .http
+        .get(format!("{}/api/content/files/{id}", srv.base_url))
+        .header(header::COOKIE, &bob_cookie)
+        .send()
+        .await?;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
 
     let init_6b_part: Value = env
         .http
