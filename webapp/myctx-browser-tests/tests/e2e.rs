@@ -135,18 +135,17 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
         .wait_for()
         .await?;
 
-    // The file keeps its own access until Alice shares it too.
-    let alice_web = env.alice_web().await?;
-    let files = alice_web.get_json(&path).await?["files"].clone();
+    // The file keeps its own access until Alice shares it too. The question ticks nothing for her.
+    let title = format!("Share its files with {} too?", env.bob_role);
+    let offer = alice.get_by_role("dialog", Some(NameMatch::exact(title)));
+    offer.wait_for().await?;
     assert_eq!(bob_web.get_json(&path).await?["files"], json!([]));
-    let share = json!({
-        "ids": [files[0]["id"]],
-        "member": env.bob_role,
-        "role": "read",
-    });
-    alice_web
-        .post_json("/api/content/records/access", share, StatusCode::OK)
+    offer.get_by_label(FILENAME).check().await?;
+    offer
+        .get_by_role("button", Some(NameMatch::exact("Share")))
+        .click()
         .await?;
+    offer.wait_for_detached().await?;
 
     open_document(&bob).await?;
     bob.get_by_text(NameMatch::exact(EDIT))
@@ -166,6 +165,28 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     click_res?;
     let download = download?;
     assert_eq!(download.read_to_string().await?, CONTENTS);
+
+    // Alice deletes the document with its file, and Bob has neither.
+    let file = json_str(&bob_web.get_json(&path).await?["files"][0], "id")?.to_string();
+    exact_button(&alice, "Delete document").click().await?;
+    let delete = alice.get_by_role("dialog", None);
+    delete
+        .get_by_text(NameMatch::contains(format!("Shared with: {}", env.bob_role)))
+        .wait_for()
+        .await?;
+    delete.get_by_label(FILENAME).check().await?;
+    delete
+        .get_by_role("button", Some(NameMatch::exact("Delete")))
+        .click()
+        .await?;
+    alice
+        .get_by_text(NameMatch::contains("Moved to the trash."))
+        .wait_for()
+        .await?;
+    bob_web.get_status(&path, StatusCode::NOT_FOUND).await?;
+    bob_web
+        .get_status(&format!("/api/content/records/{file}"), StatusCode::NOT_FOUND)
+        .await?;
 
     alice.close().await?;
     bob.close().await?;

@@ -1257,7 +1257,7 @@ mod tests {
         assert_eq!(req.starts_on, None);
         assert_eq!(req.ends_on, Some(None));
         assert_eq!(
-            req.reason.as_deref(),
+            req.reason.as_ref().map(AuditReason::as_str),
             Some("Updated prefix and dates")
         );
 
