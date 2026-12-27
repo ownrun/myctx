@@ -9,7 +9,7 @@ These records explain why we chose a design. For current behavior see
 
 **Proposed** &nbsp; [Deliver large files as resumable downloads](0009-large-file-delivery.md)
 
-**Proposed** &nbsp; [Let files stand alone, and delete through a trash](0019-standalone-files.md)
+**Proposed** &nbsp; [Keep documents and files in one table](0019-standalone-files.md)
 
 <a name="accepted-decisions"></a>
 

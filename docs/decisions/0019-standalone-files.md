@@ -1,6 +1,6 @@
-# Let files stand alone, and delete through a trash
+# Keep documents and files in one table
 
-**Proposed.** Nothing is built. It builds on the entries and versions of
+**Proposed.** Nothing is built. It changes parts of
 [decision 0016](0016-vault-entries-and-versions.md).
 
 ## 1. Context
@@ -19,20 +19,23 @@ document. This does not fit how people use files:
 
 ## 2. Decision
 
-**Documents and files are two kinds of the same thing, an item.** One base table holds what they
-share, and each kind adds its own part:
+**A document and a file are the same thing, an item, and are rows of one table.** Only what a
+version holds is different: a text or a stored file.
 
-| Every item has | Only a document | Only a file |
+| | Document | File |
 | --- | --- | --- |
-| Place: a space and a folder | Title, text, tags, dates | Name, description |
-| People and circles it is shared with | Versions of the text | Versions of the contents |
-| Mark, archive and trash | Attached files | Documents it is attached to |
+| Title | Title | File name |
+| Text | What people write | Description |
+| Space, folder, tags, dates | Yes | Yes |
+| People and circles it is shared with | Yes | Yes |
+| Sensitive, archive, trash | Yes | Yes |
+| A version holds | The text | The contents |
 
 For example:
 
 ```mermaid
 flowchart TB
-    accTitle: Folders, documents, files and attachments
+    accTitle: Items in folders, and attachments
     accDescr: Mom's space has the folders Travel and House. Travel holds the document Dad's passport, the document Visa application and the file scan-front.pdf. The file is attached to both documents. House holds the file lease.pdf, which is attached to nothing.
     subgraph S["Space: Mom"]
         subgraph T["Folder: Travel"]
@@ -62,9 +65,9 @@ together, also across folders.
 
 ### 2.1 Attaching gives no access
 
-An attachment says that a document and a file belong together, like a link between documents. A
-file can be on no document, on one or on many. **Only the people and circles a file is shared with
-can see it.** Someone who cannot see a file does not learn that it is attached.
+An attachment is a link from a document to a file, like the links between documents today. A file
+can be on no document, on one or on many. **Only the people and circles a file is shared with can
+see it.** Someone who cannot see a file does not learn that it is attached.
 
 ```mermaid
 flowchart LR
@@ -96,17 +99,15 @@ Sharing is offered, and never done or preselected:
 - MCP tools say who cannot see the file. Sharing it is a separate call that the person asks for.
 - An import has nobody to ask. Its documents and files both go to the place that the person chose
   for the source.
-- An assistant that is limited to some documents can be limited to some files in the same way.
 
 ### 2.2 Versions and names
 
-Documents and files each have their own versions. A version never changes. A new one is
-added, and the one before it stays in the history.
+A version never changes. A new one is added, and the one before it stays in the history.
 
 | | Makes a new version | Makes none |
 | --- | --- | --- |
-| **Document** | Saving another title, text, tag or date | Sharing, attaching, marking, archiving or moving it. Today archiving and moving to another space make one |
-| **File** | An explicit Replace, or restoring an earlier version | Renaming, a new description, sharing, attaching, moving or marking it |
+| **Document** | Saving another title, text, tag or date | Sharing, attaching, archiving, moving, or making it sensitive |
+| **File** | An explicit Replace, or restoring an earlier version | The same, and also a new name, description, tag or date |
 
 For example, Mom replaces a lease with the signed one, and later goes back to the first:
 
@@ -130,38 +131,37 @@ flowchart LR
 
 - **Only an explicit Replace makes a new version of a file.** Every other upload is a new file, also
   when the name or the contents are the same.
-- The name belongs to the file, not to a version. Replace keeps it. If the type changes, the
-  ending follows.
+- Replace keeps the name. If the type changes, the ending follows.
 - Equal contents are stored once, as in [decision 0015](0015-shared-contents.md). Here versions 1 and 3
   share theirs.
 - A person sees what was current when they got access, and everything after that, as today.
 
-### 2.3 "Secret" becomes a mark for assistants
+### 2.3 Sensitive items
 
-A document or a file can be marked. An assistant sees its title or name, and must ask before it
-reads the content. Each read is recorded. People with access see it in the console.
+A document or a file can be **sensitive**. This replaces "secret". It decides what an assistant may
+find and when it must ask. It does not change how the item is stored.
 
-- Each mark stands for itself. Marking a document covers its text, and offers to mark its files.
-- Marked content is not in the search results or previews of assistants. It is not sent to another
-  service for search by meaning.
-- The contents of files are encrypted by their store, as in
-  [decision 0003](0003-blob-encryption.md), marked or not. The words read from a file for search are
-  not encrypted, so they are not kept for a marked file.
+| | Ordinary | Sensitive |
+| --- | --- | --- |
+| An assistant finds it by title, folder and tags | Yes | Yes |
+| An assistant finds it by its text | Yes | No |
+| An assistant reads it | Yes | Asks the person first, and each read is recorded |
+| Text goes to an outside service for search by meaning | If configured | Never |
+| People with access search and read it in the console | Yes | Yes |
+
+- An approval is for one version. **Always allow** ends when there is a new one, as for a file today.
+- Each item is sensitive for itself. Making a document sensitive offers the same for its files.
+- **The text stays plain in the database**, like every other text. Contents of files are encrypted by
+  their store, as in [decision 0003](0003-blob-encryption.md).
 
 **Secret fields go away.** A passport or a login is a document: the number is in its text, the expiry
-is its end date, the scans are attached, and the whole document is marked. An assistant asks once and
-reads what it needs.
+is its end date, the scans are attached, and it is sensitive. An assistant asks once and reads what
+it needs.
 
-- **The text of a marked document is encrypted in the database**, with the key that fields use today,
-  also its earlier versions. This is the only case in which a stored version is rewritten. Otherwise
-  passwords that are encrypted now would be readable in every backup. So search finds a marked
-  document by its title and tags, not by its text. Titles and tags must not hold secrets.
-- An approval is for one version of the document, as for a file today. **Always allow** ends when the
-  text changes.
-- **The upgrade moves the fields of a document into a new marked document**, linked to the old one. It
-  has the same place, people and circles. The text that is open today stays open, and the values stay
-  locked. Earlier values become earlier versions. People can merge the two later. The values must be
-  decrypted for this, so a command with the key does it, not a migration.
+The upgrade moves the fields of a document into a new sensitive document, linked to the old one, with
+the same place, people and circles. The text that is open today stays open, and an assistant still
+has to ask for the values. Earlier values become earlier versions. A command with the key decrypts
+them, not a migration.
 
 ### 2.4 Archive and delete
 
@@ -190,12 +190,12 @@ stateDiagram-v2
     Due --> [*]: Next run of myctx gc
 ```
 
-- A document, a file, or one earlier version of either can be deleted.
+- An item or one of its earlier versions can be deleted.
 - Only owners delete and restore, and only in the console. Assistants cannot.
 - Approvals end at once, and a restore does not bring them back.
 - Deleting a document offers to delete its files. They are not preselected.
 - **Delete now** skips the days. From then on nobody can open or restore the item.
-- The change log keeps the name, who deleted it and when. It loses texts, checksums and
+- The change log keeps the title, who deleted it and when. It loses texts, checksums and
   descriptions, because a short text can be guessed from its checksum.
 
 **One command cleans up.** `myctx gc` replaces `gc-blobs`, which stays as another name for it:
@@ -203,9 +203,9 @@ stateDiagram-v2
 1. Remove everything in the trash whose days are over, with its page text and search data.
 2. Delete stored contents that nothing uses any more, with the same grace period as today.
 
-It runs as the database owner, so neither the server nor the worker gets the right to delete. It
-should run every day, but not during a backup. The Docker installations do not schedule `gc-blobs`
-today, so they must get a schedule. If it does not run, the trash shows what is overdue.
+It runs once a day as the database owner, so neither the server nor the worker gets the right to
+delete. It must not run during a backup. On a host, a timer starts it. The Compose files get a
+service that does. If it does not run, the trash shows what is overdue.
 
 The console says what deleting cannot do: backups keep a copy until they expire, people and
 assistants may have copied it, and an import can bring it back. **A password that leaked must still
@@ -235,29 +235,40 @@ A folder is a text on the item, like a prefix in S3. The console shows it as a t
 - Moving an item to another space changes who can see it, and stays a separate action for owners.
 - Search can be limited to a folder and what is below it, and results show the folder.
 
-### 2.6 Tables
+### 2.6 Search by meaning
 
-The picture shows the important columns, not all of them.
+Long texts are already cut into overlapping passages, and each passage has its own vector. This stays,
+and becomes the same for every item: the text of a document, the description of a file and the words
+read from its pages. A result shows the passage that matched. Sensitive items get vectors only from a
+model that runs on the same server, and assistants do not get matches from them.
+
+### 2.7 Tables
+
+`documents` becomes `items`, and each file becomes a row in it. Sharing, links, the limits of
+assistants and search point to that table already, so they work for files without a second copy of
+the rules. The picture shows the important columns, not all of them.
 
 ```mermaid
 erDiagram
-    accTitle: Tables for items, versions and contents
-    accDescr: An item is a document or a file and holds place, access, mark, archive and trash. Documents have earlier versions. Attachments join documents and files. Files have versions that point to stored contents.
+    accTitle: Tables for items, sharing, versions, passages and contents
+    accDescr: All documents and files are rows of the table items, which holds title, text, place, sensitivity, archive and trash. People, circles, links and passages belong to an item. A document has document versions. A file has file versions, which point to stored contents.
     items ||--o{ item_members : "shared with"
     items ||--o{ item_circles : "shared with"
-    items ||--o| documents : "is a"
-    items ||--o| files : "is a"
-    documents ||--o{ attachments : has
-    files ||--o{ attachments : "is on"
-    documents ||--|{ document_versions : "all versions"
-    files ||--|{ file_versions : "all versions"
+    items ||--o{ item_links : "from and to"
+    items ||--o{ document_versions : "if a document"
+    items ||--o{ file_versions : "if a file"
+    items ||--o{ item_passages : "cut into"
     blobs |o--o{ file_versions : "contents of"
     items {
         uuid id PK
         text kind "document or file"
+        text title "or file name"
+        text body "or description"
         text space
         text folder "such as Travel/2026"
-        boolean ask_first "the mark"
+        text tags
+        timestamp ends_on "for example expiry"
+        boolean sensitive "assistants ask first"
         timestamp archived_at
         timestamp deleted_at "in the trash since"
     }
@@ -273,42 +284,34 @@ erDiagram
         text access
         timestamp added_at "history from here on"
     }
-    documents {
-        uuid item_id PK
-        text title
-        text body "encrypted if marked"
-        text tags
-        timestamp ends_on "for example expiry"
-        integer version
-    }
-    files {
-        uuid item_id PK
-        text name "one for all versions"
-        text description
-    }
-    attachments {
-        uuid document_id FK
-        uuid file_id FK
-        uuid attached_by
-        timestamp attached_at
+    item_links {
+        uuid from_id FK
+        uuid to_id FK
+        text relation "attachment or another word"
     }
     document_versions {
         uuid id PK "exact version"
-        uuid document_id FK
+        uuid item_id FK
         integer version "1, 2, 3"
         text title
-        text body "encrypted if marked"
-        uuid created_by
-        timestamp deleted_at
+        text body
+        timestamp replaced_at "empty means current"
+        timestamp deleted_at "in the trash since"
     }
     file_versions {
         uuid id PK "exact version"
-        uuid file_id FK
-        integer revision "1, 2, 3"
+        uuid item_id FK
+        integer version "1, 2, 3"
         text checksum FK
         text mime_type
         timestamp replaced_at "empty means current"
-        timestamp deleted_at
+        timestamp deleted_at "in the trash since"
+    }
+    item_passages {
+        uuid item_id FK
+        integer chunk_no "1, 2, 3"
+        integer page_no "in a file"
+        real embedding "one vector"
     }
     blobs {
         text sha256 PK
@@ -318,9 +321,10 @@ erDiagram
 
 | Column | Why it matters |
 | --- | --- |
-| `items.id` | Sharing, place, the mark, archive and trash belong to it. They apply to all versions |
+| `items.id` | Sharing, links, place, sensitivity, archive and trash belong to it. They apply to all versions |
+| `items.kind` | Lists and tools that want only documents or only files filter by it. It never changes |
 | `items.folder` | The place in the space. Only for sorting, so nothing is decided by this name |
-| `file_versions.id`, `document_versions.id` | One exact version. An approval of an assistant points to it, so it ends with the next version |
+| `id` of a version | One exact version. An approval of an assistant points to it, so it ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
 | `checksum` | Finds the stored contents. Files with the same contents share them |
@@ -330,40 +334,38 @@ Compared with today:
 
 | Table | Change |
 | --- | --- |
-| `items`, `attachments` | New |
-| `item_members`, `item_circles` | The sharing tables of documents, now also for files |
-| `documents` | Space and archive move to `items`. The current text stays here, so search reads one table |
-| `document_versions` | New. One row for each version, also the current one. Earlier texts are in the change log today |
-| `files` | The files of `vault.entries` |
-| `file_versions` | Stays. The file name and description move to `files` |
-| `vault.entries`, `field_versions` | Go away, after the upgrade moved their values |
-
-When this decision is accepted, decision 0016 gets a note: the name of a file no longer belongs to
-the version, and fields and `vault.entries` go away.
+| `items` | `documents` with a new name, and a row for each file |
+| `item_members`, `item_circles`, `item_links` | The tables of documents with a new name |
+| `item_passages` | The two tables for vectors, `document_embeddings` and `target_embeddings`, in one |
+| `document_versions` | New. Earlier texts are in the change log today |
+| `file_versions` | Stays, and points to the item. The name and description move to `items` |
+| `vault.entries`, `field_versions` | Go away |
 
 ## 3. Steps
 
-Each step is its own pull request:
+Each step is its own pull request. The first one starts with a prototype that measures search and
+lists.
 
-1. The name belongs to the file, and can be changed.
-2. The trash and `myctx gc`.
-3. Items and attachments, only in the database. Each file gets the space, people and circles of its
-   document, with the same dates. Nobody gains or loses access. The limits of assistants are copied
-   too.
-4. Files without a document, attaching and sharing one file, in the console and in MCP tools.
-5. Folders.
-6. Document versions in their own table.
-7. The mark for a whole document, with its text encrypted.
-8. Move the fields into marked documents and remove them, also from the console and the MCP tools.
+1. One table, only in the database. Each file gets the space, people and circles of its document,
+   with the same dates, and a link as attachment. The limits of assistants are copied too. Nobody
+   gains or loses access.
+2. Files without a document, attaching, renaming and sharing one file, in the console and in MCP
+   tools.
+3. Folders.
+4. Document versions in their own table.
+5. The trash and `myctx gc`, with a service in the Compose files.
+6. Sensitive documents.
+7. Move the fields into sensitive documents and remove them, also from the console and the MCP tools.
 
 ## 4. Alternatives
 
+- **A base table, and a table each for documents and files.** No column would be empty. But a file
+  has a name, a description, tags and dates too, so little is left that differs, and every list needs
+  a join.
 - **Turn a file into its own document when it is needed alone.** Needs no new access rules. But a
   file still cannot be on two documents, and a folder of scans becomes many empty documents.
 - **Attaching gives access.** Less to click, but adding a file to a shared document would show it
   to people nobody thought of, and access would depend on every document it is on.
-- **Separate tables for documents and files, without a base table.** Sharing, place, the mark,
-  archive and trash would exist twice, and the two would grow apart.
 - **A table of folders.** A folder could be empty, and a rename would change one row. But it is one
   more thing with its own rules for deleting, moving and loops. If a folder ever needs something of
   its own, such as a description, the table can be made from the texts.
@@ -374,34 +376,30 @@ Each step is its own pull request:
 - **Keep secret fields.** An assistant would get one number instead of the whole text, and the text
   around it could stay open. But they are a second way to do the same thing, with their own tables,
   screens, history and approvals. Who wants the split can use two linked documents.
-- **Mark a document without encrypting its text.** Less to build, and its text could be searched. But
-  passwords would be readable in every copy of the database.
-- **Use a password manager for secrets.** An assistant works when nobody is there to unlock it.
+- **Encrypt the text of sensitive documents.** Passwords would stay unreadable in a copy of the
+  database. But people could not search the text, and the server needs a key for it.
 - **Delete at once.** Simple, but a mistake could only be undone from a backup.
 - **Let the worker empty the trash.** Runs everywhere without a schedule, but gives a process that
   is always running the right to delete, and the contents would still need the other command.
 
 ## 5. Consequences
 
-- Step 3 changes the rule that decides who sees what. It needs a comparison of what each person and
+- Step 1 changes what the access rules work on. It needs a comparison of what each person and
   assistant can see before and after, on a database with real sharing.
+- Every list, search and tool for documents must leave out files, or show them on purpose. One
+  forgotten place fills a list of documents with files.
+- **Passwords that are encrypted in fields today become plain text** in the database and in its
+  backups. The upgrade guide must say so, and backups should be encrypted.
 - **Access can drift apart.** Bob can lose a document and still see its scans. The console needs one
   page with everything that a person can see.
 - In a shared document, a new file is not visible to the others until it is shared.
-- Each file has its own rows for sharing. Search and lists must be measured on a prototype before
-  step 3 is built.
-- One forgotten place could show marked text to an assistant: search, previews, search by meaning
-  and the change log each need a test.
-- `myctx db revert` cannot bring back what was deleted. After a file is on no document or on
-  several, a revert of step 3 must stop.
-- The trash replaces Erase, proposed in [#322](https://github.com/ownrun/myctx/pull/322). Replacing
-  the key for secrets is left for later.
+- One forgotten place could show a sensitive text to an assistant: search, previews, search by
+  meaning and the change log each need a test.
 - An approval gives the assistant, and the service it runs on, the whole text and not one value.
-- Step 8 cannot be reverted exactly after people changed the new documents, so a revert must stop.
-  MCP tools that ask for a field by name stop working.
-
-## 6. Open questions
-
-- How do the Docker installations run `myctx gc` every day?
-- Until document versions have their own table, earlier texts are only in the change log. Can step 2
-  delete a whole document but not one of its earlier versions?
+- `myctx db revert` cannot bring back what was deleted. After a file is on no document or on
+  several, a revert of step 1 must stop. The same goes for step 7 after people changed the new
+  documents.
+- MCP tools that ask for a field by name stop working after step 7.
+- The trash replaces Erase, proposed in [#322](https://github.com/ownrun/myctx/pull/322).
+- When this decision is accepted, decision 0016 gets a note: the name of a file no longer belongs to
+  the version, and fields and `vault.entries` go away.
