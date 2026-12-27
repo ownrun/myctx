@@ -61,7 +61,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL: myctx_user lacks EXECUTE on context.assert_upload_publishable';
   END IF;
 
-  -- 2. Create a real document for u_alice as myctx_user so we can publish a vault.files row later
+  -- 2. Create a real document for u_alice as myctx_user so we can publish a vault.file_versions row later
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'console:full', true);
@@ -371,11 +371,11 @@ BEGIN
     RAISE EXCEPTION 'FAIL: assert_upload_publishable returned % on invalid GUC', v_res;
   END IF;
 
-  -- 6. Publish vault.files row and verify mcp.check_file_published (active AND soft-archived)
+  -- 6. Publish vault.file_versions row and verify mcp.check_file_published (active AND soft-archived)
   SET LOCAL ROLE myctx_mcp;
   SELECT mcp.check_file_published(v_file_id) INTO v_res;
   IF v_res IS DISTINCT FROM FALSE THEN
-    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % before vault.files INSERT', v_res;
+    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % before vault.file_versions INSERT', v_res;
   END IF;
 
   SET LOCAL ROLE myctx_user;
@@ -384,24 +384,23 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.reason', 'publish multipart upload', true);
 
   PERFORM vault.add_blob(v_sha256, 25000000, v_ext_uri);
-  INSERT INTO vault.files (id, document_id, filename, mime_type, checksum)
-  VALUES (v_file_id, v_document_id, 'archive.pdf', 'application/pdf', v_sha256);
+  PERFORM vault.save_file(v_document_id, 'archive.pdf', 'application/pdf', v_sha256, p_id => v_file_id);
 
   -- Check active row as myctx_mcp (no user GUC, bypassing user RLS)
   SET LOCAL ROLE myctx_mcp;
   SELECT mcp.check_file_published(v_file_id) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
-    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for active vault.files row', v_res;
+    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for active vault.file_versions row', v_res;
   END IF;
-  -- Soft-archive vault.files row and verify mcp.check_file_published STILL returns TRUE
+  -- Soft-archive vault.file_versions row and verify mcp.check_file_published STILL returns TRUE
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  UPDATE vault.files SET archived_at = now() WHERE id = v_file_id;
+  UPDATE vault.entries SET archived_at = now() WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = v_file_id);
 
   SET LOCAL ROLE myctx_mcp;
   SELECT mcp.check_file_published(v_file_id) INTO v_res;
   IF v_res IS DISTINCT FROM TRUE THEN
-    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for soft-archived vault.files row', v_res;
+    RAISE EXCEPTION 'FAIL: mcp.check_file_published returned % for soft-archived vault.file_versions row', v_res;
   END IF;
 
   -- 7. Reject encrypted_dek IS NOT NULL on published

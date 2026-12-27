@@ -1,6 +1,7 @@
 -- Pin the order and match types of the keyword ranking. No title or
 -- attachment in this fixture matches the query.
 BEGIN;
+\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 SET LOCAL track_functions = 'all';
@@ -132,10 +133,9 @@ BEGIN
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     INSERT INTO context.documents(space,title) VALUES ('rank_owner','Attachment') RETURNING id INTO parent;
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-        VALUES (parent,'Résumé.pdf','application/pdf',pg_temp.blob('sample')) RETURNING id INTO fid;
+    fid := vault.save_file(parent, 'Résumé.pdf', 'application/pdf', pg_temp.blob('sample'));
     INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
-        SELECT id,checksum,1,1,'resume text' FROM vault.files WHERE id=fid;
+        SELECT id,checksum,1,1,'resume text' FROM pg_temp.files WHERE id=fid;
     SELECT w.evidence INTO STRICT hints FROM context.keyword_window('"resume"',NULL,NULL,false,
         10,NULL,false,false,NULL,NULL,true,1,false,'relevance') w WHERE w.doc_id=parent;
     IF hints->0->>'page' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'Missing initial page'; END IF;
@@ -148,15 +148,9 @@ BEGIN
 
     SELECT w.evidence INTO STRICT hints FROM context.keyword_window('resume',NULL,NULL,false,
         10,NULL,false,false,NULL,NULL,true,1,true,'relevance') w WHERE w.doc_id=parent;
-    UPDATE vault.files SET filename='other.pdf' WHERE id=fid;
+    PERFORM vault.save_file(parent,'other.pdf','application/pdf',pg_temp.blob('sample'),p_replaces=>fid);
     IF context.keyword_evidence(parent,hints,'resume',1) IS NOT NULL
-        THEN RAISE EXCEPTION 'Unrelated filename returned after rename'; END IF;
-    UPDATE vault.files SET description='Updated résumé' WHERE id=fid;
-    IF context.keyword_evidence(parent,hints,'resume',1)->0->>'filename' IS DISTINCT FROM 'other.pdf'
-        THEN RAISE EXCEPTION 'Missing current description match'; END IF;
-    UPDATE vault.files SET description=NULL WHERE id=fid;
-    IF context.keyword_evidence(parent,hints,'resume',1) IS NOT NULL
-        THEN RAISE EXCEPTION 'Stale description matched'; END IF;
+        THEN RAISE EXCEPTION 'A replaced version still matched'; END IF;
 END;
 $$;
 ROLLBACK;

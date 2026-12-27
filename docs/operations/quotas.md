@@ -55,6 +55,6 @@ Records and files with no identifiable creator count toward server limits only, 
 
 ```sql
 SELECT count(*) AS missing_sizes
-FROM vault.files
-WHERE checksum <> '' AND size_bytes IS NULL;
+FROM vault.file_versions
+WHERE checksum IS NOT NULL AND size_bytes IS NULL;
 ```

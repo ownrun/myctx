@@ -611,7 +611,7 @@ impl SourceSyncEngine {
     /// - Read-only preflight checks whether `(space, external_key)` already exists (active or
     ///   soft-archived) and verifies `vault` schema privilege BEFORE writing any blobs to `blob_dir`.
     /// - Blobs are fsynced to `blob_dir` before opening the write transaction.
-    /// - `context.documents` + all `vault.files` rows commit together in ONE transaction (closing both
+    /// - `context.documents` + all `vault.file_versions` rows commit together in ONE transaction (closing both
     ///   spoofed `Message-ID` attachment poisoning AND mid-sync crash attachment loss).
     async fn upsert_email_document(
         &self,

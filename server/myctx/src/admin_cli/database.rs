@@ -3,7 +3,7 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_config::{Config, load_secrets_key_from_env, normalize_database_url};
+use myctx_config::{Config, normalize_database_url};
 use myctx_core::owner::assert_owner;
 use myctx_database::{MIGRATOR, applied_migrations, check_access, check_version, up_migrations};
 use myctx_store::secrets::{self, SecretCipher};
@@ -188,21 +188,10 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Refuse to run with another secrets key than before, or with values that are not encrypted.
+/// Refuse to run with another secrets key than before.
 pub async fn check_secret_key(config: &Config, pool: &PgPool) -> Result<()> {
     let key = config.secrets.parse_secrets_key()?;
     secrets::check_encryption(pool, key.map(|key| SecretCipher::new(&key)).as_ref()).await
-}
-
-pub async fn cmd_encrypt_secrets(pool: &PgPool) -> Result<()> {
-    check_version(pool).await?;
-    let cipher = SecretCipher::new(&*load_secrets_key_from_env()?);
-    let count = secrets::encrypt_existing(pool, &cipher).await?;
-    println!(
-        "Encrypted {count} secret values with key {}.",
-        cipher.key_id()
-    );
-    Ok(())
 }
 
 /// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.

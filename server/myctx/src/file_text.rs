@@ -23,13 +23,13 @@ pub type UnreadableFiles = HashSet<(FileUuid, String)>;
 
 type FileCandidate = (Uuid, String, String);
 
-/// Whether the worker may read the text file `f`. The text is saved unencrypted, so the contents
-/// of an encrypted store and secret files are read only for semantic search ($1) with files.
+/// Whether the worker may read the text file `f` of entry `e`. The text is saved unencrypted, so the
+/// contents of an encrypted store and secret files are read only for semantic search ($1) with files.
 macro_rules! may_read_text {
     () => {
-        "(($1 AND EXISTS (SELECT FROM context.documents i WHERE i.id=f.document_id
+        "(($1 AND EXISTS (SELECT FROM context.documents i WHERE i.id=e.document_id
             AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
-          OR (NOT f.is_secret AND EXISTS (SELECT FROM vault.blobs b WHERE b.sha256=f.blob_sha256
+          OR (NOT e.is_secret AND EXISTS (SELECT FROM vault.blobs b WHERE b.sha256=f.checksum
             AND (b.uri IS NULL OR b.uri LIKE 'blob:%'))))"
     };
 }
@@ -76,11 +76,11 @@ impl Extractor {
                     sqlx::query_as::<_, FileCandidate>(
                         concat!(
                             "SELECT f.id, f.checksum, f.mime_type
-                     FROM vault.files f
-                     CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
-                     WHERE f.archived_at IS NULL AND m.archived_at IS NULL
+                     FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
+                     CROSS JOIN LATERAL context.vault_parent_document_meta(e.document_id, true) m
+                     WHERE f.replaced_at IS NULL AND e.archived_at IS NULL AND m.archived_at IS NULL
                        AND (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
-                       AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum <> ''
+                       AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum IS NOT NULL
                        AND ",
                             may_read_text!(),
                             "
@@ -135,13 +135,13 @@ impl Extractor {
                     // The insert policy independently enforces the live checks.
                     let result = sqlx::query(concat!(
                         "WITH source AS (
-                    SELECT f.id, f.checksum FROM vault.files f
-                    CROSS JOIN LATERAL context.vault_parent_document_meta(f.document_id, true) m
-                    WHERE f.id = $2 AND f.checksum = $3 AND f.archived_at IS NULL
+                    SELECT f.id, f.checksum FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                    CROSS JOIN LATERAL context.vault_parent_document_meta(e.document_id, true) m
+                    WHERE f.id = $2 AND f.checksum = $3 AND f.replaced_at IS NULL AND e.archived_at IS NULL
                       AND m.archived_at IS NULL AND f.mime_type = $4 AND ",
                         may_read_text!(),
                         "
-                    FOR SHARE OF f
+                    FOR SHARE OF f, e
                  )
                  INSERT INTO vault.file_pages(file_id, checksum, extractor, page_no, body)
                  SELECT s.id, s.checksum, $5, 1, $6 FROM source s

@@ -1,4 +1,4 @@
--- Files attached to documents, their contents, and the text of their pages.
+-- Files and secret fields of documents, the contents of files, and the text of their pages.
 
 -- The bytes of files, once for each SHA-256. Only this table knows where they are:
 -- at an address in one of the configured stores or, for older files, in the database.
@@ -12,47 +12,71 @@ CREATE TABLE vault.blobs (
 );
 ALTER TABLE vault.blobs ENABLE ROW LEVEL SECURITY;
 
--- Ordinary file reads, metadata, page search and previously issued links all
--- pass through vault.files RLS. Only the Console can change classification.
--- A row remains the exact file a link or approval addressed. The first
--- row's id identifies the attachment. Never infer prior replacements by name.
--- external_uri is a link to another system. A file can have it, contents or both.
-CREATE TABLE vault.files (
+-- A file or a secret field of a document. Access, protection and removal belong to it, and so apply
+-- to all its versions. The name of a file belongs to the version, because each upload has its own.
+CREATE TABLE vault.entries (
   id uuid DEFAULT uuidv7() PRIMARY KEY,
   document_id uuid NOT NULL REFERENCES context.documents (id),
+  kind context.entry_kind NOT NULL,
+  name text,
+  is_secret boolean DEFAULT FALSE NOT NULL,
+  archived_at timestamptz,
+  CONSTRAINT entries_kind CHECK (
+    CASE kind WHEN 'file' THEN name IS NULL WHEN 'field' THEN name IS NOT NULL AND is_secret ELSE FALSE END
+  ),
+  -- Lets a version point only to an entry of its own kind.
+  CONSTRAINT entries_id_kind UNIQUE (id, kind)
+);
+CREATE INDEX entries_document ON vault.entries (document_id);
+-- An assistant asks for a field by its name.
+CREATE UNIQUE INDEX entries_field_name ON vault.entries (document_id, name) WHERE archived_at IS NULL;
+ALTER TABLE vault.entries ENABLE ROW LEVEL SECURITY;
+
+-- One row is one version, and it never changes. Links, page text and approvals use its ID.
+-- The version without replaced_at is the current one.
+-- external_uri is a link to another system. A file has it, contents or both.
+CREATE TABLE vault.file_versions (
+  id uuid DEFAULT uuidv7() PRIMARY KEY,
+  entry_id uuid NOT NULL,
+  kind context.entry_kind GENERATED ALWAYS AS ('file') STORED,
+  revision integer NOT NULL,
   filename context.upload_filename NOT NULL,
   description text DEFAULT '' NOT NULL,
   mime_type context.mime_type NOT NULL,
   external_uri text CHECK (btrim(external_uri) <> '' AND external_uri !~ '^(store|blob):'),
   size_bytes bigint CHECK (size_bytes IS NULL OR size_bytes >= 0),
-  checksum text DEFAULT '' NOT NULL,
-  blob_sha256 text GENERATED ALWAYS AS (nullif(checksum, '')) STORED REFERENCES vault.blobs (sha256),
-  archived_at timestamptz,
+  checksum context.sha256_hex REFERENCES vault.blobs (sha256),
+  replaced_at timestamptz,
   created_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
   created_at timestamptz DEFAULT now() NOT NULL,
-  is_secret boolean DEFAULT FALSE NOT NULL,
-  attachment_id uuid,
-  revision integer DEFAULT 1 NOT NULL,
-  superseded boolean DEFAULT FALSE NOT NULL,
-  CONSTRAINT files_check CHECK (checksum <> '' OR external_uri IS NOT NULL),
-  CONSTRAINT attachment_revision CHECK (
-    (attachment_id IS NULL AND revision = 1 OR attachment_id IS NOT NULL AND revision > 1 AND attachment_id <> id)
-    AND (NOT superseded OR archived_at IS NOT NULL)
-  )
+  CONSTRAINT file_versions_contents CHECK (num_nonnulls(checksum, external_uri) > 0),
+  CONSTRAINT file_versions_entry FOREIGN KEY (entry_id, kind) REFERENCES vault.entries (id, kind),
+  CONSTRAINT file_versions_revision UNIQUE (entry_id, revision)
 );
-CREATE INDEX idx_vault_files_document ON vault.files (document_id) WHERE archived_at IS NULL;
-CREATE INDEX files_blob ON vault.files (blob_sha256);
-CREATE UNIQUE INDEX uq_vault_files_document_uri ON vault.files (document_id, external_uri)
-WHERE external_uri IS NOT NULL AND archived_at IS NULL;
-CREATE INDEX secret_files_document ON vault.files (document_id) WHERE is_secret;
-CREATE UNIQUE INDEX attachment_revisions ON vault.files (coalesce(attachment_id, id), revision);
-CREATE UNIQUE INDEX attachment_head ON vault.files (coalesce(attachment_id, id)) WHERE NOT superseded;
-ALTER TABLE vault.files ENABLE ROW LEVEL SECURITY;
+CREATE UNIQUE INDEX file_versions_current ON vault.file_versions (entry_id) WHERE replaced_at IS NULL;
+CREATE INDEX file_versions_checksum ON vault.file_versions (checksum);
+ALTER TABLE vault.file_versions ENABLE ROW LEVEL SECURITY;
+
+-- The server encrypts each value before it saves it: v1:<key ID>:<nonce and ciphertext>.
+CREATE TABLE vault.field_versions (
+  id uuid DEFAULT uuidv7() PRIMARY KEY,
+  entry_id uuid NOT NULL,
+  kind context.entry_kind GENERATED ALWAYS AS ('field') STORED,
+  revision integer NOT NULL,
+  value context.encrypted_value NOT NULL,
+  replaced_at timestamptz,
+  created_by uuid REFERENCES context.users (id) ON DELETE RESTRICT,
+  created_at timestamptz DEFAULT now() NOT NULL,
+  CONSTRAINT field_versions_entry FOREIGN KEY (entry_id, kind) REFERENCES vault.entries (id, kind),
+  CONSTRAINT field_versions_revision UNIQUE (entry_id, revision)
+);
+CREATE UNIQUE INDEX field_versions_current ON vault.field_versions (entry_id) WHERE replaced_at IS NULL;
+ALTER TABLE vault.field_versions ENABLE ROW LEVEL SECURITY;
 
 -- A text file is stored as one page and can be very long. Keep the words of
 -- each part, so an excerpt reads only the part that matches best.
 CREATE TABLE vault.file_pages (
-  file_id uuid NOT NULL REFERENCES vault.files (id) ON DELETE CASCADE,
+  file_id uuid NOT NULL REFERENCES vault.file_versions (id) ON DELETE CASCADE,
   checksum context.sha256_hex NOT NULL,
   extractor integer NOT NULL CHECK (extractor > 0),
   page_no context.page_number NOT NULL,

@@ -1,5 +1,6 @@
 -- Owners see who read a secret, with the agent's own name. New agents can start limited.
 BEGIN;
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('v_mom'), ('v_dad'), ('v_lee');
@@ -13,6 +14,8 @@ DECLARE
                                        'binding','token','connection_until',extract(epoch FROM now())::bigint + 600);
   v_doc    uuid;
   v_file   uuid;
+  v_plain  uuid;
+  v_pin    uuid;
   v_ask    jsonb;
   v_reads  record;
   v_aid    text;
@@ -23,8 +26,7 @@ BEGIN
   PERFORM set_config('myctx.actor', 'console', true);
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   INSERT INTO context.documents (space, title) VALUES ('v_mom', 'Bank') RETURNING id INTO v_doc;
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum, is_secret)
-    VALUES (v_doc, 'codes.txt', 'text/plain', pg_temp.blob('x'), true) RETURNING id INTO v_file;
+  v_file := vault.save_file(v_doc, 'codes.txt', 'text/plain', pg_temp.blob('x'), true);
   INSERT INTO context.document_members (document_id, user_id, role) VALUES (v_doc, v_dad, 'write');
 
   -- Dad's agent downloads the file. Its private name must not reach Mom.
@@ -45,6 +47,13 @@ BEGIN
   IF EXISTS (SELECT FROM vault.secret_reads(v_doc, 'console')) THEN RAISE EXCEPTION 'FAIL: a writer saw the reads'; END IF;
   PERFORM set_config('myctx.user_id', v_lee::text, true);
   IF EXISTS (SELECT FROM vault.secret_reads(v_doc, 'console')) THEN RAISE EXCEPTION 'FAIL: a stranger saw the reads'; END IF;
+  -- A hidden file and a missing one give the same answer.
+  FOREACH v_plain IN ARRAY ARRAY[v_file, uuidv7()] LOOP
+    BEGIN
+      PERFORM vault.log_secret_file_read(v_plain);
+      RAISE EXCEPTION 'FAIL: recorded a read of a file that a stranger cannot see';
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  END LOOP;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
   SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console');
   IF (v_reads.person, v_reads.keys, v_reads.filename, v_reads.in_console, v_reads.agent_name)
@@ -93,9 +102,20 @@ BEGIN
   -- Dad reads in the console and is renamed. Then someone else takes the old name.
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
-  INSERT INTO vault.secrets (document_id, data) VALUES (v_doc, '{"pin": "v1:0000000000000000:1"}');
+  v_pin := pg_temp.field(v_doc, 'pin', '1');
+  v_plain := vault.save_file(v_doc, 'plan.txt', 'text/plain', pg_temp.blob('plan'));
   PERFORM set_config('myctx.user_id', v_dad::text, true);
-  PERFORM vault.log_secret_read(v_doc, 1, 'v_mom', ARRAY['pin']);
+  PERFORM vault.log_secret_read(ARRAY[v_pin]);
+  -- A viewer loads a file in several requests. That is one read. Other files are not recorded.
+  PERFORM vault.log_secret_file_read(v_file), vault.log_secret_file_read(v_file), vault.log_secret_file_read(v_plain);
+  PERFORM set_config('myctx.user_id', v_mom::text, true);
+  PERFORM vault.log_secret_read(ARRAY[v_pin]);
+  IF (SELECT count(*) FROM context.audit_log WHERE document_id = v_doc AND action = 'READ') <> 3 THEN
+    RAISE EXCEPTION 'FAIL: an owner misses reads in the audit log';
+  END IF;
+  PERFORM set_config('myctx.user_id', v_dad::text, true);
+  IF (SELECT array_agg(DISTINCT changed_by) FROM context.audit_log WHERE document_id = v_doc AND action = 'READ')
+    IS DISTINCT FROM ARRAY[v_dad] THEN RAISE EXCEPTION 'FAIL: a writer sees who else read a secret'; END IF;
   RESET ROLE;
   UPDATE context.users SET username = 'v_father' WHERE id = v_dad;
   INSERT INTO context.users (username) VALUES ('v_dad');
@@ -105,8 +125,10 @@ BEGIN
             jsonb_build_object('item_id', v_doc, 'agent_id', 'gone', 'key', 'old'));
   SET LOCAL ROLE myctx_user;
   PERFORM set_config('myctx.user_id', v_mom::text, true);
-  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE keys = ARRAY['pin'];
+  SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE keys = ARRAY['pin'] AND person <> 'v_mom';
   IF v_reads.person IS DISTINCT FROM 'v_father' THEN RAISE EXCEPTION 'FAIL: read shown under a reused name: %', v_reads; END IF;
+  IF (SELECT array_agg(filename) FROM vault.secret_reads(v_doc, 'console') WHERE in_console AND keys IS NULL)
+    IS DISTINCT FROM ARRAY['codes.txt'] THEN RAISE EXCEPTION 'FAIL: wrong file reads in the console'; END IF;
   SELECT * INTO v_reads FROM vault.secret_reads(v_doc, 'console') WHERE keys = ARRAY['old'];
   IF (v_reads.agent_id, v_reads.agent_name) IS DISTINCT FROM ('gone'::text, NULL::text) THEN RAISE EXCEPTION 'FAIL: old entry: %', v_reads; END IF;
   RESET ROLE;

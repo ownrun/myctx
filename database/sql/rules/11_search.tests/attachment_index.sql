@@ -1,6 +1,7 @@
 -- Check work in the real search function on a reusable plan. The index
 -- should avoid reading unrelated pages for rare and absent words.
 BEGIN;
+\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
@@ -25,18 +26,18 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title)
     SELECT 'page_owner','Notes '||n FROM generate_series(1,256) n;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    SELECT id,title||'.pdf','application/pdf',pg_temp.blob('sample') FROM context.documents;
-  SELECT document_id,id INTO STRICT doc,pdf FROM vault.files WHERE filename='Notes 1.pdf';
-  SELECT document_id INTO STRICT other_doc FROM vault.files WHERE filename='Notes 2.pdf';
+  PERFORM vault.save_file(id, title||'.pdf', 'application/pdf', pg_temp.blob('sample'))
+    FROM context.documents;
+  SELECT document_id,id INTO STRICT doc,pdf FROM pg_temp.files WHERE filename='Notes 1.pdf';
+  SELECT document_id INTO STRICT other_doc FROM pg_temp.files WHERE filename='Notes 2.pdf';
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,1,n,CASE WHEN id=pdf AND n>=7 THEN 'Extra needle '||n
       ELSE repeat('ordinary meeting notes about people and projects ',10)||n END
-    FROM vault.files CROSS JOIN generate_series(1,8) n;
+    FROM pg_temp.files CROSS JOIN generate_series(1,8) n;
   RESET ROLE;
   -- Simulate a settled index after ingestion, independent of autovacuum.
   PERFORM gin_clean_pending_list('vault.file_pages_terms'::regclass);
-  ANALYZE vault.file_pages, vault.files, context.documents;
+  ANALYZE vault.file_pages, vault.file_versions, vault.entries, context.documents;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   SELECT pg_stat_get_xact_numscans('vault.file_pages_terms'::regclass) INTO scans;
   SELECT pg_stat_get_xact_tuples_fetched('vault.file_pages_pkey'::regclass)
@@ -76,7 +77,7 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT id,checksum,2,1,CASE WHEN id=pdf THEN 'Tax 50%_!\due' ELSE 'Tax 5000!\due' END
-    FROM vault.files WHERE document_id IN (doc,other_doc);
+    FROM pg_temp.files WHERE document_id IN (doc,other_doc);
   IF ARRAY(SELECT file_id FROM pg_temp.search_targets('"Tax 50%_!\due"',true,1)
        WHERE page IS NULL AND excerpt='Tax 50%_!\due') IS DISTINCT FROM ARRAY[pdf] THEN
     RAISE EXCEPTION 'OCR matching changed';
@@ -112,7 +113,7 @@ BEGIN
   END IF;
   PERFORM set_config('myctx.agent_id','',true);
   PERFORM set_config('myctx.scopes','console:full',true);
-  UPDATE vault.files SET is_secret=true WHERE id=pdf;
+  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = pdf);
   IF NOT EXISTS (SELECT FROM pg_temp.search_targets('needle',true,1)
        WHERE file_id=pdf AND kind='secret_file' AND page=7 AND excerpt IS NULL) THEN
     RAISE EXCEPTION 'protected page used the ordinary index path';
@@ -128,6 +129,7 @@ ROLLBACK;
 -- Long pages live outside the table, which makes a full scan look cheap.
 -- The search must still use the index instead of reading every page.
 BEGIN;
+\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('long_page_owner');
@@ -146,15 +148,15 @@ BEGIN
   PERFORM set_config('myctx.scopes','console:full',true);
   INSERT INTO context.documents(space,title)
     SELECT 'long_page_owner','Scan '||n FROM generate_series(1,256) n;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    SELECT id,title||'.pdf','application/pdf',pg_temp.blob('sample') FROM context.documents;
+  PERFORM vault.save_file(id, title||'.pdf', 'application/pdf', pg_temp.blob('sample'))
+    FROM context.documents;
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     SELECT f.id,f.checksum,2,1,CASE WHEN f.filename='Scan 1.pdf' THEN 'LongNeedle ' ELSE '' END
       ||(SELECT string_agg(md5(f.filename||n),' ') FROM generate_series(1,150) n)
-    FROM vault.files f;
+    FROM pg_temp.files f;
   RESET ROLE;
   PERFORM gin_clean_pending_list('vault.file_pages_terms'::regclass);
-  ANALYZE vault.file_pages, vault.files, context.documents;
+  ANALYZE vault.file_pages, vault.file_versions, vault.entries, context.documents;
   PERFORM set_config('myctx.scopes','context:read,vault:read',true);
   scans := pg_stat_get_xact_numscans('vault.file_pages_terms'::regclass);
   loaded := pg_stat_get_xact_numscans(text_index);

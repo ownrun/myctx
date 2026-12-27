@@ -6,7 +6,8 @@ use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     ALICE_USER_UUID, api_error, api_error_with_code, content_file_view, document_detail,
     empty_circles_response, empty_documents_response, empty_overview, empty_relations_response,
-    empty_secret_approvals, owner_member, secret_reveal_response, signed_in_me, vault_overview,
+    empty_secret_approvals, field_entry, owner_member, secret_reveal_response, signed_in_me,
+    vault_overview,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{DocumentUuid, FileUuid};
@@ -16,7 +17,7 @@ use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentMutationRequest, ContentDocumentMutationResponse,
     ContentFileTextResponse, UpdateContentDocumentRequest,
 };
-use serde_json::{Map, Value, json};
+use serde_json::json;
 use tokio::sync::{Mutex, Notify, watch};
 use url::Url;
 
@@ -47,7 +48,7 @@ fn router_setup_email_doc(doc_id: DocumentUuid) -> Result<ContentDocumentDetailR
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 9, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
     doc.has_secret = true;
-    doc.secret_version = Some(1);
+    doc.secret_fields = vec![field_entry(1)?];
     doc.can_reveal_secret = true;
     doc.can_manage_secret = true;
     Ok(doc)
@@ -74,7 +75,7 @@ fn travel_dossier_doc(
     doc.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
     doc.has_secret = true;
-    doc.secret_version = Some(1);
+    doc.secret_fields = vec![field_entry(1)?];
     doc.can_reveal_secret = true;
     doc.can_manage_secret = true;
     doc.members = members;
@@ -266,7 +267,7 @@ async fn document_reader_inline_secret_bar_reveals_hides_and_owner_only_archive_
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, json!({ "wifi_pin": "884422" }))?,
+        secret_reveal_response(doc_id, &[("wifi_pin", "884422")])?,
     )
     .await?;
 
@@ -738,7 +739,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
     let members = vec![owner_member("alice")?];
     let doc_list_requests: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let secret_map: Map<String, Value> = (1..=10u32)
+    let secret_values: Vec<(String, String)> = (1..=10u32)
         .map(|i| {
             let key = format!("field_{i:02}");
             let val = if i == 1 {
@@ -746,10 +747,13 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
             } else {
                 format!("val-{i}")
             };
-            (key, Value::String(val))
+            (key, val)
         })
         .collect();
-    let secret_data = Value::Object(secret_map);
+    let secret_fields: Vec<(&str, &str)> = secret_values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", vault_overview()?)
@@ -796,7 +800,7 @@ async fn reader_caps_inline_secret_fields_and_filters_synced_email_hex_prefix() 
 
     page.route_json(
         format!("**/api/content/documents/{doc_id}/secret/reveal"),
-        secret_reveal_response(doc_id, 1, secret_data)?,
+        secret_reveal_response(doc_id, &secret_fields)?,
     )
     .await?;
 

@@ -335,13 +335,11 @@ async fn a_key_waits_for_an_open_move() -> Result<()> {
 
 const NOTE_WITH_SECRET_AND_PAGE: &str = r#"
     INSERT INTO context.documents (space, title) VALUES ('ana', 'Garage');
-    INSERT INTO vault.secrets (document_id, data)
-        SELECT id, '{"spare":"v1:0000000000000000:1"}' FROM context.documents;
+    SELECT vault.save_field(id, 'spare', 'v1:0000000000000000:1') FROM context.documents;
     SELECT vault.add_blob(repeat('a', 64), 6, 'blob:sha256/' || repeat('a', 64));
-    INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-        SELECT id, 'scan.pdf', 'application/pdf', repeat('a', 64) FROM context.documents;
+    SELECT vault.save_file(id, 'scan.pdf', 'application/pdf', repeat('a', 64)) FROM context.documents;
     INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
-        SELECT id, checksum, 1, 1, 'Sheds' FROM vault.files"#;
+        SELECT id, checksum, 1, 1, 'Sheds' FROM vault.file_versions"#;
 
 // Text saved during a language change must be split for the new languages.
 #[tokio::test]
@@ -360,12 +358,14 @@ async fn a_save_waits_for_a_language_change() -> Result<()> {
                  WHERE d.title = 'Sheds'",
             ),
             (
-                "UPDATE vault.secrets SET data = data || '{\"door_codes\":\"v1:0000000000000000:1\"}'",
-                "SELECT terms @@ 'code' FROM vault.field_terms WHERE name = 'door_codes'",
+                "SELECT vault.save_field(id, 'door_codes', 'v1:0000000000000000:1')
+                 FROM context.documents WHERE title = 'Garage'",
+                "SELECT t.terms @@ 'code' FROM vault.field_terms t JOIN vault.entries e ON e.id = t.entry_id
+                 WHERE e.name = 'door_codes'",
             ),
             (
                 "INSERT INTO vault.file_pages (file_id, checksum, extractor, page_no, body)
-                 SELECT id, checksum, 1, 2, 'Sheds' FROM vault.files",
+                 SELECT id, checksum, 1, 2, 'Sheds' FROM vault.file_versions",
                 "SELECT terms @@ 'shed' FROM vault.file_pages WHERE page_no = 2",
             ),
         ] {
@@ -413,7 +413,7 @@ async fn a_language_change_waits_for_an_open_save() -> Result<()> {
         tx.commit().await?;
         for first in [
             "SELECT FROM context.documents FOR SHARE",
-            "SELECT FROM vault.secrets FOR UPDATE",
+            "SELECT FROM vault.entries WHERE kind = 'field' FOR UPDATE",
             "SELECT FROM vault.file_pages FOR UPDATE",
             "UPDATE context.embedding_work SET ready_at = now()",
         ] {

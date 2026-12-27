@@ -391,21 +391,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   ) grants;
 $$;
 
-CREATE FUNCTION context._secret_from_version_for_user(p_document_id uuid, p_user_id uuid) RETURNS integer
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT MIN(v) FROM (
-    SELECT im.from_secret_version AS v
-    FROM context.document_members im
-    WHERE im.document_id = p_document_id AND im.user_id = p_user_id
-    UNION ALL
-    SELECT ic.from_secret_version AS v
-    FROM context.document_circles ic
-    JOIN context.circles c ON c.name = ic.circle AND c.archived_at IS NULL
-    JOIN context.circle_members cm ON cm.circle = ic.circle AND cm.user_id = p_user_id
-    WHERE ic.document_id = p_document_id
-  ) grants;
-$$;
-
 CREATE FUNCTION context.document_current_space(p_document_id uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT CASE
@@ -445,12 +430,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
   SELECT context._document_from_version_for_user(p_document_id, context._acting_enabled_user_id());
 $$;
 GRANT EXECUTE ON FUNCTION context.my_document_from_version(uuid) TO myctx_user;
-
-CREATE FUNCTION context.my_secret_from_version(p_document_id uuid) RETURNS integer
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, context AS $$
-  SELECT context._secret_from_version_for_user(p_document_id, context._acting_enabled_user_id());
-$$;
-GRANT EXECUTE ON FUNCTION context.my_secret_from_version(uuid) TO myctx_user;
 
 CREATE FUNCTION context.vault_parent_document_meta(
   p_document_id uuid, p_require_write boolean DEFAULT false

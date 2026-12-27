@@ -34,7 +34,7 @@ pub enum BlobError {
     Internal(#[from] anyhow::Error),
 }
 
-/// Whether a `vault.files` attachment has stored contents or only links to another system.
+/// Whether a `vault.file_versions` attachment has stored contents or only links to another system.
 #[derive(
     Debug,
     Clone,
@@ -128,7 +128,7 @@ impl BlobRef {
         Self::parse(uri)
     }
 
-    /// Format into the canonical `vault.files.external_uri` representation.
+    /// Format into the canonical `vault.file_versions.external_uri` representation.
     pub fn to_uri(&self) -> String {
         self.to_string()
     }

@@ -1,6 +1,8 @@
 -- RLS, Circle & Personal Isolation, and Zero-DDL Circles
 
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 INSERT INTO context.users (username) VALUES ('t_alice'), ('t_bob'), ('t_kid_novault');
@@ -12,6 +14,7 @@ DECLARE
   v_kid_uid    UUID := context.resolve_user_id('t_kid_novault');
   v_alice_id   UUID;
   v_bob_id     UUID;
+  v_wifi uuid;
   v_fam_id     UUID;
   v_parents_id UUID;
   v_who_uid    UUID;
@@ -58,18 +61,15 @@ BEGIN
   VALUES ('t_alice', ARRAY['personal'], 'Alice Private', 'Secret diary entry')
   RETURNING id INTO v_alice_id;
 
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_alice_id, '{"pin":"v1:0000000000000000:1234"}'::jsonb);
+  PERFORM pg_temp.field(v_alice_id, 'pin', '1234');
 
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (v_alice_id, 'alice.txt', 'text/plain', pg_temp.blob(convert_to('private bytes', 'UTF8')));
+  PERFORM vault.save_file(v_alice_id, 'alice.txt', 'text/plain', pg_temp.blob(convert_to('private bytes', 'UTF8')));
 
   INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_family', ARRAY['shared'], 'Family WiFi', 'Guest network details')
   RETURNING id INTO v_fam_id;
 
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_fam_id, '{"wifi_pass":"v1:0000000000000000:family-secret"}'::jsonb);
+  v_wifi := pg_temp.field(v_fam_id, 'wifi_pass', 'family-secret');
 
   INSERT INTO context.documents (space, tags, title, body)
   VALUES ('t_parents', ARRAY['tax'], 'Parents 2025 Taxes', 'Joint filing details')
@@ -83,17 +83,14 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.documents WHERE id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice document'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_alice_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault secret'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_alice_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault entries'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_alice_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault.secret_versions row'; END IF;
-
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_alice_id;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault file'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.active_files WHERE document_id = v_alice_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice vault.active_files row'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE archived_at IS NULL AND document_id = v_alice_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice active files row'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_alice_id;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: bob saw alice audit_log'; END IF;
@@ -104,11 +101,8 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.documents WHERE id IN (v_fam_id, v_parents_id);
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: bob should see both t_family and t_parents documents'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_fam_id;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_fam_id;
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see shared family vault secret'; END IF;
-
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_fam_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: bob should see shared family vault.secret_versions row'; END IF;
 
   -- Bob cannot insert into alice's personal namespace
   v_blocked := FALSE;
@@ -162,12 +156,12 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE document_id = v_fam_id AND table_name LIKE 'vault.%';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault audit_log entries'; END IF;
 
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault.secret_versions'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: non-vault user saw vault.entries'; END IF;
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.log_secret_read(v_fam_id, 1, 't_family', ARRAY['wifi_pass']);
+    PERFORM vault.log_secret_read(ARRAY[v_wifi]);
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;

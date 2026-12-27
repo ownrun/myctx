@@ -1,6 +1,6 @@
 # Lock in the database, and store files so that they need no lock
 
-**Accepted.** The code works like this, except for [two parts](#5-what-is-left) that have open pull requests.
+**Accepted.** The code works like this, except for [syncs](#5-what-is-left).
 
 ## 1. Context
 
@@ -96,7 +96,8 @@ New keys and new stores need no lock. Their files are published only if none exi
 that a clean-up during an upload keeps the new contents, and that only one of several `keys rewrap`
 at once succeeds.
 
-1. **Syncs** hold a connection for their lock.
-   [#295](https://github.com/ownrun/myctx/pull/295) replaces it with a claim.
-2. **The order of locks for files** comes with the entries in
-   [#318](https://github.com/ownrun/myctx/pull/318), with tests in which two people change the same file.
+The order of locks for files came with the [entries](0016-vault-entries-and-versions.md). Its tests
+let two people change the same file.
+
+**Syncs** still hold a connection for their lock.
+[#295](https://github.com/ownrun/myctx/pull/295) replaces it with a claim.

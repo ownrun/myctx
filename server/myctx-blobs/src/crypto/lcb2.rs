@@ -662,7 +662,9 @@ pub fn decrypt_lcb2_bytes(
     if let Some(exp_sha) = expected_sha256
         && !footer.matches_sha256_hex(exp_sha)
     {
-        anyhow::bail!("LCB2 footer plaintext_sha256 does not match expected vault.files checksum");
+        anyhow::bail!(
+            "LCB2 footer plaintext_sha256 does not match expected vault.file_versions checksum"
+        );
     }
 
     let num_chunks = lcb2_num_chunks(plaintext_len)?;

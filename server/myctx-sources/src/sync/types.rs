@@ -394,7 +394,7 @@ pub struct ImportEmailRequest {
     pub source_id: SourceUuid,
     pub message: ImapMessageFetchRef,
     pub options: ImportOptions,
-    /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
+    /// Whether to save safe PDF/image attachments into `vault.file_versions` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
     /// Optional 0-based attachment indices (matching `GetEmailOutcome.attachments`) to import selectively.
     /// When `Some`, imports only the attachments at those indices (`Some(vec![])` imports none);
@@ -481,7 +481,7 @@ pub struct ImportEmailThreadRequest {
     pub source_id: SourceUuid,
     pub messages: ThreadMessages,
     pub options: ImportOptions,
-    /// Whether to save safe PDF/image attachments into `vault.files` (defaults to `true` if `None`).
+    /// Whether to save safe PDF/image attachments into `vault.file_versions` (defaults to `true` if `None`).
     pub save_attachments: Option<bool>,
 }
 

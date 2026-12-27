@@ -14,8 +14,8 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 pub use myctx_types::DocumentSortOrder;
 use myctx_types::{
-    AclRole, DocumentUuid, FileUuid, LinkRelation, OriginFilter, SearchMatch, SecretFileRef,
-    SourcePrefix, SpaceName,
+    AclRole, DocumentUuid, FieldVersionUuid, FileUuid, LinkRelation, OriginFilter, SearchMatch,
+    SecretFileRef, SourcePrefix, SpaceName,
 };
 use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
@@ -218,7 +218,7 @@ pub struct DocumentDetailRecord {
     pub my_access: AclRole,
     pub can_access_vault: bool,
     pub secret_privileges: VaultSecretPrivileges,
-    pub secret_version: Option<i32>,
+    pub field_entries: SecretFields,
     pub has_secret: Option<bool>,
     pub secret_files: Vec<SecretFileRef>,
     pub secret_fields: Vec<String>,
@@ -227,6 +227,14 @@ pub struct DocumentDetailRecord {
     pub outgoing_links: Vec<DocumentLinkDetailRow>,
     pub incoming_links: Vec<DocumentLinkDetailRow>,
     pub files: Vec<RawFileRow>,
+}
+
+/// The secret fields that the caller can open. Only loaded for the console.
+#[derive(Debug, Clone, Default)]
+pub struct SecretFields {
+    pub current: Vec<FieldVersionUuid>,
+    /// Also true if only earlier versions are left.
+    pub any: bool,
 }
 
 /// Outcome of `archive_document` or `restore_document`.
@@ -960,7 +968,8 @@ pub async fn load_documents_vault_counts(
     let file_counts = if can_read_vault(tx).await? {
         sqlx::query(
             "SELECT document_id, COUNT(*)::bigint AS cnt
-             FROM vault.active_files WHERE document_id = ANY($1::uuid[]) GROUP BY document_id",
+             FROM vault.entries
+             WHERE document_id = ANY($1::uuid[]) AND kind = 'file' AND archived_at IS NULL GROUP BY document_id",
         )
         .bind(&raw_ids)
         .fetch_all(&mut **tx)
@@ -1093,7 +1102,7 @@ pub async fn get_document_detail_in_tx(
 
     // Only query vault.* when caller has vault schema USAGE and `vault:read` scope.
     // `has_secret` is already resolved via `context.document_has_secret(id)` even without `vault:read`.
-    let (secret_privileges, secret_version, has_secret, files) = if can_access_vault {
+    let (secret_privileges, field_entries, has_secret, files) = if can_access_vault {
         let files = load_document_files(
             tx,
             document_id,
@@ -1103,20 +1112,28 @@ pub async fn get_document_detail_in_tx(
         .await?;
         if params.include_secret_privileges {
             let privs = vault_secret_privileges(tx).await?;
-            let sec_ver: Option<i32> = if privs.can_select_secrets {
-                sqlx::query_scalar("SELECT version FROM vault.secrets WHERE document_id = $1::uuid")
-                    .bind(document_id.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-            } else {
-                None
+            let versions = sqlx::query(
+                "SELECT v.id, v.replaced_at IS NULL AND e.archived_at IS NULL AS current
+                 FROM vault.entries e JOIN vault.field_versions v ON v.entry_id = e.id
+                 WHERE e.document_id = $1 ORDER BY v.id",
+            )
+            .bind(document_id.as_uuid())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+            let fields = SecretFields {
+                any: !versions.is_empty(),
+                current: versions
+                    .iter()
+                    .filter(|row| row.get("current"))
+                    .map(|row| row.entity_uuid("id"))
+                    .collect::<Result<_, AppError>>()?,
             };
-            (privs, sec_ver, Some(has_secret_flag), files)
+            (privs, fields, Some(has_secret_flag), files)
         } else {
             (
                 VaultSecretPrivileges::default(),
-                None,
+                SecretFields::default(),
                 Some(has_secret_flag),
                 files,
             )
@@ -1124,7 +1141,7 @@ pub async fn get_document_detail_in_tx(
     } else {
         (
             VaultSecretPrivileges::default(),
-            None,
+            SecretFields::default(),
             Some(has_secret_flag),
             Vec::new(),
         )
@@ -1165,7 +1182,7 @@ pub async fn get_document_detail_in_tx(
         my_access,
         can_access_vault,
         secret_privileges,
-        secret_version,
+        field_entries,
         has_secret,
         secret_files,
         secret_fields: row.get("secret_fields"),

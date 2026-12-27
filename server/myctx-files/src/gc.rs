@@ -329,7 +329,7 @@ pub async fn run_gc_blobs_with_options(
         if !opts.dry_run {
             sqlx::query(
                 "DELETE FROM vault.blobs b
-                 WHERE NOT EXISTS (SELECT FROM vault.files f WHERE f.blob_sha256 = b.sha256)",
+                 WHERE NOT EXISTS (SELECT FROM vault.file_versions f WHERE f.checksum = b.sha256)",
             )
             .execute(&pool)
             .await
@@ -520,7 +520,7 @@ async fn load_local_live_references(
     // Active and archived files both keep their contents.
     let uris: Vec<String> = sqlx::query_scalar(
         "SELECT uri FROM vault.blobs b WHERE starts_with(uri, 'blob:sha256/')
-           AND EXISTS (SELECT FROM vault.files f WHERE f.blob_sha256 = b.sha256)",
+           AND EXISTS (SELECT FROM vault.file_versions f WHERE f.checksum = b.sha256)",
     )
     .fetch_all(&mut **tx)
     .await
@@ -564,7 +564,7 @@ async fn load_encrypted_store_live_references(
     // 2. The contents of all files (active and archived) in this store.
     let uris: Vec<String> = sqlx::query_scalar(
         "SELECT uri FROM vault.blobs b WHERE starts_with(uri, $1)
-           AND EXISTS (SELECT FROM vault.files f WHERE f.blob_sha256 = b.sha256)",
+           AND EXISTS (SELECT FROM vault.file_versions f WHERE f.checksum = b.sha256)",
     )
     .bind(&uri_prefix)
     .fetch_all(&mut **tx)

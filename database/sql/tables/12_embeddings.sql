@@ -66,7 +66,7 @@ CREATE TABLE context.target_embeddings (
   start_char integer NOT NULL,
   end_char integer NOT NULL,
   embedding real[] NOT NULL,
-  file_id uuid REFERENCES vault.files (id) ON DELETE CASCADE,
+  file_id uuid REFERENCES vault.file_versions (id) ON DELETE CASCADE,
   label text NOT NULL,
   page_no integer NOT NULL CHECK (page_no >= 0 AND page_no <= 100),
   extractor integer NOT NULL,

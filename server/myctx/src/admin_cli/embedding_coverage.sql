@@ -16,9 +16,10 @@ WITH writers AS (
     WHERE NOT ('no-embed'=ANY(d.tags)) AND context._account_document_access(d.id,w.id)>=2
     GROUP BY d.id
 ), files AS MATERIALIZED (
-    SELECT f.document_id,f.id,f.filename,f.checksum FROM vault.files f
-    JOIN docs d ON d.id=f.document_id AND d.files
-    WHERE f.archived_at IS NULL AND (NOT f.is_secret OR $2)
+    SELECT e.document_id,f.id,f.filename,f.checksum FROM vault.entries e
+    JOIN docs d ON d.id=e.document_id AND d.files
+    JOIN vault.file_versions f ON f.entry_id=e.id AND f.replaced_at IS NULL
+    WHERE e.archived_at IS NULL AND (NOT e.is_secret OR $2)
 ), targets AS (
     SELECT document_id,id AS file_id,filename AS label,0 AS page_no,0 AS extractor FROM files
     UNION ALL
@@ -26,8 +27,8 @@ WITH writers AS (
     JOIN vault.file_pages p ON p.file_id=f.id AND p.checksum=f.checksum
     WHERE p.body<>'' AND p.extractor IN ($3,$4)
     UNION ALL
-    SELECT s.document_id,NULL,k,0,0 FROM vault.secrets s JOIN docs d ON d.id=s.document_id AND d.files
-    CROSS JOIN LATERAL jsonb_object_keys(s.data) k WHERE $2
+    SELECT e.document_id,NULL,e.name,0,0 FROM vault.entries e JOIN docs d ON d.id=e.document_id AND d.files
+    WHERE e.kind='field' AND e.archived_at IS NULL AND $2
 ), sources AS (
     SELECT EXISTS (SELECT FROM context.document_embeddings e
                    WHERE e.model=$1 AND e.document_id=d.id) AS ready FROM docs d

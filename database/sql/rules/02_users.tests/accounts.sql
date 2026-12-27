@@ -5,6 +5,8 @@
 -- Self-Service Session Revocation, and mcp.provision_oidc_user JIT Provisioning.
 
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 
 -- Seed initial test users as owner/superuser (offline operator model; zero runtime admin)
@@ -65,6 +67,7 @@ DECLARE
   v_prov_created     BOOLEAN;
   v_user_cnt_pre     INTEGER;
   v_user_cnt_post    INTEGER;
+  v_code UUID;
   v_vault_document_c     UUID;
 BEGIN
   -- Verify context.users.tokens_valid_after defaults to '-infinity' (NOT NULL)
@@ -89,11 +92,9 @@ BEGIN
   VALUES ('u7_owner1', 'Owner1 Vaulted Doc', 'Sensitive doc', ARRAY['owner'])
   RETURNING id INTO v_document_id;
 
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_document_id, '{"code":"v1:0000000000000000:SECRET-777"}'::jsonb);
+  v_code := pg_temp.field(v_document_id, 'code', 'SECRET-777');
 
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (v_document_id, 'secret.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  PERFORM vault.save_file(v_document_id, 'secret.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   -- Share document with u7_member so we can test scoped vault RLS
   INSERT INTO context.document_members (document_id, user_id, role)
@@ -171,12 +172,10 @@ BEGIN
     END;
     IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) INSERT into context.documents succeeded', v_text; END IF;
 
-    SELECT count(*) INTO v_cnt FROM vault.secrets;
-    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.secrets', v_text, v_cnt; END IF;
-    SELECT count(*) INTO v_cnt FROM vault.files;
-    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.files', v_text, v_cnt; END IF;
-    SELECT count(*) INTO v_cnt FROM vault.secret_versions;
-    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.secret_versions', v_text, v_cnt; END IF;
+    SELECT count(*) INTO v_cnt FROM vault.entries;
+    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.entries', v_text, v_cnt; END IF;
+    SELECT count(*) INTO v_cnt FROM pg_temp.files;
+    IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: invalid-GUC (%) saw % vault.file_versions', v_text, v_cnt; END IF;
   END LOOP;
 
   -- Non-existent valid UUID GUC fails closed across reads & writes (42501/user_disabled)
@@ -274,8 +273,7 @@ BEGIN
   INSERT INTO context.documents (space, title, body)
   VALUES ('u7_member_circle', 'Vaulted Circle Doc', 'Owned by vaulted user')
   RETURNING id INTO v_vault_document_c;
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_vault_document_c, '{"pin":"v1:0000000000000000:9999"}'::jsonb);
+  PERFORM pg_temp.field(v_vault_document_c, 'pin', '9999');
 
   RESET ROLE;
   SET LOCAL ROLE myctx_user;
@@ -295,16 +293,14 @@ BEGIN
   PERFORM pg_catalog.set_config('myctx.user_id', v_member_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
 
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_document_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.secrets without vault:read'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_document_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.files without vault:read'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secret_versions WHERE document_id = v_document_id;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.secret_versions without vault:read'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_document_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.entries without vault:read'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_document_id;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: scope RLS leaked vault.file_versions without vault:read'; END IF;
 
   v_blocked := FALSE;
   BEGIN
-    PERFORM vault.log_secret_read(v_document_id, 1, 'u7_owner1', ARRAY['code']);
+    PERFORM vault.log_secret_read(ARRAY[v_code]);
   EXCEPTION WHEN insufficient_privilege THEN
     GET STACKED DIAGNOSTICS v_detail = PG_EXCEPTION_DETAIL;
     v_blocked := v_detail = 'vault_access_denied';
@@ -429,10 +425,8 @@ BEGIN
   INSERT INTO context.documents (space, title, body, tags)
   VALUES ('u7_rename_src', 'Rename Vaulted Note', 'Original body before rename', ARRAY['rename'])
   RETURNING id INTO v_rename_document_id;
-  INSERT INTO vault.secrets (document_id, data)
-  VALUES (v_rename_document_id, '{"token":"v1:0000000000000000:RENAME-SECRET"}'::jsonb);
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (v_rename_document_id, 'doc.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
+  PERFORM pg_temp.field(v_rename_document_id, 'token', 'RENAME-SECRET');
+  PERFORM vault.save_file(v_rename_document_id, 'doc.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
 
   RESET ROLE;
   PERFORM pg_catalog.set_config('myctx.user_id', '', true);
@@ -480,10 +474,10 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: personal document space did not update to u7_rename_dst'; END IF;
   SELECT count(*) INTO v_cnt FROM context.document_versions WHERE document_id = v_rename_document_id AND space = 'u7_rename_dst' AND body = 'Original body before rename';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: post-rename document_versions missing or redacted'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.secrets WHERE document_id = v_rename_document_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost vault.secrets access'; END IF;
-  SELECT count(*) INTO v_cnt FROM vault.files WHERE document_id = v_rename_document_id;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost vault.files access'; END IF;
+  SELECT count(*) INTO v_cnt FROM vault.entries WHERE document_id = v_rename_document_id AND kind = 'field';
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost access to the secret field'; END IF;
+  SELECT count(*) INTO v_cnt FROM pg_temp.files WHERE document_id = v_rename_document_id;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: renamed user lost vault.file_versions access'; END IF;
   SELECT count(*) INTO v_cnt FROM context.audit_log WHERE table_name = 'context.users';
   IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: renamed user expected 2 own context.users audit rows, got %', v_cnt; END IF;
 

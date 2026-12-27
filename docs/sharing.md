@@ -121,7 +121,7 @@ Archiving a circle suspends access through it only. When a member leaves and no 
 
 ## 4. Files and secrets
 
-Files and secrets follow the parent document's permissions. Anyone who can read the document can reveal its current secret in the web console. Secret fields need [a key on the server](operations/secrets.md#enable-secrets), secret files do not. Use a separate document for a smaller audience. The console handles secret edits and historical reads.
+Files and secrets follow the parent document's permissions. Anyone who can read the document can reveal its current secret in the web console. Secret fields need [a key on the server](operations/secrets.md#enable-secrets), secret files do not. Use a separate document for a smaller audience. The console handles secret edits, the history of each field and restoring an earlier or removed value.
 
 Readers can search top-level field names and protected filenames on documents they can access. Agents also get both lists when they read the current version of a document that is not archived. Keep sensitive information out of names. Ordinary file matches and indexed page excerpts require file access. Search respects the [agent's document limits](#agent-access). Secret field values are never indexed, even after approval. They are [encrypted in the database](operations/secrets.md#what-is-encrypted).
 
@@ -143,13 +143,13 @@ Ask your assistant to open the file. Check the filename, document and assistant 
 
 When you ask for a secret field, the agent requests one top-level key with `get_secret`. Follow the approval link or open **Secrets** and choose **Review**. Check that the agent, document and field match your request. If the document was renamed since the secret was saved or shared with you, the request also shows the earlier title. An object or array includes all its nested values. Choose **Deny** to stop the request. After **Allow once**, have the agent retry with the same `id`, `key` and returned `request_id`. Each successful read is audited.
 
-**Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, changing that field or losing your last route to the document ends access. Editing another field preserves access. Deleting and recreating a field or restoring an earlier value requires a new decision. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
+**Always allow** lets the same OAuth client read that field across chats, token renewals and server restarts. This includes every device where you use the same account and client ID. Later reads omit the original `request_id`. Each read still requires a valid token and access to the document. Revoking the grant, changing that field or losing your last route to the document ends access. Editing another field preserves access. Renaming a field, deleting and recreating it, or restoring an earlier value requires a new decision. Sharing the document again requires a fresh approval. Revocation cannot erase an answer already delivered.
 
 Open **Details** to check the client ID, provider and self-reported name. Two registrations with the same reported name get separate defaults, such as **Pi** and **Pi 2**. Linked sign-ins get separate entries even when they use the same client ID. The number cannot tell you which machine sent a request.
 
 Open **Agents**, select an agent and choose **Rename** to give it a name you recognize. Names are private to your account. Renaming does not change access. **Forget** releases an unused name when the agent has no unexpired tokens, limits, requests or grants left. Its audit history stays intact.
 
-If you own a document, open its **Vault secret** panel to see who read its secrets, when, and whether they used the console or an agent. It shows the latest reads since you got access. Opening a secret file in the console is not recorded. Other owners of the document see your reads too.
+If you own a document, open its **Vault secret** panel to see who read its secrets, when, and whether they used the console or an agent. It shows the latest reads since you got access. Opening a secret file in the console counts too. Opening it again within 10 minutes is not listed again. Other owners of the document see your reads too.
 
 You can review your approvals from either direction. Neither view reveals secret values.
 
@@ -162,7 +162,7 @@ Select **One read** or **Always** to open a grant. Expand **Details** to find ot
 
 If the app cannot be identified, only **Allow once** and **Deny** are available. A client may retain values already delivered. See [the approval design](decisions/0005-secret-read-approvals.md).
 
-- MCP tools reject sharing or moving a `has_secret: true` document without `confirm_share_secret`. The same applies to inviting someone to a circle that holds such a document, or restoring it.
+- MCP tools reject sharing or moving a `has_secret: true` document without `confirm_share_secret`. The same applies to inviting someone to a circle that holds such a document, or restoring it. Removed fields and archived files do not count, except those removed while the circle was archived: its members can open them after the restore.
 - Filenames become titles on new private uploads; avoid sensitive names.
 - `vault:read` without `context:read` reaches permitted attachments, not note bodies or parent titles.
 
@@ -184,8 +184,9 @@ Typed links (`supersedes`, `part_of`, `evidence_for`) never widen access.
 
 How far back a reader can see depends on how they got access.
 
-- **Direct share:** history starts at the share; earlier drafts and old vault values stay hidden.
+- **Direct share:** history starts at the share. Earlier drafts stay hidden, and so do files and secret values that were replaced or removed before it.
 - **Circle share:** history starts when both conditions hold. The document is linked and the person is a member. Someone who joins later sees the current content and future changes.
-- **Multiple grants:** the earliest remaining access date wins. A file version that was current when access began remains available after replacement. Earlier versions cannot be downloaded or restored.
+- **Multiple grants:** the earliest remaining access date wins.
+- **Files and secret fields:** what was current when access began stays available, also after it is replaced or removed. For example, Bob gets access on Monday and the door code changes on Tuesday. Bob can still see Monday's code in the history, but not the codes before it. To keep the current value from someone, change it before you share the document.
 
 Removing a direct share blocks future reads only if the person has no other access. Check [overlapping permissions](#when-permissions-overlap) before relying on revocation. Anyone who already downloaded a copy can keep it. See [trust boundaries](architecture.md#trust-boundaries).

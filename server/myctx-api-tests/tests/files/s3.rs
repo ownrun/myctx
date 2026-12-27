@@ -38,7 +38,7 @@ use uuid::Uuid;
 /// - `StoreRegistry` permanent coexistence (`local` + `myb2` S3, `default_store = "myb2"`) and remote-only startup
 /// - Single-shot `PutObject` (MCP `upload_file` + `POST /u/{tok}`) AND multi-part encrypted upload
 ///   (`PUT /u/{tok}/raw`, 10.5 MiB with `upload_cutoff_bytes = 2 MiB`, `multipart_chunks_per_part = 5` -> R2 equal non-final parts)
-/// - `vault.files` / `vault.active_files` persist `store:myb2/v1/<uuidv7>` & exact `external_size_bytes`;
+/// - `vault.file_versions` persists `store:myb2/v1/<uuidv7>` & exact `external_size_bytes`;
 ///   Console `GET /api/content/documents/{id}` hides both `blob:sha256/*` and `store:*`
 /// - Full `GET`, interior `Range 206`, full-span `206` (`bytes=0-`), Console `?inline=1`, and zero-call `HEAD`
 ///   (`mock_s3.request_count()` delta == 0) on BOTH `/f/raw` AND Console `/api/content/files/{id}`
@@ -169,7 +169,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     assert!(!is_err, "local upload_file failed: {local_up}");
     let local_file_id = Uuid::parse_str(local_up["id"].as_str().context("missing local file id")?)?;
     let local_uri: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(local_file_id)
             .fetch_one(&env.ephemeral_admin_pool)
             .await?;
@@ -559,11 +559,11 @@ recipients = [{recipients_toml}]
     );
 
     // ------------------------------------------------------------------------
-    // 6. Verify `vault.files` / `vault.active_files` persistence & Console JSON URI hiding
+    // 6. Verify `vault.file_versions` persistence & Console JSON URI hiding
     // ------------------------------------------------------------------------
     let large_row = sqlx::query(
         "SELECT b.uri, f.size_bytes, f.checksum
-         FROM vault.active_files f JOIN vault.blobs b ON b.sha256 = f.checksum
+         FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
          WHERE f.id = $1",
     )
     .bind(large_file_id)
@@ -1053,7 +1053,7 @@ recipients = [{recipients_toml}]
     // too: it goes to a new address, and both files use it.
     let png_uri = || {
         sqlx::query_scalar::<_, String>(
-            "SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1",
+            "SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1",
         )
         .bind(png_file_id)
         .fetch_one(&owner_pool)

@@ -155,7 +155,6 @@ DECLARE
   v_actor    UUID := context.acting_person();
   v_archived TIMESTAMPTZ;
   v_document_ver INTEGER;
-  v_sec_ver  INTEGER;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     -- Canonical lock order: lock context.circles BEFORE context.documents
@@ -183,12 +182,7 @@ BEGIN
         USING ERRCODE = '23503';
     END IF;
 
-    SELECT s.version INTO v_sec_ver
-    FROM vault.secrets s
-    WHERE s.document_id = NEW.document_id;
-
     NEW.from_version        := v_document_ver;
-    NEW.from_secret_version := CASE WHEN v_sec_ver IS NOT NULL THEN v_sec_ver + 1 ELSE 1 END;
     NEW.added_by            := v_actor;
     NEW.added_at            := now();
     RETURN NEW;
@@ -197,7 +191,6 @@ BEGIN
   NEW.document_id             := OLD.document_id;
   NEW.circle              := OLD.circle;
   NEW.from_version        := OLD.from_version;
-  NEW.from_secret_version := OLD.from_secret_version;
   NEW.added_by            := OLD.added_by;
   NEW.added_at            := OLD.added_at;
   RETURN NEW;
@@ -212,7 +205,6 @@ DECLARE
   v_caller_id    UUID := context.acting_user_id();
   v_actor        UUID := context.acting_person();
   v_document_ver     INTEGER;
-  v_sec_ver      INTEGER;
   v_other_owners INTEGER;
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -231,12 +223,7 @@ BEGIN
         USING ERRCODE = '23503';
     END IF;
 
-    SELECT s.version INTO v_sec_ver
-    FROM vault.secrets s
-    WHERE s.document_id = NEW.document_id;
-
     NEW.from_version        := v_document_ver;
-    NEW.from_secret_version := CASE WHEN v_sec_ver IS NOT NULL THEN v_sec_ver + 1 ELSE 1 END;
     NEW.added_by            := v_actor;
     NEW.added_at            := now();
     RETURN NEW;
@@ -246,7 +233,6 @@ BEGIN
     NEW.document_id             := OLD.document_id;
     NEW.user_id             := OLD.user_id;
     NEW.from_version        := OLD.from_version;
-    NEW.from_secret_version := OLD.from_secret_version;
     NEW.added_by            := OLD.added_by;
     NEW.added_at            := OLD.added_at;
 

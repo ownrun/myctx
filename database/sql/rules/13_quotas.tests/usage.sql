@@ -1,4 +1,5 @@
 BEGIN;
+\ir ../../helpers/files.sql
 \ir ../../helpers/blob.sql
 INSERT INTO context.users (username, display_name, enabled)
 VALUES ('quota_alice', 'Alice', true), ('quota_bob', 'Bob', true);
@@ -35,13 +36,13 @@ BEGIN
   -- attachment must leave no parent, first attachment, audit or quota rows.
   BEGIN
     INSERT INTO context.documents(space,title) VALUES ('quota_alice','tmp') RETURNING id INTO doc;
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES (doc,'a.txt','text/plain',pg_temp.blob('abc'));
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES (doc,'b.txt','text/plain',pg_temp.blob('de'));
+    PERFORM vault.save_file(doc, 'a.txt', 'text/plain', pg_temp.blob('abc'));
+    PERFORM vault.save_file(doc, 'b.txt', 'text/plain', pg_temp.blob('de'));
     RAISE EXCEPTION 'Over-limit import succeeded';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   RESET ROLE;
   IF EXISTS (SELECT FROM context.documents WHERE id = doc)
-     OR EXISTS (SELECT FROM vault.files WHERE document_id = doc)
+     OR EXISTS (SELECT FROM pg_temp.files WHERE document_id = doc)
      OR EXISTS (SELECT FROM context.audit_log WHERE document_id = doc)
      OR EXISTS (SELECT FROM context.quota_objects WHERE user_id = alice)
      OR EXISTS (SELECT FROM context.quota_usage WHERE user_id = alice) THEN
@@ -58,23 +59,21 @@ BEGIN
     RAISE EXCEPTION 'Exceeded document cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 4 THEN RAISE EXCEPTION 'Missing override'; END IF;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    VALUES (doc,'a.txt','text/plain',pg_temp.blob(decode('61626364','hex'))) RETURNING id INTO f;
+  f := vault.save_file(doc, 'a.txt', 'text/plain', pg_temp.blob(decode('61626364','hex')));
   -- Failed replacement must roll back both the archive and the new charge.
   BEGIN
-    UPDATE vault.files SET archived_at=now() WHERE id=f;
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES (doc,'new.txt','text/plain',pg_temp.blob('x'));
+    PERFORM vault.save_file(doc, 'new.txt', 'text/plain', pg_temp.blob('x'), p_replaces => f);
     RAISE EXCEPTION 'Replacement bypassed quota';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
-  IF NOT EXISTS (SELECT FROM vault.files WHERE id=f AND archived_at IS NULL) THEN
+  IF NOT EXISTS (SELECT FROM pg_temp.files WHERE id=f AND archived_at IS NULL) THEN
     RAISE EXCEPTION 'Failed replacement archived original';
   END IF;
-  UPDATE vault.files SET archived_at=now() WHERE id=f;
+  UPDATE vault.entries SET archived_at=now() WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = f);
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 0 THEN RAISE EXCEPTION 'Archive released retained bytes'; END IF;
   BEGIN
     -- The same contents cost each file its full size.
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-      SELECT doc,'b.txt','text/plain',checksum FROM vault.files WHERE id=f;
+    PERFORM vault.save_file(doc, 'b.txt', 'text/plain', checksum)
+    FROM pg_temp.files WHERE id=f;
     RAISE EXCEPTION 'Shared contents exceeded cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   PERFORM context.reserve_embedding_bytes(7,doc);
@@ -101,7 +100,7 @@ BEGIN
   -- Failed content check must have rolled back the document count.
   INSERT INTO context.documents(space,title) VALUES ('quota_bob','abc') RETURNING id INTO doc;
   PERFORM vault.add_blob(repeat('b',64),3,'blob:sha256/'||repeat('b',64));
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES (doc,'c.txt','text/plain',repeat('b',64));
+  PERFORM vault.save_file(doc, 'c.txt', 'text/plain', repeat('b',64));
   IF (SELECT file_bytes FROM context.upload_budget(false,NULL)) <> 0 THEN RAISE EXCEPTION 'Stored bytes unaccounted'; END IF;
   PERFORM set_config('myctx.quotas','{"per_user":{"content_bytes":0}}',true);
   UPDATE context.documents SET title='a' WHERE id=doc;
@@ -117,7 +116,7 @@ BEGIN
     OR (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='embedding_bytes') IS DISTINCT FROM 10 THEN
     RAISE EXCEPTION 'Rollback or shrink left incorrect server totals';
   END IF;
-  DELETE FROM vault.files WHERE id = f;
+  DELETE FROM vault.file_versions WHERE id = f;
   IF (SELECT used FROM context.quota_usage WHERE user_id IS NULL AND resource='file_bytes') IS DISTINCT FROM 3
      OR EXISTS (SELECT FROM context.quota_objects WHERE object_id=f) THEN
     RAISE EXCEPTION 'Physical deletion did not release file usage';
@@ -174,7 +173,7 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   PERFORM context.reserve_embedding_bytes(1,NULL);
   BEGIN
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum) VALUES (doc,'a.txt','text/plain',pg_temp.blob('x'));
+    PERFORM vault.save_file(doc, 'a.txt', 'text/plain', pg_temp.blob('x'));
     RAISE EXCEPTION 'An upload bypassed the uploader cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
   RESET ROLE;
@@ -190,8 +189,7 @@ SELECT
   set_config('myctx.scopes', 'console:full', true);
 SET LOCAL ROLE myctx_user;
 INSERT INTO context.documents (space, title, body) VALUES ('quota_first', 'A', 'abc') RETURNING id AS quota_doc \gset
-INSERT INTO vault.files (document_id, filename, mime_type, checksum) VALUES
-  (:'quota_doc', 'file.txt', 'text/plain', pg_temp.blob('hello'));
+SELECT vault.save_file(:'quota_doc', 'file.txt', 'text/plain', pg_temp.blob('hello'));
 RESET ROLE;
 UPDATE context.users SET username = 'quota_original'
 WHERE username = 'quota_first';
@@ -220,14 +218,13 @@ DECLARE
 BEGIN
   PERFORM set_config('myctx.user_id', alice::text, true), set_config('myctx.scopes', 'console:full', true);
   INSERT INTO context.documents (space, title) VALUES ('quota_alice', 'Old') RETURNING id INTO doc;
-  INSERT INTO vault.files (document_id, filename, mime_type, checksum)
-  VALUES (doc, 'old.pdf', 'application/pdf', repeat('e', 64));
+  PERFORM vault.save_file(doc, 'old.pdf', 'application/pdf', repeat('e', 64));
   PERFORM set_config('myctx.user_id', '', true);
-  UPDATE vault.files SET size_bytes = 9 WHERE document_id = doc;
+  UPDATE vault.file_versions SET size_bytes = 9;
   IF (SELECT used FROM context.quota_usage WHERE user_id = alice AND resource = 'file_bytes') IS DISTINCT FROM 9 THEN
     RAISE EXCEPTION 'the size is not charged to the person who added the file';
   END IF;
-  DELETE FROM vault.files WHERE document_id = doc;
+  DELETE FROM vault.file_versions;
   IF (SELECT used FROM context.quota_usage WHERE user_id = alice AND resource = 'file_bytes') IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'deleting the file left usage behind';
   END IF;

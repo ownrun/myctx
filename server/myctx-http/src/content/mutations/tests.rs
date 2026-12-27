@@ -64,191 +64,111 @@ fn content_mutation_validation_and_access_level_mapping() -> anyhow::Result<()> 
 
 #[test]
 fn secret_reveal_validation_and_debug_redaction() -> Result<(), Box<dyn std::error::Error>> {
-    let (ver, reason) = parse_secret_reveal_body(&Bytes::new())?;
-    assert_eq!(ver, None);
+    let (entry, reason) = parse_secret_reveal_body(&Bytes::new())?;
+    assert_eq!(entry, None);
     assert_eq!(reason, "Revealed secret in web console");
 
-    let (ver2, reason2) = parse_secret_reveal_body(&Bytes::from_static(b"{}"))?;
-    assert_eq!(ver2, None);
-    assert_eq!(reason2, "Revealed secret in web console");
+    let (entry, reason) = parse_secret_reveal_body(&Bytes::from_static(b"{}"))?;
+    assert_eq!(entry, None);
+    assert_eq!(reason, "Revealed secret in web console");
 
-    let (ver3, reason3) = parse_secret_reveal_body(&Bytes::from_static(
-        br#"{"version": 2, "reason": "Check passport number"}"#,
-    ))?;
-    assert_eq!(ver3, Some(2));
-    assert_eq!(reason3, "Check passport number");
+    let id = FieldVersionUuid::now_v7();
+    let body = serde_json::json!({ "version_id": id, "reason": "Check passport number" });
+    let (entry, reason) = parse_secret_reveal_body(&body.to_string().into())?;
+    assert_eq!(entry, Some(id));
+    assert_eq!(reason, "Check passport number");
 
-    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"version": 0}"#)).is_err());
-    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"version": -1}"#)).is_err());
-    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"extra": true}"#)).is_err());
-    assert!(parse_secret_reveal_body(&Bytes::from_static(br#"{"reason": "bad\nline"}"#)).is_err());
-
-    let sample = SecretRevealResponse {
-        document_id: DocumentUuid::now_v7(),
-        space: myctx_types::SpaceName::try_new("alice")?,
-        version: 1,
-        latest_version: 1,
-        is_historical: false,
-        updated_by: "alice".to_string(),
-        updated_at: "2026-12-14T00:00:00Z".parse()?,
-        data: serde_json::json!({"ssn": "123-45-6789"}),
-    };
-    let dbg = format!("{sample:?}");
-    assert!(!dbg.contains("123-45-6789"));
-    assert!(!dbg.contains("ssn"));
-    assert!(dbg.contains("[REDACTED]"));
+    [
+        r#"{"version_id": 0}"#,
+        r#"{"version_id": "00000000-0000-0000-0000-000000000000"}"#,
+        r#"{"extra": true}"#,
+        r#"{"reason": "bad\nline"}"#,
+    ]
+    .into_iter()
+    .for_each(|bad| {
+        assert!(parse_secret_reveal_body(&Bytes::from_static(bad.as_bytes())).is_err())
+    });
     Ok(())
+}
+
+fn put_request(fields: serde_json::Value) -> serde_json::Result<PutSecretRequest> {
+    serde_json::from_value(serde_json::json!({ "fields": fields }))
+}
+
+fn accepted(fields: serde_json::Value) -> bool {
+    put_request(fields).is_ok_and(|req| validate_put_secret_payload(req).is_ok())
 }
 
 #[test]
 fn put_secret_request_validation_and_debug_redaction() -> anyhow::Result<()> {
-    let req = PutSecretRequest {
-        data: serde_json::json!({
-            "  passport_number  ": "AB1234567",
-            "pin": 9876,
-            "active": true,
-            "note": null,
-        }),
-        expected_version: Some(0),
-        reason: None,
-    };
+    let (old, gone) = (FieldVersionUuid::now_v7(), FieldVersionUuid::now_v7());
+    let req: PutSecretRequest = serde_json::from_value(serde_json::json!({
+        "fields": [
+            { "name": "passport_number", "value": "AB1234567", "replaces": old },
+            { "name": "pin", "value": 9876 },
+        ],
+        "remove": [gone],
+    }))?;
 
-    // Custom Debug must NEVER leak secret keys or values.
+    // Custom Debug must NEVER leak secret names or values.
     let dbg = format!("{req:?}");
-    assert!(!dbg.contains("AB1234567"));
-    assert!(!dbg.contains("passport_number"));
-    assert!(!dbg.contains("9876"));
+    ["AB1234567", "passport_number", "9876"]
+        .into_iter()
+        .for_each(|secret| assert!(!dbg.contains(secret)));
     assert!(dbg.contains("[REDACTED]"));
-    assert!(dbg.contains("expected_version: Some(0)"));
 
-    // Valid normalization & default reason.
-    let (normalized, exp_ver, reason) = validate_put_secret_payload(&req)?;
-    assert_eq!(exp_ver, Some(0));
+    let (changes, remove, reason) = validate_put_secret_payload(req)?;
     assert_eq!(reason, "Updated secret in web console");
-    assert_eq!(normalized["passport_number"], "AB1234567");
-    assert_eq!(normalized["pin"], 9876);
-    assert_eq!(normalized["active"], true);
-    assert!(normalized["note"].is_null());
-
-    // Reject unknown fields via deny_unknown_fields.
-    assert!(
-        serde_json::from_str::<PutSecretRequest>(
-            r#"{"data":{"a":"b"},"expected_version":1,"extra":true}"#
-        )
-        .is_err()
+    assert_eq!(remove, [gone]);
+    assert_eq!(changes[0].name.as_str(), "passport_number");
+    assert_eq!(changes[0].replaces, Some(old));
+    assert_eq!(
+        (&changes[1].value, changes[1].replaces),
+        (&9876.into(), None)
     );
 
-    // Reject non-object data and empty object.
-    [
-        serde_json::json!([]),
-        serde_json::json!("secret"),
-        serde_json::json!(123),
-        serde_json::json!(null),
-        serde_json::json!({}),
-    ]
-    .into_iter()
-    .for_each(|bad_data| {
-        let bad = PutSecretRequest {
-            data: bad_data,
-            expected_version: None,
-            reason: None,
-        };
-        assert!(validate_put_secret_payload(&bad).is_err());
-    });
-
-    // Key length & char checks: 128 accepted, 129 rejected, blank/control/duplicate rejected.
-    let ok_key = "a".repeat(128);
-    let mut m_ok = serde_json::Map::new();
-    m_ok.insert(ok_key, serde_json::json!("ok"));
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::Value::Object(m_ok),
-            expected_version: None,
-            reason: None,
-        })
-        .is_ok()
-    );
+    // A field can also be only removed, but a request must change something.
+    let only_remove = serde_json::json!({ "remove": [gone] });
+    assert!(validate_put_secret_payload(serde_json::from_value(only_remove)?).is_ok());
+    assert!(!accepted(serde_json::json!([])));
 
     [
-        "   ".to_string(),
-        "a".repeat(129),
-        "bad\nkey".to_string(),
-        "bad\0key".to_string(),
-        "bad\tkey".to_string(),
+        serde_json::json!({ "fields": [], "extra": true }),
+        serde_json::json!({ "remove": [gone], "reason": "bad\nreason" }),
+        serde_json::json!({ "data": { "pin": "1" } }),
     ]
     .into_iter()
-    .for_each(|bad_key| {
-        let mut m = serde_json::Map::new();
-        m.insert(bad_key, serde_json::json!("val"));
-        assert!(
-            validate_put_secret_payload(&PutSecretRequest {
-                data: serde_json::Value::Object(m),
-                expected_version: None,
-                reason: None,
-            })
-            .is_err()
-        );
+    .for_each(|bad| assert!(serde_json::from_value::<PutSecretRequest>(bad).is_err()));
+
+    // Names.
+    assert!(accepted(
+        serde_json::json!([{ "name": "a".repeat(128), "value": "v" }])
+    ));
+    ["   ", &"a".repeat(129), "bad\nkey", "bad\0key", "bad\tkey"]
+        .into_iter()
+        .for_each(|name| {
+            assert!(!accepted(
+                serde_json::json!([{ "name": name, "value": "v" }])
+            ));
+        });
+
+    // The same field twice, by its name or by its version.
+    assert!(!accepted(serde_json::json!([
+        { "name": "pin", "value": "1" }, { "name": "pin", "value": "2" },
+    ])));
+    let twice = serde_json::json!({
+        "fields": [{ "name": "pin", "value": "1", "replaces": old }], "remove": [old],
     });
+    assert!(validate_put_secret_payload(serde_json::from_value(twice)?).is_err());
 
-    // Duplicate key after trimming rejected.
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::json!({"ssn": "1", " ssn ": "2"}),
-            expected_version: None,
-            reason: None,
-        })
-        .is_err()
-    );
-
-    // NUL byte inside value rejected.
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::json!({"ssn": "123\x00456"}),
-            expected_version: None,
-            reason: None,
-        })
-        .is_err()
-    );
-
-    // Serialized payload size boundary: <= 65_536 bytes ok, > 65_536 rejected.
-    let overhead = r#"{"k":""}"#.len();
-    let at_limit = "x".repeat(MAX_SECRET_DATA_BYTES - overhead);
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::json!({"k": at_limit}),
-            expected_version: None,
-            reason: None,
-        })
-        .is_ok()
-    );
-    let over_limit = "x".repeat(MAX_SECRET_DATA_BYTES - overhead + 1);
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::json!({"k": over_limit}),
-            expected_version: None,
-            reason: None,
-        })
-        .is_err()
-    );
-
-    // Negative expected_version and control-char reason rejected.
-    assert!(
-        validate_put_secret_payload(&PutSecretRequest {
-            data: serde_json::json!({"k": "v"}),
-            expected_version: Some(-1),
-            reason: None,
-        })
-        .is_err()
-    );
-    assert!(
-        serde_json::from_value::<PutSecretRequest>(serde_json::json!({
-            "data": {"k": "v"},
-            "expected_version": 1,
-            "reason": "bad\nreason"
-        }))
-        .is_err()
-    );
-
+    // Values.
+    assert!(!accepted(
+        serde_json::json!([{ "name": "pin", "value": "1\u{0}2" }])
+    ));
+    let overhead = r#"k"""#.len();
+    let sized = |bytes: usize| serde_json::json!([{ "name": "k", "value": "x".repeat(bytes) }]);
+    assert!(accepted(sized(MAX_SECRET_DATA_BYTES - overhead)));
+    assert!(!accepted(sized(MAX_SECRET_DATA_BYTES - overhead + 1)));
     Ok(())
 }
 

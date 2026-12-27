@@ -1,5 +1,6 @@
 -- Derived terms must follow edits, grants and file protection in the same transaction.
 BEGIN;
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 \ir ../../helpers/search_targets.sql
 INSERT INTO context.users (username) VALUES ('term_owner'), ('term_reader');
@@ -14,8 +15,7 @@ BEGIN
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',owner_id::text,true);
     INSERT INTO context.documents(space,title) VALUES ('term_owner','Café notes') RETURNING id INTO doc;
-    INSERT INTO vault.files(document_id,filename,description,mime_type,checksum)
-        VALUES (doc,'Résumé.txt','Café notes','text/plain',pg_temp.blob('test')) RETURNING id INTO attachment;
+    attachment := vault.save_file(doc, 'Résumé.txt', 'text/plain', pg_temp.blob('test'), p_description => 'Café notes');
     IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc
                    AND normalized='cafe notes' AND words @@ to_tsquery('simple','cafe & notes'))
        OR NOT EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1) WHERE file_id=attachment)
@@ -23,7 +23,8 @@ BEGIN
         RAISE EXCEPTION 'missing normalized terms';
     END IF;
     UPDATE context.documents SET title='Other title' WHERE id=doc;
-    UPDATE vault.files SET filename='other.txt',description='Revised summary' WHERE id=attachment;
+    attachment := vault.save_file(doc,'other.txt','text/plain',pg_temp.blob('test'),p_description=>'Revised summary',
+        p_replaces=>attachment);
     IF NOT EXISTS (SELECT FROM context.title_terms WHERE document_id=doc AND normalized='other title')
        OR EXISTS (SELECT FROM pg_temp.search_targets('resume',false,1))
        OR EXISTS (SELECT FROM pg_temp.search_targets('cafe',false,1))
@@ -44,7 +45,7 @@ BEGIN
         RAISE EXCEPTION 'terms remained visible after revocation';
     END IF;
     PERFORM set_config('myctx.user_id',owner_id::text,true);
-    UPDATE vault.files SET is_secret=true WHERE id=attachment;
+    UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = attachment);
     IF EXISTS (SELECT FROM vault.file_terms WHERE file_id=attachment)
        OR EXISTS (SELECT FROM pg_temp.search_targets('summary',true,1))
        OR NOT EXISTS (SELECT FROM pg_temp.search_targets('other',true,1)
@@ -60,26 +61,25 @@ SELECT context.search_set_languages(ARRAY['english']::regconfig[]);
 DO $$
 DECLARE
     doc uuid;
-    kept tid;
     found text;
 BEGIN
     SET LOCAL ROLE myctx_user;
     SET LOCAL myctx.scopes='console:full';
     PERFORM set_config('myctx.user_id',context.resolve_user_id('term_owner')::text,true);
     INSERT INTO context.documents(space,title) VALUES ('term_owner','Garage') RETURNING id INTO doc;
-    INSERT INTO vault.secrets(document_id,data) VALUES (doc,jsonb_build_object('door_codes','v1:0000000000000000:1','spare','v1:0000000000000000:2',repeat('long ',2000),'v1:0000000000000000:3'));
+    PERFORM pg_temp.field(doc,'door_codes','1'), pg_temp.field(doc,'spare','2'), pg_temp.field(doc,repeat('x',64),'3');
     BEGIN
         PERFORM FROM vault.field_terms;
         RAISE EXCEPTION 'a server role can read the field terms';
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
     RESET ROLE;
-    SELECT ctid INTO STRICT kept FROM vault.field_terms WHERE document_id=doc AND name='door_codes';
     SET LOCAL ROLE myctx_user;
-    UPDATE vault.secrets SET data='{"door_codes":"v1:0000000000000000:changed","gate_pin":"v1:0000000000000000:4"}' WHERE document_id=doc;
+    PERFORM pg_temp.field(doc,'door_codes','changed'), pg_temp.field(doc,'gate_pin','4');
+    UPDATE vault.entries SET archived_at=now() WHERE document_id=doc AND name NOT IN ('door_codes','gate_pin') AND archived_at IS NULL;
     RESET ROLE;
-    IF (SELECT array_agg(name ORDER BY name) FROM vault.field_terms WHERE document_id=doc) IS DISTINCT FROM '{door_codes,gate_pin}'
-       OR NOT EXISTS (SELECT FROM vault.field_terms WHERE ctid=kept AND document_id=doc AND name='door_codes') THEN
+    IF (SELECT array_agg(e.name ORDER BY e.name) FROM vault.entries e JOIN vault.field_terms t ON t.entry_id=e.id
+        WHERE e.document_id=doc AND e.archived_at IS NULL) IS DISTINCT FROM '{door_codes,gate_pin}' THEN
         RAISE EXCEPTION 'field terms do not match the saved names';
     END IF;
     SET LOCAL ROLE myctx_user;
@@ -99,8 +99,9 @@ BEGIN
         RAISE EXCEPTION 'a language change did not rebuild the names and titles';
     END IF;
     RESET ROLE;
-    DELETE FROM vault.secrets WHERE document_id=doc;
-    IF EXISTS (SELECT FROM vault.field_terms WHERE document_id=doc) THEN RAISE EXCEPTION 'terms outlived the secret'; END IF;
+    DELETE FROM vault.field_versions;
+    DELETE FROM vault.entries WHERE document_id=doc;
+    IF EXISTS (SELECT FROM vault.field_terms) THEN RAISE EXCEPTION 'terms outlived the secret'; END IF;
 END;
 $$;
 ROLLBACK;

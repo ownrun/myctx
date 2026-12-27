@@ -22,7 +22,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         )
         .await?;
     let id = json_str(&saved, "id")?;
-    for name in ["active.txt", "archived.txt"] {
+    for name in ["active.txt", "archived.txt", "replaced.txt"] {
         env.tool_ok(&jwt, "upload_file", json!({
             "document_id":id, "filename":name, "content_text":name, "reason":"seed referenced file"
         })).await?;
@@ -49,6 +49,18 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     assert_eq!(result["id"], archived["id"]);
     assert_eq!(result["archived"], true);
     assert_eq!(result["changed"], true);
+
+    let replaced = find("replaced.txt")?;
+    let replaced_blob_hex = json_str(replaced, "checksum")?;
+    env.tool_ok(
+        &jwt,
+        "upload_file",
+        json!({
+            "document_id":id, "filename":"new.txt", "content_text":"new",
+            "replace_file_id":replaced["id"], "reason":"replace a file"
+        }),
+    )
+    .await?;
 
     // Plant an unreferenced orphan blob on disk with a backdated 48h-old mtime
     let orphan_hex = "deadbeef".repeat(8);
@@ -123,6 +135,10 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         blob_path(archived_blob_hex).exists(),
         "soft-archived referenced blob must be preserved"
     );
+    assert!(
+        blob_path(replaced_blob_hex).exists(),
+        "the contents of an earlier version must be preserved"
+    );
 
     // Move contents that an older version kept in the database into the store. The size of the
     // file was not known.
@@ -131,14 +147,11 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
         .bind(&old)
         .execute(&owner)
         .await?;
-    sqlx::query(
-        "INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-         VALUES ($1,'old.txt','text/plain',$2)",
-    )
-    .bind(json_uuid(&saved, "id")?)
-    .bind(&old)
-    .execute(&env.ephemeral_admin_pool)
-    .await?;
+    sqlx::query("SELECT vault.save_file($1, 'old.txt', 'text/plain', $2)")
+        .bind(json_uuid(&saved, "id")?)
+        .bind(&old)
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
     let registry = Arc::new(StoreRegistry::open_from_config(&env.config).await?);
     let options = MigrateBlobsOptions::new(
         StoreName::parse_strict("database")?,
@@ -157,7 +170,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 /// The size recorded on the file with these contents.
 pub async fn file_size(owner: &PgPool, sha256: &str) -> Result<Option<i64>> {
     Ok(
-        sqlx::query_scalar("SELECT size_bytes FROM vault.files WHERE blob_sha256 = $1")
+        sqlx::query_scalar("SELECT size_bytes FROM vault.file_versions WHERE checksum = $1")
             .bind(sha256)
             .fetch_one(owner)
             .await?,

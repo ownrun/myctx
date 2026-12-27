@@ -603,7 +603,7 @@ mod tests {
             updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
             has_secret: false,
-            secret_version: None,
+            secret_fields: Vec::new(),
             can_reveal_secret: false,
             can_manage_secret: false,
             my_access: myctx_wire::content::AclRole::Owner,

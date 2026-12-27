@@ -72,7 +72,7 @@ async fn circle_with_secret_asks_before_opening(
         )
         .await?;
     let id = json_str(&document, "id")?;
-    bob.put_secret(id, 0, json!({ "code": "FLOW15-LOCKER" }))
+    bob.put_secret(id, json!({ "code": "FLOW15-LOCKER" }))
         .await?;
     bob.post_status(
         &format!("/api/content/documents/{id}/circles"),
@@ -519,7 +519,6 @@ async fn run_flow_15b_document_access(
     alice
         .put_secret(
             &sec_document_id,
-            0,
             json!({"passport_number":"FLOW15-SECRET-9999"}),
         )
         .await?;
@@ -885,7 +884,7 @@ async fn run_flow_15c_secret_reveal(
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(kid_reveal["data"]["passport_number"], "FLOW15-SECRET-9999");
+    assert_eq!(kid_reveal["fields"][0]["value"], "FLOW15-SECRET-9999");
 
     // 4. Vault-enabled owner (Alice) reveals current secret -> 200 OK + security headers + audited READ row
     let reveal_resp = alice
@@ -920,10 +919,10 @@ async fn run_flow_15c_secret_reveal(
     );
     let reveal_json: Value = reveal_resp.json().await?;
     assert_eq!(reveal_json["document_id"], sec_document_id);
-    assert_eq!(reveal_json["version"], 1);
-    assert_eq!(reveal_json["latest_version"], 1);
-    assert_eq!(reveal_json["is_historical"], false);
-    assert_eq!(reveal_json["data"]["passport_number"], "FLOW15-SECRET-9999");
+    let revealed = &reveal_json["fields"][0];
+    assert_eq!(revealed["name"], "passport_number");
+    assert_eq!(revealed["value"], "FLOW15-SECRET-9999");
+    assert_eq!(revealed["created_by"], env.alice_role);
 
     let sec_uuid = Uuid::parse_str(sec_document_id)?;
     let audit_row = sqlx::query(
@@ -932,7 +931,7 @@ async fn run_flow_15c_secret_reveal(
                 COALESCE(new_data::text, '') AS new_txt
          FROM context.audit_log
          WHERE document_id = $1::uuid
-           AND table_name = 'vault.secrets'
+           AND table_name = 'vault.entries'
            AND action = 'READ'
            AND actor_app = $2
          ORDER BY id DESC
@@ -965,21 +964,17 @@ async fn run_flow_15c_secret_reveal(
     alice
         .put_secret(
             sec_document_id,
-            1,
             json!({"passport_number":"FLOW15-SECRET-V2"}),
         )
         .await?;
     let hist_json = alice
         .post_json(
             &reveal_path,
-            json!({ "version": 1, "reason": "inspect v1 historical secret" }),
+            json!({ "version_id": revealed["id"], "reason": "inspect the earlier value" }),
             StatusCode::OK,
         )
         .await?;
-    assert_eq!(hist_json["version"], 1);
-    assert_eq!(hist_json["latest_version"], 2);
-    assert_eq!(hist_json["is_historical"], true);
-    assert_eq!(hist_json["data"]["passport_number"], "FLOW15-SECRET-9999");
+    assert_eq!(hist_json["fields"], json!([revealed]));
 
     Ok(())
 }
@@ -1005,7 +1000,8 @@ async fn run_flow_15d_secret_manage_and_space_move(
     assert!(!alice_detail_txt.contains("passport_number"));
     let alice_detail: Value = serde_json::from_str(&alice_detail_txt)?;
     assert_eq!(alice_detail["has_secret"], true);
-    assert_eq!(alice_detail["secret_version"], 2);
+    let current = &alice_detail["secret_fields"];
+    assert_eq!(json_arr(&alice_detail, "secret_fields")?.len(), 1);
     assert_eq!(alice_detail["can_reveal_secret"], true);
     assert_eq!(alice_detail["can_manage_secret"], true);
 
@@ -1013,7 +1009,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .get_json(&format!("/api/content/documents/{sec_document_id}"))
         .await?;
     assert_eq!(kid_detail["has_secret"], true);
-    assert_eq!(kid_detail["secret_version"], 2);
+    assert_eq!(&kid_detail["secret_fields"], current);
     assert_eq!(kid_detail["can_reveal_secret"], true);
     assert_eq!(kid_detail["can_manage_secret"], false);
 
@@ -1034,22 +1030,20 @@ async fn run_flow_15d_secret_manage_and_space_move(
     );
     let ver_txt = ver_resp.text().await?;
     assert!(!ver_txt.contains("FLOW15-SECRET"));
-    assert!(!ver_txt.contains("passport_number"));
-    let ver_json: Value = serde_json::from_str(&ver_txt)?;
-    assert_eq!(ver_json["document_id"], sec_document_id);
-    assert_eq!(ver_json["latest_version"], 2);
-    let versions = json_arr(&ver_json, "versions")?;
-    assert_eq!(versions.len(), 2);
-    assert_eq!(versions[0]["version"], 2);
-    assert_eq!(versions[1]["version"], 1);
-    assert!(versions[0].get("data").is_none());
+    let versions: Value = serde_json::from_str(&ver_txt)?;
+    assert_eq!(versions.as_array().context("versions")?.len(), 2);
+    assert_eq!(versions[0]["name"], "passport_number");
+    assert_eq!(versions[0]["state"], "current");
+    assert_eq!(versions[0]["id"], current[0]);
+    assert_eq!(versions[1]["state"], "replaced");
+    assert!(versions[0].get("value").is_none());
 
     let kid_ver = kid
         .get_json(&format!(
             "/api/content/documents/{sec_document_id}/secret/versions"
         ))
         .await?;
-    assert_eq!(kid_ver["document_id"], sec_document_id);
+    assert_eq!(kid_ver, versions);
 
     alice
         .get_status(
@@ -1079,13 +1073,12 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .get_json(&format!("/api/content/documents/{document_id}"))
         .await?;
     assert_eq!(empty_detail["has_secret"], false);
-    assert!(empty_detail["secret_version"].is_null());
+    assert_eq!(empty_detail["secret_fields"], json!([]));
     assert_eq!(empty_detail["can_reveal_secret"], false);
     assert_eq!(empty_detail["can_manage_secret"], true);
 
     let empty_vers = alice.get_json(&format!("{secret_path}/versions")).await?;
-    assert!(empty_vers["latest_version"].is_null());
-    assert_eq!(json_arr(&empty_vers, "versions")?.len(), 0);
+    assert_eq!(empty_vers, json!([]));
 
     // CSRF guard on PUT /secret
     assert_eq!(
@@ -1094,7 +1087,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
             &secret_path,
             Some(&alice.cookie),
             None,
-            Some(json!({ "data": { "api_key": "TOP-SECRET-123" } })),
+            Some(json!({ "fields": [{ "name": "api_key", "value": "TOP-SECRET-123" }] })),
         )
         .await?
         .status(),
@@ -1102,12 +1095,13 @@ async fn run_flow_15d_secret_manage_and_space_move(
     );
 
     // Encryption adds to every field, so many small ones reach the limit of the database first.
-    let many_fields: serde_json::Map<_, _> =
-        (0..2000).map(|i| (format!("k{i}"), json!("v"))).collect();
+    let many_fields: Vec<_> = (0..2000)
+        .map(|i| json!({ "name": format!("k{i}"), "value": "v" }))
+        .collect();
     let too_large = alice
         .put_status(
             &secret_path,
-            json!({ "data": many_fields, "expected_version": 0 }),
+            json!({ "fields": many_fields }),
             StatusCode::BAD_REQUEST,
         )
         .await?
@@ -1115,13 +1109,50 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .await?;
     assert!(too_large.contains("secret is too large"), "{too_large}");
 
-    // Create secret with expected_version: 0
+    // Only the size after the save counts, also when one field grows before another gets shorter.
+    let long = "v".repeat(40_000);
+    let sizes = env
+        .tool_ok(
+            &env.alice_jwt()?,
+            "save_document",
+            json!({"title": "Long values", "reason": "test the size limit"}),
+        )
+        .await?;
+    let sizes = format!("/api/content/documents/{}/secret", json_str(&sizes, "id")?);
+    alice
+        .put_status(
+            &sizes,
+            json!({ "fields": [{ "name": "a", "value": "v" }, { "name": "z", "value": long }] }),
+            StatusCode::OK,
+        )
+        .await?;
+    let saved = alice.get_json(&format!("{sizes}/versions")).await?;
+    let version = |name: &str| {
+        saved
+            .as_array()
+            .and_then(|versions| versions.iter().find(|version| version["name"] == name))
+            .map(|version| version["id"].clone())
+    };
+    alice
+        .put_status(
+            &sizes,
+            json!({ "fields": [
+                { "name": "a", "value": long, "replaces": version("a") },
+                { "name": "z", "value": "v", "replaces": version("z") },
+            ] }),
+            StatusCode::OK,
+        )
+        .await?;
+
+    // Create two new fields
     let put_v1 = alice
         .put_status(
             &secret_path,
             json!({
-                "data": { "api_key": "TOP-SECRET-123", "retries": 3 },
-                "expected_version": 0,
+                "fields": [
+                    { "name": "api_key", "value": "TOP-SECRET-123" },
+                    { "name": "retries", "value": 3 },
+                ],
                 "reason": "initial web console secret"
             }),
             StatusCode::OK,
@@ -1145,34 +1176,55 @@ async fn run_flow_15d_secret_manage_and_space_move(
     let put_v1_txt = put_v1.text().await?;
     assert!(!put_v1_txt.contains("TOP-SECRET-123"));
     assert!(!put_v1_txt.contains("api_key"));
-    let put_v1_json: Value = serde_json::from_str(&put_v1_txt)?;
-    assert_eq!(put_v1_json["document_id"], document_id);
-    assert_eq!(put_v1_json["version"], 1);
-    assert_eq!(put_v1_json["updated_by"], env.alice_role);
 
+    // A new value names the version it replaces. The old value stays in the history.
+    let created = alice.get_json(&format!("{secret_path}/versions")).await?;
+    assert_eq!(
+        (&created[0]["name"], &created[1]["name"]),
+        (&json!("api_key"), &json!("retries"))
+    );
+    let (api_key, retries) = (&created[0]["id"], &created[1]["id"]);
+    let rotate = json!({
+        "fields": [{ "name": "api_key", "value": "ROTATED-SECRET-456", "replaces": api_key }],
+        "reason": "rotate web console secret"
+    });
     alice
-        .expect_err(
-            Method::PUT,
-            &secret_path,
-            Some(json!({ "data": { "api_key": "STALE-WRITE" }, "expected_version": 0 })),
-            StatusCode::CONFLICT,
-            "version_conflict",
-        )
+        .put_status(&secret_path, rotate.clone(), StatusCode::OK)
         .await?;
 
-    assert_eq!(
+    // Another person changed or added the field first, or removed it. Nothing is saved, not even
+    // the valid part.
+    let conflicts = [
+        rotate,
+        json!({ "fields": [{ "name": "api_key", "value": "STALE-WRITE" }] }),
+        json!({ "fields": [{ "name": "other", "value": "new" }], "remove": [api_key] }),
+        json!({ "fields": [{ "name": "renamed", "value": 3, "replaces": retries }] }),
+    ];
+    for body in conflicts {
         alice
-            .put_json(
+            .expect_err(
+                Method::PUT,
                 &secret_path,
-                json!({
-                    "data": { "api_key": "ROTATED-SECRET-456" },
-                    "expected_version": 1,
-                    "reason": "rotate web console secret"
-                }),
-                StatusCode::OK,
+                Some(body),
+                StatusCode::CONFLICT,
+                "version_conflict",
             )
-            .await?["version"],
-        2
+            .await?;
+    }
+    let after = alice.get_json(&format!("{secret_path}/versions")).await?;
+    let states: Vec<_> = after
+        .as_array()
+        .context("versions")?
+        .iter()
+        .map(|version| (&version["name"], &version["state"]))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (&json!("api_key"), &json!("current")),
+            (&json!("retries"), &json!("current")),
+            (&json!("api_key"), &json!("replaced")),
+        ]
     );
 
     // Share with Bob as read -> can reveal, cannot manage
@@ -1188,14 +1240,14 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .get_json(&format!("/api/content/documents/{document_id}"))
         .await?;
     assert_eq!(bob_detail["has_secret"], true);
-    assert_eq!(bob_detail["secret_version"], 2);
+    assert_eq!(json_arr(&bob_detail, "secret_fields")?.len(), 2);
     assert_eq!(bob_detail["can_reveal_secret"], true);
     assert_eq!(bob_detail["can_manage_secret"], false);
 
     bob.expect_err(
         Method::PUT,
         &secret_path,
-        Some(json!({ "data": { "api_key": "BOB-HACK" } })),
+        Some(json!({ "fields": [{ "name": "api_key", "value": "BOB-HACK" }] })),
         StatusCode::FORBIDDEN,
         "write_access_denied",
     )
@@ -1203,7 +1255,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
     kid.expect_err(
         Method::PUT,
         &secret_path,
-        Some(json!({ "data": { "api_key": "KID-HACK" } })),
+        Some(json!({ "fields": [{ "name": "api_key", "value": "KID-HACK" }] })),
         StatusCode::NOT_FOUND,
         "not_found",
     )
@@ -1303,7 +1355,7 @@ async fn run_flow_15d_secret_manage_and_space_move(
         .expect_err(
             Method::PUT,
             &secret_path,
-            Some(json!({ "data": { "api_key": "ARCHIVED-EDIT" } })),
+            Some(json!({ "fields": [{ "name": "api_key", "value": "ARCHIVED-EDIT" }] })),
             StatusCode::CONFLICT,
             "document_archived",
         )

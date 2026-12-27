@@ -71,7 +71,7 @@ BEGIN
   LOOP
     BEGIN
       LOCK TABLE context.documents IN EXCLUSIVE MODE;
-      LOCK TABLE vault.file_pages, vault.secrets, context.embedding_work IN EXCLUSIVE MODE NOWAIT;
+      LOCK TABLE vault.file_pages, vault.entries, vault.file_versions, context.embedding_work IN EXCLUSIVE MODE NOWAIT;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
       IF v_limit > '0' AND clock_timestamp() >= v_start + v_limit THEN RAISE; END IF;
@@ -87,7 +87,7 @@ BEGIN
   UPDATE context.documents SET search_tsv = context.search_vector(title, tags || search_aliases, body);
   GET DIAGNOSTICS v_documents = ROW_COUNT;
   UPDATE vault.file_pages SET terms = context.page_vector(body);
-  UPDATE vault.field_terms SET terms = context.page_vector(name);
+  UPDATE vault.field_terms t SET terms = context.page_vector(e.name) FROM vault.entries e WHERE e.id = t.entry_id;
   UPDATE context.title_terms t SET terms = context.page_vector(d.title) || $t$' ':1$t$
     FROM context.documents d WHERE d.id = t.document_id;
   RETURN v_documents;
@@ -273,9 +273,10 @@ BEGIN
 
     RETURN QUERY
     WITH files AS MATERIALIZED (
-        SELECT f.id,f.document_id,f.filename,n.filename AS normalized,n.description,f.checksum
-        FROM vault.files f JOIN vault.file_terms n ON n.file_id=f.id
-        WHERE f.document_id IN (SELECT unnest(docs)) AND f.archived_at IS NULL AND NOT f.is_secret
+        SELECT f.id,e.document_id,f.filename,n.filename AS normalized,n.description,f.checksum
+        FROM vault.entries e JOIN vault.file_versions f ON f.entry_id=e.id JOIN vault.file_terms n ON n.file_id=f.id
+        WHERE e.document_id IN (SELECT unnest(docs)) AND e.archived_at IS NULL AND NOT e.is_secret
+          AND f.replaced_at IS NULL
     ), hits AS (
         SELECT DISTINCT ON (p.file_id) p.file_id,p.page_no,p.extractor
         FROM vault.file_pages p JOIN files f ON f.id=p.file_id AND f.checksum=p.checksum
@@ -444,9 +445,10 @@ BEGIN
     LEFT JOIN LATERAL (
         -- Probe by unique file ID first. Putting document_id in this
         -- subquery can repeat the parent's file scan for every hint.
-        SELECT id,document_id,filename,description,checksum FROM vault.files
-        WHERE hint->>'kind'='file' AND id=refs.fid
-          AND archived_at IS NULL AND NOT is_secret LIMIT 1
+        SELECT v.id,e.document_id,v.filename,v.description,v.checksum
+        FROM vault.file_versions v JOIN vault.entries e ON e.id=v.entry_id
+        WHERE hint->>'kind'='file' AND v.id=refs.fid
+          AND v.replaced_at IS NULL AND e.archived_at IS NULL AND NOT e.is_secret LIMIT 1
     ) f ON f.document_id=doc
     LEFT JOIN LATERAL (
         SELECT extractor,page_no,body,sections FROM vault.file_pages
@@ -714,7 +716,7 @@ $$;
 -- function. The IDs are lookup keys, never evidence of authorization.
 CREATE FUNCTION context.search_ordinary_files(
   ids uuid[]
-) RETURNS TABLE (id uuid, document_id uuid, filename context.upload_filename)
+) RETURNS TABLE (id uuid, document_id uuid, filename text)
 LANGUAGE plpgsql STABLE STRICT SET search_path = pg_catalog, pg_temp AS $$
 DECLARE previous text := current_setting('myctx.keyword_search',true);
 BEGIN
@@ -722,8 +724,8 @@ BEGIN
         RETURN;
     END IF;
     PERFORM set_config('myctx.keyword_search','on',true);
-    RETURN QUERY SELECT f.id,f.document_id,f.filename FROM vault.files f
-    WHERE f.id=ANY(ids) AND NOT f.is_secret AND f.archived_at IS NULL;
+    RETURN QUERY SELECT f.id,e.document_id,f.filename::text FROM vault.file_versions f JOIN vault.entries e ON e.id=f.entry_id
+    WHERE f.id=ANY(ids) AND NOT e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL;
     PERFORM set_config('myctx.keyword_search',coalesce(previous,''),true);
 END;
 $$;
@@ -801,10 +803,11 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT i.id FROM context.documents i WHERE i.archived_at IS NULL
       AND i.id IN (SELECT unnest(docs))
   ), protected AS MATERIALIZED (
-    SELECT f.document_id,f.id,f.filename,n.filename AS normalized,f.checksum,
-      context.search_target_kind(f.document_id,f.id,f.filename,1)='secret_file' AS can_search
-    FROM vault.files f JOIN vault.file_terms n ON n.file_id=f.id JOIN visible d ON d.id=f.document_id
-    WHERE f.is_secret AND f.archived_at IS NULL
+    SELECT e.document_id,f.id,f.filename,n.filename AS normalized,f.checksum,
+      context.search_target_kind(e.document_id,f.id,f.filename,1)='secret_file' AS can_search
+    FROM visible d JOIN vault.entries e ON e.document_id=d.id JOIN vault.file_versions f ON f.entry_id=e.id
+    JOIN vault.file_terms n ON n.file_id=f.id
+    WHERE e.is_secret AND e.archived_at IS NULL AND f.replaced_at IS NULL
   ), configs AS (
     SELECT 'simple'::regconfig AS cfg UNION SELECT unnest(languages) FROM context.search_settings
   ), asked AS MATERIALIZED (
@@ -814,8 +817,9 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     CROSS JOIN LATERAL unnest(to_tsvector(cfg,w)) l
     WHERE NOT EXISTS (SELECT FROM configs c WHERE to_tsvector(c.cfg,w)=''::tsvector)
   )
-  SELECT d.id,'secret_field'::text,NULL::uuid,n.name,NULL::integer,NULL::text
-  FROM visible d JOIN vault.field_terms n ON n.document_id=d.id
+  SELECT d.id,'secret_field'::text,NULL::uuid,e.name,NULL::integer,NULL::text
+  FROM visible d JOIN vault.entries e ON e.document_id=d.id AND e.kind='field' AND e.archived_at IS NULL
+  JOIN vault.field_terms n ON n.entry_id=e.id
   JOIN context.title_terms t ON t.document_id=d.id
   WHERE strpos(n.normalized,needle)>0
      OR (n.terms @@ (SELECT any_word FROM asked) AND (t.terms||n.terms) @@ query)
@@ -891,8 +895,8 @@ USING (document_id IN (SELECT context.search_readable_documents()));
 GRANT SELECT ON vault.file_terms TO myctx_user;
 CREATE POLICY read_file_terms ON vault.file_terms FOR SELECT
 USING (file_id IN (
-  SELECT id FROM vault.files
-  WHERE NOT is_secret
+  SELECT f.id FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+  WHERE NOT e.is_secret
 ));
 
 -- vault.field_terms has row security and no policy, so only its owner can use it.
@@ -976,32 +980,27 @@ FOR EACH ROW
 WHEN (new.title IS DISTINCT FROM old.title)
 EXECUTE FUNCTION context.update_title_terms();
 
-CREATE FUNCTION vault.update_file_terms() RETURNS trigger
+CREATE FUNCTION vault.add_file_terms() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     INSERT INTO vault.file_terms(file_id,filename,description)
-    VALUES (NEW.id,context.search_norm(NEW.filename),context.search_norm(NEW.description))
-    ON CONFLICT (file_id) DO UPDATE SET filename=excluded.filename,description=excluded.description;
+    VALUES (NEW.id,context.search_norm(NEW.filename),context.search_norm(NEW.description));
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER insert_file_terms AFTER INSERT ON vault.files
-FOR EACH ROW EXECUTE FUNCTION vault.update_file_terms();
-CREATE TRIGGER change_file_terms AFTER UPDATE ON vault.files
-FOR EACH ROW
-WHEN (new.filename IS DISTINCT FROM old.filename OR new.description IS DISTINCT FROM old.description)
-EXECUTE FUNCTION vault.update_file_terms();
+CREATE TRIGGER add_file_terms AFTER INSERT ON vault.file_versions
+FOR EACH ROW EXECUTE FUNCTION vault.add_file_terms();
 
+-- A field that was removed before an upgrade has no words until it is restored.
 CREATE FUNCTION vault.update_field_terms() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    DELETE FROM vault.field_terms WHERE document_id=NEW.document_id AND NOT (NEW.data ? name);
-    INSERT INTO vault.field_terms(document_id,name,normalized,terms)
-        SELECT NEW.document_id,k,context.search_norm(k),context.page_vector(k)
-        FROM jsonb_object_keys(NEW.data) k
-        WHERE NOT EXISTS (SELECT FROM vault.field_terms WHERE document_id=NEW.document_id AND name=k);
+    INSERT INTO vault.field_terms(entry_id,normalized,terms)
+    VALUES (NEW.id,context.search_norm(NEW.name),context.page_vector(NEW.name)) ON CONFLICT DO NOTHING;
     RETURN NULL;
 END;
 $$;
-CREATE TRIGGER update_field_terms AFTER INSERT OR UPDATE OF data ON vault.secrets
-FOR EACH ROW EXECUTE FUNCTION vault.update_field_terms();
+CREATE TRIGGER update_field_terms AFTER INSERT OR UPDATE OF archived_at ON vault.entries
+FOR EACH ROW
+WHEN (new.kind = 'field' AND new.archived_at IS NULL)
+EXECUTE FUNCTION vault.update_field_terms();

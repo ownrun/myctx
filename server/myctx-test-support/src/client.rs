@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use http::{StatusCode, header};
 use reqwest::{Method, Response};
@@ -14,13 +16,31 @@ pub struct WebClient<'a> {
 }
 
 impl<'a> WebClient<'a> {
-    pub async fn put_secret(&self, document: &str, version: i32, data: Value) -> Result<Value> {
-        self.put_json(
-            &format!("/api/content/documents/{document}/secret"),
-            json!({"data":data, "expected_version":version}),
-            StatusCode::OK,
-        )
-        .await
+    /// Save these secret fields and remove all others, like the form in the console.
+    pub async fn put_secret(&self, document: &str, data: Value) -> Result<Value> {
+        let path = format!("/api/content/documents/{document}/secret");
+        let versions = self.get_json(&format!("{path}/versions")).await?;
+        let current: HashMap<&str, &Value> = versions
+            .as_array()
+            .context("versions")?
+            .iter()
+            .filter(|version| version["state"] == "current")
+            .filter_map(|version| Some((version["name"].as_str()?, &version["id"])))
+            .collect();
+        let data = data.as_object().context("fields")?;
+        let fields: Vec<Value> = data
+            .iter()
+            .map(|(name, value)| {
+                json!({ "name": name, "value": value, "replaces": current.get(name.as_str()) })
+            })
+            .collect();
+        let remove: Vec<_> = current
+            .iter()
+            .filter(|(name, _)| !data.contains_key(**name))
+            .map(|(_, id)| id)
+            .collect();
+        let body = json!({ "fields": fields, "remove": remove });
+        self.put_json(&path, body, StatusCode::OK).await
     }
 
     pub fn approval_id_from_url(url: &str) -> Result<&str> {

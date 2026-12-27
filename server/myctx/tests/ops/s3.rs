@@ -591,7 +591,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
 
-        // (b) `object_committed` whose `vault.files` row (`f_g1_pub_up`) IS already published!
+        // (b) `object_committed` whose `vault.file_versions` row (`f_g1_pub_up`) IS already published!
         let BlobRef::StoreV1 {
             blob_id: pub_up_blob_id,
             ..
@@ -620,7 +620,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
 
-        // (c) `object_committed` with NO `vault.files` row (unpublished) -> drain MUST abort & delete S3 object!
+        // (c) `object_committed` with NO `vault.file_versions` row (unpublished) -> drain MUST abort & delete S3 object!
         let put_g1_unpub_up = s3_b2_g12
             .put_with_gen(
                 Box::pin(Cursor::new(
@@ -658,7 +658,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         )
         .await?;
 
-        // (d) `completing` whose `vault.files` row IS already published -> drain MUST reconcile to `published`!
+        // (d) `completing` whose `vault.file_versions` row IS already published -> drain MUST reconcile to `published`!
         let put_g1_comp_pub = s3_b2_g12
             .put_with_gen(
                 Box::pin(Cursor::new(
@@ -955,17 +955,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
         // Verify URIs changed for gen-1 rows (active + archived) and stayed identical for gen-2 row!
         let uri_g1_active_after: String =
-            sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
                 .bind(f_g1_active)
                 .fetch_one(&context_pool)
                 .await?;
         let uri_g1_arch_after: String =
-            sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
                 .bind(f_g1_arch)
                 .fetch_one(&context_pool)
                 .await?;
         let uri_g2_after: String =
-            sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+            sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
                 .bind(f_g2_healthy)
                 .fetch_one(&context_pool)
                 .await?;
@@ -1176,7 +1176,8 @@ recipients = ["{pub_srv}", "{pub_rec}"]
         .await?;
     assert!(!is_err, "local upload 3 failed: {up_m_arch}");
     let f_loc_arch = Uuid::parse_str(up_m_arch["id"].as_str().context("missing id")?)?;
-    sqlx::query("UPDATE vault.files SET archived_at = now() WHERE id = $1")
+    sqlx::query("UPDATE vault.entries SET archived_at = now()
+                 WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = $1)")
         .bind(f_loc_arch)
         .execute(&context_pool)
         .await?;
@@ -1257,17 +1258,17 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
     // Two files with the same contents share one copy.
     let uri_m1_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_loc_1)
             .fetch_one(&context_pool)
             .await?;
     let uri_m2_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_loc_2)
             .fetch_one(&context_pool)
             .await?;
     let uri_arch_b2: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_loc_arch)
             .fetch_one(&context_pool)
             .await?;
@@ -1419,7 +1420,7 @@ recipients = ["{pub_srv}", "{pub_rec}"]
 
     // Read migrated `f_b2_extra` back cleanly from `LocalPlaintextBlobStore` via `StoreRegistry`!
     let migrated_local_uri: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256 WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_b2_extra)
             .fetch_one(&context_pool)
             .await?;
@@ -1508,7 +1509,7 @@ recipients = ["{pub_srv}"]
         let gc_kek = *gc_s3.key_runtime().gen_kek(1).context("missing gc kek")?;
 
         // Upload 6 distinct blobs to `my_gc`:
-        // 1. Active `vault.files` row
+        // 1. Active `vault.file_versions` row
         let put_gc_active = gc_s3
             .put(
                 Box::pin(Cursor::new(b"gc-active-file".to_vec())),
@@ -1526,7 +1527,7 @@ recipients = ["{pub_srv}"]
         )
         .await?;
 
-        // 2. Soft-archived `vault.files` row
+        // 2. Soft-archived `vault.file_versions` row
         let put_gc_arch = gc_s3
             .put(
                 Box::pin(Cursor::new(b"gc-archived-file".to_vec())),
@@ -1713,8 +1714,8 @@ recipients = ["{pub_srv}"]
         });
         assert!(mock_gc.set_object_last_modified(&gc_fresh_key, now - Duration::from_secs(300)));
 
-        // 3a. Fail-closed on unconfigured store name in `vault.files`:
-        //     `gc_only_toml` omits `my_r2` (which has live rows in `vault.files` from Scenario 2),
+        // 3a. Fail-closed on unconfigured store name in `vault.file_versions`:
+        //     `gc_only_toml` omits `my_r2` (which has live rows in `vault.file_versions` from Scenario 2),
         //     so GC MUST refuse before deleting anything!
         let gc_only_toml = format!(
             r#"
@@ -1765,7 +1766,7 @@ default_store = "my_gc"
         .await
         .err()
         .context(
-            "gc-blobs must fail closed when vault.files references an unconfigured S3 store",
+            "gc-blobs must fail closed when vault.file_versions references an unconfigured S3 store",
         )?;
         assert!(
             uncfg_err.to_string().contains("not configured"),
@@ -1911,7 +1912,7 @@ default_store = "my_gc"
             .execute(&context_pool)
             .await?;
 
-        // 3f. Verify malformed `store:my_gc/v1/not-a-uuid` URI in `vault.files` fails closed!
+        // 3f. Verify malformed `store:my_gc/v1/not-a-uuid` URI in `vault.file_versions` fails closed!
         let bad_uri_file = Uuid::now_v7();
         insert_vault_file_owner(
             &context_pool,
@@ -1940,10 +1941,10 @@ default_store = "my_gc"
         )
         .await
         .err()
-        .context("gc-blobs must fail closed on malformed store:* URI in vault.files")?;
+        .context("gc-blobs must fail closed on malformed store:* URI in vault.file_versions")?;
         assert!(bad_uri_err.to_string().contains("invalid or unparseable"));
         assert!(mock_gc.get_raw_object(&gc_expired_key).is_some());
-        sqlx::query("DELETE FROM vault.files WHERE id = $1")
+        sqlx::query("DELETE FROM vault.file_versions WHERE id = $1")
             .bind(bad_uri_file)
             .execute(&context_pool)
             .await?;

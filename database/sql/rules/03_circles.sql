@@ -29,10 +29,10 @@ GRANT EXECUTE ON FUNCTION context.my_circles() TO myctx_user;
 CREATE FUNCTION context.circle_has_secret(p_circle text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
-    SELECT FROM context.document_circles dc
-    WHERE dc.circle = p_circle
-      AND (EXISTS (SELECT FROM vault.secrets s WHERE s.document_id = dc.document_id)
-        OR EXISTS (SELECT FROM vault.files f WHERE f.document_id = dc.document_id AND f.is_secret)));
+    SELECT FROM context.circles c JOIN context.document_circles dc ON dc.circle = c.name
+    JOIN vault.entries e ON e.document_id = dc.document_id
+    -- Restoring the circle also opens what was removed while it was archived.
+    WHERE c.name = p_circle AND e.is_secret AND (e.archived_at IS NULL OR e.archived_at >= c.archived_at));
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_secret(text) TO myctx_user;
 

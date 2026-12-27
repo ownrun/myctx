@@ -62,7 +62,7 @@ pub async fn find_contents(
             Box::pin(async move {
                 sqlx::query_as(
                     "SELECT b.sha256, b.size_bytes, b.uri
-                     FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+                     FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
                      WHERE f.id = $1",
                 )
                 .bind(file_id.as_uuid())
@@ -150,7 +150,7 @@ impl BlobStore for DatabaseContents {
                     Box::pin(async move {
                         sqlx::query_as(
                             "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
-                             FROM vault.files f JOIN vault.blobs b ON b.sha256 = f.blob_sha256
+                             FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
                              WHERE f.id = $1 AND b.data IS NOT NULL",
                         )
                         .bind(file_id.as_uuid())
@@ -212,10 +212,10 @@ impl FilesState {
                 Box::pin(async move {
                     let row = sqlx::query(
                         "SELECT
-                       filename,
-                       mime_type
-                     FROM vault.files
-                     WHERE id = $1 AND archived_at IS NULL",
+                       f.filename,
+                       f.mime_type
+                     FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
+                     WHERE f.id = $1 AND f.replaced_at IS NULL AND e.archived_at IS NULL",
                     )
                     .bind(file_id.as_uuid())
                     .fetch_optional(&mut **tx)

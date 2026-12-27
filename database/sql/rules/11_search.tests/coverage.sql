@@ -21,8 +21,8 @@ BEGIN
     RAISE EXCEPTION 'old enrollment changed coverage';
   END IF;
   INSERT INTO context.documents(space,title) VALUES('coverage_user','Report') RETURNING id INTO doc;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    VALUES(doc,'report.pdf','application/pdf',pg_temp.blob('sample')) RETURNING id,checksum INTO file,digest;
+  digest := pg_temp.blob('sample');
+  file := vault.save_file(doc,'report.pdf','application/pdf',digest);
   INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
     VALUES(file,digest,2,1,'frompaperless');
   IF NOT EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1)
@@ -42,7 +42,7 @@ BEGIN
   INSERT INTO context.target_embeddings
     (document_id,model,file_id,label,page_no,extractor,chunk_no,start_char,end_char,embedding)
     VALUES(doc,'compatible/v1/3/test',file,'report.pdf',1,2,0,0,3,ARRAY[1,0,0]::real[]);
-  UPDATE vault.files SET is_secret=true WHERE id=file;
+  UPDATE vault.entries SET is_secret=true WHERE id = (SELECT entry_id FROM vault.file_versions WHERE id = file);
   IF NOT EXISTS (SELECT FROM pg_temp.search_targets('frompaperless',true,1)
       WHERE kind='secret_file' AND page IS NULL AND excerpt IS NULL) THEN
     RAISE EXCEPTION 'incorrect protected OCR result';
@@ -84,8 +84,7 @@ BEGIN
   INSERT INTO context.circles(name) VALUES('coverage_group');
   INSERT INTO context.circle_members(circle,user_id,role) VALUES('coverage_group',reader_id,'read');
   INSERT INTO context.documents(space,title) VALUES('coverage_group','Shared') RETURNING id INTO doc;
-  INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-    VALUES(doc,'receipts.txt','text/plain',pg_temp.blob('sample')) RETURNING id INTO file;
+  file := vault.save_file(doc, 'receipts.txt', 'text/plain', pg_temp.blob('sample'));
   RESET ROLE;
   INSERT INTO context.embedding_circles(circle) VALUES('coverage_group');
   SET LOCAL ROLE myctx_user;

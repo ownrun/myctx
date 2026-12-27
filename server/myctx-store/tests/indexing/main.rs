@@ -1,6 +1,7 @@
 //! PostgreSQL workload and worker tests. No application server is needed.
 mod hybrid;
 mod publication;
+mod replacing;
 mod workload;
 
 use std::ops::AsyncFnOnce;
@@ -57,4 +58,10 @@ async fn search_workload() -> Result<()> {
 #[ignore = "requires disposable PostgreSQL 18 and pgvector"]
 async fn embedding_publication() -> Result<()> {
     with_store(publication::publication).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18"]
+async fn replacing_and_removing_a_file_wait_for_each_other() -> Result<()> {
+    with_store(replacing::replacing_and_removing).await
 }

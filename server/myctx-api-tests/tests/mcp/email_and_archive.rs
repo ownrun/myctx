@@ -663,6 +663,46 @@ pub async fn on_demand_email(
     assert_eq!(pl_imp["external_uri"], "paperless:doc/418");
     assert_eq!(pl_imp["link_added"], true);
 
+    // Without a copy of the PDF, the record keeps only a link. The text from Paperless has no
+    // contents to belong to, and must not stop the import.
+    let links_only = alice_web
+        .post_json(
+            "/api/sources",
+            json!({
+                "kind": "paperless",
+                "name": "Paperless links",
+                "base_url": "https://paperless.example.com",
+                "api_token": "pl-test-token-secret",
+                "default_tags": ["paperless"],
+                "save_pdf": false,
+                "sync_mode": "manual",
+                "enabled": true
+            }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let links_only_id = json_str(&links_only["source"], "id")?;
+    let reference = env
+        .tool_ok(
+            alice_jwt,
+            "import_source_document",
+            json!({
+                "source_id": links_only_id,
+                "paperless_document_id": 418,
+                "reason": "keep a link to the lease"
+            }),
+        )
+        .await?;
+    assert_eq!(reference["outcome"], "created");
+    assert_eq!(reference["pdf_saved"], false);
+    assert_eq!(reference["attachments_saved"], 1);
+    env.tool_ok(
+        alice_jwt,
+        "manage_source",
+        json!({ "action": "update", "source_id": links_only_id, "enabled": false }),
+    )
+    .await?;
+
     let pl_paused = env
         .tool_ok(
             alice_jwt,

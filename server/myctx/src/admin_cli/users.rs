@@ -666,7 +666,6 @@ struct SrcDocumentMembership {
     document_id: Uuid,
     role: String,
     from_version: i32,
-    from_secret_version: i32,
     added_at: Timestamp,
 }
 
@@ -676,7 +675,7 @@ struct MergeMembershipPlan {
     dst_circle_roles: HashMap<String, (String, Timestamp)>,
     circle_role_upgrades: Vec<RoleUpgrade>,
     src_documents: Vec<SrcDocumentMembership>,
-    dst_document_roles: HashMap<Uuid, (String, i32, i32, Timestamp)>,
+    dst_document_roles: HashMap<Uuid, (String, i32, Timestamp)>,
     document_role_upgrades: Vec<RoleUpgrade>,
     identities_count: i64,
     active_web_sessions_count: i64,
@@ -917,7 +916,7 @@ async fn load_merge_membership_plan(
         });
 
     let src_documents: Vec<SrcDocumentMembership> = sqlx::query(
-        "SELECT document_id, role, from_version, from_secret_version, added_at
+        "SELECT document_id, role, from_version, added_at
          FROM context.document_members
          WHERE user_id = $1
          ORDER BY document_id ASC",
@@ -930,13 +929,12 @@ async fn load_merge_membership_plan(
         document_id: r.get("document_id"),
         role: r.get("role"),
         from_version: r.get("from_version"),
-        from_secret_version: r.get("from_secret_version"),
         added_at: r.timestamp("added_at"),
     })
     .collect();
 
-    let dst_document_roles: HashMap<Uuid, (String, i32, i32, Timestamp)> = sqlx::query(
-        "SELECT document_id, role, from_version, from_secret_version, added_at
+    let dst_document_roles: HashMap<Uuid, (String, i32, Timestamp)> = sqlx::query(
+        "SELECT document_id, role, from_version, added_at
          FROM context.document_members
          WHERE user_id = $1",
     )
@@ -950,7 +948,6 @@ async fn load_merge_membership_plan(
             (
                 r.get("role"),
                 r.get("from_version"),
-                r.get("from_secret_version"),
                 r.timestamp("added_at"),
             ),
         )
@@ -961,7 +958,7 @@ async fn load_merge_membership_plan(
     src_documents
         .iter()
         .for_each(|m| match dst_document_roles.get(&m.document_id) {
-            Some((d_role, _, _, _)) if role_rank(&m.role) > role_rank(d_role) => {
+            Some((d_role, _, _)) if role_rank(&m.role) > role_rank(d_role) => {
                 document_role_upgrades.push(RoleUpgrade {
                     target: m.document_id.to_string(),
                     previous_role: Some(d_role.clone()),
@@ -1049,7 +1046,7 @@ async fn reconcile_merge_memberships(
     // Reconcile `context.document_members` FIRST (ensuring dst already owns all src-owned documents
     // before we touch `circle_members`, preventing `trg_circle_members_after_delete_detach`!).
     for m in &plan.src_documents {
-        if let Some((d_role, d_fv, d_fsv, d_added)) = plan.dst_document_roles.get(&m.document_id) {
+        if let Some((d_role, d_fv, d_added)) = plan.dst_document_roles.get(&m.document_id) {
             let best_role = if role_rank(&m.role) > role_rank(d_role) {
                 m.role.as_str()
             } else {
@@ -1057,28 +1054,26 @@ async fn reconcile_merge_memberships(
             };
             sqlx::query(
                 "UPDATE context.document_members
-                 SET role = $3, from_version = $4, from_secret_version = $5, added_at = $6
+                 SET role = $3, from_version = $4, added_at = $5
                  WHERE document_id = $1 AND user_id = $2",
             )
             .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(best_role)
             .bind(m.from_version.min(*d_fv))
-            .bind(m.from_secret_version.min(*d_fsv))
             .bind(m.added_at.min(*d_added).to_sqlx())
             .execute(&mut **tx)
             .await?;
         } else {
             sqlx::query(
                 "INSERT INTO context.document_members
-                   (document_id, user_id, role, from_version, from_secret_version, added_at)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                   (document_id, user_id, role, from_version, added_at)
+                 VALUES ($1, $2, $3, $4, $5)",
             )
             .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(&m.role)
             .bind(m.from_version)
-            .bind(m.from_secret_version)
             .bind(m.added_at.to_sqlx())
             .execute(&mut **tx)
             .await?;
@@ -1765,8 +1760,8 @@ pub async fn ownership_transfer_document(
         // and `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
         sqlx::query(
             "INSERT INTO context.document_members
-               (document_id, user_id, role, from_version, from_secret_version)
-             VALUES ($1, $2, 'owner', 1, 1)
+               (document_id, user_id, role, from_version)
+             VALUES ($1, $2, 'owner', 1)
              ON CONFLICT (document_id, user_id)
              DO UPDATE SET role = 'owner'",
         )

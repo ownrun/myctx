@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use myctx_config::Config;
-use myctx_types::DocumentUuid;
+use myctx_types::{DocumentUuid, EncryptedValue};
 use rand::RngExt as _;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -14,8 +14,7 @@ const NONCE_BYTES: usize = 12;
 
 /// Encrypts secret field values with AES-256-GCM before they reach PostgreSQL.
 ///
-/// A stored value is `v1:<key ID>:<nonce and ciphertext>`. It is bound to its document and field,
-/// so a copy under another one cannot be decrypted.
+/// A value is bound to its document and field, so a copy under another one cannot be decrypted.
 pub struct SecretCipher {
     cipher: Aes256Gcm,
     key_id: String,
@@ -45,7 +44,7 @@ impl SecretCipher {
     }
 
     /// Encrypt the JSON text of a field value.
-    pub fn seal(&self, document: DocumentUuid, field: &str, json: &[u8]) -> Result<String> {
+    pub fn seal(&self, document: DocumentUuid, field: &str, json: &[u8]) -> Result<EncryptedValue> {
         let mut nonce = [0u8; NONCE_BYTES];
         rand::rng().fill(&mut nonce);
         let ciphertext = self
@@ -59,16 +58,21 @@ impl SecretCipher {
             )
             .context("failed to encrypt a secret value")?;
         let payload = URL_SAFE_NO_PAD.encode([nonce.as_slice(), &ciphertext].concat());
-        Ok(format!("v1:{}:{payload}", self.key_id))
+        Ok(format!("v1:{}:{payload}", self.key_id).parse()?)
     }
 
     /// Decrypt a stored field value.
-    pub fn open(&self, document: DocumentUuid, field: &str, stored: &Value) -> Result<Value> {
+    pub fn open(
+        &self,
+        document: DocumentUuid,
+        field: &str,
+        stored: &EncryptedValue,
+    ) -> Result<Value> {
         let (key_id, payload) = stored
             .as_str()
-            .and_then(|text| text.strip_prefix("v1:"))
+            .strip_prefix("v1:")
             .and_then(|text| text.split_once(':'))
-            .context("the stored secret value is not encrypted")?;
+            .context("the stored secret value is damaged")?;
         anyhow::ensure!(
             key_id == self.key_id,
             "the secret value was encrypted with key {key_id}, but the server uses key {}",
@@ -116,10 +120,10 @@ mod tests {
         let value = json!({"nested": ["1234", 5, null]});
         let json = serde_json::to_vec(&value)?;
 
-        let first = cipher.seal(document, "pin", &json)?;
-        assert!(first.starts_with(&format!("v1:{}:", cipher.key_id())));
-        assert_ne!(first, cipher.seal(document, "pin", &json)?);
-        let stored = Value::from(first.clone());
+        let stored = cipher.seal(document, "pin", &json)?;
+        let prefix = format!("v1:{}:", cipher.key_id());
+        assert!(stored.as_str().starts_with(&prefix));
+        assert_ne!(stored, cipher.seal(document, "pin", &json)?);
         assert_eq!(cipher.open(document, "pin", &stored)?, value);
 
         assert!(cipher.open(other, "pin", &stored).is_err());
@@ -128,34 +132,27 @@ mod tests {
         assert_ne!(wrong_key.key_id(), cipher.key_id());
         assert!(wrong_key.open(document, "pin", &stored).is_err());
         // Also with a forged key ID.
-        let forged = first.replace(cipher.key_id(), wrong_key.key_id());
-        assert!(
-            wrong_key
-                .open(document, "pin", &Value::from(forged))
-                .is_err()
-        );
+        let forged = stored.as_str().replace(cipher.key_id(), wrong_key.key_id());
+        assert!(wrong_key.open(document, "pin", &forged.parse()?).is_err());
         [
-            json!("1234"),
-            json!(1),
-            json!("v1:"),
-            json!("v1:00:"),
-            json!(format!("v1:{}:AA", cipher.key_id())),
+            format!("{prefix}AA"),
+            format!("{prefix}A"),
+            "v1:no-second-colon-here".into(),
         ]
         .iter()
-        .for_each(|damaged| assert!(cipher.open(document, "pin", damaged).is_err()));
+        .try_for_each(|damaged| {
+            assert!(cipher.open(document, "pin", &damaged.parse()?).is_err());
+            anyhow::Ok(())
+        })?;
+        ["", "1234", "v1:", &prefix, "v1:a password with spaces"]
+            .iter()
+            .for_each(|plain| assert!(plain.parse::<EncryptedValue>().is_err()));
         Ok(())
     }
     // The demo inserts its secret with SQL.
     #[test]
     fn the_demo_secret_opens_with_the_demo_key() -> Result<()> {
         let demo = include_str!("../../../../examples/demo/approval.sql");
-        let line = demo
-            .lines()
-            .find(|line| line.contains("wifi_password\":\"v1:"))
-            .context("demo secret")?;
-        let quoted: Vec<&str> = line.split('\'').collect();
-        let document = DocumentUuid::from_non_nil(quoted[1].parse()?)?;
-        let data: Value = serde_json::from_str(quoted[3])?;
         let key = include_str!("../../../../examples/demo/compose.yaml")
             .lines()
             .find_map(|line| line.trim().strip_prefix("MYCTX_SECRETS_KEY: "))
@@ -167,7 +164,13 @@ mod tests {
         ]
         .into_iter()
         .try_for_each(|(field, value)| {
-            assert_eq!(cipher.open(document, field, &data[field])?, value);
+            let line = demo
+                .lines()
+                .find(|line| line.contains(&format!("'{field}', 'v1:")))
+                .context("demo secret")?;
+            let quoted: Vec<&str> = line.split('\'').collect();
+            let document = DocumentUuid::from_non_nil(quoted[1].parse()?)?;
+            assert_eq!(cipher.open(document, field, &quoted[5].parse()?)?, value);
             Ok(())
         })
     }

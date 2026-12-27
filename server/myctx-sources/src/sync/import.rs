@@ -31,7 +31,7 @@ const MAX_ATTACHMENT_INDICES: usize = 64;
 
 impl SourceSyncEngine {
     /// Selectively import a single IMAP email into `context.documents` (+ optional safe PDF/image
-    /// attachments into `vault.files` + optional `context.document_links` link) idempotently under
+    /// attachments into `vault.file_versions` + optional `context.document_links` link) idempotently under
     /// `SET LOCAL ROLE <auth.db_role>`.
     ///
     /// - Never overwrites an already-imported active document (`outcome = Existing`, still applies
@@ -209,7 +209,7 @@ impl SourceSyncEngine {
     }
 
     /// Import an entire email conversation (`1..=25` unique messages) into ONE Markdown document in
-    /// `context.documents` (+ deduplicated safe PDF/image attachments `<= 20` into `vault.files` +
+    /// `context.documents` (+ deduplicated safe PDF/image attachments `<= 20` into `vault.file_versions` +
     /// optional `context.document_links` link) idempotently under `SET LOCAL ROLE <auth.db_role>`.
     pub async fn import_source_email_thread(
         &self,
@@ -1265,8 +1265,8 @@ pub async fn insert_staged_attachments_in_tx(
     let mut attachments_saved = 0u32;
     for att in attachments {
         let inserted = sqlx::query(
-            "INSERT INTO vault.files (document_id, filename, description, mime_type, checksum)
-             SELECT $1, $2, 'Email attachment', $3, $4 WHERE NOT vault.has_contents($1, $4)",
+            "SELECT vault.save_file($1, $2, $3, $4, p_description => 'Email attachment')
+             WHERE NOT vault.has_contents($1, $4)",
         )
         .bind(document_id.as_uuid())
         .bind(&att.filename)

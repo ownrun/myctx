@@ -1,5 +1,7 @@
 -- Reuse a generic plan as identities, selections and source permissions change.
 BEGIN;
+\ir ../../helpers/files.sql
+\ir ../../helpers/field.sql
 \ir ../../helpers/blob.sql
 SET LOCAL plan_cache_mode = force_generic_plan;
 INSERT INTO context.users (username) VALUES ('window_owner'), ('window_reader');
@@ -37,14 +39,12 @@ BEGIN
         (selected,'window_circle','write'),(selected,'window_unselected','read');
     INSERT INTO context.circle_members(circle,user_id,role) VALUES ('window_circle',reader,'write');
     INSERT INTO context.document_members(document_id,user_id,role) VALUES (selected,reader,'read');
-    INSERT INTO vault.files(document_id,filename,description,mime_type,checksum)
-        VALUES (selected,'Report.pdf','receipt','application/pdf',pg_temp.blob('file')) RETURNING id INTO attachment;
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum,is_secret)
-        VALUES (selected,'protected.pdf','application/pdf',pg_temp.blob('private'),true) RETURNING id INTO secret;
+    attachment := vault.save_file(selected, 'Report.pdf', 'application/pdf', pg_temp.blob('file'), p_description => 'receipt');
+    secret := vault.save_file(selected, 'protected.pdf', 'application/pdf', pg_temp.blob('private'), true);
     INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
         SELECT f.id,f.checksum,1,n,CASE WHEN f.id=secret THEN 'protectedwords' ELSE 'needle '||n END
-        FROM vault.files f CROSS JOIN generate_series(1,2) n WHERE f.id IN (secret,attachment);
-    INSERT INTO vault.secrets(document_id,data) VALUES (selected,'{"fieldname":"v1:0000000000000000:valueonly"}');
+        FROM pg_temp.files f CROSS JOIN generate_series(1,2) n WHERE f.id IN (secret,attachment);
+    PERFORM pg_temp.field(selected,'fieldname','valueonly');
     -- Ensure the page probe runs, including with the forced generic plan.
     INSERT INTO context.documents(space,title)
         SELECT 'window_owner','Memo '||n FROM generate_series(1,80) n;
@@ -143,8 +143,8 @@ BEGIN
                  ('Later',7),('Overdue',-1),('Undated',NULL)) f(label,days);
     INSERT INTO context.document_circles(document_id,circle,access)
         SELECT id,'filter_circle','read' FROM context.documents WHERE body='prism' AND title<>'Space';
-    INSERT INTO vault.files(document_id,filename,mime_type,checksum)
-        SELECT id,'sapphire.txt','text/plain',pg_temp.blob('sample') FROM context.documents WHERE body='prism';
+    PERFORM vault.save_file(id, 'sapphire.txt', 'text/plain', pg_temp.blob('sample'))
+    FROM context.documents WHERE body='prism';
     SELECT id INTO STRICT active_id FROM context.documents WHERE title='Active';
     UPDATE context.documents SET archived_at=now() WHERE title='Archived' RETURNING id INTO STRICT archived_id;
     IF ARRAY(SELECT * FROM pg_temp.filtered('prism',false)) IS DISTINCT FROM ARRAY[active_id]
