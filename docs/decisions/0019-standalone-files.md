@@ -1,7 +1,7 @@
 # Let files stand alone, and delete through a trash
 
-**Proposed.** Nothing is built. It builds on the three tables of
-[#318](https://github.com/ownrun/myctx/pull/318).
+**Proposed.** Nothing is built. It builds on the entries and versions of
+[decision 0016](0016-vault-entries-and-versions.md).
 
 ## 1. Context
 
@@ -26,15 +26,54 @@ document. This does not fit how people use files:
 | **Field** | A detail of a document, such as `number` or `country` | No |
 
 Documents and files are both **items**. Each item has its own space, people, circles, archive and
-mark, under one set of rules. For example, "Dad's passport" is a document with a marked field
-`number`, a plain field `country` and two attached scans. One scan is also attached to "Visa
-application".
+mark, under one set of rules. For example:
+
+```mermaid
+flowchart TB
+    accTitle: Documents, files and fields
+    accDescr: The document Dad's passport contains a plain field and a marked field. Two scans are attached to it. The front scan is also attached to the document Visa application. The file lease.pdf is attached to nothing.
+    subgraph P["Document: Dad's passport"]
+        direction LR
+        P1["Field<br>country<br>(plain)"]
+        P2["Field<br>number<br>(marked)"]
+    end
+    V["Document:<br>Visa application"]
+    B(["File:<br>scan-back.pdf"])
+    F(["File:<br>scan-front.pdf"])
+    L(["File:<br>lease.pdf<br>(on no document)"])
+    P ---|attached| B
+    P ---|attached| F
+    V ---|attached| F
+    classDef document fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef file fill:#dcfce7,stroke:#15803d,color:#111827
+    classDef field fill:#fef9c3,stroke:#a16207,color:#111827
+    class P,V document
+    class B,F,L file
+    class P1,P2 field
+```
+
+Documents are blue, files are green. The yellow fields are inside their document and cannot leave it.
 
 ### 2.1 Attaching gives no access
 
 An attachment says that a document and a file belong together, like a link between documents. A
 file can be on no document, on one or on many. **Only the people and circles a file is shared with
 can see it.** Someone who cannot see a file does not learn that it is attached.
+
+```mermaid
+flowchart LR
+    accTitle: Attaching a file does not share it
+    accDescr: Mom owns the document Dad's passport and the attached file scan-front.pdf. She shared the document with Bob. Bob sees the document but not the file, until Mom shares the file with him too.
+    M["Mom"] -->|owns| D["Document:<br>Dad's passport"]
+    M -->|owns| F(["File:<br>scan-front.pdf"])
+    D ---|"attached, gives no access"| F
+    D -->|shared with| B["Bob"]
+    F -.->|"only if Mom shares it too"| B
+    classDef document fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef file fill:#dcfce7,stroke:#15803d,color:#111827
+    class D document
+    class F file
+```
 
 Sharing is offered, and never done or preselected:
 
@@ -54,11 +93,41 @@ Sharing is offered, and never done or preselected:
 
 ### 2.2 Versions and names
 
-- **Only an explicit Replace makes a new version.** Every other upload is a new file, also when
-  the name or the contents are the same.
+A document, a file and a field each have their own versions. A version never changes. A new one is
+added, and the one before it stays in the history.
+
+| | Makes a new version | Makes none |
+| --- | --- | --- |
+| **Document** | Saving another title, text, tag or date | Sharing, attaching, marking, archiving or moving it. Today the last two make one |
+| **File** | An explicit Replace, or restoring an earlier version | Renaming, a new description, sharing, attaching or marking it |
+| **Field** | Saving another value | Saving the same value again |
+
+For example, Mom replaces a lease with the signed one, and later goes back to the first:
+
+```mermaid
+flowchart LR
+    accTitle: Versions of one file
+    accDescr: The file lease.pdf has three versions. Version 2 replaced version 1. Restoring version 1 added version 3, which is current. Versions 1 and 3 use the same stored contents, version 2 uses other contents.
+    subgraph L["File: lease.pdf (one name and one list of people for all versions)"]
+        V1["Version 1<br>contents A"] -->|Replace| V2["Version 2<br>contents B"]
+        V2 -->|"Restore version 1"| V3["Version 3, current<br>contents A"]
+    end
+    classDef document fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef file fill:#dcfce7,stroke:#15803d,color:#111827
+    classDef version fill:#ffffff,stroke:#15803d,color:#111827
+    classDef current fill:#15803d,stroke:#15803d,color:#ffffff
+    class L file
+    class V1,V2 version
+    class V3 current
+    linkStyle default stroke:#15803d
+```
+
+- **Only an explicit Replace makes a new version of a file.** Every other upload is a new file, also
+  when the name or the contents are the same.
 - The name belongs to the file, not to a version. Replace keeps it. If the type changes, the
   ending follows.
-- Renaming a file makes no new version.
+- Equal contents are stored once, as in [decision 0015](0015-shared-contents.md). Here versions 1 and 3
+  share theirs.
 - A person sees what was current when they got access, and everything after that, as today.
 
 ### 2.3 "Secret" becomes a mark for assistants
@@ -83,6 +152,24 @@ before it reads the content. Each read is recorded. People with access see it in
 | Can be restored | Always | Until the days are over |
 | Who sees it | As today | Only owners, in the trash |
 
+```mermaid
+stateDiagram-v2
+    accTitle: Archive, trash and final deletion
+    accDescr: An item in use can be archived and restored at any time. Deleting moves it to the trash, where owners can restore it for 30 days. After the days, or with Delete now, nobody can open or restore it. The next run of myctx gc removes it with its contents.
+    InUse: In use
+    Archived: Archived, kept forever
+    Trash: In the trash, only owners see it
+    Due: Closed, nobody can open or restore it
+    [*] --> InUse
+    InUse --> Archived: Archive
+    Archived --> InUse: Restore
+    InUse --> Trash: Delete
+    Archived --> Trash: Delete
+    Trash --> InUse: Restore
+    Trash --> Due: 30 days are over, or Delete now
+    Due --> [*]: Next run of myctx gc
+```
+
 - A document, a file, a field, or one earlier version of a file or field can be deleted.
 - Only owners delete and restore, and only in the console. Assistants cannot.
 - Approvals end at once, and a restore does not bring them back.
@@ -106,22 +193,127 @@ be changed.**
 
 ### 2.5 Tables
 
-| Table | One row is | Compared with #318 |
-| --- | --- | --- |
-| `items` | A document or a file: space, mark, archived, deleted | New |
-| `item_members`, `item_circles` | One person or circle with access | The sharing tables of documents |
-| `documents` | Title, text, tags, dates | Space, mark and archive move to `items` |
-| `files` | Name and description | The files of `vault.entries` |
-| `fields` | Document, name, mark | The fields of `vault.entries` |
-| `attachments` | A document and a file, who attached it and when | New |
-| `file_versions`, `field_versions` | One version | Stay. The file name and description move to `files` |
-| `document_versions` | An earlier text | Today in the change log |
+The picture shows the important columns, not all of them.
 
-`vault.entries` goes away. It was right while a file and a field both lived in a document.
+```mermaid
+erDiagram
+    accTitle: Tables for items, fields, versions and contents
+    accDescr: An item is a document or a file and holds access, mark, archive and trash. Documents have fields and earlier versions. Attachments join documents and files. Files have versions that point to stored contents. Fields have versions that hold a value.
+    items ||--o{ item_members : "shared with"
+    items ||--o{ item_circles : "shared with"
+    items ||--o| documents : "is a"
+    items ||--o| files : "is a"
+    documents ||--o{ fields : contains
+    documents ||--o{ attachments : has
+    files ||--o{ attachments : "is on"
+    documents ||--o{ document_versions : "earlier texts"
+    fields ||--|{ field_versions : "all values"
+    files ||--|{ file_versions : "all versions"
+    blobs |o--o{ file_versions : "contents of"
+    items {
+        uuid id PK
+        text kind "document or file"
+        text space
+        boolean ask_first "the mark"
+        timestamp archived_at
+        timestamp deleted_at "in the trash since"
+    }
+    item_members {
+        uuid item_id FK
+        uuid user_id FK
+        text role "read, write or owner"
+        timestamp added_at "history from here on"
+    }
+    item_circles {
+        uuid item_id FK
+        text circle FK
+        text access
+        timestamp added_at "history from here on"
+    }
+    documents {
+        uuid item_id PK
+        text title
+        text body
+        text tags
+        timestamp ends_on "for example expiry"
+        integer version
+    }
+    files {
+        uuid item_id PK
+        text name "one for all versions"
+        text description
+    }
+    attachments {
+        uuid document_id FK
+        uuid file_id FK
+        uuid attached_by
+        timestamp attached_at
+    }
+    fields {
+        uuid id PK
+        uuid document_id FK
+        text name
+        boolean ask_first "the mark"
+        timestamp archived_at
+        timestamp deleted_at
+    }
+    document_versions {
+        uuid document_id FK
+        integer version
+        text title
+        text body
+        uuid created_by
+    }
+    file_versions {
+        uuid id PK "exact version"
+        uuid file_id FK
+        integer revision "1, 2, 3"
+        text checksum FK
+        text mime_type
+        timestamp replaced_at "empty means current"
+        timestamp deleted_at
+    }
+    field_versions {
+        uuid id PK "exact version"
+        uuid field_id FK
+        integer revision "1, 2, 3"
+        text value "encrypted if marked"
+        timestamp replaced_at "empty means current"
+        timestamp deleted_at
+    }
+    blobs {
+        text sha256 PK
+        text uri "where it is stored"
+    }
+```
+
+| Column | Why it matters |
+| --- | --- |
+| `items.id` | Sharing, the mark, archive and trash point to it. They apply to all versions |
+| `file_versions.id`, `field_versions.id` | One exact version. An approval of an assistant points to it, so it ends with the next version |
+| `replaced_at` | Empty for the current version. Only one version can be current |
+| `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
+| `checksum` | Finds the stored contents. Files with the same contents share them |
+| `deleted_at` | Starts the days in the trash. `myctx gc` goes by it |
+
+Compared with today:
+
+| Table | Change |
+| --- | --- |
+| `items`, `attachments` | New |
+| `item_members`, `item_circles` | The sharing tables of documents, now also for files |
+| `documents` | Space and archive move to `items`. The current text stays here, so search reads one table |
+| `document_versions` | New. Earlier texts are in the change log today |
+| `files`, `fields` | `vault.entries`, split in two |
+| `file_versions`, `field_versions` | Stay. The file name and description move to `files` |
+
+`vault.entries` was right while a file and a field both lived in a document. When this decision is
+accepted, decision 0016 gets a note: the name of a file no longer belongs to the version, and files
+and fields get separate tables.
 
 ## 3. Steps
 
-Each step is its own pull request, after #318:
+Each step is its own pull request:
 
 1. The name belongs to the file, and can be changed.
 2. The trash and `myctx gc`.
@@ -166,3 +358,5 @@ Each step is its own pull request, after #318:
 - How do the Docker installations run `myctx gc` every day?
 - Until document versions have their own table, earlier texts are only in the change log. Can step 2
   delete a whole document but not one of its earlier versions?
+- A version never changes. When a plain field gets the mark, its earlier values are not encrypted.
+  Are they encrypted in place, as an exception, or are all values encrypted from the start?
