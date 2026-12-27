@@ -7,14 +7,13 @@ use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated, to_raw_uuids};
 use myctx_types::{
     DocumentLinkDirection, DocumentUuid, LinkRelation, RelatedDocumentKind, SpaceName,
 };
-use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::load_document_links_by_dir;
 use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, load_document_acl_rows};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct DocumentRelations {
     pub document_id: DocumentUuid,
     pub access: DocumentAccessSummary,
@@ -22,7 +21,7 @@ pub struct DocumentRelations {
     pub related: Vec<RelatedDocument>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct DocumentLink {
     pub direction: DocumentLinkDirection,
     pub relation: LinkRelation,
@@ -32,7 +31,7 @@ pub struct DocumentLink {
     pub document: LinkTarget,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct LinkTarget {
     pub id: DocumentUuid,
     pub space: SpaceName,
@@ -43,13 +42,13 @@ pub struct LinkTarget {
     pub archived_at: Option<Timestamp>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct DocumentAccessSummary {
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct RelatedDocument {
     pub id: DocumentUuid,
     pub space: SpaceName,

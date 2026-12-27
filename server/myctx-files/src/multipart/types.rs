@@ -12,7 +12,6 @@ use myctx_types::{
     MultipartUploadStatus, Sha256Hex, StoreId, StoreName, TokenHash, UploadUuid, UserId, Username,
     lcb2_ciphertext_len,
 };
-use serde::Serialize;
 use sqlx::Row as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -182,8 +181,8 @@ pub struct MultipartInitInput {
     pub reason: String,
 }
 
-/// `201 Created` response body returned by `POST .../multipart/init`.
-#[derive(Debug, Clone, Serialize)]
+/// A new multipart upload.
+#[derive(Debug, Clone)]
 pub struct MultipartInitResponse {
     pub upload_id: UploadUuid,
     pub file_id: FileUuid,
@@ -198,8 +197,8 @@ pub struct MultipartInitResponse {
     pub expires_at: Timestamp,
 }
 
-/// `200 OK` response body returned by `PUT .../multipart/{upload_id}/parts/{part_number}`.
-#[derive(Debug, Clone, Serialize)]
+/// Progress after one part was saved.
+#[derive(Debug, Clone)]
 pub struct MultipartPartResponse {
     pub upload_id: UploadUuid,
     pub part_number: u32,
@@ -210,12 +209,11 @@ pub struct MultipartPartResponse {
     pub uploaded_bytes: u64,
     pub total_size_bytes: u64,
     pub complete_ready: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_mime_type: Option<String>,
 }
 
-/// `200 OK` response body returned by `GET .../multipart/{upload_id}/status`.
-#[derive(Debug, Clone, Serialize)]
+/// Progress and state of a multipart upload.
+#[derive(Debug, Clone)]
 pub struct MultipartStatusResponse {
     pub upload_id: UploadUuid,
     pub file_id: FileUuid,
@@ -230,9 +228,7 @@ pub struct MultipartStatusResponse {
     pub uploaded_bytes: u64,
     pub in_flight_part: Option<u32>,
     pub complete_ready: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_mime_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub computed_sha256: Option<Sha256Hex>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

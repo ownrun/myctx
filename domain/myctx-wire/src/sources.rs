@@ -712,19 +712,19 @@ pub struct EmailFeedHitView {
     pub existing_document_id: Option<DocumentUuid>,
     #[serde(default)]
     pub existing_space: Option<SpaceName>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_id: Option<PaperlessDocId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paperless_tags: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_file_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_serial_number: Option<i64>,
     #[serde(default)]
     pub thread_id: Option<String>,
@@ -732,7 +732,7 @@ pub struct EmailFeedHitView {
     pub thread_count: usize,
     #[serde(default)]
     pub thread_participants: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_messages: Vec<EmailThreadMemberView>,
 }
 
@@ -833,11 +833,11 @@ pub struct ImportEmailOutcomeView {
     pub attachments_saved: u32,
     #[serde(default)]
     pub link_added: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messages_imported: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_saved: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
 }
 

@@ -2,7 +2,6 @@ use jiff::Timestamp;
 use mail_parser::{AddressList, MessageParser, PartRole};
 use myctx_types::mime::{enforce_mime_extension, sanitize_filename, sniff_mime};
 use myctx_types::{DocumentTitle, ExternalKey, SourceUuid, Tag, ValidationError};
-use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use super::EmailSource;
@@ -30,7 +29,7 @@ pub struct EmailAttachment {
 }
 
 /// Read-only attachment summary returned by `get_email` preview (covers both importable and non-importable parts).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailAttachmentMeta {
     pub filename: String,
     pub mime_type: String,

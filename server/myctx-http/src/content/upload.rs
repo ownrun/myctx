@@ -30,6 +30,7 @@ use crate::files::form::{
     parse_and_stage_multipart_upload,
 };
 use crate::files::parts::{completion_status, multipart_error_response, upload_part};
+use crate::files::views::{init_view, part_view, status_view, uploaded_file_view};
 use crate::http::{
     ApiErr, ApiResult, api_error, api_json, parse_document_id, parse_json, parse_query,
 };
@@ -191,7 +192,7 @@ async fn post_api_content_document_file_multipart_init(
         )
         .await
     {
-        Ok(init_resp) => Ok(api_json(StatusCode::CREATED, &init_resp)),
+        Ok(init_resp) => Ok(api_json(StatusCode::CREATED, &init_view(init_resp))),
         Err(err) => Ok(console_multipart_err(err)),
     }
 }
@@ -235,7 +236,7 @@ async fn put_api_content_document_file_multipart_part(
     )
     .await
     {
-        Ok(part_resp) => Ok(api_json(StatusCode::OK, &part_resp)),
+        Ok(part_resp) => Ok(api_json(StatusCode::OK, &part_view(part_resp))),
         Err(err) => Ok(console_multipart_err(err)),
     }
 }
@@ -251,7 +252,7 @@ async fn get_api_content_document_file_multipart_status(
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
     match state.transfers.get_status(&caller, upload_id).await {
-        Ok(status_resp) => Ok(api_json(StatusCode::OK, &status_resp)),
+        Ok(status_resp) => Ok(api_json(StatusCode::OK, &status_view(status_resp))),
         Err(err) => Ok(console_multipart_err(err)),
     }
 }
@@ -267,7 +268,10 @@ async fn post_api_content_document_file_multipart_complete(
         resolve_console_multipart_upload(&state, &session, &raw_id, &raw_upload_id).await?;
 
     match state.transfers.complete_upload(&caller, upload_id).await {
-        Ok((completion, result)) => Ok(api_json(completion_status(completion), &result)),
+        Ok((completion, result)) => Ok(api_json(
+            completion_status(completion),
+            &uploaded_file_view(result),
+        )),
         Err(err) => Ok(console_multipart_err(err)),
     }
 }
@@ -572,7 +576,7 @@ async fn upload_to(
         "uploaded single-shot attachment via web console"
     );
 
-    Ok(api_json(StatusCode::CREATED, &result))
+    Ok(api_json(StatusCode::CREATED, &uploaded_file_view(result)))
 }
 
 /// Request timeout wrapper for single-shot Console attachment uploads returning a Console

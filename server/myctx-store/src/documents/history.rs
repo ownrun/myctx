@@ -3,10 +3,9 @@ use jiff::Timestamp;
 use myctx_core::error::AppError;
 use myctx_core::{RowTimestamp, RowValidated};
 use myctx_types::{DocumentUuid, SpaceName};
-use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct DocumentHistory {
     pub document_id: DocumentUuid,
     pub current_version: i32,
@@ -14,7 +13,7 @@ pub struct DocumentHistory {
     pub versions: Vec<VersionSummary>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct VersionSummary {
     pub version: i32,
     pub changed_at: Timestamp,

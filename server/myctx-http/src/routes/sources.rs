@@ -1,4 +1,5 @@
 mod input;
+mod views;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,14 +19,13 @@ use myctx_sources::store::{
     SourceRecord, SyncMode, TriageTarget, delete_source_with_audit, get_user_source,
     list_user_sources, toggle_source_enabled_with_audit,
 };
-use myctx_sources::sync::{
-    ConnectionTest, PaperlessTriageOutcome, SourceSyncEngine, SyncAuditContext, SyncOutcome,
-};
+use myctx_sources::sync::{ConnectionTest, SourceSyncEngine, SyncAuditContext, SyncOutcome};
 use myctx_types::{AUDIT_ACTOR_UI, EffectiveScopes, UserId};
 use myctx_wire::DeletedResponse;
 use myctx_wire::sources::{
-    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse, SourceDraftView,
-    SourceEnvelope, SourceToggleResponse, SourcesListEnvelope, SyncOutcomeView, SyncResponse,
+    DraftEnvelope, EmailTriageResponse, ImapTestResponse, PaperlessTestResponse,
+    PaperlessTriageResponse, SourceDraftView, SourceEnvelope, SourceToggleResponse,
+    SourcesListEnvelope, SyncOutcomeView, SyncResponse,
 };
 pub use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
@@ -35,6 +35,10 @@ use self::input::{
     PaperlessTriagePayload, SourcePayload, parse_email_feed_payload, parse_email_import_payload,
     parse_email_preview_payload, parse_email_search_payload, parse_email_thread_import_payload,
     parse_paperless_import_payload, parse_paperless_preview_payload, parse_source_payload,
+};
+use self::views::{
+    email_view, feed_view, imported_email_view, imported_paperless_view, imported_thread_view,
+    paperless_view,
 };
 use crate::ConsoleState;
 use crate::http::ConsoleRouter;
@@ -499,7 +503,7 @@ async fn post_api_preview_source_email(
     let outcome = sync
         .get_source_email(&auth, source_id, &message, max_body_chars)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &email_view(outcome)))
 }
 
 async fn post_api_import_source_email(
@@ -520,7 +524,7 @@ async fn post_api_import_source_email(
     let outcome = sync
         .import_source_email_with_audit(&auth, req, audit_ctx)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &imported_email_view(outcome)))
 }
 
 async fn post_api_import_source_email_thread(
@@ -541,7 +545,7 @@ async fn post_api_import_source_email_thread(
     let outcome = sync
         .import_source_email_thread_with_audit(&auth, req, audit_ctx)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &imported_thread_view(outcome)))
 }
 
 async fn post_api_sources_feed(
@@ -556,7 +560,7 @@ async fn post_api_sources_feed(
 
     let auth = web_session_auth_user(&session);
     let outcome = sync.fetch_sources_feed(&auth, &req).await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &feed_view(outcome)))
 }
 
 async fn post_api_preview_paperless(
@@ -575,7 +579,7 @@ async fn post_api_preview_paperless(
     let outcome = sync
         .preview_paperless_document(&auth, source_id, doc_id, max_body_chars)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &paperless_view(outcome)))
 }
 
 async fn post_api_import_paperless(
@@ -596,7 +600,7 @@ async fn post_api_import_paperless(
     let outcome = sync
         .import_paperless_document(&auth, req, audit_ctx)
         .await?;
-    Ok(api_json(StatusCode::OK, &outcome))
+    Ok(api_json(StatusCode::OK, &imported_paperless_view(outcome)))
 }
 
 async fn post_api_dismiss_paperless(
@@ -640,7 +644,7 @@ async fn handle_paperless_triage_mutation(
         .await?;
     Ok(api_json(
         StatusCode::OK,
-        &PaperlessTriageOutcome {
+        &PaperlessTriageResponse {
             source_id,
             doc_id: payload.doc_id,
             external_key,

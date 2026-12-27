@@ -7,7 +7,7 @@ use myctx_core::to_raw_uuids;
 use myctx_types::{
     AclRole, AgentId, AuthScope, CircleName, DocumentUuid, SpaceName, StoredOidcIssuer,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sqlx::types::Json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,13 +26,13 @@ pub struct AgentDocumentsFilter {
     pub edit: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AgentTokenEntry {
     pub until: Timestamp,
     pub scopes: Vec<AuthScope>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AgentDirectoryEntry {
     pub id: AgentId,
     pub name: String,
@@ -50,7 +50,7 @@ pub struct AgentDirectoryEntry {
     pub tokens: Vec<AgentTokenEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AgentDocumentEntry {
     pub id: DocumentUuid,
     pub title: String,
@@ -64,7 +64,7 @@ pub struct AgentDocumentEntry {
     pub circles: Vec<CircleName>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AgentDocumentsPage {
     pub revision: i64,
     #[serde(default)]

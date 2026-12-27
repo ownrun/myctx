@@ -46,7 +46,7 @@ pub use sync::{
     EmailFeedCounts, EmailFeedHit, EmailFeedOutcome, EmailFeedRequest, EmailFeedSourceStatus,
     EmailImportStatus, EmailThreadMember, GetEmailOutcome, ImportEmailOutcome, ImportEmailRequest,
     ImportEmailStatus, ImportEmailThreadOutcome, ImportEmailThreadRequest, ImportPaperlessOutcome,
-    ImportPaperlessRequest, PaperlessPreviewOutcome, PaperlessTriageOutcome, SearchEmailHit,
-    SearchEmailsOutcome, SourceImportStats, SourceImportedEmailSummary, SourceSyncEngine,
-    SourcesHandle, SyncAuditContext, SyncOutcome, query_source_import_stats,
+    ImportPaperlessRequest, PaperlessPreviewOutcome, SearchEmailHit, SearchEmailsOutcome,
+    SourceImportStats, SourceImportedEmailSummary, SourceSyncEngine, SourcesHandle,
+    SyncAuditContext, SyncOutcome, query_source_import_stats,
 };

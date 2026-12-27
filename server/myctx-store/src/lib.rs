@@ -41,7 +41,7 @@ pub struct WhoamiRow {
 }
 
 /// Active circle membership summary from `context.my_circles()`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct MyCircleRow {
     pub circle: CircleName,
     pub role: AclRole,
@@ -52,7 +52,7 @@ pub struct MyCircleRow {
 }
 
 /// Direct user membership row on a document (`context.document_members`).
-/// Shared Console and MCP response. Keep internal data out of this type.
+/// MCP tools return it as it is. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentMemberRow {
     pub member: Username,
@@ -61,7 +61,7 @@ pub struct DocumentMemberRow {
 }
 
 /// Linked circle row on a document (`context.document_circles`).
-/// Shared Console and MCP response. Keep internal data out of this type.
+/// MCP tools return it as it is. Keep internal data out of this type.
 #[derive(Debug, Clone, Serialize)]
 pub struct DocumentCircleRow {
     pub circle: CircleName,

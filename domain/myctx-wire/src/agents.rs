@@ -103,7 +103,7 @@ pub struct SecretApprovalView {
     pub default_name: Option<String>,
     #[serde(default)]
     pub custom_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_name: Option<String>,
     pub field_id: SecretFieldId,
     pub can_remember: bool,

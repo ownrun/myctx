@@ -26,6 +26,7 @@ use crate::files::form::{
 };
 use crate::files::headers::decode_header_filename;
 use crate::files::headers::verify_same_origin;
+use crate::files::views::uploaded_file_view;
 use crate::http_util::apply_json_security_headers;
 use crate::http_util::escape_html;
 
@@ -211,7 +212,7 @@ async fn raw_upload(
     let result = reservation
         .run_with_progress(upload_from_link(state, &reservation, input), progress)
         .await?;
-    let mut resp = (StatusCode::CREATED, Json(result)).into_response();
+    let mut resp = (StatusCode::CREATED, Json(uploaded_file_view(result))).into_response();
     apply_json_security_headers(resp.headers_mut());
     Ok(resp)
 }

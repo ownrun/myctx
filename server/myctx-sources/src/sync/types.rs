@@ -29,18 +29,6 @@ where
     serializer.serialize_u32(value.map_or(0, Into::into))
 }
 
-#[expect(
-    clippy::ref_option,
-    reason = "serde `serialize_with` passes &Option<T>"
-)]
-fn serialize_opt_empty_str<S, T>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-    T: AsRef<str>,
-{
-    serializer.serialize_str(value.as_ref().map_or("", AsRef::as_ref))
-}
-
 /// Runtime handle to enabled external source services (sync engine).
 #[derive(Clone)]
 pub struct SourcesHandle {
@@ -156,14 +144,12 @@ impl std::fmt::Debug for EmailFeedRequest {
 }
 
 /// Per-source outcome reported in `EmailFeedOutcome.sources`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct EmailFeedSourceStatus {
     pub source_id: SourceUuid,
     pub source_name: SourceName,
     pub kind: SourceKind,
-    #[serde(serialize_with = "serialize_opt_empty_str")]
     pub folder: Option<ImapFolder>,
-    #[serde(serialize_with = "serialize_opt_zero")]
     pub uidvalidity: Option<ImapUidValidity>,
     pub ok: bool,
     pub error: Option<String>,
@@ -215,7 +201,7 @@ impl EmailFeedSourceStatus {
 }
 
 /// Status breakdown across returned `EmailFeedOutcome.messages`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EmailFeedCounts {
     pub new: usize,
     pub imported: usize,
@@ -225,16 +211,13 @@ pub struct EmailFeedCounts {
 }
 
 /// One unified feed row across IMAP email and Paperless-ngx connectors.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct EmailFeedHit {
     pub source_id: SourceUuid,
     pub source_name: SourceName,
     pub kind: SourceKind,
-    #[serde(serialize_with = "serialize_opt_empty_str")]
     pub folder: Option<ImapFolder>,
-    #[serde(serialize_with = "serialize_opt_zero")]
     pub uidvalidity: Option<ImapUidValidity>,
-    #[serde(serialize_with = "serialize_opt_zero")]
     pub uid: Option<ImapUid>,
     pub from: String,
     pub to: String,
@@ -248,29 +231,21 @@ pub struct EmailFeedHit {
     pub import_status: EmailImportStatus,
     pub existing_document_id: Option<DocumentUuid>,
     pub existing_space: Option<SpaceName>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_id: Option<PaperlessDocId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub document_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub paperless_tags: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub original_file_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub external_uri: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_serial_number: Option<i64>,
     pub thread_id: Option<String>,
     pub thread_count: usize,
     pub thread_participants: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub thread_messages: Vec<EmailThreadMember>,
 }
 
 /// Unified multi-mailbox live email feed response returned by `SourceSyncEngine::fetch_email_feed`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct EmailFeedOutcome {
     pub cached: bool,
     pub sources: Vec<EmailFeedSourceStatus>,
@@ -294,7 +269,7 @@ impl EmailFeedOutcome {
 }
 
 /// Full read-only preview returned by `SourceSyncEngine::get_source_email` (zero DB writes).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct GetEmailOutcome {
     pub source_id: SourceUuid,
     pub source_name: SourceName,
@@ -403,7 +378,7 @@ pub struct ImportEmailRequest {
 }
 
 /// Result returned by `SourceSyncEngine::import_source_email`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ImportEmailOutcome {
     pub outcome: ImportEmailStatus,
     pub document_id: DocumentUuid,
@@ -486,7 +461,7 @@ pub struct ImportEmailThreadRequest {
 }
 
 /// Result returned by `SourceSyncEngine::import_source_email_thread`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ImportEmailThreadOutcome {
     pub outcome: ImportEmailStatus,
     pub document_id: DocumentUuid,
@@ -499,7 +474,7 @@ pub struct ImportEmailThreadOutcome {
 }
 
 /// Read-only preview returned by `SourceSyncEngine::preview_paperless_document` (zero DB writes).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct PaperlessPreviewOutcome {
     pub source_id: SourceUuid,
     pub source_name: SourceName,
@@ -532,7 +507,7 @@ pub struct ImportPaperlessRequest {
 }
 
 /// Result returned by `SourceSyncEngine::import_paperless_document`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ImportPaperlessOutcome {
     pub outcome: ImportEmailStatus,
     pub document_id: DocumentUuid,
@@ -543,15 +518,6 @@ pub struct ImportPaperlessOutcome {
     pub pdf_saved: bool,
     pub attachments_saved: u32,
     pub link_added: bool,
-}
-
-/// Paperless triage response including the original document ID.
-#[derive(Debug, Clone, Serialize)]
-pub struct PaperlessTriageOutcome {
-    pub source_id: SourceUuid,
-    pub doc_id: PaperlessDocId,
-    pub external_key: ExternalKey,
-    pub import_status: EmailImportStatus,
 }
 
 /// Summary of one recently imported email returned by `query_source_import_stats`.

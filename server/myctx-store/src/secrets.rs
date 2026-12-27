@@ -15,7 +15,7 @@ use myctx_types::{
     FieldVersionUuid, FileUuid, SecretFieldId, SecretFieldKey, SecretRequestUuid,
     SecretUpsertOutcome, SpaceName, StoredOidcIssuer,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -675,7 +675,7 @@ pub const APPROVALS: &str = "SELECT jsonb_build_object(
                AND (a.decision = 'pending' OR e.id IS NOT NULL OR i.id IS NULL)
              ORDER BY (a.decision = 'pending') DESC, a.requested_at DESC";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SecretApprovalEntry {
     pub id: ApprovalUuid,
     pub document_id: DocumentUuid,
@@ -690,7 +690,7 @@ pub struct SecretApprovalEntry {
     pub access_agent_id: Option<AgentId>,
     pub default_name: Option<String>,
     pub custom_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub reported_name: Option<String>,
     pub field_id: SecretFieldId,
     pub can_remember: bool,
@@ -704,7 +704,7 @@ pub struct SecretApprovalEntry {
     pub earlier_title: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct InactiveAgent {
     pub agent_id: AgentId,
     pub name: String,
@@ -960,8 +960,7 @@ mod tests {
     const HEX_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
     #[test]
-    fn secret_approval_entry_decodes_nullable_fields_and_omits_absent_reported_name()
-    -> anyhow::Result<()> {
+    fn secret_approval_entry_decodes_nullable_fields() -> anyhow::Result<()> {
         let id = ApprovalUuid::now_v7();
         let doc_id = DocumentUuid::now_v7();
         let entry: SecretApprovalEntry = serde_json::from_value(serde_json::json!({
@@ -991,9 +990,6 @@ mod tests {
         assert_eq!(entry.decision, SecretApprovalDecision::Pending);
         assert_eq!(entry.reported_name, None);
         assert_eq!(entry.nested, None);
-
-        let encoded = serde_json::to_value(&entry)?;
-        assert!(encoded.get("reported_name").is_none());
 
         let inactive: InactiveAgent = serde_json::from_value(serde_json::json!({
             "agent_id": HEX_A,

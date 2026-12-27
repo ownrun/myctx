@@ -8,7 +8,6 @@ use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{DocumentUuid, SourcePrefix, SpaceName};
 pub use myctx_types::{ListingMode, OriginFilter};
-use serde::Serialize;
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{
@@ -22,7 +21,7 @@ const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: i64 = 20;
 const OVERVIEW_TAGS_LIMIT: i64 = 200;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct DocumentOverview {
     pub allowed_spaces: Vec<SpaceName>,
     pub can_access_vault: bool,
@@ -35,14 +34,14 @@ pub struct DocumentOverview {
     pub tags: Vec<TagSummary>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct SpaceSummary {
     pub space: SpaceName,
     pub document_count: i64,
     pub latest_updated_at: Option<Timestamp>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct TagSummary {
     pub tag: String,
     pub document_count: i64,

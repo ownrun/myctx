@@ -13,6 +13,7 @@ use super::FilesState;
 use crate::error::HttpError as _;
 use crate::files::headers::verify_same_origin;
 use crate::files::parts::{completion_status, multipart_error_response, upload_part};
+use crate::files::views::{init_view, part_view, status_view, uploaded_file_view};
 use crate::http_util::apply_json_security_headers;
 
 /// Origin guard for `/u/{tok}/multipart/*`: browser `fetch()` requests from the same origin
@@ -71,7 +72,9 @@ pub async fn post_cap_multipart_init(
     }
 
     match state.init_link_upload(&tok, req).await {
-        Ok(init_resp) => secured_response((StatusCode::CREATED, Json(init_resp)).into_response()),
+        Ok(init_resp) => {
+            secured_response((StatusCode::CREATED, Json(init_view(init_resp))).into_response())
+        }
         Err(err) => multipart_error_response(err),
     }
 }
@@ -98,7 +101,9 @@ pub async fn put_cap_multipart_part(
     )
     .await
     {
-        Ok(part_resp) => secured_response((StatusCode::OK, Json(part_resp)).into_response()),
+        Ok(part_resp) => {
+            secured_response((StatusCode::OK, Json(part_view(part_resp))).into_response())
+        }
         Err(err) => multipart_error_response(err),
     }
 }
@@ -115,7 +120,9 @@ pub async fn get_cap_multipart_status(
     };
 
     match state.transfers.get_status(&caller, upload_id).await {
-        Ok(status_resp) => secured_response((StatusCode::OK, Json(status_resp)).into_response()),
+        Ok(status_resp) => {
+            secured_response((StatusCode::OK, Json(status_view(status_resp))).into_response())
+        }
         Err(err) => multipart_error_response(err),
     }
 }
@@ -132,9 +139,13 @@ pub async fn post_cap_multipart_complete(
     };
 
     match state.transfers.complete_upload(&caller, upload_id).await {
-        Ok((completion, result)) => {
-            secured_response((completion_status(completion), Json(result)).into_response())
-        }
+        Ok((completion, result)) => secured_response(
+            (
+                completion_status(completion),
+                Json(uploaded_file_view(result)),
+            )
+                .into_response(),
+        ),
         Err(err) => multipart_error_response(err),
     }
 }

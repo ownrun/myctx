@@ -14,7 +14,8 @@ use myctx_types::{AclRole, FileUuid, SpaceName};
 
 use super::dto::{
     ContentDocumentSummary, ContentDocumentsResponse, ContentVersionDetailResponse, FileListEntry,
-    FileVersionsResponse, FilesQuery, FilesResponse, OverviewQuery, TagSummary, VersionDetailQuery,
+    FileVersionsResponse, FilesQuery, FilesResponse, OverviewQuery, VersionDetailQuery,
+    history_view, overview_view, relations_view, tag_summary,
 };
 use super::file_view;
 use super::parsing::{
@@ -65,7 +66,7 @@ async fn get_api_content_overview(
             Box::pin(catalog::overview(tx, space_filter, tags_filter))
         })
         .await?;
-    Ok(api_json(StatusCode::OK, &overview))
+    Ok(api_json(StatusCode::OK, &overview_view(overview)))
 }
 
 fn document_list_row_to_summary(
@@ -126,14 +127,7 @@ async fn get_api_content_documents(
         })
         .collect();
     let has_more = page.has_more && next_offset <= MAX_DOCUMENTS_OFFSET;
-    let related_tags = page
-        .related_tags
-        .into_iter()
-        .map(|t| TagSummary {
-            tag: t.tag,
-            document_count: t.document_count,
-        })
-        .collect();
+    let related_tags = page.related_tags.into_iter().map(tag_summary).collect();
     Ok(api_json(
         StatusCode::OK,
         &ContentDocumentsResponse {
@@ -229,7 +223,7 @@ async fn get_api_content_document_versions(
         .with_user_tx(&tx_ctx, move |tx| Box::pin(history::list(tx, document_id)))
         .await;
     match res {
-        Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
+        Ok(Some(history)) => Ok(api_json(StatusCode::OK, &history_view(history))),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "Document not found.",
@@ -320,7 +314,7 @@ async fn get_api_content_document_relations(
         })
         .await;
     match res {
-        Ok(Some(payload)) => Ok(api_json(StatusCode::OK, &payload)),
+        Ok(Some(relations)) => Ok(api_json(StatusCode::OK, &relations_view(relations))),
         Ok(None) | Err(AppError::Tool { .. }) => Err(ApiErr::from(api_error(
             StatusCode::NOT_FOUND,
             "Document not found.",
