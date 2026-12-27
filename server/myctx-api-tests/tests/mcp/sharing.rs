@@ -1,0 +1,367 @@
+//! Who may share, move and archive documents and files, and a document together with its files.
+use anyhow::Result;
+use http::{Method, StatusCode};
+use myctx_test_support::fixtures::{TestServer, WebClient, json_arr, json_str};
+use myctx_types::{ApprovalTime, RecordKind, RecordUuid};
+use serde_json::{Value, json};
+
+use crate::trash::{add, add_scan};
+
+fn path(id: RecordUuid) -> String {
+    format!("/api/content/records/{id}")
+}
+
+/// Also if it is archived.
+async fn record(web: &WebClient<'_>, id: RecordUuid) -> Result<Value> {
+    web.get_json(&format!("{}?include_archived=true", path(id)))
+        .await
+}
+
+/// The calls for one record that need its owner.
+fn owner_calls(env: &TestServer, id: RecordUuid, revision: &Value) -> [(&'static str, Value); 4] {
+    [
+        (
+            "manage_document_access",
+            json!({ "id": id, "action": "add_member", "member": env.kid_role, "role": "read", "reason": "test" }),
+        ),
+        (
+            "manage_document_access",
+            json!({ "id": id, "action": "link_circle", "circle": "family", "reason": "test" }),
+        ),
+        (
+            "manage_document",
+            json!({ "id": id, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" }),
+        ),
+        (
+            "manage_document",
+            json!({ "id": id, "action": "archive", "expected_revision": revision, "reason": "test" }),
+        ),
+    ]
+}
+
+pub async fn owner_actions(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let (alice_jwt, bob_jwt) = (env.alice_jwt()?, env.bob_jwt()?);
+    let write_scope = |kind| match kind {
+        RecordKind::Document => "context:write",
+        RecordKind::File => "vault:write",
+    };
+    for (kind, other) in [
+        (RecordKind::Document, RecordKind::File),
+        (RecordKind::File, RecordKind::Document),
+    ] {
+        let id = add(env, kind, "Alarm").await?;
+        let revision = async || anyhow::Ok(record(&alice, id).await?["revision"].clone());
+        let shared = json!({ "member": env.bob_role, "role": "write" });
+        alice
+            .post_status(&format!("{}/members", path(id)), shared, StatusCode::CREATED)
+            .await?;
+
+        // A writer owns nothing, and the right for the other kind does not count.
+        let scopes = format!("context:read vault:read sharing:write {}", write_scope(other));
+        let wrong_kind = env.mint_jwt_with_scopes("rauthy-sub-alice", &scopes)?;
+        for (tool, args) in owner_calls(env, id, &json!(1)) {
+            env.tool_err(&bob_jwt, tool, args.clone(), "OWNER_ACCESS_REQUIRED")
+                .await?;
+            let refused = env
+                .tool_err(&wrong_kind, tool, args, "INSUFFICIENT_SCOPE")
+                .await?;
+            let needed = json_arr(&refused["error"]["details"], "required_scopes")?;
+            assert!(needed.contains(&json!(write_scope(kind))), "{refused}");
+        }
+
+        // The person can take away the right to change one kind.
+        let agents = alice.get_json("/api/agents").await?;
+        let agent = format!("/api/agents/{}", json_str(&agents[0], "id")?);
+        let set = async |documents: &str, files: &str| {
+            let now = alice.get_json("/api/agents").await?[0]["revision"].clone();
+            let limits = json!({
+                "revision": now, "selected": false, "documents": documents, "files": files,
+                "records": [], "circles": []
+            });
+            alice.put_status(&agent, limits, StatusCode::OK).await
+        };
+        match kind {
+            RecordKind::Document => set("read", "edit").await?,
+            RecordKind::File => set("edit", "read").await?,
+        };
+        for (tool, args) in owner_calls(env, id, &json!(1)) {
+            env.tool_err(&alice_jwt, tool, args, "WRITE_ACCESS_DENIED")
+                .await?;
+        }
+        set("edit", "edit").await?;
+
+        for (tool, args) in owner_calls(env, id, &json!(1)) {
+            let mut args = args;
+            if tool == "manage_document" {
+                args["expected_revision"] = revision().await?;
+            }
+            // The move adds the link to the circle by itself.
+            if args["action"] == "move_space" {
+                alice
+                    .delete_json(&format!("{}/circles/family", path(id)), None, StatusCode::OK)
+                    .await?;
+            }
+            env.tool_ok(&alice_jwt, tool, args).await?;
+        }
+        let args = json!({
+            "id": id, "action": "restore", "expected_revision": revision().await?, "reason": "test"
+        });
+        env.tool_ok(&alice_jwt, "manage_document", args).await?;
+
+        // Only an owner in the console makes it sensitive.
+        let sensitive = format!("{}/sensitive", path(id));
+        let on = json!({ "expected_revision": revision().await?, "sensitive": true });
+        bob.expect_err(
+            Method::PUT,
+            &sensitive,
+            Some(on.clone()),
+            StatusCode::FORBIDDEN,
+            "owner_access_required",
+        )
+        .await?;
+        let assistant = env
+            .http
+            .put(env.url(&sensitive))
+            .bearer_auth(&alice_jwt)
+            .json(&on)
+            .send()
+            .await?;
+        assert_eq!(assistant.status(), StatusCode::UNAUTHORIZED);
+        alice.put_json(&sensitive, on, StatusCode::OK).await?;
+
+        // An assistant can change a sensitive record with an approval, but never who sees it.
+        let args = json!({ "edit_ids": [id], "reason": "test" });
+        let asked = env
+            .tool_ok(&alice_jwt, "create_approval_link", args)
+            .await?;
+        alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
+        let seen = revision().await?;
+        let mut calls = owner_calls(env, id, &seen).to_vec();
+        calls[0].1["action"] = json!("remove_member");
+        calls[0].1.as_object_mut().map(|args| args.remove("role"));
+        calls[2].1["target_space"] = json!(env.alice_space);
+        for (tool, args) in calls {
+            env.tool_err(&alice_jwt, tool, args, "WRITE_ACCESS_DENIED")
+                .await?;
+        }
+        let archive = json!({ "expected_revision": seen });
+        let archived = alice
+            .post_json(&format!("{}/archive", path(id)), archive, StatusCode::OK)
+            .await?;
+        let restore = json!({ "expected_revision": archived["revision"] });
+        alice
+            .post_json(&format!("{}/restore", path(id)), restore, StatusCode::OK)
+            .await?;
+        let off = json!({ "expected_revision": revision().await?, "sensitive": false });
+        alice.put_json(&sensitive, off, StatusCode::OK).await?;
+    }
+    Ok(())
+}
+
+pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
+    const ACCESS: &str = "/api/content/records/access";
+    let (alice, bob, kid) = (
+        env.alice_web().await?,
+        env.bob_web().await?,
+        env.kid_web().await?,
+    );
+    let document = add(env, RecordKind::Document, "Insurance").await?;
+    let policy = add_scan(env, "a-policy.txt", Some(document)).await?;
+    let codes = add_scan(env, "b-codes.txt", Some(document)).await?;
+    let shown = add_scan(env, "c-shown.txt", Some(document)).await?;
+    let private = add_scan(env, "private.txt", None).await?;
+    alice.set_sensitive(&codes.to_string(), true).await?;
+    let files = [policy, codes, shown];
+    let unshared = |with: &str| format!("{}/unshared-files?{with}", path(document));
+    let member = |id| json!({ "ids": [id], "member": env.bob_role, "role": "read" });
+    alice
+        .post_json(ACCESS, member(shown), StatusCode::OK)
+        .await?;
+
+    // Sharing the document leaves the files alone, and says which ones.
+    let answer = alice
+        .post_json(
+            &format!("{}/members", path(document)),
+            json!({ "member": env.bob_role, "role": "read" }),
+            StatusCode::CREATED,
+        )
+        .await?;
+    let left = json!([
+        { "id": policy, "title": "a-policy.txt", "sensitive": false },
+        { "id": codes, "title": "b-codes.txt", "sensitive": true }
+    ]);
+    assert_eq!(answer["files_not_shared"], left);
+    let offer = alice
+        .get_json(&unshared(&format!("member={}", env.bob_role)))
+        .await?;
+    assert_eq!(
+        json_arr(&offer, "files")?
+            .iter()
+            .map(|file| (&file["id"], &file["shared"]))
+            .collect::<Vec<_>>(),
+        [
+            (&json!(policy), &json!(false)),
+            (&json!(codes), &json!(false)),
+            (&json!(shown), &json!(true))
+        ]
+    );
+    alice
+        .get_status(&unshared(""), StatusCode::BAD_REQUEST)
+        .await?;
+    // Bob cannot share them, so nothing is offered to him.
+    let offer = bob.get_json(&unshared("circle=family")).await?;
+    assert_eq!(offer["files"], json!([]));
+
+    // All or none.
+    let mut share = json!({ "ids": files, "member": env.bob_role, "role": "read" });
+    alice
+        .expect_err(
+            Method::POST,
+            ACCESS,
+            Some(share.clone()),
+            StatusCode::CONFLICT,
+            "sensitive_share_confirmation_required",
+        )
+        .await?;
+    bob.get_status(&path(policy), StatusCode::NOT_FOUND).await?;
+    share["confirm_share_sensitive"] = json!(true);
+    alice.post_json(ACCESS, share, StatusCode::OK).await?;
+    let detail = bob.get_json(&path(document)).await?;
+    assert_eq!(json_arr(&detail, "files")?.len(), 3);
+    let not_his = json!({ "ids": files, "member": env.kid_role, "role": "read" });
+    bob.expect_err(
+        Method::POST,
+        ACCESS,
+        Some(not_his),
+        StatusCode::FORBIDDEN,
+        "owner_access_required",
+    )
+    .await?;
+    for bad in [
+        json!({ "ids": [], "member": env.bob_role, "role": "read" }),
+        json!({ "ids": [policy], "member": env.bob_role }),
+        json!({ "ids": [policy], "member": env.bob_role, "role": "read", "circle": "family" }),
+    ] {
+        alice
+            .post_status(ACCESS, bad, StatusCode::BAD_REQUEST)
+            .await?;
+    }
+
+    // What Bob has of Alice, page by page, and never what only one of them can see.
+    let list = format!("/api/content/records?with={}", env.bob_role);
+    let all = alice.get_json(&list).await?;
+    assert_eq!(json_arr(&all, "records")?.len(), 4);
+    assert!(!all.to_string().contains(&private.to_string()));
+    let page = alice.get_json(&format!("{list}&limit=3")).await?;
+    assert_eq!(page["next_offset"], 3);
+    let page = alice.get_json(&format!("{list}&limit=3&offset=3")).await?;
+    assert_eq!(json_arr(&page, "records")?.len(), 1);
+    assert!(page["next_offset"].is_null());
+    let of_alice = format!("/api/content/records?with={}", env.alice_role);
+    let seen = bob.get_json(&of_alice).await?;
+    assert_eq!(json_arr(&seen, "records")?.len(), 4);
+    assert_eq!(kid.get_json(&of_alice).await?["records"], json!([]));
+
+    let everything = [document, policy, codes, shown];
+    let stop = json!({ "ids": everything, "member": env.bob_role });
+    bob.req_status(
+        Method::DELETE,
+        ACCESS,
+        Some(json!({ "ids": everything, "member": env.alice_role })),
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+    alice
+        .delete_json(ACCESS, Some(stop), StatusCode::OK)
+        .await?;
+    for id in everything {
+        bob.get_status(&path(id), StatusCode::NOT_FOUND).await?;
+    }
+    alice
+        .post_json(
+            ACCESS,
+            json!({ "ids": [document, policy], "circle": "family" }),
+            StatusCode::OK,
+        )
+        .await?;
+    kid.get_status(&path(policy), StatusCode::OK).await?;
+    let of_family = alice.get_json("/api/content/records?with=family").await?;
+    assert_eq!(json_arr(&of_family, "records")?.len(), 2);
+    alice
+        .delete_json(
+            ACCESS,
+            Some(json!({ "ids": [document, policy], "circle": "family" })),
+            StatusCode::OK,
+        )
+        .await?;
+    kid.get_status(&path(policy), StatusCode::NOT_FOUND).await?;
+    Ok(())
+}
+
+/// Files change with their document only if the request names them.
+pub async fn changes_with_files(env: &TestServer) -> Result<()> {
+    let (alice, bob) = (env.alice_web().await?, env.bob_web().await?);
+    let document = add(env, RecordKind::Document, "Car").await?;
+    let title = add_scan(env, "title.txt", Some(document)).await?;
+    let photo = add_scan(env, "photo.txt", Some(document)).await?;
+    let other = add_scan(env, "other.txt", None).await?;
+    let get = async |id: RecordUuid| record(&alice, id).await;
+
+    let space = format!("{}/space", path(document));
+    let wrong = json!({ "space": "family", "also": [other] });
+    alice
+        .put_status(&space, wrong, StatusCode::BAD_REQUEST)
+        .await?;
+    assert_eq!(get(document).await?["space"], env.alice_space);
+    let moved = alice
+        .put_json(
+            &space,
+            json!({ "space": "family", "also": [title] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(moved["files_not_shared"][0]["id"], json!(photo));
+    assert_eq!(json_arr(&moved, "files_not_shared")?.len(), 1);
+    assert_eq!(get(title).await?["space"], "family");
+    assert_eq!(get(photo).await?["space"], env.alice_space);
+    // Bob can write in the circle now, but he owns neither of them.
+    let revision = moved["revision"].clone();
+    let also = json!({ "expected_revision": revision, "also": [title] });
+    bob.post_status(
+        &format!("{}/archive", path(document)),
+        also.clone(),
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+
+    let archived = alice
+        .post_json(
+            &format!("{}/archive", path(document)),
+            also,
+            StatusCode::OK,
+        )
+        .await?;
+    assert!(get(title).await?["archived_at"].is_string());
+    assert!(get(photo).await?["archived_at"].is_null());
+    let restored = alice
+        .post_json(
+            &format!("{}/restore", path(document)),
+            json!({ "expected_revision": archived["revision"], "also": [title] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert!(get(title).await?["archived_at"].is_null());
+
+    alice
+        .put_json(
+            &format!("{}/sensitive", path(document)),
+            json!({ "expected_revision": restored["revision"], "sensitive": true, "also": [photo] }),
+            StatusCode::OK,
+        )
+        .await?;
+    assert_eq!(get(document).await?["sensitive"], true);
+    assert_eq!(get(photo).await?["sensitive"], true);
+    assert_eq!(get(title).await?["sensitive"], false);
+    Ok(())
+}

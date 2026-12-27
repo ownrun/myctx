@@ -120,17 +120,17 @@ async fn move_to_trash(
         .bind(version)
         .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
+        .map_err(|err| not_there(err, "There is no such earlier version."))?;
     Ok(row.timestamp("purge_at"))
 }
 
 /// PostgreSQL refuses in the same way what is not there and what belongs to someone else.
-fn not_in_trash(err: sqlx::Error) -> AppError {
+fn not_there(err: sqlx::Error, message: &'static str) -> AppError {
     match AppError::from_sqlx(err) {
         AppError::Tool {
             code: ErrorCode::SpaceAccessDenied,
             ..
-        } => AppError::tool(ErrorCode::NotFound, "It is not in your trash."),
+        } => AppError::tool(ErrorCode::NotFound, message),
         other => other,
     }
 }
@@ -150,7 +150,7 @@ pub async fn restore(
                     .bind(version.map(VersionUuid::into_uuid))
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(not_in_trash)
+                    .map_err(|err| not_there(err, "It is not in your trash."))
             })
         })
         .await?;
@@ -173,7 +173,7 @@ pub async fn delete_now(
                     .bind(version.map(VersionUuid::into_uuid))
                     .execute(&mut **tx)
                     .await
-                    .map_err(not_in_trash)?;
+                    .map_err(|err| not_there(err, "It is not in your trash."))?;
                 Ok(())
             })
         })

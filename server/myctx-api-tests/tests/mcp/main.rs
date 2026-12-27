@@ -7,7 +7,9 @@ mod email_and_archive;
 mod protocol;
 mod reading;
 mod saving;
+mod sharing;
 mod sources_and_preview;
+mod trash;
 
 use anyhow::Result;
 use myctx_api_tests::with_server;
@@ -296,4 +298,34 @@ async fn pages_of_files() -> Result<()> {
 #[tokio::test]
 async fn console_previews() -> Result<()> {
     with_server(async |env| Box::pin(console_reads::console_previews(env)).await).await
+}
+
+#[tokio::test]
+async fn owner_actions_by_kind() -> Result<()> {
+    with_server(async |env| sharing::owner_actions(env).await).await
+}
+
+#[tokio::test]
+async fn sharing_a_document_with_its_files() -> Result<()> {
+    with_server(async |env| sharing::a_document_with_its_files(env).await).await
+}
+
+#[tokio::test]
+async fn changing_a_document_with_its_files() -> Result<()> {
+    with_server(async |env| sharing::changes_with_files(env).await).await
+}
+
+#[tokio::test]
+async fn records_in_the_trash() -> Result<()> {
+    with_server(async |env| trash::records_in_the_trash(env).await).await
+}
+
+#[tokio::test]
+async fn a_document_in_the_trash_with_its_files() -> Result<()> {
+    with_server(async |env| trash::a_document_with_its_files(env).await).await
+}
+
+#[tokio::test]
+async fn an_earlier_version_in_the_trash() -> Result<()> {
+    with_server(async |env| trash::an_earlier_version_in_the_trash(env).await).await
 }
