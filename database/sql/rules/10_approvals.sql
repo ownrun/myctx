@@ -303,12 +303,13 @@ END;
 $$;
 
 -- Who opened a sensitive record, for its owners in the console. agent_id is empty for a person in the
--- console. The name that a person gave their assistant stays private.
+-- console, and for an app that cannot be identified. The name that a person gave their assistant stays private.
 CREATE FUNCTION context.record_reads(p_record uuid) RETURNS TABLE (
   read_at timestamp with time zone, person text, version integer, actor_app text, agent_id text, agent_name text
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT l.changed_at, context.person_name(l.changed_by), v.version, l.actor_app, l.new_data ->> 'agent_id', a.default_name
+  SELECT l.changed_at, context.person_name(l.changed_by), v.version, l.actor_app,
+    CASE WHEN a.client_id IS DISTINCT FROM 'external-as' THEN l.new_data ->> 'agent_id' END, a.default_name
   FROM context.audit_log l LEFT JOIN context.record_versions v ON v.id = l.version_id
   LEFT JOIN context.agents a ON a.user_id = l.changed_by AND a.agent_id = l.new_data ->> 'agent_id'
   WHERE (SELECT context.is_console() AND context.my_record_access(p_record) = 3)

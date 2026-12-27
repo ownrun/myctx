@@ -161,6 +161,12 @@ BEGIN
   PERFORM pg_temp.same('for the owner', (
     SELECT string_agg(concat_ws(' ', person, 'v' || version, actor_app, agent_name), ', ' ORDER BY read_at) FROM context.record_reads(bank)),
     'r_dad v3 helper helper, r_dad v2 helper helper, r_mom v4 helper helper, r_dad v4 helper helper, r_dad v4 helper helper, r_dad v4 console');
+  RESET ROLE;
+  UPDATE context.agents SET client_id = 'external-as', default_name = NULL, custom_name = NULL, fallback_name = false WHERE user_id = mom AND client_id = 'helper';
+  SET LOCAL ROLE myctx_user;
+  PERFORM pg_temp.same('an app that cannot be identified', (
+    SELECT string_agg(DISTINCT concat_ws(' ', person, CASE WHEN agent_id IS NULL THEN 'unknown' ELSE 'known' END), ', ')
+    FROM context.record_reads(bank) WHERE actor_app = 'helper'), 'r_dad known, r_mom unknown');
   PERFORM pg_temp.same('of an ordinary record', (SELECT count(*)::text FROM context.record_reads(plain)), '0');
   -- An owner who joins later sees reads from then on. A new name of a person is shown, not one that was taken over.
   INSERT INTO context.record_members (record_id, user_id, role) VALUES (bank, lee, 'owner');
