@@ -100,6 +100,9 @@ BEGIN
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L)', doc)), 'the record is not in the trash';
   ASSERT pg_temp.refused(format('SELECT context.delete_now(%L)', doc)), 'delete now only from the trash';
   PERFORM context.move_to_trash(doc, rev, 30, first), context.delete_now(doc, first);
+  ASSERT (SELECT (l.old_data ->> 'purge_at')::timestamptz > now() + interval '29 days'
+      AND l.new_data ->> 'version' = '1' AND (l.new_data ->> 'purge_at')::timestamptz <= clock_timestamp()
+    FROM context.audit_log l WHERE l.record_id = doc ORDER BY l.id DESC LIMIT 1), 'the log of deleting a version now';
   ASSERT NOT EXISTS (SELECT FROM context.record_versions WHERE id = first), 'the owner reads a version that is due';
   ASSERT pg_temp.refused(format('SELECT context.log_opened(%L)', first)), 'the owner opens a version that is due';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L, %L)', doc, first)), 'restored a version that is due';

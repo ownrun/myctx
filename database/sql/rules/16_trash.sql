@@ -94,12 +94,19 @@ $$;
 -- Do not wait for the last day. From now on nobody can open or restore it, and the next purge removes it.
 CREATE FUNCTION context.delete_now(p_id uuid, p_version uuid DEFAULT null) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  old context.record_versions;
+  gone_on timestamptz := clock_timestamp();
 BEGIN
   PERFORM context._lock_in_trash(p_id, p_version);
   IF p_version IS NULL THEN
-    UPDATE context.records SET purge_at = clock_timestamp() WHERE id = p_id;
+    UPDATE context.records SET purge_at = gone_on WHERE id = p_id;
   ELSE
-    UPDATE context.record_versions SET purge_at = clock_timestamp() WHERE id = p_version;
+    SELECT * INTO old FROM context.record_versions WHERE id = p_version;
+    UPDATE context.record_versions SET purge_at = gone_on WHERE id = p_version;
+    PERFORM context.log_change(p_id, 'UPDATE', '{purge_at}', NULL,
+      jsonb_build_object('version', old.version, 'purge_at', old.purge_at),
+      jsonb_build_object('version', old.version, 'purge_at', gone_on));
   END IF;
 END;
 $$;
@@ -211,13 +218,15 @@ BEGIN
   WHERE u.status <> 'published' AND (u.document_id = ANY(recs) OR u.replace_file_id = ANY(gone))
     AND NOT EXISTS (SELECT FROM context.record_versions v WHERE v.id = u.file_id);
 
-  -- Everything else goes with the record or the version by its key, and triggers give back the quota.
-  DELETE FROM context.records WHERE id = ANY(recs);
-  DELETE FROM context.record_versions WHERE id = ANY(vers);
   -- Old reads name the field that was read, such as passport_number.
   UPDATE mcp.auth_audit_log SET details = details - 'key'
   WHERE details ? 'key'
     AND coalesce(details ->> 'record_id', details ->> 'document_id', details ->> 'item_id') = ANY(recs::text[]);
+
+  -- Everything else goes with the record or the version by its key, and triggers give back the quota. That comes
+  -- last, because from then on every save waits.
+  DELETE FROM context.records WHERE id = ANY(recs);
+  DELETE FROM context.record_versions WHERE id = ANY(vers);
 
   RETURN QUERY SELECT cardinality(recs), cardinality(vers);
 END;
