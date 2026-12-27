@@ -177,8 +177,9 @@ BEGIN
   IF NOT FOUND THEN RETURN false; END IF;
   DELETE FROM context.agent_records WHERE user_id = uid AND agent_id = aid;
   DELETE FROM context.agent_circles WHERE user_id = uid AND agent_id = aid;
-  INSERT INTO context.agent_records SELECT DISTINCT uid,aid,d FROM unnest(p_records) d;
-  INSERT INTO context.agent_circles SELECT DISTINCT uid,aid,c FROM unnest(groups) c;
+  -- The keys lock the circles and the records, so go in the same order as everything else.
+  INSERT INTO context.agent_circles SELECT DISTINCT uid,aid,c FROM unnest(groups) c ORDER BY c;
+  INSERT INTO context.agent_records SELECT DISTINCT uid,aid,d FROM unnest(p_records) d ORDER BY d;
   -- A later expansion must not resurrect a grant removed by this change.
   PERFORM context.end_grants(ARRAY(
     SELECT p.id FROM context.record_grants p

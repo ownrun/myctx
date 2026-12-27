@@ -836,6 +836,58 @@ async fn an_upload_and_the_trash_do_not_deadlock() -> Result<()> {
     .await
 }
 
+// Leaving a circle locks the records in the order of their IDs. Choosing records for an assistant locks them too.
+#[tokio::test]
+async fn choosing_records_for_an_assistant_locks_them_in_order() -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let ana = db.create_user("ana").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        tx.execute("SELECT context.add_record('document', 'ana', 'Note ' || n) FROM generate_series(1, 20) n")
+            .await?;
+        tx.commit().await?;
+        db.admin
+            .execute(
+                "INSERT INTO context.agents (user_id, agent_id, default_name, last_seen)
+                 SELECT id, repeat('a', 64), 'App', now() FROM context.users WHERE username = 'ana'",
+            )
+            .await?;
+
+        let mut leave = db.admin.begin().await?;
+        leave
+            .execute("SELECT FROM context.records WHERE id = (SELECT id FROM context.records ORDER BY id LIMIT 1) FOR UPDATE")
+            .await?;
+        let mut choose = begin_role_tx(&db.admin, "myctx_user", ana).await?;
+        let (left, chosen) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    until_blocked(&db.admin).await?;
+                    leave
+                        .execute("SELECT FROM context.records ORDER BY id FOR UPDATE")
+                        .await?;
+                    leave.commit().await
+                },
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT context.set_agent_access(repeat('a', 64), 0, true, 'edit', 'edit',
+                         ARRAY(SELECT id FROM context.records ORDER BY id DESC), '{}')",
+                )
+                .fetch_one(&mut *choose)
+            )
+        })
+        .await
+        .context("choosing records never waited")?;
+        left?;
+        assert!(chosen?);
+        choose.commit().await?;
+        let chosen: i64 = sqlx::query_scalar("SELECT count(*) FROM context.agent_records")
+            .fetch_one(&db.admin)
+            .await?;
+        assert_eq!(chosen, 20);
+        Ok(())
+    })
+    .await
+}
+
 // Ben leaves the circle while Ana saves a document of the circle, or uploads to one.
 #[tokio::test]
 async fn leaving_a_circle_and_saving_wait_for_each_other_only_when_needed() -> Result<()> {
