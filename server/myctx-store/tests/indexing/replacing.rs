@@ -1,29 +1,34 @@
-//! Two people change the same file at the same moment.
+//! Two people change the same file at the same moment, or one changes it while the worker reads it.
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_core::db::TxContext;
-use myctx_core::error::{AppError, ErrorCode};
-use myctx_store::files::{archive_file, protect_file};
-use myctx_types::{AgentId, EffectiveScopes, VersionUuid};
+use myctx_database_tests::enroll_embeddings;
+use myctx_types::FILE_EXTRACTOR_VERSION;
 use sqlx::{Executor as _, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::StoreFixture;
-use super::publication::insert_document;
 
-async fn replace(tx: &mut Transaction<'_, Postgres>, old: Uuid) -> sqlx::Result<Uuid> {
-    sqlx::query_scalar(
-        "SELECT vault.save_file(e.document_id, 'plan.pdf', 'application/pdf', NULL,
-                                p_external_uri => 'paperless:doc/1', p_replaces => $1)
-         FROM context.record_versions v JOIN vault.entries e ON e.id = v.entry_id WHERE v.id = $1",
-    )
-    .bind(old)
-    .fetch_one(&mut **tx)
-    .await
+const TRASH: &str = "SELECT context.move_to_trash($1, $2, 30)";
+const PROTECT: &str = "SELECT context.set_sensitive($1, $2, true)";
+const REPLACE: &str = "SELECT context.replace_file($1, $2, 'application/pdf', NULL, 'paperless:doc/1')";
+
+/// Run one statement about a file that the caller saw at this revision.
+async fn act(
+    tx: &mut Transaction<'_, Postgres>,
+    statement: &'static str,
+    file: Uuid,
+    revision: i32,
+) -> sqlx::Result<()> {
+    sqlx::query(statement)
+        .bind(file)
+        .bind(revision)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
-async fn someone_waits(db: &PgPool) -> Result<()> {
+async fn commit_once_blocked(db: &PgPool, tx: Transaction<'_, Postgres>) -> Result<()> {
     while !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM pg_stat_activity
          WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)",
@@ -33,210 +38,112 @@ async fn someone_waits(db: &PgPool) -> Result<()> {
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Ok(())
-}
-
-async fn commit_once_blocked(db: &PgPool, tx: Transaction<'_, Postgres>) -> Result<()> {
-    someone_waits(db).await?;
     Ok(tx.commit().await?)
 }
 
 pub async fn replacing_and_removing(env: &StoreFixture) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
-    let context = |scopes| {
-        TxContext::read_write(
-            env.alice_id,
-            scopes,
-            "test".into(),
-            None,
-            env.pools.default_statement_timeout(),
-        )
-    };
-    let doc = insert_document(env, "Trip").await?;
-    let mut tx = env.begin_vault_tx().await?;
-    let first: Uuid = sqlx::query_scalar(
-        "SELECT vault.save_file($1, 'plan.pdf', 'application/pdf', NULL, p_external_uri => 'paperless:doc/1')",
-    )
-    .bind(doc)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    enroll_embeddings(db, env.alice_id.as_uuid()).await?;
+    // The second person decides about contents that nobody has shown them, so they get a conflict.
+    for (first, second) in [
+        (REPLACE, TRASH),
+        (REPLACE, PROTECT),
+        (REPLACE, REPLACE),
+        (TRASH, REPLACE),
+    ] {
+        let file = env.add_file("plan.pdf", &["old page"]).await?;
+        let mut saving = env.begin_vault_tx().await?;
+        act(&mut saving, first, file, 1).await?;
+        let mut late = env.begin_vault_tx().await?;
+        let (committed, refused) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                commit_once_blocked(db, saving),
+                act(&mut late, second, file, 1)
+            )
+        })
+        .await
+        .with_context(|| format!("{second} did not wait for {first}"))?;
+        committed?;
+        let error = refused
+            .err()
+            .with_context(|| format!("{second} changed what nobody has seen"))?;
+        let code = error.as_database_error().and_then(|e| e.code());
+        let expected = if first == TRASH { "42501" } else { "23514" };
+        assert_eq!(code.as_deref(), Some(expected), "{first}, {second}: {error}");
+    }
 
-    // The person removes the version they see, not the new one that is being saved.
+    // The text of the old contents comes too late.
+    let file = env.add_file("text.pdf", &[]).await?;
+    let version = "SELECT id FROM context.record_versions WHERE record_id = $1 AND replaced_at IS NULL";
+    let old: Uuid = sqlx::query_scalar(version).bind(file).fetch_one(db).await?;
     let mut saving = env.begin_vault_tx().await?;
-    let second = replace(&mut saving, first).await?;
-    let console = context(EffectiveScopes::console_full());
-    let seen = VersionUuid::from_non_nil(first)?;
-    let (committed, removed) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            commit_once_blocked(db, saving),
-            archive_file(&env.pools, &console, seen, None)
+    act(&mut saving, REPLACE, file, 1).await?;
+    let mut reading = env.begin_vault_tx().await?;
+    let (committed, _) = tokio::join!(
+        commit_once_blocked(db, saving),
+        sqlx::query(
+            "INSERT INTO context.record_pages (version_id, record_id, extractor, page_no, body)
+             VALUES ($1, $2, $3, 1, 'old text')",
         )
-    })
-    .await
-    .context("removing did not wait for the new version")?;
-    committed?;
-    assert!(!removed?.changed, "removed a version nobody has seen");
-
-    // The same for protection: the owner decides about the contents they see.
-    let contents = myctx_database_tests::store_blob(db, "plan").await?;
-    let mut tx = env.begin_vault_tx().await?;
-    let secret: Uuid = sqlx::query_scalar(
-        "SELECT vault.save_file($1, 'plan.txt', 'text/plain', $2, p_is_secret => true)",
-    )
-    .bind(doc)
-    .bind(contents)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let mut saving = env.begin_vault_tx().await?;
-    replace(&mut saving, secret).await?;
-    let seen = VersionUuid::from_non_nil(secret)?;
-    let (committed, opened) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            commit_once_blocked(db, saving),
-            protect_file(&env.pools, &console, seen, false)
-        )
-    })
-    .await
-    .context("the change of protection did not wait for the new version")?;
-    committed?;
-    assert!(
-        matches!(opened, Err(AppError::Conflict(_))),
-        "opened a version nobody has seen"
+        .bind(old)
+        .bind(file)
+        .bind(FILE_EXTRACTOR_VERSION)
+        .execute(&mut *reading)
     );
+    committed?;
+    reading.commit().await?;
+    let pages: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_pages WHERE record_id = $1")
+        .bind(file)
+        .fetch_one(db)
+        .await?;
+    assert_eq!(pages, 0, "the text of replaced contents was saved");
 
-    // Everyone locks the document, then the version, then the entry. In another order, two people
-    // can wait for each other, and PostgreSQL stops one of them.
-    let current: Uuid = sqlx::query_scalar(
-        "SELECT v.id FROM context.record_versions v JOIN vault.entries e ON e.id = v.entry_id
-         WHERE e.is_secret AND v.replaced_at IS NULL",
+    // The worker locks the record and then its job, like a save. In another order, the two could wait for each other.
+    let model = "compatible/v1/3/replacing";
+    let ticket: Uuid = sqlx::query_scalar(
+        "WITH state AS (
+           INSERT INTO context.embedding_queue_state (profile, model, protected, extractors) VALUES ('default', $2, true, '{1}')
+         )
+         UPDATE context.embedding_work SET lease = gen_random_uuid(), writer = $3, ready_at = 'infinity'
+         WHERE record_id = $1 RETURNING lease",
     )
+    .bind(file)
+    .bind(model)
+    .bind(env.alice_id.as_uuid())
     .fetch_one(db)
     .await?;
-    let mut reading = db.begin().await?;
-    let mut saving = env.begin_vault_tx().await?;
-    sqlx::query("SELECT FROM context.record_versions WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(current)
-        .execute(&mut *saving)
+    let mut worker = env.begin_vault_tx().await?;
+    worker
+        .execute("SET LOCAL myctx.actor = 'embedding-worker'")
         .await?;
-    let (saved, read) = tokio::join!(
-        async {
-            someone_waits(db).await?;
-            let new = replace(&mut saving, current).await?;
-            saving.commit().await?;
-            anyhow::Ok(new)
-        },
-        sqlx::query("SELECT vault.lock_secret($1, $2)")
-            .bind(current)
-            .bind(env.alice_id.as_uuid())
-            .execute(&mut *reading)
-    );
-    let current = saved.context("saving and reading waited for each other")?;
-    read.context("reading and saving waited for each other")?;
-    reading.rollback().await?;
-
-    // Removing a file queues its document for indexing. The foreign key of the queue locks the document.
-    let contents = myctx_database_tests::store_blob(db, "note").await?;
-    let mut tx = env.begin_vault_tx().await?;
-    let note: Uuid = sqlx::query_scalar("SELECT vault.save_file($1, 'note.txt', 'text/plain', $2)")
-        .bind(doc)
-        .bind(contents)
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    let mut removing = env.begin_vault_tx().await?;
-    sqlx::query("SELECT FROM context.record_versions WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(note)
-        .execute(&mut *removing)
-        .await?;
-    let seen = VersionUuid::from_non_nil(note)?;
-    let (removed, protected) = tokio::join!(
-        async {
-            someone_waits(db).await?;
-            sqlx::query("SELECT FROM context.records WHERE id = $1 FOR KEY SHARE")
-                .bind(doc)
-                .execute(&mut *removing)
-                .await?;
-            anyhow::Ok(removing.rollback().await?)
-        },
-        protect_file(&env.pools, &console, seen, true)
-    );
-    removed.context("removing and the change of protection waited for each other")?;
-    protected.context("the change of protection and removing waited for each other")?;
-
-    let mut saving = env.begin_vault_tx().await?;
     sqlx::query("SELECT FROM context.records WHERE id = $1 FOR SHARE")
-        .bind(doc)
-        .execute(&mut *saving)
+        .bind(file)
+        .execute(&mut *worker)
         .await?;
-    let (saved, opened) = tokio::join!(
-        async {
-            someone_waits(db).await?;
-            replace(&mut saving, current).await?;
-            anyhow::Ok(saving.commit().await?)
-        },
-        protect_file(
-            &env.pools,
-            &console,
-            VersionUuid::from_non_nil(current)?,
-            false
-        )
-    );
-    saved.context("saving and the change of protection waited for each other")?;
-    assert!(matches!(opened, Err(AppError::Conflict(_))), "{opened:?}");
-
-    let mut removing = env.begin_vault_tx().await?;
-    removing
-        .execute(
-            "UPDATE vault.entries e SET archived_at = now()
-             FROM (SELECT entry_id FROM context.record_versions WHERE replaced_at IS NULL FOR SHARE) f
-             WHERE f.entry_id = e.id",
-        )
-        .await?;
-    let mut late = env.begin_vault_tx().await?;
-    let (committed, saved) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            commit_once_blocked(db, removing),
-            replace(&mut late, second)
-        )
+    let mut saving = env.begin_vault_tx().await?;
+    let publish = async {
+        let locked: bool = sqlx::query_scalar("SELECT context.lock_embedding_claim($1, $2, $3)")
+            .bind(ticket)
+            .bind(file)
+            .bind(model)
+            .fetch_one(&mut *worker)
+            .await?;
+        assert!(locked);
+        commit_once_blocked(db, worker).await
+    };
+    let (published, saved) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(publish, act(&mut saving, REPLACE, file, 2))
     })
     .await
-    .context("saving did not wait for the removal")?;
-    committed?;
-    let refused = saved
-        .err()
-        .context("saved a new version of a removed file")?;
-    assert!(refused.to_string().contains("not the current version"));
-    late.rollback().await?;
-
-    // Without the console, the row rules refuse a secret. The answer names the vault, not the space.
-    let scopes = EffectiveScopes::from_external_scope_str("context:read vault:read vault:write")?;
-    let assistant = context(scopes.with_agent(Some(AgentId::try_new("a".repeat(64))?)));
-    let refused = env
-        .pools
-        .with_user_tx(&assistant, |tx| {
-            Box::pin(async move {
-                sqlx::query("INSERT INTO vault.entries (document_id, kind, is_secret) VALUES ($1, 'file', true)")
-                    .bind(doc)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)
-            })
-        })
-        .await;
-    let refused = refused
-        .err()
-        .context("added a secret without the console")?;
-    assert!(
-        matches!(
-            &refused,
-            AppError::Tool {
-                code: ErrorCode::VaultAccessDenied,
-                ..
-            }
-        ),
-        "{refused:?}"
-    );
+    .context("the worker and a save waited for each other")?;
+    published?;
+    saved?;
+    saving.commit().await?;
+    let lease: Option<Uuid> =
+        sqlx::query_scalar("SELECT lease FROM context.embedding_work WHERE record_id = $1")
+            .bind(file)
+            .fetch_one(db)
+            .await?;
+    assert_eq!(lease, None, "the new contents need new vectors");
     Ok(())
 }

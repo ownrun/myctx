@@ -1,8 +1,8 @@
 //! PostgreSQL workload and worker tests. No application server is needed.
 mod hybrid;
 mod publication;
-//rep
-//wor
+mod replacing;
+mod workload;
 
 use std::ops::AsyncFnOnce;
 
@@ -104,3 +104,14 @@ async fn only_a_local_model_gets_sensitive_records(#[case] local: bool) -> Resul
     with_store(async |env| publication::sensitive_records(env, local).await).await
 }
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn search_workload() -> Result<()> {
+    with_store(workload::run).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 18 and pgvector"]
+async fn replacing_and_removing_a_file_wait_for_each_other() -> Result<()> {
+    with_store(replacing::replacing_and_removing).await
+}

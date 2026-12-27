@@ -1,4 +1,6 @@
 //! Files: records whose contents are in the file store.
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;
 use myctx_core::error::{AppError, ErrorCode};
@@ -302,6 +304,7 @@ pub async fn browse_files(
 ) -> Result<FilePage, AppError> {
     check_access_once(tx).await?;
     let (updated_at, id) = search.before.unzip();
+    let query = search.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let mut rows = sqlx::query(concat!(
         "WITH hits AS MATERIALIZED (
             -- shortcut: the 1000 matches changed last, page them in the function when somebody has more.
@@ -310,8 +313,7 @@ pub async fn browse_files(
               p_extractor => $9) h
             WHERE $1::text IS NOT NULL
          )
-         SELECT h.page, h.extractor, 
-                CASE WHEN NOT r.sensitive THEN context.page_match(r.id, h.extractor, h.page, $1) END AS excerpt, ",
+         SELECT h.page, h.extractor, ",
         file_columns!(),
         " FROM context.records r
           LEFT JOIN hits h ON h.record_id = r.id
@@ -332,7 +334,7 @@ pub async fn browse_files(
             AND ($6::timestamptz IS NULL OR (r.updated_at, r.id) < ($6, $7::uuid))
           ORDER BY r.updated_at DESC, r.id DESC LIMIT $8"
     ))
-    .bind(search.query.as_deref().map(str::trim).filter(|q| !q.is_empty()))
+    .bind(query)
     .bind(search.filter.kind.map(FileKind::as_str))
     .bind(search.filter.space)
     .bind(search.filter.prefix.as_ref().map(RecordPrefix::as_str))
@@ -347,13 +349,39 @@ pub async fn browse_files(
     .map_err(AppError::from_sqlx)?;
     let more = rows.len() > search.limit as usize;
     rows.truncate(search.limit as usize);
+    // Each excerpt reads one record, so checking the access to all of them would only cost time.
+    // A list never shows a sensitive text.
+    let matches: Vec<(uuid::Uuid, i32, i32)> = rows
+        .iter()
+        .filter(|row| !row.get::<bool, _>("sensitive"))
+        .filter_map(|row| Some((row.get("id"), row.get::<Option<_>, _>("extractor")?, row.get::<Option<_>, _>("page")?)))
+        .collect();
+    let mut excerpts: HashMap<uuid::Uuid, Option<String>> = if matches.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query("SELECT set_config('myctx.keyword_search','off',true)")
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        sqlx::query_as(
+            "SELECT (m->>0)::uuid, context.page_match((m->>0)::uuid, (m->>1)::integer, (m->>2)::integer, $2)
+             FROM jsonb_array_elements($1) m",
+        )
+        .bind(Json(matches))
+        .bind(query)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .into_iter()
+        .collect()
+    };
     let files = rows
         .iter()
         .map(|row| {
             Ok(FileMatch {
                 file: map_file(row)?,
                 page: shown_page(row.get("page"), row.get("extractor"))?,
-                excerpt: row.get("excerpt"),
+                excerpt: excerpts.remove(&row.get::<uuid::Uuid, _>("id")).flatten(),
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
