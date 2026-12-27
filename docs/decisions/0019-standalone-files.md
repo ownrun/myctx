@@ -26,7 +26,7 @@ version holds is different: a text or a stored file.
 | --- | --- | --- |
 | Title | Title | File name |
 | Text | What people write | Description |
-| Space, folder, tags, dates | Yes | Yes |
+| Space, prefix, tags, dates | Yes | Yes |
 | People and circles it is shared with | Yes | Yes |
 | Sensitive, archive, trash | Yes | Yes |
 | A version holds | The text | The contents |
@@ -35,15 +35,15 @@ For example:
 
 ```mermaid
 flowchart TB
-    accTitle: Items in folders, and attachments
-    accDescr: Mom's space has the folders Travel and House. Travel holds the document Dad's passport, the document Visa application and the file scan-front.pdf. The file is attached to both documents. House holds the file lease.pdf, which is attached to nothing.
+    accTitle: Items with prefixes, and attachments
+    accDescr: Mom's space has items with the prefixes Travel and House. Travel holds the document Dad's passport, the document Visa application and the file scan-front.pdf. The file is attached to both documents. House holds the file lease.pdf, which is attached to nothing.
     subgraph S["Space: Mom"]
-        subgraph T["Folder: Travel"]
+        subgraph T["Prefix: Travel"]
             P["Document:<br>Dad's passport"]
             V["Document:<br>Visa application"]
             F(["File:<br>scan-front.pdf"])
         end
-        subgraph H["Folder: House"]
+        subgraph H["Prefix: House"]
             L(["File:<br>lease.pdf<br>(on no document)"])
         end
     end
@@ -51,17 +51,17 @@ flowchart TB
     V ---|attached| F
     classDef document fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef file fill:#dcfce7,stroke:#15803d,color:#111827
-    classDef folder fill:#f3f4f6,stroke:#6b7280,color:#111827
+    classDef prefix fill:#f3f4f6,stroke:#6b7280,color:#111827
     classDef space fill:#ffffff,stroke:#6b7280,color:#111827
     class P,V document
     class F,L file
-    class T,H folder
+    class T,H prefix
     class S space
     linkStyle default stroke:#15803d
 ```
 
-Documents are blue, files are green. A folder says where an item is. An attachment says what belongs
-together, also across folders.
+Documents are blue, files are green. A prefix says where an item is. An attachment says what belongs
+together, also across prefixes.
 
 ### 2.1 Attaching gives no access
 
@@ -143,7 +143,7 @@ find and when it must ask. It does not change how the item is stored.
 
 | | Ordinary | Sensitive |
 | --- | --- | --- |
-| An assistant finds it by title, folder and tags | Yes | Yes |
+| An assistant finds it by title, prefix and tags | Yes | Yes |
 | An assistant finds it by its text | Yes | No |
 | An assistant reads it | Yes | Asks the person first, and each read is recorded |
 | Text goes to an outside service for search by meaning | If configured | Never |
@@ -211,29 +211,30 @@ The console says what deleting cannot do: backups keep a copy until they expire,
 assistants may have copied it, and an import can bring it back. **A password that leaked must still
 be changed.**
 
-### 2.5 Folders
+### 2.5 Prefixes
 
-A folder is a text on the item, like a prefix in S3. The console shows it as a tree.
+An item can have a prefix, like an object in S3. The console shows the prefixes as a tree, split at
+each `/`.
 
-| Space | Folder | Item |
+| Space | Prefix | Item |
 | --- | --- | --- |
 | Mom | `Travel/2026` | Visa application (document) |
 | Mom | `Travel/2026` | scan-front.pdf (file) |
 | Mom | `House` | lease.pdf (file) |
 | Mom | empty | Shopping list (document) |
 
-- **An item has one folder or none.** For everything else there are tags.
-- **A folder gives no access.** It sorts the items of one space. Someone who got a single item from
-  another space finds it under "Shared with me", without the name of the folder.
-- A folder exists as long as something is in it. There are no empty folders.
-- Renaming or moving a folder changes all items in it and below it, in one step. Everybody who can
-  write in the space can do it.
-- The console and the MCP tools suggest folders that exist, and `travel` finds `Travel`, so one
-  folder does not become two.
-- "Share everything in this folder" is offered as one action on the items that are in it now. It
-  does not cover what is added later. For that, use the space of a circle.
+- **An item has one prefix or none.** For everything else there are tags.
+- **A prefix gives no access.** It sorts the items of one space. Someone who got a single item from
+  another space finds it under "Shared with me", without the prefix.
+- A prefix exists as long as an item has it.
+- Renaming a prefix changes all items that have it or a longer one below it, in one step. Everybody
+  who can write in the space can do it.
+- The console and the MCP tools suggest prefixes that exist, and `travel` finds `Travel`, so one
+  prefix does not become two.
+- "Share everything here" is offered as one action on the items that have the prefix now. It does
+  not cover what is added later. For that, use the space of a circle.
 - Moving an item to another space changes who can see it, and stays a separate action for owners.
-- Search can be limited to a folder and what is below it, and results show the folder.
+- Search can be limited to a prefix and what is below it, and results show the prefix.
 
 ### 2.6 Search by meaning
 
@@ -265,7 +266,7 @@ erDiagram
         text title "or file name"
         text body "or description"
         text space
-        text folder "such as Travel/2026"
+        text prefix "such as Travel/2026"
         text tags
         timestamp ends_on "for example expiry"
         boolean sensitive "assistants ask first"
@@ -323,7 +324,7 @@ erDiagram
 | --- | --- |
 | `items.id` | Sharing, links, place, sensitivity, archive and trash belong to it. They apply to all versions |
 | `items.kind` | Lists and tools that want only documents or only files filter by it. It never changes |
-| `items.folder` | The place in the space. Only for sorting, so nothing is decided by this name |
+| `items.prefix` | The place in the space. Only for sorting, so nothing is decided by this name |
 | `id` of a version | One exact version. An approval of an assistant points to it, so it ends with the next version |
 | `replaced_at` | Empty for the current version. Only one version can be current |
 | `added_at` | When a person or circle got access. Versions replaced before that stay hidden |
@@ -351,7 +352,7 @@ lists.
    gains or loses access.
 2. Files without a document, attaching, renaming and sharing one file, in the console and in MCP
    tools.
-3. Folders.
+3. Prefixes.
 4. Document versions in their own table.
 5. The trash and `myctx gc`, with a service in the Compose files.
 6. Sensitive documents.
@@ -368,10 +369,10 @@ lists.
   to people nobody thought of, and access would depend on every document it is on.
 - **A table of folders.** A folder could be empty, and a rename would change one row. But it is one
   more thing with its own rules for deleting, moving and loops. If a folder ever needs something of
-  its own, such as a description, the table can be made from the texts.
-- **Items inside items.** A document could then hold files and replace folders and attachments. But a
+  its own, such as a description, the table can be made from the prefixes.
+- **Items inside items.** A document could then hold files and replace prefixes and attachments. But a
   scan could be in only one document, and someone may see an item without the one it is in.
-- **Folders that give access.** Familiar from cloud drives, but moving an item would silently change
+- **Prefixes that give access.** Familiar from folders in cloud drives, but moving an item would silently change
   who sees it. [Decision 0001](0001-access-model.md) rejected this too. A circle does it openly.
 - **Keep secret fields.** An assistant would get one number instead of the whole text, and the text
   around it could stay open. But they are a second way to do the same thing, with their own tables,
