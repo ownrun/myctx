@@ -4,7 +4,22 @@
 
 ## 1. System topology and components
 
-![Agents and browsers sign in through an identity provider and use one myctx server. PostgreSQL handles permissions and search. Files live on disk or in encrypted S3. Imports and embeddings are optional.](assets/overview.svg)
+```mermaid
+flowchart LR
+    accTitle: Parts of a myctx installation
+    accDescr: Assistants use MCP and people use the web console of one server. Both sign in through an identity provider. The server, the worker and the daily clean-up use PostgreSQL, which holds the records, permissions, search and the queue, and a store for files on disk or in encrypted S3. The server and the worker can also use optional services, an embedding encoder, mail and Paperless.
+    A["Assistants"] -->|MCP| S
+    B["People in<br/>a browser"] -->|web console| S
+    subgraph MYCTX["myctx, one program"]
+        S["Server:<br/>answers requests"]
+        W["Worker:<br/>vectors, text of files,<br/>syncs"]
+        G["Daily clean-up:<br/>empties the trash"]
+    end
+    S -.->|checks the sign-in| I["Identity provider"]
+    S & W -.-> O["Optional: encoder,<br/>mail, Paperless"]
+    MYCTX ==> D[("PostgreSQL: records,<br/>permissions, search, queue")]
+    MYCTX ==> F[("Files: disk or<br/>encrypted S3")]
+```
 
 One Rust binary serves:
 

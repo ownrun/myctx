@@ -147,7 +147,25 @@ row and a model reads only a short passage at once. So the text stays whole
 in one row, and what is derived from it is cut. There are three ways, because
 they have different jobs:
 
-![A long text is one bar. Below it, its words are in long parts that overlap, and only the first part also has the title and tags. The map for excerpts covers only the start of the text. The vectors belong to many short chunks that overlap a little. A phrase at the border of two parts is whole in one of them.](../assets/long-text.svg)
+```mermaid
+flowchart TD
+    accTitle: How a long text is cut for search
+    accDescr: The text stays whole in one row. The save cuts its words into long parts that overlap. The first part also has the title and tags, and a map of short blocks for excerpts. Later the queued worker cuts the text into many short chunks and saves their vectors step by step.
+    T["The text: one row, any length"]
+    subgraph SAVE["Made by the save, in its transaction"]
+        direction LR
+        P1["Part 1: words of title, tags<br/>and the start of the text"] <-->|overlap| P2["Part 2:<br/>words of the middle"]
+        P2 <-->|overlap| P3["Part 3:<br/>words of the end"]
+        P1 --- B["Map for excerpts:<br/>short blocks of part 1"]
+    end
+    subgraph WORKER["Made later by the worker, from the queue"]
+        direction LR
+        S1["Step 1: vectors<br/>of the first chunks"] --> S2["Step 2: vectors<br/>of the next chunks"]
+        S2 --> S3["Step 3: vectors<br/>to the end of the text"]
+    end
+    T --> SAVE
+    T --> WORKER
+```
 
 | | Part, for words | Block, for excerpts | Chunk, for meaning |
 | --- | --- | --- | --- |
