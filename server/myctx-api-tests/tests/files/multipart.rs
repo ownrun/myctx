@@ -10,11 +10,12 @@ use myctx::blobs_cli::{VerifyBlobsOptions, run_keys_init_encrypted, run_verify_b
 use myctx::server::{ServerComponents, build_app};
 use myctx_blobs::MockS3Server;
 use myctx_blobs::{BlobStore, ParsedIdentities, StoreRegistry};
-use myctx_config::{Config, S3Credentials, StoreSecrets};
+use myctx_config::{Config, S3Credentials, S3StoreCliConfig, StoreSecrets};
 use myctx_core::db::TxContext;
 use myctx_core::error::{AppError, UploadErrorCode};
 use myctx_files::{
     CommitUploadParams, FileTransfers, FilesState, MultipartCaller, commit_staged_upload,
+    run_keys_drain_uploads,
 };
 use myctx_oauth::OAuthState;
 use myctx_test_support::fixtures::with_fixture;
@@ -61,6 +62,7 @@ fn make_pdf_payload(len: usize, seed: u8) -> Vec<u8> {
 
 struct LiveS3Server {
     base_url: String,
+    config: Arc<Config>,
     registry: Arc<StoreRegistry>,
     transfers: Arc<FileTransfers>,
     task: JoinHandle<()>,
@@ -193,7 +195,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     ));
     let transfers = files.transfers.clone();
     let app = build_app(ServerComponents {
-        config,
+        config: config.clone(),
         pools: env.pools.clone(),
         oauth,
         files,
@@ -209,6 +211,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
 
     Ok(LiveS3Server {
         base_url,
+        config,
         registry,
         transfers,
         task,
@@ -449,6 +452,8 @@ recipients = ["{pub1}", "{pub_recovery}"]
 #[case::completion_reconciliation(completion_reconciliation)]
 #[case::capability_expiry(capability_expiry)]
 #[case::lease_recovery(lease_recovery)]
+#[case::cleanup_keeps_published_contents(cleanup_keeps_published_contents)]
+#[case::approved_replacement(approved_replacement)]
 #[tokio::test]
 async fn upload<F>(#[case] scenario: F) -> Result<()>
 where
@@ -2625,5 +2630,277 @@ async fn lease_recovery(env: &TestServer, fixture: UploadFixture) -> Result<()> 
         .send()
         .await?;
     assert_eq!(over_limit_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    Ok(())
+}
+
+/// A request to the console of the server with the store, and its answer.
+struct Console<'a> {
+    env: &'a TestServer,
+    base_url: &'a str,
+    cookie: &'a str,
+    csrf: &'a str,
+}
+
+impl Console<'_> {
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: impl Into<reqwest::Body>,
+        content_type: &str,
+    ) -> Result<(StatusCode, Vec<u8>)> {
+        let response = self
+            .env
+            .http
+            .request(method, format!("{}{path}", self.base_url))
+            .header(header::COOKIE, self.cookie)
+            .header(header::ORIGIN, self.base_url)
+            .header("x-csrf-token", self.csrf)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body)
+            .send()
+            .await?;
+        Ok((response.status(), response.bytes().await?.to_vec()))
+    }
+
+    async fn post(&self, path: &str, body: Value, expected: StatusCode) -> Result<Value> {
+        let (status, body) = self
+            .send(reqwest::Method::POST, path, body.to_string(), "application/json")
+            .await?;
+        let body: Value = serde_json::from_slice(&body)?;
+        assert_eq!(status, expected, "{path}: {body}");
+        Ok(body)
+    }
+
+    async fn contents(&self, path: &str) -> Result<(StatusCode, Vec<u8>)> {
+        let path = format!("/api/content/files/{path}");
+        self.send(reqwest::Method::GET, &path, "", "application/json")
+            .await
+    }
+
+    /// Send all parts but do not complete. Returns the ID of the upload.
+    async fn send_parts(&self, place: Value, contents: &[u8]) -> Result<Uuid> {
+        let mut init = json!({"filename": "scan.pdf", "total_size_bytes": contents.len(), "mime_type": "application/pdf"});
+        init.as_object_mut()
+            .context("init")?
+            .extend(place.as_object().context("place")?.clone());
+        let started = self
+            .post(
+                "/api/content/files/multipart/init",
+                init,
+                StatusCode::CREATED,
+            )
+            .await?;
+        let upload = Uuid::parse_str(started["upload_id"].as_str().context("upload_id")?)?;
+        for (part, bytes) in contents.chunks(PART_PLAINTEXT_BYTES).enumerate() {
+            let path = format!("/api/content/files/multipart/{upload}/parts/{}", part + 1);
+            let (status, _) = self
+                .send(
+                    reqwest::Method::PUT,
+                    &path,
+                    bytes.to_vec(),
+                    "application/octet-stream",
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+        Ok(upload)
+    }
+
+    async fn complete(&self, upload: Uuid, expected: StatusCode) -> Result<Value> {
+        let path = format!("/api/content/files/multipart/{upload}/complete");
+        self.post(&path, json!({}), expected).await
+    }
+}
+
+/// The server stopped after it published the contents and before it noted that. Neither the sweeper nor the
+/// drain may delete them then: for a new file, for a new version and for a version that was replaced since.
+async fn cleanup_keeps_published_contents(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        mock_s3,
+        server_opts,
+        srv,
+        alice_cookie,
+        alice_csrf,
+        ..
+    } = fixture;
+    let admin = &env.ephemeral_admin_pool;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let name = server_opts.store_name.clone();
+    let store = S3StoreCliConfig {
+        files: srv.config.files.clone(),
+        store: srv.config.files.s3_store(&name).context("store")?.clone(),
+        credentials: srv
+            .config
+            .secrets
+            .s3_credentials(&name)
+            .context("credentials")?
+            .clone(),
+        store_name: name,
+        identities: None,
+        identities_path: None,
+    };
+    let owner = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&env.context_url)
+        .await?;
+    let object = async |upload: Uuid| {
+        let key: String = sqlx::query_scalar("SELECT s3_key FROM mcp.blob_uploads WHERE id = $1")
+            .bind(upload)
+            .fetch_one(admin)
+            .await?;
+        anyhow::Ok(mock_s3.get_raw_object(&key).is_some())
+    };
+
+    for (round, drain) in [(0_u8, false), (1, true)] {
+        let versions: Vec<_> = (0..3)
+            .map(|n| make_pdf_payload(6 * MIB, 0x10 * (round + 1) + n))
+            .collect();
+        let mut place = json!({});
+        let mut uploads = Vec::new();
+        let mut file = String::new();
+        for contents in &versions {
+            let upload = alice.send_parts(place, contents).await?;
+            let done = alice.complete(upload, StatusCode::CREATED).await?;
+            file = done["file_id"].as_str().context("file_id")?.to_owned();
+            place = json!({"replace_file_id": file, "expected_revision": done["revision"]});
+            uploads.push(upload);
+        }
+        // This one lost the race against another version, so nobody needs its contents.
+        let late = alice
+            .send_parts(place.clone(), &make_pdf_payload(6 * MIB, 0x70 + round))
+            .await?;
+        let contents = versions.last().context("versions")?;
+        let last = alice.send_parts(place, contents).await?;
+        alice.complete(last, StatusCode::CREATED).await?;
+        alice.complete(late, StatusCode::CONFLICT).await?;
+        uploads.push(last);
+
+        sqlx::query(
+            "UPDATE mcp.blob_uploads
+             SET status = 'object_committed', encrypted_dek = $2, expires_at = now() - interval '1 hour',
+                 updated_at = now() - interval '1 hour'
+             WHERE id = ANY($1)",
+        )
+        .bind(&uploads)
+        .bind(vec![0xABu8; 72])
+        .execute(admin)
+        .await?;
+        if drain {
+            let report = run_keys_drain_uploads(&store, &owner, None).await?;
+            assert_eq!(report.reconciled_published, 4, "{report:?}");
+            assert_eq!(report.s3_deleted_objects, 0, "{report:?}");
+            assert_eq!(report.remaining_non_terminal, 0, "{report:?}");
+        } else {
+            let stats = srv.transfers.run_sweeper_once().await?;
+            assert_eq!(stats.object_committed_published, 4, "{stats:?}");
+        }
+        for (n, contents) in versions.iter().enumerate() {
+            let found = alice.contents(&format!("{file}?version={}", n + 1)).await?;
+            assert_eq!(found, (StatusCode::OK, contents.clone()));
+        }
+        srv.transfers.run_sweeper_once().await?;
+        for upload in uploads {
+            assert!(object(upload).await?);
+        }
+        assert!(!object(late).await?);
+    }
+    owner.close().await;
+    Ok(())
+}
+
+/// The approval is checked again when the upload ends. The contents wait for another one.
+async fn approved_replacement(env: &TestServer, fixture: UploadFixture) -> Result<()> {
+    let UploadFixture {
+        srv,
+        alice_cookie,
+        alice_csrf,
+        alice_jwt,
+        ..
+    } = fixture;
+    let alice = Console {
+        env,
+        base_url: &srv.base_url,
+        cookie: &alice_cookie,
+        csrf: &alice_csrf,
+    };
+    let first = make_pdf_payload(6 * MIB, 1);
+    let upload = alice
+        .send_parts(json!({"sensitive": true}), &first)
+        .await?;
+    let file = alice.complete(upload, StatusCode::CREATED).await?["file_id"].clone();
+    let path = file.as_str().context("file_id")?.to_owned();
+    let tool = async |name: &str, args: Value| {
+        mcp_call(&env.http, &srv.base_url, &alice_jwt, name, args).await
+    };
+    let allow = async || {
+        let ask = json!({"edit_ids": [file], "reason": "a sharp scan"});
+        let (failed, asked) = tool("create_approval_link", ask).await?;
+        assert!(!failed, "{asked}");
+        let url = asked["approval_url"].as_str().context("approval_url")?;
+        let question = format!("/api/questions/{}", url.rsplit('/').next().context("id")?);
+        let allow = json!({"allow": [{"id": file, "level": "edit", "time": "ten_minutes"}]});
+        alice.post(&question, allow, StatusCode::OK).await
+    };
+    let link = json!({"replace_file_id": file, "reason": "a sharp scan"});
+    let (failed, refused) = tool("create_upload_link", link.clone()).await?;
+    assert!(failed);
+    assert_eq!(refused["error"]["code"], "APPROVAL_REQUIRED");
+    allow().await?;
+    let (failed, link) = tool("create_upload_link", link).await?;
+    assert!(!failed, "{link}");
+    let url = link["upload_url"].as_str().context("upload_url")?;
+
+    let second = make_pdf_payload(6 * MIB, 2);
+    let init = json!({"filename": "x.pdf", "total_size_bytes": second.len(), "mime_type": "application/pdf"});
+    let started = env
+        .http
+        .post(format!("{url}/multipart/init"))
+        .json(&init)
+        .send()
+        .await?;
+    assert_eq!(started.status(), StatusCode::CREATED);
+    let started: Value = started.json().await?;
+    let upload = started["upload_id"].as_str().context("upload_id")?;
+    for (part, bytes) in second.chunks(PART_PLAINTEXT_BYTES).enumerate() {
+        let sent = env
+            .http
+            .put(format!("{url}/multipart/{upload}/parts/{}", part + 1))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes.to_vec())
+            .send()
+            .await?;
+        assert_eq!(sent.status(), StatusCode::OK);
+    }
+    let complete = async || {
+        let response = env
+            .http
+            .post(format!("{url}/multipart/{upload}/complete"))
+            .send()
+            .await?;
+        anyhow::Ok((response.status(), response.json::<Value>().await?))
+    };
+
+    sqlx::query("DELETE FROM context.record_grants")
+        .execute(&env.ephemeral_admin_pool)
+        .await?;
+    let (status, refused) = complete().await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert!(refused.to_string().contains("APPROVAL_REQUIRED"));
+    assert_eq!(alice.contents(&path).await?, (StatusCode::OK, first.clone()));
+
+    allow().await?;
+    let (status, done) = complete().await?;
+    assert_eq!(status, StatusCode::CREATED, "{done}");
+    assert_eq!(done["file_id"], file);
+    assert_eq!(done["version_id"], started["version_id"]);
+    assert_eq!(alice.contents(&path).await?, (StatusCode::OK, second));
+    let old = alice.contents(&format!("{path}?version=1")).await?;
+    assert_eq!(old, (StatusCode::OK, first));
     Ok(())
 }

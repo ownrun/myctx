@@ -9,7 +9,8 @@ use myctx_config::{
 };
 use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_types::{
-    AgeRecipient, EffectiveScopes, S3Bucket, S3Prefix, S3Region, StoreId, UserId, Username,
+    AgeRecipient, EffectiveScopes, RecordLevel, RecordUuid, S3Bucket, S3Prefix, S3Region, StoreId, UserId,
+    Username,
 };
 use uuid::Uuid;
 
@@ -231,6 +232,10 @@ fn definite_business_rejection_never_treats_transient_db_errors_as_abortable() {
         ErrorCode::LockTimeout,
         "lock"
     )));
+    // The person can give another approval while the contents wait.
+    assert!(!is_definite_business_rejection(
+        &AppError::approval_required(&[RecordUuid::now_v7()], RecordLevel::Edit)
+    ));
     assert!(!is_definite_business_rejection(&AppError::Internal(
         anyhow::anyhow!("boom")
     )));
