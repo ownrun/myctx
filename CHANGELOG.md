@@ -56,6 +56,7 @@ Assistants load the new tools when they reconnect. Prompts, scripts and skills t
 | `has_secret`, `secret_fields`, `secret_files` in answers | `sensitive` and `needs_approval` |
 | `file_id` in `manage_document` | The ID of the file as `id` |
 
+- An assistant can start a mail sync or turn on automatic sync only if it may add documents without asking, and files too if the source saves attachments.
 - New: `create_approval_link` asks for several records at once, to read or to edit. `prefix` sorts and filters.
 - `save_document` with an ID also changes the name, description, tags and dates of a file. `manage_document_links` with the relation `attachment` attaches a file, also one that is on another document.
 - Without a `document_id`, `upload_file` and `create_upload_link` make a file of its own. Before, they made a private document for it.

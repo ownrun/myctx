@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 async fn mail_source(web: &WebClient<'_>, sync_mode: &str) -> Result<String> {
     let source = json!({
-        "name": "Mail", "host": "imap.gmail.com", "username": "alice@gmail.com",
+        "name": format!("Mail {sync_mode}"), "host": "imap.gmail.com", "username": "alice@gmail.com",
         "password": "super-secret-app-pw", "folders": ["INBOX"], "sync_mode": sync_mode
     });
     let created = web
@@ -219,7 +219,21 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         alice.put_status(&agent, limits, StatusCode::OK).await
     };
 
+    let auto = mail_source(&alice, "auto").await?;
+    let sync = json!({ "action": "sync", "source_id": auto });
+    let update = json!({ "action": "update", "source_id": auto, "enabled": true });
+    let on = json!({ "action": "update", "source_id": mail, "sync_mode": "auto" });
+
     limit(0, "read", "edit").await?;
+    // A sync runs with the rights of the person, so it must not add what the assistant may not add itself.
+    let no_sync = async || {
+        for args in [&sync, &update, &on] {
+            env.tool_err(&jwt, "manage_source", args.clone(), "WRITE_ACCESS_DENIED")
+                .await?;
+        }
+        anyhow::Ok(())
+    };
+    no_sync().await?;
     let stored = count_disk_blobs(&env.blob_dir);
     for import in [&email, &lease] {
         env.tool_err(
@@ -231,6 +245,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
         .await?;
     }
     limit(1, "edit", "read").await?;
+    no_sync().await?;
     for import in [&email, &lease] {
         let done = env
             .tool_ok(&jwt, "import_source_document", import.clone())
@@ -243,6 +258,7 @@ pub async fn assistants_that_import(env: &TestServer) -> Result<()> {
     assert_eq!(count_disk_blobs(&env.blob_dir), stored);
 
     limit(2, "edit", "edit").await?;
+    env.tool_ok(&jwt, "manage_source", update).await?;
     for import in [email, lease] {
         let done = env.tool_ok(&jwt, "import_source_document", import).await?;
         assert_eq!(done["attachments_not_allowed"], 0);

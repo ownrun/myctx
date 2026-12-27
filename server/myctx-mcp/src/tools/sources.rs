@@ -955,6 +955,7 @@ async fn manage_source_sync(
     }
 
     require_sync_scopes(auth, &src.config)?;
+    enabled.sync.check_may_sync(auth, &src.config).await?;
     let outcome = enabled
         .sync
         .sync_source_record_with_audit(
@@ -1048,6 +1049,7 @@ async fn manage_source_update(
     let starts_sync = parsed_sync_mode == Some(SyncMode::Auto) || input.enabled == Some(true);
     if starts_sync && new_enabled && new_config.sync_mode() == SyncMode::Auto {
         require_sync_scopes(auth, &new_config)?;
+        enabled.sync.check_may_sync(auth, &new_config).await?;
     }
 
     let cred_update = match &src.config {

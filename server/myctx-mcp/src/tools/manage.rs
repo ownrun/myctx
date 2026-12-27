@@ -25,13 +25,13 @@ pub async fn manage_document(
 ) -> Result<CallToolResult, AppError> {
     let moving = input.action == ManageDocumentAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
-    let write =
+    let [read, write] =
         if auth.scopes.has(AuthScope::VaultWrite) && !auth.scopes.has(AuthScope::ContextWrite) {
-            AuthScope::VaultWrite
+            [AuthScope::VaultRead, AuthScope::VaultWrite]
         } else {
-            AuthScope::ContextWrite
+            [AuthScope::ContextRead, AuthScope::ContextWrite]
         };
-    let scopes = [AuthScope::ContextRead, write, AuthScope::SharingWrite];
+    let scopes = [read, write, AuthScope::SharingWrite];
     require_scopes(auth, if moving { &scopes } else { &scopes[..2] })?;
     reject_if(
         !moving && input.target_space.is_some(),

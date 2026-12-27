@@ -293,7 +293,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | [Delete, and restore from the trash](#trash) | `owner` | Only in the console | Function |
 | See or use an `external_key` you set | `read` to see, `write` to save | Find to see, Edit to save | Row rule. Saving by function |
 | Set or remove your own `external_key` | `write` | Edit, or an approval to edit | Function |
-| Set a key reserved for mail or Paperless imports | Owner of that source | Edit | Trigger |
+| Set a key reserved for mail or Paperless imports, or remove it | Owner of that source to set, `write` to remove | Edit. An approval does not count | Trigger. Removing by row rule |
 | Change an earlier version | Nobody | - | No right in the database |
 
 A save, a replacement, a restored version, a change of the sensitive mark and a deletion are refused if the record changed since you read it. PostgreSQL checks this. For archiving, restoring and moving by ID only the server checks it. Saving again under your own `external_key`, archiving several records at once and moving in the console skip this check.
@@ -603,7 +603,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and counted |
-| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments |
+| `manage_source` | `sources:write`. To sync or turn on automatic sync, also `context:write`, and `vault:write` if the source saves attachments, and the level Edit for what it saves |
 
 Each write scope also needs its read scope, and `sharing:write` needs `context:read`. The tool list itself is the same for every assistant: the source tools are hidden only when the server has them turned off.
 
@@ -674,7 +674,7 @@ The [worker](operations.md#background-jobs) does this work, with the same databa
 
 **Semantic search** covers only people and circles that an operator has enrolled, and never records tagged `no-embed`. Files need a separate enrolment. PostgreSQL checks this when indexing and again when searching.
 
-- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes for what the sync creates: `context:write`, and `vault:write` if the source saves attachments. Only the server checks that.
+- A mail sync uses its own scopes. An assistant that starts one with `manage_source`, or turns on automatic sync, therefore needs the scopes and the level for what the sync creates: `context:write` and Edit for documents, and `vault:write` and Edit for files if the source saves attachments. The server asks for both before it starts, and the sync itself does not check them again.
 - Background work has no assistant, so assistant limits do not apply to it. The server labels it, and PostgreSQL trusts the label.
 - `myctx gc` is not part of the worker. It runs as the [database owner](#operator-commands).
 

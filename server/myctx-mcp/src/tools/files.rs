@@ -20,6 +20,10 @@ fn require_find_files(auth: &AuthUser) -> Result<(), AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])
 }
 
+fn not_found() -> AppError {
+    AppError::tool(ErrorCode::NotFound, "File not found.")
+}
+
 fn attached_to(file: &mut FileRow) -> Vec<AttachedDocument> {
     std::mem::take(&mut file.attached_to)
         .into_iter()
@@ -94,8 +98,11 @@ pub async fn get_file(
                     let Some(approved) = read_approved(tx, id, version).await? else {
                         return Ok(found);
                     };
-                    let file = load_file(tx, approved.record_id.into(), None).await?;
-                    Ok(file.map(|file| FileRow {
+                    // For a document this ends in an error, so that the log does not say that somebody read it.
+                    let file = load_file(tx, approved.record_id.into(), None)
+                        .await?
+                        .ok_or_else(not_found)?;
+                    Ok(Some(FileRow {
                         filename: approved.title.clone(),
                         contents: Some(approved.into()),
                         ..file
@@ -104,7 +111,7 @@ pub async fn get_file(
             })
             .await?
     };
-    let mut file = found.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "File not found."))?;
+    let mut file = found.ok_or_else(not_found)?;
 
     let (download, image) = match &file.contents {
         Some(contents) => {
