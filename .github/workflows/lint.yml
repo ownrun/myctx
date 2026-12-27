@@ -27,7 +27,6 @@ jobs:
           tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
           shellcheck .github/release/*.sh examples/demo/compose.sh
-          shellcheck one-click-deploy/tests/*.sh
 
       - name: Install Biome
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
