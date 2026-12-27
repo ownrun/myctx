@@ -867,8 +867,8 @@ method that [encrypted file stores](0003-blob-encryption.md) have today, now als
 
 ```mermaid
 flowchart LR
-    accTitle: Keys for sensitive texts, logins, files and backups
-    accDescr: The server key and the recovery key each open two data keys. The database key opens sensitive texts and logins, and the generation key opens files. Only the recovery key opens a backup.
+    accTitle: Keys for sensitive texts, logins and files
+    accDescr: The server key and the recovery key each open two data keys. The database key opens sensitive texts and logins, and the generation key opens files.
     SK["Server key<br/>on the server"]
     RK["Recovery key<br/>offline, with a person"]
     subgraph sealed["Data keys, sealed for both"]
@@ -880,13 +880,12 @@ flowchart LR
     D --> T["Sensitive texts"]
     D --> M["Logins of services"]
     G --> F["Files in encrypted stores"]
-    RK --> B["Backups"]
     classDef key fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef offline fill:#fef3c7,stroke:#b45309,color:#111827
     classDef data fill:#dcfce7,stroke:#15803d,color:#111827
     class SK key
     class RK offline
-    class T,M,F,B data
+    class T,M,F data
 ```
 
 | Key | Type | Where it is |
@@ -896,6 +895,9 @@ flowchart LR
 | Database key | 32 random bytes | In the database, sealed for the server key and the recovery key |
 | Generation key | 32 random bytes | In the file store, sealed in the same way, as today |
 
+- **`age` only seals the data keys, and XChaCha20-Poly1305 encrypts the data.** myctx uses no other encryption for
+  data of its own. `age` cannot bind a text to its record, and it would add some kilobytes to every value. The
+  server opens the data keys when it starts and keeps them in memory.
 - **The recovery key is made on the device of the person**, not by the installer. There it would stay in logs or
   snapshots. The server never gets its private half. [How](#make-the-recovery-key).
 - Before the first record can be sensitive, the person opens the real sealed keys once with the recovery key.
@@ -916,8 +918,8 @@ flowchart LR
 | What happened | What to do | Data afterwards |
 | --- | --- | --- |
 | Server key lost | Make a new one and seal the data keys again with the recovery key | Readable |
-| Recovery key lost | Make a new one, seal the data keys again and make a new backup | Readable. Backups sealed for the old key are lost |
-| Both lost | Nothing helps | Sensitive texts, logins, encrypted files and sealed backups are lost |
+| Recovery key lost | Make a new one, seal the data keys again and make a new backup | Readable. Older backups can be opened only with the server key of their time |
+| Both lost | Nothing helps | Sensitive texts, logins and encrypted files are lost |
 | One of them leaked | Replace it, make new data keys and encrypt the data again, [also in every file store](../operations/storage.md#respond-to-a-key-compromise). Delete old backups and change the passwords | Readable. Copies that were already taken stay open |
 
 - The server is stopped while data is encrypted again. The old data key is removed only after every version and
@@ -944,15 +946,17 @@ flowchart LR
 - A server that is taken over at that moment could send a page that steals the key. Whoever wants to exclude
   this makes the key with `age-keygen -pq` and gives the command only the public half.
 
-**A backup is sealed only for the recovery key.** The server can write it, but not open it. It holds
-everything that an empty server needs, except the server key:
+**myctx does not make or encrypt backups.** The person chooses a tool for that, such as restic, and keeps its
+password. Ordinary texts are readable in a dump, so the backup must be encrypted. The
+[guide](../operations/backup-and-restore.md) says what an empty server needs:
 
-- the database, the settings and the commitments
-- files from stores on the local disk
+- the database, which holds the sealed database key
+- the settings and the commitments
+- the files of all stores, together with their sealed keys
 - the data of the bundled sign-in and its key
 
-Files in S3 are not in it. They need a copy of their own, together with their sealed keys. A backup tool with
-its own password, such as restic, still works. That password must then be kept as well.
+The server key is not needed, because the recovery key replaces it. It must not be in the backup, or someone
+who opens the backup can read everything in it.
 
 ### 8.3 What it protects
 
@@ -1005,12 +1009,7 @@ A lost note is worse than a readable one. **Encryption is not released without a
 if someone runs myctx for people who should not have to trust them, or if myctx gets an app of its own. The
 server can then encrypt the texts again with new keys. Old backups would still open with the old ones.
 
-### 8.7 Open questions
-
-- How a sealed backup is made on hosting platforms. The released image has no `pg_dump`, so on a normal host a
-  script does it.
-
-### 8.8 Tests
+### 8.7 Tests
 
 - A dump of a database with a known sensitive text does not contain it: not in versions, pages, search
   words, vectors, the change log or after the upgrade.
