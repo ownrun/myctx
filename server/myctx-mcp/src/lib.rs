@@ -83,7 +83,7 @@ Writing:
 - Pass `expected_revision` + `reason` on updates and `manage_document` (`archive`, `restore`, `move_space`).
 
 Access, Files & Sources:
-- Use `manage_circle`/`manage_document_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner`, `move_space`, or sharing `sensitive: true`.
+- Use `manage_circle`/`manage_document_access` only if asked. Attached files are not shared with their document. Confirm before adding an `owner` or `move_space`.
 - Files: `search_files`, `get_file`, `upload_file` (small direct uploads), `create_upload_link` (`raw_upload_url` PUT or mobile `upload_url`). Attach with `manage_document_links`.
 - Sources (IMAP + Paperless): `search_sources`, `get_source_document`, `import_source_document`, `manage_source` (never ask for passwords/tokens in chat).";
 
@@ -464,7 +464,7 @@ impl MyctxMcpServer {
 
     #[tool(
         name = "manage_document_access",
-        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files are shared one by one. A sensitive one needs `confirm_share_sensitive: true`.",
+        description = "Manage direct user ACLs or circle links on a document or file when asked. Attached files are shared one by one (see `files_not_shared`). Only the person can share a sensitive one, in the console.",
         annotations(
             title = "Manage Document Access",
             read_only_hint = false,

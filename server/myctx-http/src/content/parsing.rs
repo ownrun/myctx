@@ -46,7 +46,7 @@ pub struct RawDocumentsQuery {
 }
 
 pub const DEFAULT_PAGE_SIZE: i64 = 30;
-const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
+pub const MAX_DOCUMENTS_PAGE_SIZE: i64 = 50;
 pub const MAX_DOCUMENTS_OFFSET: i64 = 5_000;
 
 /// Strict allowlist for bounded JSON text attachment previews (`GET /api/content/files/{id}/text`).

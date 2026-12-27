@@ -100,7 +100,7 @@ async fn get_prefixes(
     ))
 }
 
-fn document_list_row_to_summary(
+pub(super) fn document_list_row_to_summary(
     row: DocumentListRow,
     is_search: bool,
     file_count: i64,

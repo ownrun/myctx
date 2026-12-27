@@ -1,4 +1,5 @@
 use jiff::Timestamp;
+use myctx_store::files::RecordName;
 use myctx_store::{DocumentCircleRow, DocumentMemberRow};
 use myctx_types::RecordUuid;
 pub use myctx_types::{AclRole, CircleAccess as CircleLinkAccess};
@@ -42,8 +43,6 @@ pub struct ManageCircleInput {
     pub auto_co_own: Option<bool>,
     pub member: Option<String>,
     pub role: Option<AclRole>,
-    /// `invite`/`restore` only.
-    pub confirm_share_sensitive: Option<bool>,
     /// Required except `list`.
     pub reason: Option<String>,
 }
@@ -78,7 +77,6 @@ pub struct ManageDocumentAccessInput {
     pub role: Option<AclRole>,
     pub circle: Option<String>,
     pub access: Option<CircleLinkAccess>,
-    pub confirm_share_sensitive: Option<bool>,
     pub reason: String,
 }
 
@@ -167,6 +165,41 @@ pub struct ManageDocumentAccessOutput {
     /// Missing once the caller lost the record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_shared: Option<FilesNotSharedOutput>,
+}
+
+/// Attached files that you could share too, and the new person or circle cannot see.
+#[derive(Debug, Serialize)]
+pub struct FilesNotSharedOutput {
+    pub count: usize,
+    /// The first ones.
+    pub files: Vec<FileNotShared>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileNotShared {
+    pub id: RecordUuid,
+    pub filename: String,
+}
+
+impl FilesNotSharedOutput {
+    const SHOWN: usize = 20;
+
+    /// `None` if there are none.
+    pub fn new(files: Vec<RecordName>) -> Option<Self> {
+        (!files.is_empty()).then(|| Self {
+            count: files.len(),
+            files: files
+                .into_iter()
+                .take(Self::SHOWN)
+                .map(|file| FileNotShared {
+                    id: file.id,
+                    filename: file.title,
+                })
+                .collect(),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]

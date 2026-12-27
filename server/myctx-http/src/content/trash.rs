@@ -5,15 +5,16 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
+use myctx_core::db::TxContext;
 use myctx_oauth::WebSessionUser;
 use myctx_store::trash;
-use myctx_types::{AuditReason, RecordUuid};
+use myctx_types::AuditReason;
 use myctx_wire::OkResponse;
 
 use super::dto::{
     DeleteRecordRequest, DeleteRecordResponse, TrashItemRequest, VersionMutationRequest, trash_view,
 };
-use super::mutations::{parse_version, reason_or_default, refuse_files};
+use super::mutations::{parse_version, reason_or_default};
 use crate::ConsoleState;
 use crate::http::{ApiResult, ConsoleRouter, no_cache_json, parse_document_id, parse_json};
 use crate::session::Session;
@@ -74,8 +75,17 @@ async fn delete_record(
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    refuse_files(&req.also)?;
-    delete(&state, &session, id, req.expected_revision, None, req.reason).await
+    let days = state.config.server.trash_days;
+    let ctx = delete_ctx(&state, &session, req.reason);
+    let purge_at = state
+        .pools
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(async move {
+                trash::delete(tx, id, req.expected_revision, days, &req.also).await
+            })
+        })
+        .await?;
+    Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
 }
 
 async fn delete_version(
@@ -87,24 +97,22 @@ async fn delete_version(
     let id = parse_document_id(&raw_id)?;
     let version = parse_version(&raw_version)?;
     let req = parse_json(payload)?;
-    delete(&state, &session, id, req.expected_revision, Some(version), req.reason).await
-}
-
-async fn delete(
-    state: &ConsoleState,
-    session: &WebSessionUser,
-    id: RecordUuid,
-    expected_revision: i32,
-    version: Option<i32>,
-    reason: Option<AuditReason>,
-) -> ApiResult {
     let days = state.config.server.trash_days;
-    let reason = reason_or_default(reason.as_ref(), "Moved to the trash");
+    let ctx = delete_ctx(&state, &session, req.reason);
     let purge_at = state
         .pools
-        .with_user_tx(&state.write_tx(session.user_id, reason), move |tx| {
-            Box::pin(trash::delete(tx, id, expected_revision, days, version))
+        .with_user_tx(&ctx, move |tx| {
+            Box::pin(trash::delete_version(tx, id, req.expected_revision, days, version))
         })
         .await?;
     Ok(no_cache_json(&DeleteRecordResponse { purge_at }))
+}
+
+fn delete_ctx(
+    state: &ConsoleState,
+    session: &WebSessionUser,
+    reason: Option<AuditReason>,
+) -> TxContext {
+    let reason = reason_or_default(reason.as_ref(), "Moved to the trash");
+    state.write_tx(session.user_id, reason)
 }

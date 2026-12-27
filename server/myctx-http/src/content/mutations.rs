@@ -54,18 +54,6 @@ pub fn router() -> ConsoleRouter {
         )
 }
 
-// =====================================================================// 8. POST /api/content/records/{id}/archive
-// 9. POST /api/content/records/{id}/restore
-// 10. POST /api/content/records/bulk-archive
-// =====================================================================
-/// One request that changes a document together with its files is not there yet. Say so instead of leaving them out.
-pub fn refuse_files(also: &[RecordUuid]) -> Result<(), ApiErr> {
-    if also.is_empty() {
-        return Ok(());
-    }
-    Err(bad_request("Change the attached files one by one."))
-}
-
 pub(super) fn parse_version(raw: &str) -> Result<i32, ApiErr> {
     raw.parse::<i32>()
         .ok()
@@ -127,7 +115,6 @@ async fn mutate_document_archive_state(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    refuse_files(&req.also)?;
     if req.expected_revision < 1 {
         return Err(bad_request("expected_revision must be >= 1."));
     }
@@ -145,6 +132,7 @@ async fn mutate_document_archive_state(
         document_id,
         req.expected_revision,
         archive,
+        req.also,
     )
     .await
     .map_err(|e| e.into_app_error("Reload and try again."))?;
@@ -360,7 +348,6 @@ async fn put_record_sensitive(
 ) -> ApiResult {
     let id = parse_document_id(&raw_id)?;
     let req = parse_json(payload)?;
-    refuse_files(&req.also)?;
     let default_reason = if req.sensitive {
         "Marked as sensitive"
     } else {
@@ -373,7 +360,9 @@ async fn put_record_sensitive(
     let revision = state
         .pools
         .with_user_tx(&ctx, move |tx| {
-            Box::pin(set_sensitive(tx, id, req.expected_revision, req.sensitive))
+            Box::pin(async move {
+                set_sensitive(tx, id, req.expected_revision, req.sensitive, &req.also).await
+            })
         })
         .await?;
     if !req.sensitive {

@@ -1,0 +1,267 @@
+//! Share or change several records at once, all or none.
+use myctx_core::db::{DbPools, TxContext};
+use myctx_core::error::{AppError, ErrorCode};
+use myctx_core::{RowEntityUuid, RowValidated, to_raw_uuids};
+use myctx_types::{
+    AclRole, AuthScope, CircleAccess, CircleName, RecordKind, RecordUuid, SpaceName, Username,
+};
+use sqlx::{Postgres, Row, Transaction};
+
+use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
+use crate::documents::{DocumentListRow, map_document_list_row};
+use crate::files::RecordName;
+use crate::MemberOrder;
+
+/// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
+/// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.
+pub(crate) async fn check_assistant(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    sharing: bool,
+) -> Result<(), AppError> {
+    let row = sqlx::query(
+        "SELECT kind, sensitive,
+                CASE WHEN $2 THEN context.may_share(id) ELSE context.may_change(id) END AS allowed,
+                context.has_scope(CASE kind WHEN 'file' THEN 'vault:write' ELSE 'context:write' END)
+                  AND (NOT $2 OR context.has_scope('sharing:write')) AS has_scopes
+         FROM context.records WHERE id = $1",
+    )
+    .bind(id.as_uuid())
+    .bind(sharing)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?;
+    if row.get("allowed") {
+        return Ok(());
+    }
+    if !row.get::<bool, _>("has_scopes") {
+        let write = match row.validated("kind")? {
+            RecordKind::Document => AuthScope::ContextWrite,
+            RecordKind::File => AuthScope::VaultWrite,
+        };
+        let needed = [write, AuthScope::SharingWrite];
+        return Err(AppError::insufficient_scope(if sharing {
+            &needed
+        } else {
+            &needed[..1]
+        }));
+    }
+    if row.get("sensitive") {
+        return Err(AppError::person_required());
+    }
+    Err(AppError::tool(
+        ErrorCode::WriteAccessDenied,
+        "The person does not let you change this kind of record. They can allow it in the console.",
+    ))
+}
+
+/// A document and the attached files that should change with it, in the order of the locks and with their
+/// revisions. The caller must own the files.
+pub(crate) async fn with_attached<R: From<i32>>(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+    revision: R,
+    files: &[RecordUuid],
+) -> Result<Vec<(RecordUuid, R)>, AppError> {
+    if files.is_empty() {
+        return Ok(vec![(document, revision)]);
+    }
+    let mut found = sqlx::query(
+        "SELECT r.id, r.revision FROM context.records r
+         WHERE r.id = ANY($2) AND context.my_record_access(r.id) = 3 AND EXISTS (
+           SELECT FROM context.record_links l
+           WHERE l.from_id = $1 AND l.to_id = r.id AND l.relation IN ('attachment', 'secret_fields'))",
+    )
+    .bind(document.as_uuid())
+    .bind(to_raw_uuids(files))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|row| Ok((row.entity_uuid("id")?, R::from(row.get("revision")))))
+    .collect::<Result<Vec<_>, AppError>>()?;
+    if files.iter().any(|id| found.iter().all(|(known, _)| known != id)) {
+        return Err(AppError::tool(
+            ErrorCode::InvalidInput,
+            "Only attached files that you own can change together with the document.",
+        ));
+    }
+    found.push((document, revision));
+    found.sort_unstable_by_key(|(id, _)| *id);
+    Ok(found)
+}
+
+/// The attached files of a document that the caller can share, and whether the person or circle has each already.
+pub async fn files_to_share(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+    member: Option<&Username>,
+    circle: Option<&CircleName>,
+) -> Result<Vec<(RecordName, bool)>, AppError> {
+    sqlx::query(
+        "SELECT r.id, r.title, r.sensitive, f.shared
+         FROM context.files_to_share($1, (SELECT id FROM context.user_directory WHERE username = $2), $3) f
+         JOIN context.records r ON r.id = f.record_id
+         ORDER BY lower(r.title), r.id",
+    )
+    .bind(document.as_uuid())
+    .bind(member.map(Username::as_str))
+    .bind(circle.map(CircleName::as_str))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|row| {
+        let file = RecordName {
+            id: row.entity_uuid("id")?,
+            title: row.get("title"),
+            sensitive: row.get("sensitive"),
+        };
+        Ok((file, row.get("shared")))
+    })
+    .collect()
+}
+
+pub(crate) async fn files_not_shared(
+    tx: &mut Transaction<'_, Postgres>,
+    document: RecordUuid,
+    member: Option<&Username>,
+    circle: Option<&CircleName>,
+) -> Result<Vec<RecordName>, AppError> {
+    Ok(files_to_share(tx, document, member, circle)
+        .await?
+        .into_iter()
+        .filter(|(_, shared)| !shared)
+        .map(|(file, _)| file)
+        .collect())
+}
+
+/// The records of a person or circle that the caller can see too, also archived ones, newest first.
+pub async fn shared_with(
+    tx: &mut Transaction<'_, Postgres>,
+    with: &SpaceName,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<DocumentListRow>, AppError> {
+    sqlx::query(
+        "SELECT i.id, i.kind, i.space, i.prefix, i.title, NULL::text AS snippet, i.tags,
+                context.record_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on,
+                floor(extract(epoch FROM (i.ends_on - now())) / 86400)::integer AS days_left,
+                i.revision, i.sensitive, i.updated_at, context.person_name(i.updated_by) AS updated_by,
+                i.archived_at, context.my_record_access(i.id) AS my_access_level, context.may_read(i.id) AS can_read
+         FROM context.records i
+         WHERE i.id IN (
+           SELECT m.record_id FROM context.record_members m JOIN context.user_directory u ON u.id = m.user_id
+           WHERE u.username = $1
+           UNION
+           SELECT l.record_id FROM context.record_circles l
+           JOIN context.circles c ON c.name = l.circle AND c.archived_at IS NULL
+           WHERE c.name = $1 OR EXISTS (
+             SELECT FROM context.circle_members m JOIN context.user_directory u ON u.id = m.user_id
+             WHERE m.circle = c.name AND u.username = $1))
+         ORDER BY i.updated_at DESC, i.id DESC LIMIT $2 OFFSET $3",
+    )
+    .bind(with.as_str())
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .into_iter()
+    .map(|row| map_document_list_row(row, false))
+    .collect()
+}
+
+#[derive(Debug, Clone)]
+pub enum ShareWith {
+    Member(Username, AclRole),
+    Circle(CircleName, CircleAccess),
+}
+
+#[derive(Debug, Clone)]
+pub enum UnshareWith {
+    Member(Username),
+    Circle(CircleName),
+}
+
+fn in_lock_order(mut ids: Vec<RecordUuid>) -> Vec<RecordUuid> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Share records with one person or circle. What they have already keeps its role.
+pub async fn share_records(
+    pools: &DbPools,
+    ctx: &TxContext,
+    ids: Vec<RecordUuid>,
+    with: ShareWith,
+    confirm_share_sensitive: bool,
+) -> Result<(), AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                for document_id in in_lock_order(ids) {
+                    match &with {
+                        ShareWith::Member(member, role) => {
+                            if !circles::document_member_exists(tx, document_id, member).await? {
+                                let params = AddDocumentMemberParams {
+                                    document_id,
+                                    member: member.clone(),
+                                    role: *role,
+                                    confirm_share_sensitive,
+                                    member_order: MemberOrder::RoleThenUsername,
+                                };
+                                circles::add_member(tx, &params).await?;
+                            }
+                        }
+                        ShareWith::Circle(circle, access) => {
+                            if !circles::document_circle_exists(tx, document_id, circle).await? {
+                                let params = LinkDocumentCircleParams {
+                                    document_id,
+                                    circle: circle.clone(),
+                                    access: *access,
+                                    confirm_share_sensitive,
+                                    archived_circle_code: ErrorCode::DocumentArchived,
+                                    member_order: MemberOrder::RoleThenUsername,
+                                };
+                                circles::link_circle(tx, &params).await?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
+/// Take records away from one person or circle. Skips those that they do not have directly.
+pub async fn unshare_records(
+    pools: &DbPools,
+    ctx: &TxContext,
+    ids: Vec<RecordUuid>,
+    with: UnshareWith,
+) -> Result<(), AppError> {
+    pools
+        .with_user_tx(ctx, move |tx| {
+            Box::pin(async move {
+                for id in in_lock_order(ids) {
+                    match &with {
+                        UnshareWith::Member(member) => {
+                            if circles::document_member_exists(tx, id, member).await? {
+                                circles::remove_member(tx, id, member).await?;
+                            }
+                        }
+                        UnshareWith::Circle(circle) => {
+                            if circles::document_circle_exists(tx, id, circle).await? {
+                                circles::unlink_circle(tx, id, circle).await?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })
+        .await
+}

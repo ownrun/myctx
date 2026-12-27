@@ -7,6 +7,7 @@ use myctx_store::documents::archive::{bulk_archive_documents, set_document_archi
 use myctx_types::{AuditReason, AuthScope, MAX_BULK_ARCHIVE_IDS, RecordUuid, SpaceName};
 use rmcp::model::CallToolResult;
 
+use super::sharing::SENSITIVE_IS_REFUSED;
 use super::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, rw_ctx,
 };
@@ -15,28 +16,26 @@ use crate::schema::manage::{
     MoveDocumentSpaceOutput,
 };
 use crate::schema::parse_uuid;
+use crate::schema::sharing::FilesNotSharedOutput;
 
 pub async fn manage_document(
     deps: &ToolDeps,
     auth: &AuthUser,
     input: ManageDocumentInput,
 ) -> Result<CallToolResult, AppError> {
-    require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let moving = input.action == ManageDocumentAction::MoveSpace;
-    if moving {
-        // Mirrors trg_records_guard_sharing_space_move: a space change is a sharing change.
-        require_scopes(
-            auth,
-            &[
-                AuthScope::ContextRead,
-                AuthScope::ContextWrite,
-                AuthScope::SharingWrite,
-            ],
-        )?;
-    }
+    // The change itself asks for the right of the kind. Without the one for documents, only files are left.
+    let write = if auth.scopes.has(AuthScope::VaultWrite) && !auth.scopes.has(AuthScope::ContextWrite)
+    {
+        AuthScope::VaultWrite
+    } else {
+        AuthScope::ContextWrite
+    };
+    let scopes = [AuthScope::ContextRead, write, AuthScope::SharingWrite];
+    require_scopes(auth, if moving { &scopes } else { &scopes[..2] })?;
     reject_if(
-        !moving && (input.target_space.is_some() || input.confirm_share_sensitive.is_some()),
-        "`target_space` and `confirm_share_sensitive` are only valid for `action: \"move_space\"`.",
+        !moving && input.target_space.is_some(),
+        "`target_space` is only valid for `action: \"move_space\"`.",
     )?;
     reject_if(
         input.ids.is_some() && input.action != ManageDocumentAction::Archive,
@@ -91,9 +90,10 @@ pub async fn manage_document(
             &ctx,
             MoveDocumentSpaceParams {
                 document_id: id,
+                also: Vec::new(),
                 target_space: SpaceName::try_new(&target_space)?,
                 expected_revision: Some(expected_revision),
-                confirm_share_sensitive: input.confirm_share_sensitive.unwrap_or(false),
+                confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                 skip_confirm_space: None,
                 include_acl: false,
                 include_move_summary: true,
@@ -112,11 +112,12 @@ pub async fn manage_document(
             audit_redaction: moved.audit_redaction.unwrap_or("none"),
             sensitive: moved.sensitive,
             updated_at: moved.updated_at,
+            files_not_shared: FilesNotSharedOutput::new(moved.files_not_shared),
         });
     }
 
     let archive = input.action == ManageDocumentAction::Archive;
-    let res = set_document_archived(&deps.pools, &ctx, id, expected_revision, archive)
+    let res = set_document_archived(&deps.pools, &ctx, id, expected_revision, archive, Vec::new())
         .await
         .map_err(|e| {
             e.into_app_error(

@@ -6,6 +6,7 @@ mod files;
 mod mutations;
 mod parsing;
 mod read;
+mod sharing;
 mod trash;
 mod upload;
 
@@ -17,7 +18,6 @@ use myctx_types::FileStorageKind;
 
 use self::dto::{ContentFileView, RecordRef};
 pub use self::dto::{document_circle_view, document_member_view};
-pub use self::mutations::refuse_files;
 use self::parsing::classify_preview_kind;
 use crate::ConsoleState;
 use crate::http::{ConsoleRouter, limited};
@@ -29,6 +29,7 @@ pub fn router(body_limit: usize) -> ConsoleRouter {
         .merge(mutations::router())
         .merge(agents::router())
         .merge(approvals::router())
+        .merge(sharing::router())
         .merge(trash::router())
 }
 
@@ -63,7 +64,7 @@ fn file_view(f: FileRow) -> Option<ContentFileView> {
     })
 }
 
-fn record_ref(record: RecordName) -> RecordRef {
+pub fn record_ref(record: RecordName) -> RecordRef {
     RecordRef {
         id: record.id,
         title: record.title,

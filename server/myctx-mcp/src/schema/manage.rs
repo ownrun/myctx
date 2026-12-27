@@ -3,6 +3,8 @@ use myctx_types::RecordUuid;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::sharing::FilesNotSharedOutput;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
@@ -23,8 +25,6 @@ pub struct ManageDocumentInput {
     pub expected_revision: Option<i32>,
     /// For `move_space`.
     pub target_space: Option<String>,
-    /// For `move_space`.
-    pub confirm_share_sensitive: Option<bool>,
     pub reason: String,
 }
 
@@ -39,6 +39,8 @@ pub struct MoveDocumentSpaceOutput {
     pub audit_redaction: &'static str,
     pub sensitive: bool,
     pub updated_at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_not_shared: Option<FilesNotSharedOutput>,
 }
 
 /// A document or file after `archive` or `restore`.

@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::ConsoleState;
-use crate::content::{document_circle_view, document_member_view, refuse_files};
+use crate::content::{document_circle_view, document_member_view, record_ref};
 use crate::http::{ApiErr, ApiResult, ConsoleRouter, parse_document_id, parse_json, parse_query};
 use crate::http::{api_error, api_json};
 use crate::session::Session;
@@ -105,7 +105,7 @@ fn acl_mutation_response(r: DocumentAclResult) -> DocumentAclMutationResponse {
         members: r.members.into_iter().map(document_member_view).collect(),
         circles: r.circles.into_iter().map(document_circle_view).collect(),
         sensitive: r.sensitive,
-        files_not_shared: Vec::new(),
+        files_not_shared: r.files_not_shared.into_iter().map(record_ref).collect(),
     }
 }
 
@@ -635,7 +635,6 @@ async fn post_api_add_document_member(
             member: req.member,
             role,
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            confirm_action: None,
             member_order: MemberOrder::RoleThenUsername,
         },
     )
@@ -724,7 +723,6 @@ async fn post_api_link_document_circle(
             circle: req.circle,
             access,
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
-            confirm_action: None,
             archived_circle_code: ErrorCode::DocumentArchived,
             member_order: MemberOrder::RoleThenUsername,
         },
@@ -791,7 +789,6 @@ async fn put_api_move_document_space(
 ) -> ApiResult {
     let document_id = parse_document_id(&raw_id)?;
     let req = MoveDocumentSpaceRequest::try_from(parse_json(payload)?)?;
-    refuse_files(&req.also)?;
     let personal_space = SpaceName::try_new(session.db_role.as_str())
         .map_err(|err| AppError::Internal(err.into()))?;
     let reason = reason_or_default(req.reason, "Moved document space in web console");
@@ -802,6 +799,7 @@ async fn put_api_move_document_space(
         &tx_ctx,
         MoveDocumentSpaceParams {
             document_id,
+            also: req.also,
             target_space: req.space,
             expected_revision: None,
             confirm_share_sensitive: req.confirm_share_sensitive.unwrap_or(false),
@@ -833,7 +831,7 @@ async fn put_api_move_document_space(
                 .map(document_circle_view)
                 .collect(),
             sensitive: moved.sensitive,
-            files_not_shared: Vec::new(),
+            files_not_shared: moved.files_not_shared.into_iter().map(record_ref).collect(),
         },
     ))
 }

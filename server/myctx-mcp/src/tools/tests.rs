@@ -229,7 +229,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             expected_revision: Some(1),
             ids: None,
             target_space: None,
-            confirm_share_sensitive: None,
             reason: "test".to_string(),
         },
     )
@@ -247,7 +246,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             expected_revision: Some(1),
             ids: None,
             target_space: Some("family".to_string()),
-            confirm_share_sensitive: None,
             reason: "test".to_string(),
         },
     )
@@ -285,7 +283,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             auto_co_own: None,
             member: None,
             role: None,
-            confirm_share_sensitive: None,
             reason: None,
         },
     )
@@ -305,7 +302,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             auto_co_own: None,
             member: None,
             role: None,
-            confirm_share_sensitive: None,
             reason: Some("test".to_string()),
         },
     )
@@ -331,7 +327,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
                 auto_co_own: None,
                 member: None,
                 role: None,
-                confirm_share_sensitive: None,
                 reason: Some("test".to_string()),
             },
         )
@@ -351,7 +346,6 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
             role: Some(AclRole::Read),
             circle: None,
             access: None,
-            confirm_share_sensitive: None,
             reason: "test".to_string(),
         },
     )

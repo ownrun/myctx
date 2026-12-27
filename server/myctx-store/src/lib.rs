@@ -4,6 +4,7 @@ pub mod circles;
 pub mod documents;
 pub mod embeddings;
 pub mod files;
+pub mod sharing;
 pub mod trash;
 
 use jiff::Timestamp;
@@ -189,20 +190,31 @@ pub async fn is_sensitive(
     .map_err(AppError::from_sqlx)
 }
 
-/// Make a document or file sensitive or ordinary, as one of its owners. Returns the new revision.
+/// Make a document or file sensitive or ordinary, as one of its owners, and attached files with it. Returns
+/// the new revision.
 pub async fn set_sensitive(
     tx: &mut Transaction<'_, Postgres>,
     record_id: RecordUuid,
     expected_revision: i32,
     sensitive: bool,
+    also: &[RecordUuid],
 ) -> Result<i32, AppError> {
-    sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3)")
-        .bind(record_id.as_uuid())
-        .bind(expected_revision)
-        .bind(sensitive)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)
+    circles::require_document_owner(tx, record_id, "Only an owner can do this.", None).await?;
+    let records = sharing::with_attached(tx, record_id, expected_revision, also).await?;
+    let mut changed = expected_revision;
+    for (id, revision) in records {
+        let revision = sqlx::query_scalar("SELECT context.set_sensitive($1, $2, $3)")
+            .bind(id.as_uuid())
+            .bind(revision)
+            .bind(sensitive)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::from_sqlx)?;
+        if id == record_id {
+            changed = revision;
+        }
+    }
+    Ok(changed)
 }
 
 /// Lock a document row `FOR SHARE` (after write access is confirmed) to serialize against concurrent

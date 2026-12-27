@@ -14,12 +14,15 @@ use super::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::sharing::{
-    CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction, ManageCircleInput,
+    CircleLinkAccess, CircleMemberSummary, CircleSummary, FilesNotSharedOutput, ManageCircleAction, ManageCircleInput,
     ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
     ManageDocumentLinksInput, ManageDocumentLinksOutput,
 };
 use crate::schema::{normalize_member_role, parse_uuid};
+
+/// Assistants are not asked to confirm, because PostgreSQL never lets them share something sensitive.
+pub(super) const SENSITIVE_IS_REFUSED: bool = true;
 
 const MCP_CIRCLE_DETAIL: CircleDetailOptions =
     CircleDetailOptions::new(MemberOrder::UsernameAsc, false);
@@ -71,15 +74,6 @@ pub async fn manage_circle(
         }
     }
     let caller_role = &auth.db_role;
-    reject_if(
-        input.confirm_share_sensitive.is_some()
-            && !matches!(
-                action,
-                ManageCircleAction::Invite | ManageCircleAction::Restore
-            ),
-        "`confirm_share_sensitive` is only valid for `invite` and `restore`.",
-    )?;
-    let confirm_share_sensitive = input.confirm_share_sensitive.unwrap_or(false);
 
     if action == ManageCircleAction::List {
         reject_if(
@@ -221,7 +215,7 @@ pub async fn manage_circle(
                 &ctx,
                 circle,
                 action == ManageCircleAction::Archive,
-                confirm_share_sensitive,
+                SENSITIVE_IS_REFUSED,
                 MCP_CIRCLE_DETAIL,
             )
             .await?;
@@ -245,7 +239,7 @@ pub async fn manage_circle(
                         circle,
                         member,
                         role: new_role,
-                        confirm_share_sensitive,
+                        confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                         archived_circle_code: ErrorCode::InvalidInput,
                     },
                     MCP_CIRCLE_DETAIL,
@@ -326,7 +320,6 @@ pub async fn manage_document_access(
     let action = input.action;
     let act = action.as_str();
     let caller_role = &auth.db_role;
-    let confirm_share_sensitive = input.confirm_share_sensitive.unwrap_or(false);
 
     let target_member = input
         .member
@@ -360,8 +353,7 @@ pub async fn manage_document_access(
                     document_id,
                     member,
                     role: new_role,
-                    confirm_share_sensitive,
-                    confirm_action: Some(act),
+                    confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                     member_order: MemberOrder::UsernameAsc,
                 },
             )
@@ -369,8 +361,8 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::SetMemberRole => {
             reject_if(
-                target_circle.is_some() || access.is_some() || input.confirm_share_sensitive.is_some(),
-                "`circle`, `access`, and `confirm_share_sensitive` are not valid for `action: \"set_member_role\"`.",
+                target_circle.is_some() || access.is_some(),
+                "`circle` and `access` are not valid for `action: \"set_member_role\"`.",
             )?;
             let (Some(member), Some(new_role)) = (target_member, role) else {
                 return Err(invalid_input(
@@ -391,9 +383,8 @@ pub async fn manage_document_access(
             reject_if(
                 role.is_some()
                     || target_circle.is_some()
-                    || access.is_some()
-                    || input.confirm_share_sensitive.is_some(),
-                "`role`, `circle`, `access`, and `confirm_share_sensitive` are not valid for `action: \"remove_member\"`.",
+                    || access.is_some(),
+                "`role`, `circle`, and `access` are not valid for `action: \"remove_member\"`.",
             )?;
             let member = require_field(
                 target_member,
@@ -417,9 +408,8 @@ pub async fn manage_document_access(
                 target_member.is_some()
                     || role.is_some()
                     || target_circle.is_some()
-                    || access.is_some()
-                    || input.confirm_share_sensitive.is_some(),
-                "Omit `member`, `role`, `circle`, `access`, and `confirm_share_sensitive` for `action: \"leave\"`.",
+                    || access.is_some(),
+                "Omit `member`, `role`, `circle`, and `access` for `action: \"leave\"`.",
             )?;
             circles_domain::leave_document(&deps.pools, &ctx, document_id, MemberOrder::UsernameAsc)
                 .await?
@@ -441,8 +431,7 @@ pub async fn manage_document_access(
                     document_id,
                     circle,
                     access: link_access,
-                    confirm_share_sensitive,
-                    confirm_action: Some(act),
+                    confirm_share_sensitive: SENSITIVE_IS_REFUSED,
                     archived_circle_code: ErrorCode::InvalidInput,
                     member_order: MemberOrder::UsernameAsc,
                 },
@@ -451,8 +440,8 @@ pub async fn manage_document_access(
         }
         ManageDocumentAccessAction::SetCircleAccess => {
             reject_if(
-                target_member.is_some() || role.is_some() || input.confirm_share_sensitive.is_some(),
-                "`member`, `role`, and `confirm_share_sensitive` are not valid for `action: \"set_circle_access\"`.",
+                target_member.is_some() || role.is_some(),
+                "`member` and `role` are not valid for `action: \"set_circle_access\"`.",
             )?;
             let (Some(circle), Some(link_access)) = (target_circle, access) else {
                 return Err(invalid_input(
@@ -473,9 +462,8 @@ pub async fn manage_document_access(
             reject_if(
                 target_member.is_some()
                     || role.is_some()
-                    || access.is_some()
-                    || input.confirm_share_sensitive.is_some(),
-                "`member`, `role`, `access`, and `confirm_share_sensitive` are not valid for `action: \"unlink_circle\"`.",
+                    || access.is_some(),
+                "`member`, `role`, and `access` are not valid for `action: \"unlink_circle\"`.",
             )?;
             let circle = require_field(
                 target_circle,
@@ -500,6 +488,7 @@ pub async fn manage_document_access(
         circles: acl.circles,
         sensitive: acl.sensitive,
         revision: acl.revision,
+        files_not_shared: FilesNotSharedOutput::new(acl.files_not_shared),
     })
 }
 

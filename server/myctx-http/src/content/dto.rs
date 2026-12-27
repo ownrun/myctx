@@ -327,7 +327,7 @@ pub fn trash_view((entries, overdue): (Vec<trash::TrashEntry>, trash::OverdueTra
                 title: entry.title,
                 space: entry.space,
                 prefix: entry.prefix,
-                deleted_at: Some(entry.deleted_at),
+                deleted_at: entry.deleted_at,
                 deleted_by: entry.deleted_by,
                 purge_at: entry.purge_at,
             })

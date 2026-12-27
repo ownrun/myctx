@@ -7,6 +7,9 @@ use myctx_types::{RecordKind, RecordPrefix, RecordUuid, SpaceName, VersionUuid};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::circles::require_document_owner;
+use crate::sharing::with_attached;
+
 #[derive(Debug, Clone)]
 pub struct TrashEntry {
     pub record_id: RecordUuid,
@@ -17,7 +20,7 @@ pub struct TrashEntry {
     pub title: String,
     pub space: SpaceName,
     pub prefix: RecordPrefix,
-    pub deleted_at: Timestamp,
+    pub deleted_at: Option<Timestamp>,
     pub deleted_by: String,
     pub purge_at: Timestamp,
 }
@@ -47,7 +50,7 @@ pub async fn list(
                 title: row.get("title"),
                 space: row.validated("space")?,
                 prefix: row.validated("prefix")?,
-                deleted_at: row.timestamp("deleted_at"),
+                deleted_at: row.opt_timestamp("deleted_at"),
                 deleted_by: row.get("deleted_by"),
                 purge_at: row.timestamp("purge_at"),
             })
@@ -65,28 +68,51 @@ pub async fn list(
     Ok((entries, overdue))
 }
 
-/// Delete a record, or one earlier version of it. Returns when it will be gone for good.
+/// Delete a record and the attached files that the caller names. Returns when they will be gone for good.
 pub async fn delete(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordUuid,
     expected_revision: i32,
     days: u16,
-    version: Option<i32>,
+    also: &[RecordUuid],
 ) -> Result<Timestamp, AppError> {
-    let version: Option<Uuid> = match version {
-        None => None,
-        Some(number) => Some(
-            sqlx::query_scalar(
-                "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
-            )
-            .bind(id.as_uuid())
-            .bind(number)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?
-            .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?,
-        ),
-    };
+    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
+    let records = with_attached(tx, id, expected_revision, also).await?;
+    let mut purge_at = Timestamp::now();
+    for (id, revision) in records {
+        purge_at = move_to_trash(tx, id, revision, days, None).await?;
+    }
+    Ok(purge_at)
+}
+
+/// Delete one earlier version of a record. Returns when it will be gone for good.
+pub async fn delete_version(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    expected_revision: i32,
+    days: u16,
+    version: i32,
+) -> Result<Timestamp, AppError> {
+    require_document_owner(tx, id, "Only an owner can delete it.", None).await?;
+    let version: Uuid = sqlx::query_scalar(
+        "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(version)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?;
+    move_to_trash(tx, id, expected_revision, days, Some(version)).await
+}
+
+async fn move_to_trash(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    expected_revision: i32,
+    days: u16,
+    version: Option<Uuid>,
+) -> Result<Timestamp, AppError> {
     let row = sqlx::query("SELECT context.move_to_trash($1, $2, $3, $4) AS purge_at")
         .bind(id.as_uuid())
         .bind(expected_revision)
@@ -96,6 +122,17 @@ pub async fn delete(
         .await
         .map_err(AppError::from_sqlx)?;
     Ok(row.timestamp("purge_at"))
+}
+
+/// PostgreSQL refuses in the same way what is not there and what belongs to someone else.
+fn not_in_trash(err: sqlx::Error) -> AppError {
+    match AppError::from_sqlx(err) {
+        AppError::Tool {
+            code: ErrorCode::SpaceAccessDenied,
+            ..
+        } => AppError::tool(ErrorCode::NotFound, "It is not in your trash."),
+        other => other,
+    }
 }
 
 /// Restore a record, or one version, from the trash. Returns the revision of the record.
@@ -113,7 +150,7 @@ pub async fn restore(
                     .bind(version.map(VersionUuid::into_uuid))
                     .fetch_one(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)
+                    .map_err(not_in_trash)
             })
         })
         .await?;
@@ -136,7 +173,7 @@ pub async fn delete_now(
                     .bind(version.map(VersionUuid::into_uuid))
                     .execute(&mut **tx)
                     .await
-                    .map_err(AppError::from_sqlx)?;
+                    .map_err(not_in_trash)?;
                 Ok(())
             })
         })

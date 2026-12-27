@@ -9,6 +9,7 @@ use myctx_types::{AuthScope, RecordKind, RecordLevel, RecordUuid, SpaceName};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
+use crate::sharing::{check_assistant, with_attached};
 use crate::{VersionConflictDetails, VersionedMutationError};
 
 /// Outcome of `archive_document` or `restore_document`.
@@ -143,65 +144,34 @@ fn check_archive_diag(
 }
 
 /// Archive (`archive = true`) or restore (`archive = false`) one document or file with owner check,
-/// idempotency, and optimistic version lock.
+/// idempotency, and optimistic version lock. Attached files can change with their document.
 pub async fn set_document_archived(
     pools: &DbPools,
     ctx: &TxContext,
     document_id: RecordUuid,
     expected_revision: i32,
     archive: bool,
+    also: Vec<RecordUuid>,
 ) -> Result<DocumentArchiveStateResult, VersionedMutationError> {
-    let out = pools
+    let (out, changed) = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
-                let (owner_msg, update_sql) = if archive {
-                    (
-                        "Only an owner can archive it.",
-                        "UPDATE context.records SET archived_at = now()
-                         WHERE id = $1::uuid AND revision = $2::integer AND archived_at IS NULL
-                         RETURNING id, space, title, revision, archived_at",
-                    )
-                } else {
-                    (
-                        "Only an owner can restore it.",
-                        "UPDATE context.records SET archived_at = NULL
-                         WHERE id = $1::uuid AND revision = $2::integer AND archived_at IS NOT NULL
-                         RETURNING id, space, title, revision, archived_at",
-                    )
-                };
-
-                // Plain SELECT first so read-only / non-owner callers get OwnerAccessRequired (403).
-                let existing = fetch_document_diag(tx, document_id).await?;
-                if let Some(noop) =
-                    check_archive_diag(&existing, archive, expected_revision, owner_msg)?
-                {
-                    return Ok(noop);
+                let records = with_attached(tx, document_id, expected_revision, &also).await?;
+                let (mut out, mut changed) = (None, false);
+                for (id, revision) in records {
+                    let result = archive_record(tx, id, revision, archive).await?;
+                    changed |= result.changed;
+                    if id == document_id {
+                        out = Some(result);
+                    }
                 }
-
-                let updated = sqlx::query(update_sql)
-                    .bind(document_id.as_uuid())
-                    .bind(expected_revision)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?;
-
-                if let Some(row) = updated {
-                    return map_archive_row(&row, true);
-                }
-
-                // Diagnostic re-check on concurrent modification
-                let recheck = fetch_document_diag(tx, document_id).await?;
-                if let Some(noop) =
-                    check_archive_diag(&recheck, archive, expected_revision, owner_msg)?
-                {
-                    return Ok(noop);
-                }
-                Err(version_conflict_err(expected_revision, &recheck))
+                let out = out.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Not found."))?;
+                Ok((out, changed))
             })
         })
         .await
         .map_err(VersionedMutationError::from_tx_error)?;
-    if out.changed {
+    if changed {
         if archive {
             pools.wake_embeddings();
         } else {
@@ -209,6 +179,58 @@ pub async fn set_document_archived(
         }
     }
     Ok(out)
+}
+
+async fn archive_record(
+    tx: &mut Transaction<'_, Postgres>,
+    document_id: RecordUuid,
+    expected_revision: i32,
+    archive: bool,
+) -> Result<DocumentArchiveStateResult, AppError> {
+    let (owner_msg, update_sql) = if archive {
+        (
+            "Only an owner can archive it.",
+            "UPDATE context.records SET archived_at = now()
+             WHERE id = $1::uuid AND revision = $2::integer AND archived_at IS NULL
+             RETURNING id, space, title, revision, archived_at",
+        )
+    } else {
+        (
+            "Only an owner can restore it.",
+            "UPDATE context.records SET archived_at = NULL
+             WHERE id = $1::uuid AND revision = $2::integer AND archived_at IS NOT NULL
+             RETURNING id, space, title, revision, archived_at",
+        )
+    };
+
+    // Plain SELECT first so read-only / non-owner callers get OwnerAccessRequired (403).
+    let existing = fetch_document_diag(tx, document_id).await?;
+    if let Some(noop) =
+        check_archive_diag(&existing, archive, expected_revision, owner_msg)?
+    {
+        return Ok(noop);
+    }
+    check_assistant(tx, document_id, false).await?;
+
+    let updated = sqlx::query(update_sql)
+        .bind(document_id.as_uuid())
+        .bind(expected_revision)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+
+    if let Some(row) = updated {
+        return map_archive_row(&row, true);
+    }
+
+    // Diagnostic re-check on concurrent modification
+    let recheck = fetch_document_diag(tx, document_id).await?;
+    if let Some(noop) =
+        check_archive_diag(&recheck, archive, expected_revision, owner_msg)?
+    {
+        return Ok(noop);
+    }
+    Err(version_conflict_err(expected_revision, &recheck))
 }
 
 /// Bulk-archive caller-owned documents in canonical `ORDER BY id ASC` lock order without leaking

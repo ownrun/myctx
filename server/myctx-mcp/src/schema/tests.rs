@@ -215,7 +215,6 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         "action": "link_circle",
         "circle": "family",
         "access": "read",
-        "confirm_share_sensitive": true,
         "reason": "share itinerary"
     }))?;
     assert_eq!(valid_acl.action, ManageDocumentAccessAction::LinkCircle);
@@ -558,7 +557,6 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
         "id": "00000000-0000-0000-0000-000000000001",
         "expected_revision": 2,
         "target_space": "family",
-        "confirm_share_sensitive": true,
         "reason": "promote to family"
     }))?;
     assert_eq!(move_space.action, ManageDocumentAction::MoveSpace);
