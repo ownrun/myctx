@@ -487,11 +487,11 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .context("missing db_user on JIT orient")?
         .to_string();
 
-    // `save_document` requires `context:write` -> INSUFFICIENT_SCOPE.
+    // `save_record` requires `context:write` -> INSUFFICIENT_SCOPE.
     let save_denied = srv
         .call_tool(
             &jit_read,
-            "save_document",
+            "save_record",
             json!({ "title": "Denied", "body": "x", "reason": "test" }),
         )
         .await?;
@@ -512,7 +512,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let saved = srv
         .call_tool(
             &jit_rw,
-            "save_document",
+            "save_record",
             json!({ "title": "Passport Record", "body": "Main doc", "reason": "create" }),
         )
         .await?;

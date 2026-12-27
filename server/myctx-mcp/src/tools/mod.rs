@@ -1,8 +1,8 @@
 mod approvals;
-mod documents;
 mod downloads;
 mod files;
 mod manage;
+mod records;
 mod save;
 mod sharing;
 mod sources;
@@ -23,11 +23,11 @@ use myctx_types::{AuthScope, RecordKind, RecordUuid};
 use rmcp::model::{CallToolResult, ContentBlock};
 
 pub use self::approvals::create_approval_link;
-pub use self::documents::{get_document, orient, search_documents};
 pub use self::files::{get_file, search_files};
-pub use self::manage::manage_document;
-pub use self::save::save_document;
-pub use self::sharing::{manage_circle, manage_document_access, manage_document_links};
+pub use self::manage::manage_record;
+pub use self::records::{get_record, orient, search_records};
+pub use self::save::save_record;
+pub use self::sharing::{manage_circle, manage_record_access, manage_record_links};
 pub use self::sources::{
     get_source_document, import_source_document, manage_source, search_sources,
 };
@@ -42,7 +42,7 @@ pub struct ToolDeps {
 }
 
 /// What to do after a conflict. Which tool it is depends on the scopes.
-const RELOAD: &str = "Call `get_document` or `get_file` to reload before retrying.";
+const RELOAD: &str = "Call `get_record` or `get_file` to reload before retrying.";
 
 fn json_success<T: serde::Serialize>(val: &T) -> Result<CallToolResult, AppError> {
     let text = serde_json::to_string(val).map_err(|e| AppError::Internal(e.into()))?;

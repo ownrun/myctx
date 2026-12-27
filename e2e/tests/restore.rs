@@ -129,7 +129,7 @@ impl Key {
 /// Save a sensitive note with a sensitive file, and the login of a mailbox. Returns both IDs.
 async fn save(agent: &Agent) -> Result<(String, String)> {
     let note = json!({"space": "alice", "title": "Safe", "body": NOTE, "reason": "test"});
-    let note = agent.call("save_document", note).await?["id"].take();
+    let note = agent.call("save_record", note).await?["id"].take();
     let file = upload(agent, &note, "passport.txt", FILE).await?;
     let id = |id: &Value| anyhow::Ok(id.as_str().context("no ID")?.to_owned());
     let (note, file) = (id(&note)?, id(&file)?);
@@ -154,9 +154,9 @@ async fn save(agent: &Agent) -> Result<(String, String)> {
 
 async fn check(agent: &Agent, note: &str, file: &str) -> Result<()> {
     let found = agent
-        .call("search_documents", json!({"query": "safe"}))
+        .call("search_records", json!({"query": "safe"}))
         .await?;
-    assert_eq!(found["documents"][0]["id"], note);
+    assert_eq!(found["records"][0]["id"], note);
     let console = sign_in_to_console(ALICE).await?;
     let get = async |path: String| {
         let request = console.get(format!("{CONSOLE_URL}/api/{path}"));

@@ -345,7 +345,7 @@ async fn shared_state(env: &TestServer, peer: &Arc<FilesState>) -> anyhow::Resul
     let doc = env
         .tool_ok(
             &jwt,
-            "save_document",
+            "save_record",
             json!({"title":"Replica test","reason":"test links"}),
         )
         .await?;

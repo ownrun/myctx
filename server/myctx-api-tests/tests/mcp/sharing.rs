@@ -21,19 +21,19 @@ async fn record(web: &WebClient<'_>, id: RecordUuid) -> Result<Value> {
 fn owner_calls(env: &TestServer, id: RecordUuid, revision: &Value) -> [(&'static str, Value); 4] {
     [
         (
-            "manage_document_access",
+            "manage_record_access",
             json!({ "id": id, "action": "add_member", "member": env.kid_role, "role": "read", "reason": "test" }),
         ),
         (
-            "manage_document_access",
+            "manage_record_access",
             json!({ "id": id, "action": "link_circle", "circle": "family", "reason": "test" }),
         ),
         (
-            "manage_document",
+            "manage_record",
             json!({ "id": id, "action": "move_space", "target_space": "family", "expected_revision": revision, "reason": "test" }),
         ),
         (
-            "manage_document",
+            "manage_record",
             json!({ "id": id, "action": "archive", "expected_revision": revision, "reason": "test" }),
         ),
     ]
@@ -100,7 +100,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
 
         for (tool, args) in owner_calls(env, id, &json!(1)) {
             let mut args = args;
-            if tool == "manage_document" {
+            if tool == "manage_record" {
                 args["expected_revision"] = revision().await?;
             }
             // The move adds the link to the circle by itself.
@@ -118,7 +118,7 @@ pub async fn owner_actions(env: &TestServer) -> Result<()> {
         let args = json!({
             "id": id, "action": "restore", "expected_revision": revision().await?, "reason": "test"
         });
-        env.tool_ok(&alice_jwt, "manage_document", args).await?;
+        env.tool_ok(&alice_jwt, "manage_record", args).await?;
 
         // Only an owner in the console makes it sensitive.
         let sensitive = format!("{}/sensitive", path(id));
@@ -311,7 +311,7 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
         "id": document, "action": "remove_member", "member": env.bob_role, "reason": "test"
     });
     let stopped = env
-        .tool_ok(&jwt, "manage_document_access", access.clone())
+        .tool_ok(&jwt, "manage_record_access", access.clone())
         .await?;
     assert_eq!(stopped["files_still_shared"]["count"], 3, "{stopped}");
     let stays = &stopped["files_still_shared"]["files"];
@@ -323,7 +323,7 @@ pub async fn a_document_with_its_files(env: &TestServer) -> Result<()> {
     assert_eq!(cannot, [&json!(codes)], "{stays}");
     access["action"] = json!("add_member");
     access["role"] = json!("read");
-    let shared = env.tool_ok(&jwt, "manage_document_access", access).await?;
+    let shared = env.tool_ok(&jwt, "manage_record_access", access).await?;
     assert!(shared.get("files_still_shared").is_none(), "{shared}");
 
     // Bob is not in this circle, but sees that the document is.
@@ -503,18 +503,18 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     assert_eq!(json_arr(&get(document).await?, "files")?.len(), 2);
     let jwt = env.alice_jwt()?;
     let open = json!({ "id": document, "include_archived": true });
-    let opened = env.tool_ok(&jwt, "get_document", open).await?;
+    let opened = env.tool_ok(&jwt, "get_record", open).await?;
     assert!(opened["files"][0]["archived_at"].is_string(), "{opened}");
     let restore = json!({
         "id": document, "action": "restore", "expected_revision": archived["revision"], "reason": "test"
     });
-    let restored = env.tool_ok(&jwt, "manage_document", restore).await?;
+    let restored = env.tool_ok(&jwt, "manage_record", restore).await?;
     assert_eq!(restored["files_archived"]["count"], 2, "{restored}");
     assert_eq!(get(document).await?["files"], json!([]));
     for id in [title, photo] {
         let revision = &get(id).await?["revision"];
         let restore = json!({ "id": id, "action": "restore", "expected_revision": revision, "reason": "test" });
-        let file = env.tool_ok(&jwt, "manage_document", restore).await?;
+        let file = env.tool_ok(&jwt, "manage_record", restore).await?;
         assert!(file.get("files_archived").is_none(), "{file}");
     }
 
@@ -588,7 +588,7 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
             "action": action, "from_id": document, "to_id": file, "relation": "attachment", "reason": "test"
         })
     };
-    const LINKS: &str = "manage_document_links";
+    const LINKS: &str = "manage_record_links";
 
     // Bob writes the document and finds one of the files. That is enough, also for the way back.
     env.tool_err(&bob_jwt, LINKS, call("link", hidden), "NOT_FOUND")
@@ -626,7 +626,7 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     for id in [document, old] {
         let share =
             json!({ "id": id, "action": "link_circle", "circle": "club", "reason": "test" });
-        env.tool_ok(&alice_jwt, "manage_document_access", share)
+        env.tool_ok(&alice_jwt, "manage_record_access", share)
             .await?;
     }
     let attached = env.tool_ok(&alice_jwt, LINKS, call("link", old)).await?;

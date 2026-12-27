@@ -333,7 +333,7 @@ What happens automatically, by trigger:
 - **Creating** a record in a circle shares it with that circle. This does not need `sharing:write`.
 - **Joint ownership** makes the circle's current owners direct owners when a `write` link is added to a circle with `auto_co_own`.
 
-Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. `manage_document_access` returns the files that were not shared.
+Nothing is shared together with something else. When you share, move or archive a document with files, the console offers to do the same with its files, one by one or all. Archiving several documents in the list does not. `manage_record_access` returns the files that were not shared.
 
 <a name="44-what-gives-more-people-access"></a>
 
@@ -406,7 +406,7 @@ A link gives no access to the record at its other end. You see a link only if yo
 
 Adding, changing or removing a link needs the right to edit the record it starts from, also by an approval, and to find the other one. A file is attached by a link from the document to the file. For that, an assistant also needs `vault:write`. Row rules enforce this.
 
-If a document has files that you cannot find, it does not say so. The console and `manage_document_access` tell the person who shares it.
+If a document has files that you cannot find, it does not say so. The console and `manage_record_access` tell the person who shares it.
 
 <a name="48-history"></a>
 
@@ -492,7 +492,7 @@ sequenceDiagram
     A->>M: create_approval_link(read_ids, reason)
     M-->>A: A link to the question
     P->>M: Read or edit, and for how long. Or deny
-    A->>M: get_document
+    A->>M: get_record
     M->>M: Check access and approval again, record the read
     M-->>A: The text
 ```
@@ -594,18 +594,18 @@ Every tool also needs the person's role from the tables above. A record that is 
 
 | Tool | Scopes |
 | --- | --- |
-| `orient`, `search_documents`, `get_document` | `context:read`. The source list in `orient` also needs `sources:read` |
+| `orient`, `search_records`, `get_record` | `context:read`. The source list in `orient` also needs `sources:read` |
 | `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them |
 | `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
-| `save_document` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
-| `manage_document`: archive, restore, make sensitive | `context:write` for documents, `vault:write` for files |
-| `manage_document`: move | The same, plus `sharing:write` |
-| `manage_document_links` | `context:write`. To attach or detach a file also `vault:write` |
+| `save_record` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
+| `manage_record`: archive, restore, make sensitive | `context:write` for documents, `vault:write` for files |
+| `manage_record`: move | The same, plus `sharing:write` |
+| `manage_record_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: list | `context:read` |
 | `manage_circle`: create | `context:write` |
 | `manage_circle`: leave | `sharing:write` |
 | `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
-| `manage_document_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file |
+| `manage_record_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
 | `import_source_document` | `sources:write` + `context:write`. Attachments that it may not add are left out and named |

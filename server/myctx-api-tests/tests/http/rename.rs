@@ -16,7 +16,7 @@ pub async fn user_rename(env: &TestServer) -> Result<()> {
     let created = env
         .tool_ok(
             &alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Alice Pre-Rename Note",

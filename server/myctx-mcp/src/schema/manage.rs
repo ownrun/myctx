@@ -8,7 +8,7 @@ use super::sharing::AttachedFilesOutput;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageDocumentAction {
+pub enum ManageRecordAction {
     Archive,
     Restore,
     MoveSpace,
@@ -17,8 +17,8 @@ pub enum ManageDocumentAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageDocumentInput {
-    pub action: ManageDocumentAction,
+pub struct ManageRecordInput {
+    pub action: ManageRecordAction,
     pub id: Option<String>,
     /// Bulk `archive` (1..=100 UUIDs).
     pub ids: Option<Vec<String>>,
@@ -28,7 +28,7 @@ pub struct ManageDocumentInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct MoveDocumentSpaceOutput {
+pub struct MoveRecordSpaceOutput {
     pub id: RecordUuid,
     pub title: String,
     pub from_space: String,
@@ -54,7 +54,7 @@ pub struct MarkSensitiveOutput {
 
 /// A document or file after `archive` or `restore`.
 #[derive(Debug, Serialize)]
-pub struct ArchiveDocumentOutput {
+pub struct ArchiveRecordOutput {
     pub id: RecordUuid,
     pub space: String,
     pub title: String,

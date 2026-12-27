@@ -4,8 +4,20 @@
 
 - **An assistant can mark a document or file as sensitive** if it may edit it and you own it, and save a new one as sensitive right away. Only an owner can make it ordinary again, in the console. See [sensitive records](docs/sharing.md#sensitive).
 - An assistant can list the versions of a document or file, page through long lists, search only documents or only files, and find all files on a document. It also sees the search aliases, so that it can keep them, and gets a link to the page in the console.
-- When an assistant shares or moves a document, it hears about every file that did not follow, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
+- When an assistant shares a document or moves it to a circle, it hears which attached files the new readers cannot see, and which ones only you can share. When you limited it to a selection, it says so instead of asking you to sign in again.
 - Imported mail and scans can go straight to a prefix.
+- **The MCP tools for documents and files have new names**, because they always worked on both. Connect your assistants again after the upgrade:
+
+  | Before | Now |
+  | --- | --- |
+  | `search_documents` | `search_records` |
+  | `get_document` | `get_record` |
+  | `save_document` | `save_record` |
+  | `manage_document` | `manage_record` |
+  | `manage_document_access` | `manage_record_access` |
+  | `manage_document_links` | `manage_record_links` |
+
+  `search_records` returns its list as `records`. A link in `get_record` and the answer of `manage_record_access` name the record as `id`.
 - For apps that use the MCP tools: `create_upload_link` needs `expected_revision` together with `replace_file_id`, like `upload_file`. Its answer no longer has `accepted_types`, because the link takes every type of file.
 
 ## v0.2.0

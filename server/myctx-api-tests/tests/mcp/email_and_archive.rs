@@ -204,7 +204,7 @@ pub async fn on_demand_email(
     let imp_got = env
         .tool_ok(
             alice_jwt,
-            "get_document",
+            "get_record",
             json!({ "id": imported_email_document_id }),
         )
         .await?;
@@ -212,7 +212,7 @@ pub async fn on_demand_email(
     assert_eq!(imp_got["files"][0]["filename"], "receipt-i485.pdf");
     let imp_out_links = json_arr(&imp_got["links"], "outgoing")?;
     assert_eq!(imp_out_links.len(), 1);
-    assert_eq!(imp_out_links[0]["document_id"], dossier_id);
+    assert_eq!(imp_out_links[0]["id"], dossier_id);
     assert_eq!(imp_out_links[0]["relation"], "evidence_for");
     assert_eq!(imp_out_links[0]["note"], "USCIS I-485 receipt");
 
@@ -320,7 +320,7 @@ pub async fn on_demand_email(
     let imp_got2 = env
         .tool_ok(
             alice_jwt,
-            "get_document",
+            "get_record",
             json!({ "id": imported_email_document_id }),
         )
         .await?;
@@ -334,7 +334,7 @@ pub async fn on_demand_email(
     // 13.5 Archived skip
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
             "id": imported_email_document_id,
@@ -1184,9 +1184,7 @@ pub async fn on_demand_email(
         let jwt = jwt.to_string();
         let id = thread_id.clone();
         async move {
-            let got = env
-                .tool_ok(&jwt, "get_document", json!({ "id": id }))
-                .await?;
+            let got = env.tool_ok(&jwt, "get_record", json!({ "id": id })).await?;
             Ok::<_, anyhow::Error>((json_str(&got, "body")?.to_string(), got["revision"].clone()))
         }
     };
@@ -1264,7 +1262,7 @@ pub async fn on_demand_email(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": thread_id,
             "action": "add_member",
@@ -1294,7 +1292,7 @@ pub async fn on_demand_email(
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": thread_id,
             "action": "remove_member",
@@ -1306,7 +1304,7 @@ pub async fn on_demand_email(
     let (_, revision_unshared) = thread_body(alice_jwt).await?;
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "move_space",
             "id": thread_id,
@@ -1347,7 +1345,7 @@ pub async fn on_demand_email(
     // Restore the thread to Alice's space for later flows.
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "move_space",
             "id": thread_id,
@@ -1369,7 +1367,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let web_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Flow 14 Web Archive Target",
                 "body": "Owned by Alice, shared with Bob for archive/restore testing.",
@@ -1383,7 +1381,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": web_document_id,
             "action": "add_member",
@@ -1440,7 +1438,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": web_document_id,
             "action": "set_member_role",
@@ -1498,7 +1496,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": web_document_id,
             "action": "set_member_role",
@@ -1526,7 +1524,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let dup_web = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "Active Duplicate Key Document",
                 "body": "Takes f14-web-key over while web_document is archived.",
@@ -1552,14 +1550,14 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let keyed = env
         .tool_ok(
             alice_jwt,
-            "get_document",
+            "get_record",
             json!({ "space": env.alice_space, "external_key": "f14-web-key" }),
         )
         .await?;
     assert_eq!(keyed["id"], dup_web_id);
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({ "action": "archive", "id": dup_web_id, "expected_revision": 1, "reason": "seed bulk archive" }),
     )
     .await?;
@@ -1579,7 +1577,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let bulk_a_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "Web Bulk A", "body": "a", "tags": ["flow14"], "reason": "bulk a" }),
         )
         .await?,
@@ -1589,7 +1587,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let bulk_b_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "Web Bulk B", "body": "b", "tags": ["flow14"], "reason": "bulk b" }),
         )
         .await?,
@@ -1599,7 +1597,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let bob_priv_id = json_str(
         &env.tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "Bob Private Bulk", "body": "priv", "tags": ["flow14"], "reason": "bob priv" }),
         )
         .await?,
@@ -1609,7 +1607,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let bob_shared_ro_id = json_str(
         &env.tool_ok(
             bob_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "Bob Shared Read Bulk", "body": "ro", "tags": ["flow14"], "reason": "bob shared ro" }),
         )
         .await?,
@@ -1619,7 +1617,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_ok(
         bob_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": bob_shared_ro_id,
             "action": "add_member",
@@ -1670,11 +1668,11 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     assert!(wb_skipped.contains(&bob_priv_id.as_str()));
     assert!(wb_skipped.contains(&nonexistent_id.as_str()));
 
-    // 14.4 MCP `manage_document(archive, ids: [...])` bulk mode
+    // 14.4 MCP `manage_record(archive, ids: [...])` bulk mode
     let mb1_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "MCP Bulk 1", "body": "1", "tags": ["flow14"], "reason": "mb1" }),
         )
         .await?,
@@ -1684,7 +1682,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let mb2_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({ "title": "MCP Bulk 2", "body": "2", "tags": ["flow14"], "reason": "mb2" }),
         )
         .await?,
@@ -1695,7 +1693,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let mcp_bulk = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({
                 "action": "archive",
                 "ids": [mb1_id, mb2_id, bulk_a_id, bob_shared_ro_id, bob_priv_id],
@@ -1709,11 +1707,11 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     assert_eq!(json_arr(&mcp_bulk, "skipped_ids")?.len(), 2);
     assert!(json_str(&mcp_bulk, "skipped_reason")?.contains("sensitive"));
 
-    // 14.5 MCP `manage_document(restore)` (document mode) + 14.6 (file mode)
+    // 14.5 MCP `manage_record(restore)` (document mode) + 14.6 (file mode)
     let mcp_res_id = json_str(
         &env.tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title": "MCP Restore Document",
                 "body": "Document for MCP restore_document tests.",
@@ -1729,7 +1727,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": mcp_res_id,
             "action": "add_member",
@@ -1741,7 +1739,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": mcp_res_id,
             "action": "add_member",
@@ -1772,7 +1770,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let mcp_arch_res = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({
                 "action": "archive",
                 "id": mcp_res_id,
@@ -1787,7 +1785,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_err(
         bob_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1800,7 +1798,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_ok(
         alice_jwt,
-        "manage_document_access",
+        "manage_record_access",
         json!({
             "id": mcp_res_id,
             "action": "set_member_role",
@@ -1812,7 +1810,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
     env.tool_err(
         bob_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1825,7 +1823,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
 
     env.tool_err(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "restore",
             "id": mcp_res_id,
@@ -1836,10 +1834,10 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     )
     .await?;
 
-    // 14.6 MCP `manage_document(restore)` (file mode)
+    // 14.6 MCP `manage_record(restore)` (file mode)
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
             "id": f14_file_id,
@@ -1852,7 +1850,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let restored_document = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
@@ -1867,7 +1865,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let restored_document_idem = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({
                 "action": "restore",
                 "id": mcp_res_id,
@@ -1886,13 +1884,8 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
         "expected_revision": 2,
         "reason": "restore archived file"
     });
-    env.tool_err(
-        bob_jwt,
-        "manage_document",
-        restore_file.clone(),
-        "NOT_FOUND",
-    )
-    .await?;
+    env.tool_err(bob_jwt, "manage_record", restore_file.clone(), "NOT_FOUND")
+        .await?;
     let no_vault = env.mint_jwt_with_scopes(
         "rauthy-sub-alice",
         "context:read context:write sharing:write",
@@ -1900,7 +1893,7 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     let refused = env
         .tool_err(
             &no_vault,
-            "manage_document",
+            "manage_record",
             restore_file.clone(),
             "INSUFFICIENT_SCOPE",
         )
@@ -1924,13 +1917,13 @@ pub async fn archive_restore(env: &TestServer, alice_jwt: &str, bob_jwt: &str) -
     .await?;
 
     let file_restored = env
-        .tool_ok(alice_jwt, "manage_document", restore_file.clone())
+        .tool_ok(alice_jwt, "manage_record", restore_file.clone())
         .await?;
     assert_eq!(file_restored["archived"], false);
     assert_eq!(file_restored["changed"], true);
 
     let file_restored_idem = env
-        .tool_ok(alice_jwt, "manage_document", restore_file)
+        .tool_ok(alice_jwt, "manage_record", restore_file)
         .await?;
     assert_eq!(file_restored_idem["archived"], false);
     assert_eq!(file_restored_idem["changed"], false);

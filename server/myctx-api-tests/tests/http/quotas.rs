@@ -22,8 +22,8 @@ pub async fn run(env: &TestServer) -> Result<()> {
     let alice = env.alice_jwt()?;
     let note = |title: &str| json!({"space":env.alice_space,"title":title,"body":"abc","reason":"quota test"});
     let (first, other) = tokio::join!(
-        env.call_tool(&alice, "save_document", note("First")),
-        env.call_tool(&alice, "save_document", note("Other"))
+        env.call_tool(&alice, "save_record", note("First")),
+        env.call_tool(&alice, "save_record", note("Other"))
     );
     let (failed, first, _) = first?;
     let (other_failed, other, _) = other?;

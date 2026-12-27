@@ -1,7 +1,7 @@
 pub mod approvals;
-pub mod documents;
 pub mod files;
 pub mod manage;
+pub mod records;
 pub mod save;
 pub mod sharing;
 pub mod sources;

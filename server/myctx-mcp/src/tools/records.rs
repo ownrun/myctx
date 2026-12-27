@@ -23,15 +23,14 @@ use myctx_types::{
 use rmcp::model::CallToolResult;
 
 use super::{ToolDeps, console_url, json_success, reject_if, require_scopes, ro_ctx, rw_ctx};
-use crate::schema::documents::{
-    CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentLinkEntry, DocumentLinks, DocumentText,
-    ExpiringDocumentSummary, GetDocumentInput, GetDocumentOutput, MAX_GET_BODY_CHARS,
-    MIN_GET_BODY_CHARS, OrientInput, OrientOutput, OrientSourceSummary, PrefixEntry,
-    RecentDocumentSummary, SearchDocumentsInput, SearchDocumentsOutput, SearchHit, VersionEntry,
-    validate_body_offset,
-};
 use crate::schema::files::FileLinkInfo;
 use crate::schema::parse_opt_uuid;
+use crate::schema::records::{
+    CatalogEntry, DEFAULT_GET_BODY_CHARS, DocumentText, ExpiringDocumentSummary, GetRecordInput,
+    GetRecordOutput, MAX_GET_BODY_CHARS, MIN_GET_BODY_CHARS, OrientInput, OrientOutput,
+    OrientSourceSummary, PrefixEntry, RecentDocumentSummary, RecordLinkEntry, RecordLinks,
+    SearchHit, SearchRecordsInput, SearchRecordsOutput, VersionEntry, validate_body_offset,
+};
 use crate::schema::sharing::{CircleMemberSummary, CircleSummary};
 
 // ============================================================================
@@ -230,16 +229,16 @@ pub async fn orient(
 }
 
 // ============================================================================
-// 2. search_documents
+// 2. search_records
 // ============================================================================
 
 /// How far a list without words goes. PostgreSQL returns no more.
 const MAX_BROWSED: u32 = 1000;
 
-pub async fn search_documents(
+pub async fn search_records(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: SearchDocumentsInput,
+    input: SearchRecordsInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let query = input
@@ -290,7 +289,8 @@ pub async fn search_documents(
 
     let offset = input.offset.unwrap_or(0);
     // PostgreSQL ranks this many records, and lists more without words.
-    let most = if query.is_some() {
+    let searching = query.is_some();
+    let most = if searching {
         documents_domain::SEARCH_CANDIDATES as u32
     } else {
         MAX_BROWSED
@@ -361,7 +361,8 @@ pub async fn search_documents(
                 prefix,
                 tags,
                 include_archived,
-                sql_limit: (end + 1).min(most) as i32,
+                // The number of candidates changes their order, so each page of a search needs the same number.
+                sql_limit: if searching { most } else { (end + 1).min(most) } as i32,
                 expiring: expiring_within_days.map(|days| ExpiringSearchFilter::McpWindow {
                     days,
                     include_overdue,
@@ -377,8 +378,9 @@ pub async fn search_documents(
         .collect()
     };
     let shown = (end - offset) as usize;
-    let has_more = rows.len() > shown;
-    let documents: Vec<SearchHit> = rows
+    // At the limit PostgreSQL cannot return one row more, so a full page may not be the last.
+    let has_more = rows.len() > shown || (end == most && rows.len() == shown);
+    let records: Vec<SearchHit> = rows
         .into_iter()
         .take(shown)
         .map(|r| {
@@ -413,9 +415,9 @@ pub async fn search_documents(
             }
         })
         .collect();
-    let output = SearchDocumentsOutput {
-        returned: documents.len(),
-        documents,
+    let output = SearchRecordsOutput {
+        returned: records.len(),
+        records,
         has_more,
         next_offset: (has_more && end < most).then_some(end),
     };
@@ -423,13 +425,13 @@ pub async fn search_documents(
 }
 
 // ============================================================================
-// 3. get_document
+// 3. get_record
 // ============================================================================
 
-pub async fn get_document(
+pub async fn get_record(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: GetDocumentInput,
+    input: GetRecordInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead])?;
     let parsed_id = parse_opt_uuid(input.id.as_deref(), "id")?;
@@ -577,8 +579,8 @@ pub async fn get_document(
         }
     });
 
-    let map_link = |l: DocumentLinkDetailRow| DocumentLinkEntry {
-        document_id: l.document_id,
+    let map_link = |l: DocumentLinkDetailRow| RecordLinkEntry {
+        id: l.document_id,
         kind: l.kind,
         title: l.title,
         space: l.space.into_inner(),
@@ -587,15 +589,15 @@ pub async fn get_document(
         relation: l.relation.into_inner(),
         note: l.note,
     };
-    let outgoing: Vec<DocumentLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
-    let incoming: Vec<DocumentLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
+    let outgoing: Vec<RecordLinkEntry> = rec.outgoing_links.into_iter().map(map_link).collect();
+    let incoming: Vec<RecordLinkEntry> = rec.incoming_links.into_iter().map(map_link).collect();
     let links = if outgoing.is_empty() && incoming.is_empty() {
         None
     } else {
-        Some(DocumentLinks { outgoing, incoming })
+        Some(RecordLinks { outgoing, incoming })
     };
 
-    let document = GetDocumentOutput {
+    let document = GetRecordOutput {
         id: rec.id,
         console_url: console_url(deps, rec.kind, rec.id),
         kind: rec.kind,

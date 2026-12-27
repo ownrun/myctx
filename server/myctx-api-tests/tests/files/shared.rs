@@ -34,7 +34,7 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
         let saved = env
             .tool_ok(
                 jwt,
-                "save_document",
+                "save_record",
                 json!({"title": "Trip", "reason": "test"}),
             )
             .await?;
@@ -71,7 +71,7 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     // Alice archives a file. The contents stay for the others and for a later restore.
     let archive = |action: &str, revision: &Value| json!({"action": action, "id": first, "expected_revision": revision, "reason": "test"});
     let archived = env
-        .tool_ok(&alice, "manage_document", archive("archive", &json!(1)))
+        .tool_ok(&alice, "manage_record", archive("archive", &json!(1)))
         .await?;
     run_gc_blobs_with_options(
         &env.config,
@@ -88,6 +88,6 @@ pub async fn one_copy_serves_everyone(env: &TestServer) -> Result<()> {
     check_opens(env, &alice, second).await?;
     check_opens(env, &bob, bobs).await?;
     let restore = archive("restore", &archived["revision"]);
-    env.tool_ok(&alice, "manage_document", restore).await?;
+    env.tool_ok(&alice, "manage_record", restore).await?;
     check_opens(env, &alice, first).await
 }

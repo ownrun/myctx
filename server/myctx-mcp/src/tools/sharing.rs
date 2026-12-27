@@ -14,9 +14,9 @@ use super::{
 };
 use crate::schema::sharing::{
     AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction,
-    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
-    ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
-    ManageDocumentLinksInput, ManageDocumentLinksOutput,
+    ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageRecordAccessAction,
+    ManageRecordAccessInput, ManageRecordAccessOutput, ManageRecordLinksAction,
+    ManageRecordLinksInput, ManageRecordLinksOutput,
 };
 use crate::schema::uploads::CannotSeeOutput;
 use crate::schema::{normalize_member_role, parse_uuid};
@@ -321,10 +321,10 @@ pub async fn manage_circle(
     json_success(&output)
 }
 
-pub async fn manage_document_access(
+pub async fn manage_record_access(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManageDocumentAccessInput,
+    input: ManageRecordAccessInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
     let document_id = parse_uuid(&input.id, "id")?;
@@ -348,7 +348,7 @@ pub async fn manage_document_access(
     let ctx = rw_ctx(deps, auth, reason);
 
     let acl = match action {
-        ManageDocumentAccessAction::AddMember => {
+        ManageRecordAccessAction::AddMember => {
             reject_if(
                 target_circle.is_some() || access.is_some(),
                 "`circle` and `access` are not valid for `action: \"add_member\"`.",
@@ -371,7 +371,7 @@ pub async fn manage_document_access(
             )
             .await?
         }
-        ManageDocumentAccessAction::SetMemberRole => {
+        ManageRecordAccessAction::SetMemberRole => {
             reject_if(
                 target_circle.is_some() || access.is_some(),
                 "`circle` and `access` are not valid for `action: \"set_member_role\"`.",
@@ -391,7 +391,7 @@ pub async fn manage_document_access(
             )
             .await?
         }
-        ManageDocumentAccessAction::RemoveMember => {
+        ManageRecordAccessAction::RemoveMember => {
             reject_if(
                 role.is_some() || target_circle.is_some() || access.is_some(),
                 "`role`, `circle`, and `access` are not valid for `action: \"remove_member\"`.",
@@ -413,7 +413,7 @@ pub async fn manage_document_access(
             )
             .await?
         }
-        ManageDocumentAccessAction::Leave => {
+        ManageRecordAccessAction::Leave => {
             reject_if(
                 target_member.is_some()
                     || role.is_some()
@@ -424,7 +424,7 @@ pub async fn manage_document_access(
             circles_domain::leave_document(&deps.pools, &ctx, document_id, MemberOrder::UsernameAsc)
                 .await?
         }
-        ManageDocumentAccessAction::LinkCircle => {
+        ManageRecordAccessAction::LinkCircle => {
             reject_if(
                 target_member.is_some() || role.is_some(),
                 "`member` and `role` are not valid for `action: \"link_circle\"`.",
@@ -448,7 +448,7 @@ pub async fn manage_document_access(
             )
             .await?
         }
-        ManageDocumentAccessAction::SetCircleAccess => {
+        ManageRecordAccessAction::SetCircleAccess => {
             reject_if(
                 target_member.is_some() || role.is_some(),
                 "`member` and `role` are not valid for `action: \"set_circle_access\"`.",
@@ -468,7 +468,7 @@ pub async fn manage_document_access(
             )
             .await?
         }
-        ManageDocumentAccessAction::UnlinkCircle => {
+        ManageRecordAccessAction::UnlinkCircle => {
             reject_if(
                 target_member.is_some() || role.is_some() || access.is_some(),
                 "`member`, `role`, and `access` are not valid for `action: \"unlink_circle\"`.",
@@ -488,8 +488,8 @@ pub async fn manage_document_access(
         }
     };
 
-    json_success(&ManageDocumentAccessOutput {
-        document_id: acl.document_id,
+    json_success(&ManageRecordAccessOutput {
+        id: acl.document_id,
         action: act,
         my_access: acl.my_access,
         members: acl.members,
@@ -501,10 +501,10 @@ pub async fn manage_document_access(
     })
 }
 
-pub async fn manage_document_links(
+pub async fn manage_record_links(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManageDocumentLinksInput,
+    input: ManageRecordLinksInput,
 ) -> Result<CallToolResult, AppError> {
     require_scopes(auth, &[AuthScope::ContextRead, AuthScope::ContextWrite])?;
     let from_id = parse_uuid(&input.from_id, "from_id")?;
@@ -520,10 +520,10 @@ pub async fn manage_document_links(
     let action = input.action;
 
     let note = match action {
-        ManageDocumentLinksAction::Link => {
+        ManageRecordLinksAction::Link => {
             ShortDescription::try_new(input.note.unwrap_or_default())?.into_inner()
         }
-        ManageDocumentLinksAction::Unlink => {
+        ManageRecordLinksAction::Unlink => {
             if input.note.is_some() {
                 return Err(AppError::tool(
                     ErrorCode::InvalidInput,
@@ -537,11 +537,11 @@ pub async fn manage_document_links(
     let ctx = rw_ctx(deps, auth, reason);
 
     let output = match action {
-        ManageDocumentLinksAction::Link => {
+        ManageRecordLinksAction::Link => {
             let saved =
                 upsert_document_link(&deps.pools, &ctx, from_id, to_id, relation, note, false)
                     .await?;
-            ManageDocumentLinksOutput {
+            ManageRecordLinksOutput {
                 action: action.as_str(),
                 from_id: saved.from_id,
                 to_id: saved.to_id,
@@ -551,7 +551,7 @@ pub async fn manage_document_links(
                 cannot_see: CannotSeeOutput::new(saved.cannot_see),
             }
         }
-        ManageDocumentLinksAction::Unlink => {
+        ManageRecordLinksAction::Unlink => {
             delete_document_link(
                 &deps.pools,
                 &ctx,
@@ -562,7 +562,7 @@ pub async fn manage_document_links(
                 true,
             )
             .await?;
-            ManageDocumentLinksOutput {
+            ManageRecordLinksOutput {
                 action: action.as_str(),
                 from_id,
                 to_id,

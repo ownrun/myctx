@@ -21,7 +21,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
     let doc = env
         .tool_ok(
             token,
-            "save_document",
+            "save_record",
             json!({
                 "title":"Archived", "reason":"create archive fixture"
             }),
@@ -30,7 +30,7 @@ async fn archived_document(env: &TestServer, token: &str) -> Result<String> {
     let id = json_str(&doc, "id")?;
     env.tool_ok(
         token,
-        "manage_document",
+        "manage_record",
         json!({
             "id":id, "action":"archive", "expected_revision":1, "reason":"archive fixture"
         }),
@@ -209,7 +209,7 @@ async fn direct_and_raw_uploads() -> Result<()> {
         let family = env
             .tool_ok(
                 &alice,
-                "save_document",
+                "save_record",
                 json!({
                     "space":"family","title":"Family upload","reason":"test upload scope"
                 }),

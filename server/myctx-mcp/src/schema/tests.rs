@@ -5,13 +5,13 @@ use rstest::rstest;
 use schemars::schema_for;
 
 use super::approvals::CreateApprovalLinkInput;
-use super::documents::validate_body_offset;
 use super::files::SearchFilesInput;
-use super::manage::{ManageDocumentAction, ManageDocumentInput};
+use super::manage::{ManageRecordAction, ManageRecordInput};
+use super::records::validate_body_offset;
 use super::save::normalize_search_aliases;
 use super::sharing::{
-    CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageDocumentAccessAction,
-    ManageDocumentAccessInput, ManageDocumentLinksAction, ManageDocumentLinksInput,
+    CircleLinkAccess, ManageCircleAction, ManageCircleInput, ManageRecordAccessAction,
+    ManageRecordAccessInput, ManageRecordLinksAction, ManageRecordLinksInput,
 };
 use super::sources::{
     EmailSearchThreadMember, GetSourceDocumentInput, ImportSourceDocumentInput, ManageSourceAction,
@@ -209,18 +209,18 @@ fn manage_circle_and_document_access_inputs_reject_unknown_fields() -> anyhow::R
         .is_err()
     );
 
-    let valid_acl: ManageDocumentAccessInput = serde_json::from_value(serde_json::json!({
+    let valid_acl: ManageRecordAccessInput = serde_json::from_value(serde_json::json!({
         "id": "00000000-0000-0000-0000-000000000001",
         "action": "link_circle",
         "circle": "family",
         "access": "read",
         "reason": "share itinerary"
     }))?;
-    assert_eq!(valid_acl.action, ManageDocumentAccessAction::LinkCircle);
+    assert_eq!(valid_acl.action, ManageRecordAccessAction::LinkCircle);
     assert_eq!(valid_acl.access, Some(CircleLinkAccess::Read));
 
     assert!(
-        serde_json::from_value::<ManageDocumentAccessInput>(serde_json::json!({
+        serde_json::from_value::<ManageRecordAccessInput>(serde_json::json!({
             "id": "00000000-0000-0000-0000-000000000001",
             "action": "leave",
             "reason": "test",
@@ -319,8 +319,8 @@ fn normalize_link_relation_rejects_overlong() {
 }
 
 #[test]
-fn manage_document_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
-    let valid: ManageDocumentLinksInput = serde_json::from_value(serde_json::json!({
+fn manage_record_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
+    let valid: ManageRecordLinksInput = serde_json::from_value(serde_json::json!({
         "action": "link",
         "from_id": "00000000-0000-0000-0000-000000000001",
         "to_id": "00000000-0000-0000-0000-000000000002",
@@ -328,11 +328,11 @@ fn manage_document_links_input_rejects_unknown_fields() -> anyhow::Result<()> {
         "note": "Lease exhibit A",
         "reason": "link lease to dossier"
     }))?;
-    assert_eq!(valid.action, ManageDocumentLinksAction::Link);
+    assert_eq!(valid.action, ManageRecordLinksAction::Link);
     assert_eq!(valid.relation, "evidence_for");
 
     assert!(
-        serde_json::from_value::<ManageDocumentLinksInput>(serde_json::json!({
+        serde_json::from_value::<ManageRecordLinksInput>(serde_json::json!({
             "action": "unlink",
             "from_id": "00000000-0000-0000-0000-000000000001",
             "to_id": "00000000-0000-0000-0000-000000000002",
@@ -529,8 +529,8 @@ fn unified_source_tool_inputs_reject_unknown_fields_and_control_chars() -> anyho
 }
 
 #[test]
-fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
-    let bulk: ManageDocumentInput = serde_json::from_value(serde_json::json!({
+fn manage_record_input_accepts_all_actions_and_rejects_unknown_fields() -> anyhow::Result<()> {
+    let bulk: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "archive",
         "ids": [
             "00000000-0000-0000-0000-000000000001",
@@ -538,31 +538,31 @@ fn manage_document_input_accepts_all_actions_and_rejects_unknown_fields() -> any
         ],
         "reason": "clean up duplicates"
     }))?;
-    assert_eq!(bulk.action, ManageDocumentAction::Archive);
+    assert_eq!(bulk.action, ManageRecordAction::Archive);
     assert_eq!(bulk.ids.as_ref().map(Vec::len), Some(2));
     assert!(bulk.id.is_none());
 
-    let restore_document: ManageDocumentInput = serde_json::from_value(serde_json::json!({
+    let restore_document: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "restore",
         "id": "00000000-0000-0000-0000-000000000001",
         "expected_revision": 3,
         "reason": "restore mistakenly archived note"
     }))?;
-    assert_eq!(restore_document.action, ManageDocumentAction::Restore);
+    assert_eq!(restore_document.action, ManageRecordAction::Restore);
     assert_eq!(restore_document.expected_revision, Some(3));
 
-    let move_space: ManageDocumentInput = serde_json::from_value(serde_json::json!({
+    let move_space: ManageRecordInput = serde_json::from_value(serde_json::json!({
         "action": "move_space",
         "id": "00000000-0000-0000-0000-000000000001",
         "expected_revision": 2,
         "target_space": "family",
         "reason": "promote to family"
     }))?;
-    assert_eq!(move_space.action, ManageDocumentAction::MoveSpace);
+    assert_eq!(move_space.action, ManageRecordAction::MoveSpace);
     assert_eq!(move_space.target_space.as_deref(), Some("family"));
 
     assert!(
-        serde_json::from_value::<ManageDocumentInput>(serde_json::json!({
+        serde_json::from_value::<ManageRecordInput>(serde_json::json!({
             "action": "restore",
             "id": "00000000-0000-0000-0000-000000000001",
             "expected_revision": 1,

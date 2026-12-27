@@ -71,10 +71,10 @@ pub async fn tools_and_orient(env: &TestServer, alice_jwt: &str) -> Result<()> {
         "create_approval_link",
         "upload_file",
         "search_files",
-        "manage_document",
+        "manage_record",
         "manage_circle",
-        "manage_document_access",
-        "manage_document_links",
+        "manage_record_access",
+        "manage_record_links",
         "search_sources",
         "get_source_document",
         "import_source_document",
@@ -108,7 +108,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     let created = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "\tAlice US Passport <Secret & \"Meta\">  \n",
@@ -129,7 +129,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     let noop = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
@@ -148,19 +148,19 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     // An identical upsert that omits the optional field keeps existing aliases.
     let query = json!({"query": "удостоверение"});
     let found = env
-        .tool_ok(alice_jwt, "search_documents", query.clone())
+        .tool_ok(alice_jwt, "search_records", query.clone())
         .await?;
-    assert_eq!(found["documents"][0]["id"], document_id);
-    assert_eq!(found["documents"][0]["tags"], json!(["alice", "passport"]));
+    assert_eq!(found["records"][0]["id"], document_id);
+    assert_eq!(found["records"][0]["tags"], json!(["alice", "passport"]));
     let hidden = env
-        .tool_ok(bob_jwt, "search_documents", query.clone())
+        .tool_ok(bob_jwt, "search_records", query.clone())
         .await?;
     assert_eq!(hidden["returned"], 0);
 
     let upserted = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
@@ -179,7 +179,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     let partial = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Alice US Passport <Secret & \"Meta\">",
@@ -195,7 +195,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
 
     // A changed body invalidates the old terms. A later alias refresh is version-neutral.
     let stale = env
-        .tool_ok(alice_jwt, "search_documents", query.clone())
+        .tool_ok(alice_jwt, "search_records", query.clone())
         .await?;
     assert_eq!(stale["returned"], 0);
     for (terms, changed) in [
@@ -203,7 +203,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
         (json!(["удостоверение"]), false),
         (json!([]), true),
     ] {
-        let refreshed = env.tool_ok(alice_jwt, "save_document", json!({
+        let refreshed = env.tool_ok(alice_jwt, "save_record", json!({
             "id": document_id, "expected_revision": 2, "search_aliases": terms, "reason": "refresh search terms"
         })).await?;
         assert_eq!(refreshed["version"], 2);
@@ -211,14 +211,14 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
         assert_eq!(refreshed["updated_at"], upserted["updated_at"]);
     }
     let cleared = env
-        .tool_ok(alice_jwt, "search_documents", query.clone())
+        .tool_ok(alice_jwt, "search_records", query.clone())
         .await?;
     assert_eq!(cleared["returned"], 0);
 
     let conflict = env
         .tool_err(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "id": document_id,
                 "expected_revision": 1,
@@ -232,7 +232,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
 
     env.tool_err(
         alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": document_id,
             "expected_revision": 2,
@@ -246,7 +246,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     let updated = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "id": document_id,
                 "expected_revision": 2,
@@ -261,34 +261,34 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     assert_eq!(updated["outcome"], "updated");
     assert_eq!(updated["version"], 3);
 
-    let refreshed = env.tool_ok(alice_jwt, "search_documents", query).await?;
-    assert_eq!(refreshed["documents"][0]["id"], document_id);
+    let refreshed = env.tool_ok(alice_jwt, "search_records", query).await?;
+    assert_eq!(refreshed["records"][0]["id"], document_id);
 
-    // 3.3 search_documents (Russian FTS + expiring_within_days)
+    // 3.3 search_records (Russian FTS + expiring_within_days)
     let search_ru = env
         .tool_ok(
             alice_jwt,
-            "search_documents",
+            "search_records",
             json!({ "query": "загранпаспорт 4821" }),
         )
         .await?;
-    assert_eq!(search_ru["documents"][0]["id"], document_id);
+    assert_eq!(search_ru["records"][0]["id"], document_id);
 
     let search_exp = env
         .tool_ok(
             alice_jwt,
-            "search_documents",
+            "search_records",
             json!({ "expiring_within_days": 3650 }),
         )
         .await?;
-    assert_eq!(search_exp["documents"][0]["id"], document_id);
-    assert_eq!(search_exp["documents"][0]["match_type"], "expiring");
+    assert_eq!(search_exp["records"][0]["id"], document_id);
+    assert_eq!(search_exp["records"][0]["match_type"], "expiring");
 
-    // 3.3b Historical get_document(version: 1)
+    // 3.3b Historical get_record(version: 1)
     let hist_document = env
         .tool_ok(
             alice_jwt,
-            "get_document",
+            "get_record",
             json!({ "id": document_id, "version": 1 }),
         )
         .await?;
@@ -304,7 +304,7 @@ pub async fn saving_a_document(env: &TestServer, alice_jwt: &str, bob_jwt: &str)
     // Cross-user RLS: bob gets NOT_FOUND on alice's private document
     env.tool_err(
         bob_jwt,
-        "get_document",
+        "get_record",
         json!({ "id": document_id }),
         "NOT_FOUND",
     )
@@ -335,7 +335,7 @@ pub async fn moving_a_sensitive_document(
     // An approval to edit is not one to share. The person moves it in the console and confirms it.
     env.tool_err(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "move_space",
             "id": document_id,
@@ -374,7 +374,7 @@ pub async fn moving_a_sensitive_document(
     let bob = env.bob_web().await?;
     assert_eq!(bob.get_json(&path).await?["space"], "family");
     let withheld = env
-        .tool_ok(bob_jwt, "get_document", json!({ "id": document_id }))
+        .tool_ok(bob_jwt, "get_record", json!({ "id": document_id }))
         .await?;
     assert_eq!(withheld["needs_approval"], true);
     assert!(withheld.get("body").is_none(), "{withheld}");
@@ -397,7 +397,7 @@ pub async fn file_transfers(
     let priv_document = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Private Scan <Alice & \"Bob\">",
@@ -495,7 +495,7 @@ pub async fn file_transfers(
     }
 
     let priv_got = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": priv_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": priv_document_id }))
         .await?;
     let files_arr = json_arr(&priv_got, "files")?;
     assert_eq!(files_arr.len(), 1);
@@ -661,7 +661,7 @@ pub async fn file_transfers(
     )
     .await?;
 
-    // Upload a second distinct PDF and soft-archive it via manage_document(archive)
+    // Upload a second distinct PDF and soft-archive it via manage_record(archive)
     let ul2 = env
         .tool_ok(
             alice_jwt,
@@ -683,7 +683,7 @@ pub async fn file_transfers(
     );
 
     let priv_got2 = env
-        .tool_ok(alice_jwt, "get_document", json!({ "id": priv_document_id }))
+        .tool_ok(alice_jwt, "get_record", json!({ "id": priv_document_id }))
         .await?;
     let archived_file = json_arr(&priv_got2, "files")?
         .iter()
@@ -694,7 +694,7 @@ pub async fn file_transfers(
     let arch_f = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({ "action": "archive", "id": archived_file_id, "expected_revision": 1, "reason": "superseded scan" }),
         )
         .await?;
@@ -788,7 +788,7 @@ pub async fn inline_files_and_archive(
     let arch_document = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({ "action": "archive", "id": priv_document_id, "expected_revision": 1, "reason": "done testing" }),
         )
         .await?;
@@ -798,7 +798,7 @@ pub async fn inline_files_and_archive(
     let arch_again = env
         .tool_ok(
             alice_jwt,
-            "manage_document",
+            "manage_record",
             json!({ "action": "archive", "id": priv_document_id, "expected_revision": 1, "reason": "idempotent archive" }),
         )
         .await?;

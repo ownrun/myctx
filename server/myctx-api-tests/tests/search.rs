@@ -31,7 +31,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     let failure = env
         .tool_err(
             &jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title":"Rolled back", "co_owners":["missinguser"], "reason":"reject missing owner"
             }),
@@ -42,13 +42,13 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     env.check_indexing_wakeups(false, false)?;
 
     let mut article = json!({"title":"Review", "external_key":"wakeups", "reason":"test indexing"});
-    let created = env.tool_ok(&jwt, "save_document", article.clone()).await?;
+    let created = env.tool_ok(&jwt, "save_record", article.clone()).await?;
     let id = json_str(&created, "id")?;
     env.check_indexing_wakeups(true, false)?;
-    env.tool_ok(&jwt, "save_document", article.clone()).await?;
+    env.tool_ok(&jwt, "save_record", article.clone()).await?;
     env.check_indexing_wakeups(false, false)?;
     article["body"] = json!("New body");
-    let updated = env.tool_ok(&jwt, "save_document", article).await?;
+    let updated = env.tool_ok(&jwt, "save_record", article).await?;
     env.check_indexing_wakeups(true, false)?;
 
     let mut revision = updated["revision"].clone();
@@ -63,7 +63,7 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         args["id"] = json!(id);
         args["expected_revision"] = revision;
         args["reason"] = json!("test indexing");
-        revision = env.tool_ok(&jwt, "save_document", args).await?["revision"].clone();
+        revision = env.tool_ok(&jwt, "save_record", args).await?["revision"].clone();
         env.check_indexing_wakeups(embeddings, extraction)?;
     }
 
@@ -101,9 +101,9 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
     // A name is searchable before extraction. A replaced file keeps its name.
     for (query, expected) in [("one", vec![&file["id"]]), ("renamed", vec![])] {
         let hits = env
-            .tool_ok(&jwt, "search_documents", json!({"query":query}))
+            .tool_ok(&jwt, "search_records", json!({"query":query}))
             .await?;
-        let found: Vec<_> = json_arr(&hits, "documents")?
+        let found: Vec<_> = json_arr(&hits, "records")?
             .iter()
             .map(|hit| &hit["id"])
             .collect();
@@ -129,9 +129,9 @@ pub async fn titles(env: &TestServer) -> Result<()> {
 
     let args = json!({"query":"REVIEW repo"});
     let result = env
-        .tool_ok(&env.alice_jwt()?, "search_documents", args.clone())
+        .tool_ok(&env.alice_jwt()?, "search_records", args.clone())
         .await?;
-    let titles = result["documents"]
+    let titles = result["records"]
         .as_array()
         .context("title matches")?
         .iter()
@@ -146,10 +146,8 @@ pub async fn titles(env: &TestServer) -> Result<()> {
             "Message"
         ]
     );
-    let bob = env
-        .tool_ok(&env.bob_jwt()?, "search_documents", args)
-        .await?;
-    assert_eq!(bob["documents"], json!([]));
+    let bob = env.tool_ok(&env.bob_jwt()?, "search_records", args).await?;
+    assert_eq!(bob["records"], json!([]));
 
     let alice = env.alice_web().await?;
     let page = alice
@@ -160,8 +158,8 @@ pub async fn titles(env: &TestServer) -> Result<()> {
         .get_json("/api/content/documents?q=review%20repo&limit=1&offset=3")
         .await?;
     assert_eq!(later["documents"][0]["snippet"], "Review repo");
-    assert_eq!(later["documents"][0]["id"], result["documents"][3]["id"]);
-    assert_eq!(result["documents"][3]["snippet"], "**Review** **repo**");
+    assert_eq!(later["documents"][0]["id"], result["records"][3]["id"]);
+    assert_eq!(result["records"][3]["snippet"], "**Review** **repo**");
     assert_eq!(page["next_offset"], 3);
     Ok(())
 }
@@ -281,7 +279,7 @@ async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
     };
     let search = env.tool_ok(
         jwt,
-        "search_documents",
+        "search_records",
         json!({"query":"review repo","limit":1}),
     );
     let (_, result) = tokio::try_join!(
@@ -293,10 +291,7 @@ async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
         },
         search,
     )?;
-    assert_eq!(
-        result["documents"][0]["title"],
-        "How to review a repository"
-    );
+    assert_eq!(result["records"][0]["title"], "How to review a repository");
     Ok(())
 }
 
@@ -322,7 +317,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         let saved = env
             .tool_ok(
                 &jwt,
-                "save_document",
+                "save_record",
                 json!({
                     "title":"How to review a repository", "body":"Useful steps. ".repeat(80),
                     "reason":"save while the indexer is busy"
@@ -377,11 +372,11 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         let result = env
             .tool_ok(
                 &jwt,
-                "search_documents",
+                "search_records",
                 json!({"query":"review repo","limit":limit}),
             )
             .await?;
-        let first = &result["documents"][0];
+        let first = &result["records"][0];
         assert_eq!(first["id"], article.to_string());
         assert_eq!(first["match_type"], "title+fts");
         assert!(first["score"].as_f64().is_some_and(|s| s > 0.18));
@@ -402,11 +397,11 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         let result = env
             .tool_ok(
                 &jwt,
-                "search_documents",
+                "search_records",
                 json!({"query":"changes","limit":limit}),
             )
             .await?;
-        let hits = result["documents"].as_array().context("MCP hits")?;
+        let hits = result["records"].as_array().context("MCP hits")?;
         assert_eq!(hits.len(), limit);
         hits.iter().enumerate().try_for_each(|(pos, hit)| {
             assert_eq!(hit["id"], console["documents"][pos]["id"]);
@@ -424,15 +419,12 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let unavailable = env
         .tool_ok(
             &jwt,
-            "search_documents",
+            "search_records",
             json!({"query":"repo changes","limit":1}),
         )
         .await?;
-    assert_eq!(
-        unavailable["documents"].as_array().context("hits")?.len(),
-        1
-    );
-    assert_eq!(unavailable["documents"][0]["match_type"], "fts");
+    assert_eq!(unavailable["records"].as_array().context("hits")?.len(), 1);
+    assert_eq!(unavailable["records"][0]["match_type"], "fts");
     assert_eq!(unavailable["has_more"], true);
 
     // A prefix expansion must never override search operators or filters.
@@ -441,9 +433,9 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
         json!({"query":"\"review repo\""}),
         json!({"query":"review repo","tags":["absent"]}),
     ] {
-        let result = env.tool_ok(&jwt, "search_documents", args).await?;
+        let result = env.tool_ok(&jwt, "search_records", args).await?;
         assert!(
-            result["documents"]
+            result["records"]
                 .as_array()
                 .context("hits")?
                 .iter()
@@ -457,7 +449,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let fresh = env
         .tool_ok(
             &jwt,
-            "save_document",
+            "save_record",
             json!({
                 "title":"Review repo", "reason":"check visibility before indexing"
             }),
@@ -466,18 +458,19 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     let mcp = env
         .tool_ok(
             &jwt,
-            "search_documents",
+            "search_records",
             json!({"query":"REVIEW repo","limit":1}),
         )
         .await?;
     let web = alice
         .get_json("/api/content/documents?q=REVIEW%20repo&limit=1")
         .await?;
-    [mcp, web].into_iter().for_each(|results| {
-        let first = &results["documents"][0];
-        assert_eq!(first["id"], fresh["id"]);
-        assert_eq!(first["match_type"], "title+fts");
-    });
+    [&mcp["records"][0], &web["documents"][0]]
+        .into_iter()
+        .for_each(|first| {
+            assert_eq!(first["id"], fresh["id"]);
+            assert_eq!(first["match_type"], "title+fts");
+        });
     Ok(())
 }
 
@@ -618,29 +611,29 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let alice = env.alice_web().await?;
     let jwt = env.alice_jwt()?;
     let limited = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
-    let search = |query: &str| env.tool_ok(&jwt, "search_documents", json!({"query":query}));
+    let search = |query: &str| env.tool_ok(&jwt, "search_records", json!({"query":query}));
     let literal = search("receipt").await?;
-    assert_eq!(literal["documents"][0]["id"], json!(public));
+    assert_eq!(literal["records"][0]["id"], json!(public));
     assert!(
         inputs.lock().await.is_empty(),
         "fallback mode encoded a keyword hit"
     );
     // No exact word matches "reco". A plain title prefix is still local.
     let prefix = search("reco").await?;
-    assert_eq!(prefix["documents"][0]["id"], doc.to_string());
+    assert_eq!(prefix["records"][0]["id"], doc.to_string());
     assert!(inputs.lock().await.is_empty());
     let filtered = env
         .tool_ok(
             &jwt,
-            "search_documents",
+            "search_records",
             json!({"query":"expenses","tags":["unrelated"]}),
         )
         .await?;
-    assert_eq!(filtered["documents"], json!([]));
+    assert_eq!(filtered["records"], json!([]));
     assert!(inputs.lock().await.is_empty(), "nothing in scope to rank");
     let ordinary = search("expenses").await?;
-    assert_eq!(ordinary["documents"][0]["match_type"], "semantic");
-    assert_eq!(ordinary["documents"][0]["id"], json!(public));
+    assert_eq!(ordinary["records"][0]["match_type"], "semantic");
+    assert_eq!(ordinary["records"][0]["id"], json!(public));
     // The person finds the file in the console by its meaning too, but not in a list of documents.
     let console = async |path: &str| -> Result<Value> {
         let found = alice
@@ -658,9 +651,9 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     assert_eq!(console("search?kind=document&").await?, json!([]));
     assert_eq!(console("documents?").await?, json!([]));
     let limited_result = env
-        .tool_ok(&limited, "search_documents", json!({"query":"expenses"}))
+        .tool_ok(&limited, "search_records", json!({"query":"expenses"}))
         .await?;
-    assert_eq!(limited_result["documents"], json!([]));
+    assert_eq!(limited_result["records"], json!([]));
 
     // Nobody finds sensitive records by their meaning. An approval opens the record and changes no search.
     let ask = json!({"read_ids":[code, protected],"reason":"test search"});
@@ -671,7 +664,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
         .await?;
     assert_eq!(console["documents"], json!([]));
     for query in ["combination", "airfare"] {
-        assert_eq!(search(query).await?["documents"], json!([]));
+        assert_eq!(search(query).await?["records"], json!([]));
     }
     take_inputs(inputs).await;
     lifecycle(env, inputs, doc).await
@@ -689,7 +682,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         .await
     };
     let jwt = env.alice_jwt()?;
-    let search = || env.tool_ok(&jwt, "search_documents", json!({"query":"expenses"}));
+    let search = || env.tool_ok(&jwt, "search_records", json!({"query":"expenses"}));
     let (_shutdown, stop) = watch::channel(false);
     let workers = || run_indexer(profiles.clone(), env.pools.clone(), stop.clone());
     let add = async |name: &str| {
@@ -702,7 +695,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     add("default").await?;
     add("green").await?;
     assert!(activate("green").await.is_err());
-    assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
+    assert_eq!(search().await?["records"][0]["match_type"], "semantic");
     assert_eq!(take_inputs(inputs).await, ["expenses"]);
 
     // Green gets the document, public name and public page only. No
@@ -725,14 +718,14 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     manage(ModelAction::Status).await?;
     activate("green").await?;
     for _ in 0..2 {
-        assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
+        assert_eq!(search().await?["records"][0]["match_type"], "semantic");
     }
     assert_eq!(
         take_inputs(inputs).await,
         ["green expenses", "green expenses"]
     );
     // Nothing is close to this query. A wider cutoff applies to one model.
-    let unrelated = || env.tool_ok(&jwt, "search_documents", json!({"query":"airfare"}));
+    let unrelated = || env.tool_ok(&jwt, "search_records", json!({"query":"airfare"}));
     let cutoff = async |name: &str, distance: f64| {
         manage(ModelAction::Cutoff {
             name: name.parse()?,
@@ -740,13 +733,13 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
         })
         .await
     };
-    assert_eq!(unrelated().await?["documents"], json!([]));
+    assert_eq!(unrelated().await?["records"], json!([]));
     assert!(cutoff("missing", 1.5).await.is_err());
     assert!(cutoff("green", 0.0).await.is_err());
     cutoff("green", 1.5).await?;
     let wide = unrelated().await?;
     assert!(
-        json_arr(&wide, "documents")?
+        json_arr(&wide, "records")?
             .iter()
             .any(|hit| hit["id"] == doc.to_string())
     );
@@ -783,9 +776,9 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     .await?;
     assert_eq!(take_inputs(inputs).await, ["Updated", "green Updated"]);
     activate("default").await?;
-    assert_eq!(search().await?["documents"][0]["match_type"], "semantic");
+    assert_eq!(search().await?["records"][0]["match_type"], "semantic");
     assert_eq!(take_inputs(inputs).await, ["expenses"]);
-    assert_eq!(unrelated().await?["documents"], json!([]));
+    assert_eq!(unrelated().await?["records"], json!([]));
     retire().await?;
     purge().await?;
     assert_eq!(
@@ -886,14 +879,12 @@ pub async fn filtered_search(env: &TestServer) -> Result<()> {
     }
     let args = json!({"query":"repo review","limit":1,"expiring_within_days":3});
     let found = env
-        .tool_ok(&env.alice_jwt()?, "search_documents", args.clone())
+        .tool_ok(&env.alice_jwt()?, "search_records", args.clone())
         .await?;
-    assert_eq!(found["documents"][0]["id"], id.to_string());
+    assert_eq!(found["records"][0]["id"], id.to_string());
     assert_eq!(found["has_more"], false);
-    let hidden = env
-        .tool_ok(&env.bob_jwt()?, "search_documents", args)
-        .await?;
-    assert_eq!(hidden["documents"], json!([]));
+    let hidden = env.tool_ok(&env.bob_jwt()?, "search_records", args).await?;
+    assert_eq!(hidden["records"], json!([]));
     sorted_pages(env).await
 }
 

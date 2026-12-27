@@ -382,7 +382,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &env.http,
         &srv.base_url,
         &alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "space": env.alice_space,
             "title": "Phase 2 Multipart Primary Dossier",
@@ -392,10 +392,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         }),
     )
     .await?;
-    assert!(
-        !is_err,
-        "save_document document_a failed: {document_a_json}"
-    );
+    assert!(!is_err, "save_record document_a failed: {document_a_json}");
     let document_a = Uuid::parse_str(
         document_a_json["id"]
             .as_str()
@@ -406,7 +403,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
         &env.http,
         &srv.base_url,
         &bob_jwt,
-        "save_document",
+        "save_record",
         json!({
             "space": env.bob_role,
             "title": "Bob Multipart Dossier",
@@ -418,7 +415,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     .await?;
     assert!(
         !is_err,
-        "save_document bob_document failed: {bob_document_json}"
+        "save_record bob_document failed: {bob_document_json}"
     );
     let bob_document = Uuid::parse_str(
         bob_document_json["id"]

@@ -30,7 +30,7 @@ pub struct OrientInput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SearchDocumentsInput {
+pub struct SearchRecordsInput {
     /// Omit to browse.
     pub query: Option<String>,
     /// Default both, or only documents with no filter but `space`.
@@ -53,7 +53,7 @@ pub struct SearchDocumentsInput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetDocumentInput {
+pub struct GetRecordInput {
     /// Pass `id`, or `space` + `external_key`.
     pub id: Option<String>,
     pub space: Option<String>,
@@ -189,8 +189,8 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SearchDocumentsOutput {
-    pub documents: Vec<SearchHit>,
+pub struct SearchRecordsOutput {
+    pub records: Vec<SearchHit>,
     pub returned: usize,
     pub has_more: bool,
     /// Missing at the end, and where only a narrower search helps.
@@ -199,8 +199,8 @@ pub struct SearchDocumentsOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct DocumentLinkEntry {
-    pub document_id: RecordUuid,
+pub struct RecordLinkEntry {
+    pub id: RecordUuid,
     pub kind: RecordKind,
     pub title: String,
     pub space: String,
@@ -213,9 +213,9 @@ pub struct DocumentLinkEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct DocumentLinks {
-    pub outgoing: Vec<DocumentLinkEntry>,
-    pub incoming: Vec<DocumentLinkEntry>,
+pub struct RecordLinks {
+    pub outgoing: Vec<RecordLinkEntry>,
+    pub incoming: Vec<RecordLinkEntry>,
 }
 
 /// The text of a document. Withheld from an assistant that must ask first.
@@ -249,7 +249,7 @@ pub struct VersionEntry {
 }
 
 #[derive(Debug, Serialize)]
-pub struct GetDocumentOutput {
+pub struct GetRecordOutput {
     pub id: RecordUuid,
     /// The page for the person.
     pub console_url: String,
@@ -286,10 +286,10 @@ pub struct GetDocumentOutput {
     pub members: Vec<DocumentMemberRow>,
     pub circles: Vec<DocumentCircleRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub links: Option<DocumentLinks>,
+    pub links: Option<RecordLinks>,
 }
 
-/// Convert `get_document.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
+/// Convert `get_record.body_offset` to a PostgreSQL `INTEGER`. One less than the largest leaves room for the
 /// first character, which PostgreSQL counts as 1.
 pub fn validate_body_offset(body_offset: u32) -> Result<i32, AppError> {
     i32::try_from(body_offset)

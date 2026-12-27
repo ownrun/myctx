@@ -42,7 +42,7 @@ async fn real_client_saves_and_reads_a_document(
         assert_eq!(server.protocol_version, version);
 
         let listed = client.list_tools(None).await?;
-        assert!(listed.tools.iter().any(|tool| tool.name == "save_document"));
+        assert!(listed.tools.iter().any(|tool| tool.name == "save_record"));
         // Only 2026-07-28 results carry cache hints, so this shows the version the server applied.
         assert_eq!(listed.cache_scope, cache_scope);
 
@@ -56,11 +56,11 @@ async fn real_client_saves_and_reads_a_document(
         };
         let body = "Lee keeps the spare key in the blue box.";
         let saved = call(
-            "save_document",
+            "save_record",
             json!({"space": env.alice_space, "title": "Spare key", "body": body, "reason": "client test"}),
         )
         .await?;
-        let read = call("get_document", json!({"id": json_str(&saved, "id")?})).await?;
+        let read = call("get_record", json!({"id": json_str(&saved, "id")?})).await?;
         assert_eq!(read["body"], body);
 
         client.cancel().await?;

@@ -301,9 +301,9 @@ pub async fn unidentified_apps(env: &TestServer) -> Result<()> {
     let approved = ask(env, &first, &[document], &[]).await?;
     assert_eq!(status(&approved, document)?, "approved");
     let get = json!({ "id": document });
-    let read = env.tool_ok(&first, "get_document", get.clone()).await?;
+    let read = env.tool_ok(&first, "get_record", get.clone()).await?;
     assert_eq!(read["body"], "Bank login");
-    let withheld = env.tool_ok(&second, "get_document", get).await?;
+    let withheld = env.tool_ok(&second, "get_record", get).await?;
     assert!(withheld.get("body").is_none(), "{withheld}");
     let reads = alice
         .get_json(&format!("/api/content/records/{document}/reads"))
@@ -440,12 +440,12 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
     // What the assistant can do with the document and the file: find, read or edit. Search and reading agree.
     let can = async || -> Result<[&str; 2]> {
         let found = env
-            .tool_ok(&jwt, "search_documents", json!({ "query": "boiler" }))
+            .tool_ok(&jwt, "search_records", json!({ "query": "boiler" }))
             .await?;
-        assert_eq!(json_arr(&found, "documents")?.len(), 2, "{found}");
+        assert_eq!(json_arr(&found, "records")?.len(), 2, "{found}");
         let edit = ask(env, &jwt, &[], &[document, file]).await?;
         let (text, contents) = tokio::try_join!(
-            env.tool_ok(&jwt, "get_document", json!({ "id": document })),
+            env.tool_ok(&jwt, "get_record", json!({ "id": document })),
             env.tool_ok(&jwt, "get_file", json!({ "file_id": file }))
         )?;
         let opened = |id: RecordUuid| if id == document { &text } else { &contents };
@@ -455,7 +455,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
             json!(contents.get("raw_download_header").is_none())
         );
         let level = |id: RecordUuid| {
-            let hit = json_arr(&found, "documents")?
+            let hit = json_arr(&found, "records")?
                 .iter()
                 .find(|hit| hit["id"] == json!(id))
                 .context("hit")?;
@@ -478,9 +478,9 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
             "reason": "test"
         });
         if allowed {
-            env.tool_ok(&jwt, "save_document", args).await
+            env.tool_ok(&jwt, "save_record", args).await
         } else {
-            env.tool_err(&jwt, "save_document", args, "APPROVAL_REQUIRED")
+            env.tool_err(&jwt, "save_record", args, "APPROVAL_REQUIRED")
                 .await
         }
     };
@@ -488,7 +488,7 @@ pub async fn levels_without_asking(env: &TestServer) -> Result<()> {
         let note = json!({ "title": "Note", "reason": "test" });
         let file = json!({ "filename": "note.txt", "content_text": "x", "reason": "test" });
         let (note, file) = tokio::try_join!(
-            env.call_tool(&jwt, "save_document", note),
+            env.call_tool(&jwt, "save_record", note),
             env.call_tool(&jwt, "upload_file", file)
         )?;
         Ok([!note.0, !file.0])
@@ -700,7 +700,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let records = sensitive_records(env).await?;
     let document = json!({ "id": records.document });
     let file = json!({ "file_id": records.alone });
-    let withheld = env.tool_ok(&jwt, "get_document", document.clone()).await?;
+    let withheld = env.tool_ok(&jwt, "get_record", document.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert_eq!(withheld["title"], "Bank login");
     ["body", "body_total_chars", "version"]
@@ -717,19 +717,19 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
         });
     let asked = ask(env, &jwt, &[records.document, records.alone], &[]).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
-    let opened = env.tool_ok(&jwt, "get_document", document.clone()).await?;
+    let opened = env.tool_ok(&jwt, "get_record", document.clone()).await?;
     assert_eq!(opened["needs_approval"], false);
     assert_eq!(opened["body"], "Bank login");
     let mut page = document.clone();
     page["version"] = json!(1);
     page["body_offset"] = json!(5);
-    let page = env.tool_ok(&jwt, "get_document", page).await?;
+    let page = env.tool_ok(&jwt, "get_record", page).await?;
     assert_eq!(page["body"], "login");
     assert_eq!(page["body_total_chars"], 10);
     assert_eq!(page["is_historical"], true);
     let mut missing = document.clone();
     missing["version"] = json!(9);
-    env.tool_err(&jwt, "get_document", missing, "NOT_FOUND")
+    env.tool_err(&jwt, "get_record", missing, "NOT_FOUND")
         .await?;
     let opened = env.tool_ok(&jwt, "get_file", file).await?;
     assert_eq!(opened["mime_type"], "text/plain");
@@ -754,7 +754,7 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
         FULL_MCP_SCOPES,
         "second-client",
     )?;
-    let withheld = env.tool_ok(&other, "get_document", document).await?;
+    let withheld = env.tool_ok(&other, "get_record", document).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert!(withheld.get("body").is_none(), "{withheld}");
     Ok(())
@@ -778,8 +778,8 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     let open = json!({ "file_id": file });
     let search = async || -> Result<Vec<Value>> {
         let args = json!({ "query": "boiler" });
-        let found = env.tool_ok(&jwt, "search_documents", args).await?;
-        Ok(json_arr(&found, "documents")?.clone())
+        let found = env.tool_ok(&jwt, "search_records", args).await?;
+        Ok(json_arr(&found, "records")?.clone())
     };
     assert_eq!(search().await?.len(), 2);
     let id = json_str(&agent(&alice).await?, "id")?.to_owned();
@@ -823,7 +823,7 @@ pub async fn agent_names_and_limits(env: &TestServer) -> Result<()> {
     assert_eq!(limited["selected_only"], true);
     env.tool_err(
         &jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "move_space", "id": document, "expected_revision": 1, "target_space": "family",
             "reason": "limited agent cannot change sharing"
@@ -937,14 +937,14 @@ pub async fn new_agents_start_limited(env: &TestServer) -> Result<()> {
     let alice = env.alice_web().await?;
     env.tool_ok(
         &known,
-        "save_document",
+        "save_record",
         json!({ "title": "Boiler manual", "body": "Reset steps.", "reason": "test" }),
     )
     .await?;
     let found = async |token: &str| -> Result<usize> {
         let args = json!({ "query": "boiler" });
-        let res = env.tool_ok(token, "search_documents", args).await?;
-        Ok(json_arr(&res, "documents")?.len())
+        let res = env.tool_ok(token, "search_records", args).await?;
+        Ok(json_arr(&res, "records")?.len())
     };
     let path = "/api/agent-defaults";
     assert_eq!(alice.get_json(path).await?["limited"], false);

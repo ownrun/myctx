@@ -108,13 +108,13 @@ sequenceDiagram
     participant B as Lee's chat assistant (claude-myctx)
     L-->>A: EXP-42, revision 1
     L-->>B: EXP-42, revision 1
-    B->>L: save_document(expected_revision=1, importer dependency)
+    B->>L: save_record(expected_revision=1, importer dependency)
     L-->>B: Saved, revision 2 (actor_app=claude-myctx)
-    A->>L: save_document(expected_revision=1, export decision)
+    A->>L: save_record(expected_revision=1, export decision)
     L-->>A: Conflict (current revision is 2)
-    A->>L: get_document(EXP-42)
+    A->>L: get_record(EXP-42)
     L-->>A: Revision 2 with Lee's importer note
-    A->>L: save_document(expected_revision=2, merged decision)
+    A->>L: save_record(expected_revision=2, merged decision)
     L-->>A: Saved, revision 3 (actor_app=codex-cli)
 ```
 

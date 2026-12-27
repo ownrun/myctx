@@ -134,7 +134,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
     let (is_err, created_document, _) = env
         .call_tool(
             &alice_jwt_local,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "S3 Phase 1 Coexistence Dossier",
@@ -144,7 +144,7 @@ recipients = ["{pub1}", "{pub_recovery}"]
             }),
         )
         .await?;
-    assert!(!is_err, "save_document failed: {created_document}");
+    assert!(!is_err, "save_record failed: {created_document}");
     let document_id_str = created_document["id"]
         .as_str()
         .context("missing document id")?

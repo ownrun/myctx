@@ -493,7 +493,7 @@ mod tests {
             console_err.public_message(),
             "It was changed in the meantime (expected revision 2, current revision 5). Reload and try again."
         );
-        assert!(!console_err.public_message().contains("get_document"));
+        assert!(!console_err.public_message().contains("get_record"));
         assert_eq!(
             console_err
                 .details()
@@ -501,13 +501,12 @@ mod tests {
             5
         );
 
-        let mcp_err = VersionedMutationError::VersionConflict(details).into_app_error(
-            "Call `get_document(include_archived=true)` to reload before retrying.",
-        );
+        let mcp_err = VersionedMutationError::VersionConflict(details)
+            .into_app_error("Call `get_record(include_archived=true)` to reload before retrying.");
         assert!(
             mcp_err
                 .public_message()
-                .contains("get_document(include_archived=true)")
+                .contains("get_record(include_archived=true)")
         );
         Ok(())
     }

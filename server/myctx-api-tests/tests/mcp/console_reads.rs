@@ -138,7 +138,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let fam_saved = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "Content Preview Expiring Dossier",
@@ -160,7 +160,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     // Search shows no text of a sensitive document, so this one shows how matches look.
     env.tool_ok(
         alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "space": "family",
             "title": "Dossier notes",
@@ -230,7 +230,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let arch_saved = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Archived Preview Fixture",
@@ -243,7 +243,7 @@ async fn seed_preview_fixtures(env: &TestServer, alice_jwt: &str) -> Result<Prev
     let archived_document_id = json_uuid(&arch_saved, "id")?;
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
             "id": archived_document_id.to_string(),
@@ -1004,7 +1004,7 @@ async fn verify_preview_facets_versions_and_relations(
     let ver_saved = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": env.alice_space,
                 "title": "Shared Roadmap Draft",
@@ -1019,7 +1019,7 @@ async fn verify_preview_facets_versions_and_relations(
 
     env.tool_ok(
         alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": ver_document_id.to_string(),
             "expected_revision": 1,
@@ -1065,7 +1065,7 @@ async fn verify_preview_facets_versions_and_relations(
     // Edit to v3 (referencing fam_document_id in body)
     env.tool_ok(
         alice_jwt,
-        "save_document",
+        "save_record",
         json!({
             "id": ver_document_id.to_string(),
             "expected_revision": 2,
@@ -1081,7 +1081,7 @@ async fn verify_preview_facets_versions_and_relations(
     let pred_saved = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "Old Roadmap Predecessor",
@@ -1095,7 +1095,7 @@ async fn verify_preview_facets_versions_and_relations(
     let pred_document_id = json_uuid(&pred_saved, "id")?;
     env.tool_ok(
         alice_jwt,
-        "manage_document",
+        "manage_record",
         json!({
             "action": "archive",
             "id": pred_document_id.to_string(),
@@ -1108,7 +1108,7 @@ async fn verify_preview_facets_versions_and_relations(
     let incoming_saved = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "Meeting Notes Mentioning Roadmap",
@@ -1123,7 +1123,7 @@ async fn verify_preview_facets_versions_and_relations(
     let shared_tag_saved = env
         .tool_ok(
             alice_jwt,
-            "save_document",
+            "save_record",
             json!({
                 "space": "family",
                 "title": "Related Roadmap Checklist",

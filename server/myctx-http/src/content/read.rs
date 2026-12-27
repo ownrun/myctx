@@ -152,7 +152,7 @@ async fn get_api_content_documents(
     Box::pin(list_records(&state, &session, params)).await
 }
 
-/// Search documents and files by words and by meaning, as `search_documents` does for assistants.
+/// Search documents and files by words and by meaning, as `search_records` does for assistants.
 async fn search_records(
     State(state): State<Arc<ConsoleState>>,
     query: Result<Query<RawDocumentsQuery>, QueryRejection>,

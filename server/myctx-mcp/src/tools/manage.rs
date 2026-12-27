@@ -1,4 +1,4 @@
-//! `manage_document`: archive, restore, move and mark documents and files as sensitive.
+//! `manage_record`: archive, restore, move and mark documents and files as sensitive.
 use myctx_core::error::AppError;
 use myctx_core::types::AuthUser;
 use myctx_store::MemberOrder;
@@ -14,18 +14,18 @@ use super::{
     RELOAD, ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, rw_ctx,
 };
 use crate::schema::manage::{
-    ArchiveDocumentOutput, BulkArchiveOutput, ManageDocumentAction, ManageDocumentInput,
-    MarkSensitiveOutput, MoveDocumentSpaceOutput,
+    ArchiveRecordOutput, BulkArchiveOutput, ManageRecordAction, ManageRecordInput,
+    MarkSensitiveOutput, MoveRecordSpaceOutput,
 };
 use crate::schema::parse_uuid;
 use crate::schema::sharing::AttachedFilesOutput;
 
-pub async fn manage_document(
+pub async fn manage_record(
     deps: &ToolDeps,
     auth: &AuthUser,
-    input: ManageDocumentInput,
+    input: ManageRecordInput,
 ) -> Result<CallToolResult, AppError> {
-    let moving = input.action == ManageDocumentAction::MoveSpace;
+    let moving = input.action == ManageRecordAction::MoveSpace;
     // The change itself asks for the right of the kind. Without the one for documents, only files are left.
     let [read, write] =
         if auth.scopes.has(AuthScope::VaultWrite) && !auth.scopes.has(AuthScope::ContextWrite) {
@@ -40,7 +40,7 @@ pub async fn manage_document(
         "`target_space` is only valid for `action: \"move_space\"`.",
     )?;
     reject_if(
-        input.ids.is_some() && input.action != ManageDocumentAction::Archive,
+        input.ids.is_some() && input.action != ManageRecordAction::Archive,
         "`ids` is only valid for `action: \"archive\"`.",
     )?;
     let ctx = rw_ctx(
@@ -107,7 +107,7 @@ pub async fn manage_document(
         )
         .await
         .map_err(|e| e.into_app_error(RELOAD))?;
-        return json_success(&MoveDocumentSpaceOutput {
+        return json_success(&MoveRecordSpaceOutput {
             id: moved.document_id,
             title: moved.title,
             from_space: moved.from_space.into_inner(),
@@ -120,7 +120,7 @@ pub async fn manage_document(
         });
     }
 
-    if input.action == ManageDocumentAction::MarkSensitive {
+    if input.action == ManageRecordAction::MarkSensitive {
         let keys = deps.pools.keys().clone();
         let (revision, attached) = deps
             .pools
@@ -146,7 +146,7 @@ pub async fn manage_document(
         });
     }
 
-    let archive = input.action == ManageDocumentAction::Archive;
+    let archive = input.action == ManageRecordAction::Archive;
     let res = set_document_archived(
         &deps.pools,
         &ctx,
@@ -157,9 +157,9 @@ pub async fn manage_document(
     )
     .await
     .map_err(|e| {
-        e.into_app_error("Call `get_document(include_archived=true)` to reload before retrying.")
+        e.into_app_error("Call `get_record(include_archived=true)` to reload before retrying.")
     })?;
-    json_success(&ArchiveDocumentOutput {
+    json_success(&ArchiveRecordOutput {
         id: res.id,
         space: res.space.into_inner(),
         title: res.title,

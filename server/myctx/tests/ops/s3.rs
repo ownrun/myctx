@@ -284,7 +284,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
             let (is_err, document, _) = env
                 .call_tool(
                     &jwt,
-                    "save_document",
+                    "save_record",
                     json!({
                         "space": env.alice_space,
                         "title": title,
@@ -294,7 +294,7 @@ pub async fn s3_operations(env: &TestServer) -> Result<()> {
                     }),
                 )
                 .await?;
-            assert!(!is_err, "save_document failed: {document}");
+            assert!(!is_err, "save_record failed: {document}");
             let id = Uuid::parse_str(document["id"].as_str().context("missing document id")?)?;
             Ok::<Uuid, anyhow::Error>(id)
         }

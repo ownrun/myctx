@@ -17,7 +17,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     let saved = env
         .tool_ok(
             &jwt,
-            "save_document",
+            "save_record",
             json!({"title":"Scans","reason":"test local collection"}),
         )
         .await?;
@@ -27,7 +27,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
             "document_id":id, "filename":name, "content_text":name, "reason":"seed referenced file"
         })).await?;
     }
-    let doc = env.tool_ok(&jwt, "get_document", json!({"id":id})).await?;
+    let doc = env.tool_ok(&jwt, "get_record", json!({"id":id})).await?;
     let files = json_arr(&doc, "files")?;
     let find = |name: &str| {
         files
@@ -42,7 +42,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     let result = env
         .tool_ok(
             &jwt,
-            "manage_document",
+            "manage_record",
             json!({"action":"archive","id":archived["id"],"expected_revision":1,"reason":"retain archived file"}),
         )
         .await?;

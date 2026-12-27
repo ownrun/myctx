@@ -114,7 +114,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     let document = env
         .tool_ok(
             &jwt,
-            "save_document",
+            "save_record",
             json!({"space": "family", "prefix": "Trips", "title": "Trip", "reason": "test"}),
         )
         .await?;
@@ -142,7 +142,7 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     )
     .await?;
     let seen = env
-        .tool_ok(&bob_jwt, "get_document", json!({"id": id}))
+        .tool_ok(&bob_jwt, "get_record", json!({"id": id}))
         .await?;
     assert!(!seen.to_string().contains(json_str(&ticket, "id")?));
     let page = bob.get_json(&format!("/api/content/records/{id}")).await?;
@@ -201,6 +201,11 @@ pub async fn new_files_have_a_place(env: &TestServer) -> Result<()> {
     let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
     let scan = created(put(env, &link, "scan.txt", "a scan").await?).await?;
     let path = format!("/api/content/records/{}", json_str(&scan, "file_id")?);
+    assert_eq!(alice.get_json(&path).await?["sensitive"], true);
+    let link = json!({"sensitive": true, "reason": "test"});
+    let link = env.tool_ok(&jwt, "create_upload_link", link).await?;
+    let codes = created(put(env, &link, "codes.txt", "codes").await?).await?;
+    let path = format!("/api/content/records/{}", json_str(&codes, "file_id")?);
     assert_eq!(alice.get_json(&path).await?["sensitive"], true);
     let place = format!("attach_to={passport}");
     let photo = created(upload(&alice, &place, "photo.txt", "a photo").await?).await?;

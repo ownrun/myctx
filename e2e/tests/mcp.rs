@@ -24,7 +24,7 @@ async fn a_note_from_one_chat_is_found_in_another(#[future] stack: Result<Stack>
         search(&agent, "courtyard").await?,
         std::slice::from_ref(&saved)
     );
-    let read = agent.call("get_document", json!({"id": saved})).await?;
+    let read = agent.call("get_record", json!({"id": saved})).await?;
     assert_eq!(read["body"], body);
     Ok(())
 }
@@ -44,7 +44,7 @@ async fn another_person_finds_a_note_only_while_it_is_shared(
             .as_object_mut()
             .context("arguments")?
             .extend(change.as_object().cloned().context("change")?);
-        alice.call("manage_document_access", arguments).await
+        alice.call("manage_record_access", arguments).await
     };
 
     assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
@@ -66,7 +66,7 @@ async fn an_agent_cannot_share_unless_the_person_allowed_it(
     let share = json!({
         "id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"
     });
-    let refusal = agent.call_refused("manage_document_access", share).await?;
+    let refusal = agent.call_refused("manage_record_access", share).await?;
     assert_eq!(refusal, "INSUFFICIENT_SCOPE");
     Ok(())
 }
@@ -115,9 +115,9 @@ async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
     let file = upload(&alice, &id, "map.txt", contents).await?;
     let share = |id: &Value| json!({"id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"});
 
-    let shared = alice.call("manage_document_access", share(&id)).await?;
+    let shared = alice.call("manage_record_access", share(&id)).await?;
     assert_eq!(shared["files_not_shared"]["files"][0]["id"], file);
-    let seen = bob.call("get_document", json!({"id": id})).await?;
+    let seen = bob.call("get_record", json!({"id": id})).await?;
     assert_eq!(seen["files"], json!([]));
     assert!(!seen.to_string().contains("map.txt"), "{seen}");
     let refusal = bob
@@ -125,7 +125,7 @@ async fn a_file_on_a_shared_document_stays_private_until_it_is_shared_too(
         .await?;
     assert_eq!(refusal, "NOT_FOUND");
 
-    alice.call("manage_document_access", share(&file)).await?;
+    alice.call("manage_record_access", share(&file)).await?;
     assert_eq!(download(&bob, &file).await?, contents);
     Ok(())
 }
@@ -155,15 +155,15 @@ async fn nobody_else_gets_in(
 /// Save a private note. Returns its ID.
 async fn save(agent: &Agent, title: &str, body: &str) -> Result<Value> {
     let note = json!({"space": "alice", "title": title, "body": body, "reason": "test"});
-    Ok(agent.call("save_document", note).await?["id"].take())
+    Ok(agent.call("save_record", note).await?["id"].take())
 }
 
 /// The IDs of the documents that the agent finds.
 async fn search(agent: &Agent, query: &str) -> Result<Vec<Value>> {
     let found = agent
-        .call("search_documents", json!({"query": query}))
+        .call("search_records", json!({"query": query}))
         .await?;
-    let documents = found["documents"].as_array().context("no documents")?;
+    let documents = found["records"].as_array().context("no documents")?;
     Ok(documents.iter().map(|found| found["id"].clone()).collect())
 }
 

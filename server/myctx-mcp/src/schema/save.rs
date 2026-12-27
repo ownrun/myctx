@@ -22,14 +22,14 @@ pub enum ClearableField {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline)]
-pub struct SaveDocumentCircleLink {
+pub struct SaveRecordCircleLink {
     pub circle: String,
     pub access: Option<CircleLinkAccess>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SaveDocumentInput {
+pub struct SaveRecordInput {
     /// Document or file to update.
     pub id: Option<String>,
     pub expected_revision: Option<i32>,
@@ -53,7 +53,7 @@ pub struct SaveDocumentInput {
     /// Create only: encrypt the body. Later reads need approval.
     pub sensitive: Option<bool>,
     /// Create only.
-    pub circles: Option<Vec<SaveDocumentCircleLink>>,
+    pub circles: Option<Vec<SaveRecordCircleLink>>,
     /// Create only.
     pub co_owners: Option<Vec<String>>,
     /// Update only.
@@ -62,7 +62,7 @@ pub struct SaveDocumentInput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SaveDocumentOutput {
+pub struct SaveRecordOutput {
     pub id: RecordUuid,
     pub space: String,
     pub title: String,

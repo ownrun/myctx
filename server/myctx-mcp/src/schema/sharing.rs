@@ -52,7 +52,7 @@ pub struct ManageCircleInput {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageDocumentAccessAction {
+pub enum ManageRecordAccessAction {
     AddMember,
     SetMemberRole,
     RemoveMember,
@@ -62,7 +62,7 @@ pub enum ManageDocumentAccessAction {
     UnlinkCircle,
 }
 
-impl ManageDocumentAccessAction {
+impl ManageRecordAccessAction {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
@@ -70,9 +70,9 @@ impl ManageDocumentAccessAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageDocumentAccessInput {
+pub struct ManageRecordAccessInput {
     pub id: String,
-    pub action: ManageDocumentAccessAction,
+    pub action: ManageRecordAccessAction,
     pub member: Option<String>,
     pub role: Option<AclRole>,
     pub circle: Option<String>,
@@ -84,12 +84,12 @@ pub struct ManageDocumentAccessInput {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 #[schemars(inline)]
-pub enum ManageDocumentLinksAction {
+pub enum ManageRecordLinksAction {
     Link,
     Unlink,
 }
 
-impl ManageDocumentLinksAction {
+impl ManageRecordLinksAction {
     pub fn as_str(self) -> &'static str {
         self.into()
     }
@@ -97,8 +97,8 @@ impl ManageDocumentLinksAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ManageDocumentLinksInput {
-    pub action: ManageDocumentLinksAction,
+pub struct ManageRecordLinksInput {
+    pub action: ManageRecordLinksAction,
     pub from_id: String,
     pub to_id: String,
     /// `attachment` (puts a file on a document), `part_of`, `evidence_for`, `supersedes`, `related_to`.
@@ -155,8 +155,8 @@ pub struct ManageCircleListOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageDocumentAccessOutput {
-    pub document_id: RecordUuid,
+pub struct ManageRecordAccessOutput {
+    pub id: RecordUuid,
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_access: Option<AclRole>,
@@ -226,7 +226,7 @@ impl AttachedFilesOutput {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ManageDocumentLinksOutput {
+pub struct ManageRecordLinksOutput {
     pub action: &'static str,
     pub from_id: RecordUuid,
     pub to_id: RecordUuid,
