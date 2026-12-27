@@ -16,7 +16,9 @@ use super::dto::{
 };
 use super::mutations::{parse_version, reason_or_default};
 use crate::ConsoleState;
-use crate::http::{ApiResult, ConsoleRouter, many_ids, no_cache_json, parse_document_id, parse_json};
+use crate::http::{
+    ApiResult, ConsoleRouter, many_ids, no_cache_json, parse_document_id, parse_json,
+};
 use crate::session::Session;
 
 pub fn router() -> ConsoleRouter {

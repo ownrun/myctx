@@ -13,7 +13,7 @@ use super::{
     ToolDeps, invalid_input, json_success, reject_if, require_field, require_scopes, ro_ctx, rw_ctx,
 };
 use crate::schema::sharing::{
-    CircleLinkAccess, CircleMemberSummary, CircleSummary, AttachedFilesOutput, ManageCircleAction,
+    AttachedFilesOutput, CircleLinkAccess, CircleMemberSummary, CircleSummary, ManageCircleAction,
     ManageCircleInput, ManageCircleListOutput, ManageCircleOutput, ManageDocumentAccessAction,
     ManageDocumentAccessInput, ManageDocumentAccessOutput, ManageDocumentLinksAction,
     ManageDocumentLinksInput, ManageDocumentLinksOutput,

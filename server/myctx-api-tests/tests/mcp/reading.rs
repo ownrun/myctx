@@ -155,9 +155,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         json!({ "prefix": "house" }),
         json!({ "expiring_within_days": 30 }),
     ] {
-        let found = env
-            .tool_ok(&jwt, "search_documents", args.clone())
-            .await?;
+        let found = env.tool_ok(&jwt, "search_documents", args.clone()).await?;
         assert_eq!(kinds(&found, "documents")?, (4, 3), "{args}");
     }
 
@@ -725,7 +723,10 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         let mut open = json!({ arg: id });
         if kind == RecordKind::Document {
             let missing = env.tool_err(&jwt, get, open.clone(), "NOT_FOUND").await?;
-            assert!(missing.to_string().contains("include_archived"), "{missing}");
+            assert!(
+                missing.to_string().contains("include_archived"),
+                "{missing}"
+            );
             open["include_archived"] = json!(true);
         }
         assert!(env.tool_ok(&jwt, get, open.clone()).await?["archived_at"].is_string());

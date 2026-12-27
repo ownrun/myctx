@@ -7,10 +7,10 @@ use myctx_types::{
 };
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::{MemberOrder, check_access_once};
 use crate::circles::{self, AddDocumentMemberParams, LinkDocumentCircleParams};
 use crate::documents::{DocumentListRow, map_document_list_row};
 use crate::files::RecordName;
+use crate::{MemberOrder, check_access_once};
 
 /// Say why an assistant may not change a record, or who can see it, although the person may. The rules in
 /// PostgreSQL refuse it as well, but they only hide the record. An approval does not count here.

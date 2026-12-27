@@ -577,7 +577,8 @@ async fn one_document(env: &StoreFixture) -> Result<()> {
 async fn searchable_records(env: &StoreFixture) -> Result<()> {
     fn compared(plan: &Value) -> f64 {
         let below = plan["Plans"].as_array().into_iter().flatten();
-        plan["Rows Removed by Join Filter"].as_f64().unwrap_or(0.0) + below.map(compared).sum::<f64>()
+        plan["Rows Removed by Join Filter"].as_f64().unwrap_or(0.0)
+            + below.map(compared).sum::<f64>()
     }
     let mut tx = env.begin_vault_tx().await?;
     // The plan inside of a function is not visible, so run its text. With many records the wrong plan looks as cheap as

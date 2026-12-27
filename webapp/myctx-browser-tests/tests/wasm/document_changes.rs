@@ -647,7 +647,14 @@ async fn text_for_a_document_that_became_sensitive_does_not_stay_in_the_browser(
     let mut doc = insurance()?;
     open_document(&env, &page, &doc, "reader").await?;
     doc.revision += 1;
-    refuse_saves(&page, 409, "version_conflict", "It was changed.", doc.clone()).await?;
+    refuse_saves(
+        &page,
+        409,
+        "version_conflict",
+        "It was changed.",
+        doc.clone(),
+    )
+    .await?;
     page.locator(".reader-mode-toggle").click().await?;
     let text = page.get_by_label("Document Markdown body");
     text.fill("The policy moved.").await?;

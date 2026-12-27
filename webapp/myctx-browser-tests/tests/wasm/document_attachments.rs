@@ -3,17 +3,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_detail, empty_circles_response,
-    empty_overview, empty_relations_response, owner_member, shared_household_doc, signed_in_me,
-    signed_in_me_builder, uploaded_file,
+    DEFAULT_TIMESTAMP, api_error, api_error_with_code, content_file_view, document_detail,
+    empty_circles_response, empty_overview, empty_relations_response, owner_member,
+    shared_household_doc, signed_in_me, signed_in_me_builder, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
 use myctx_types::{RecordUuid, StoreName, UploadUuid, VersionUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
     ContentDocumentDetailResponse, ContentDocumentMutationResponse, ContentFileTextResponse,
-    ContentFileView, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, MultipartUploadStatus, SetSensitiveRequest,
+    ContentFileView, MultipartInitResponse, MultipartPartResponse, MultipartStatusResponse,
+    MultipartUploadStatus, SetSensitiveRequest,
 };
 use tokio::sync::{Mutex, Notify, watch};
 
@@ -619,8 +619,8 @@ async fn attachments_preview_gallery_steps_between_files_with_arrow_keys() -> Re
 }
 
 #[tokio::test]
-async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_browser()
--> Result<()> {
+async fn an_unfinished_upload_keeps_no_description_of_a_sensitive_file_in_the_browser() -> Result<()>
+{
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
     let doc_id = RecordUuid::now_v7();

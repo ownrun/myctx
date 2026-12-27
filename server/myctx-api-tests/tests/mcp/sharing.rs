@@ -426,8 +426,7 @@ pub async fn changes_with_files(env: &TestServer) -> Result<()> {
     assert_eq!(get(document).await?["files"], json!([]));
     for id in [title, photo] {
         let revision = &get(id).await?["revision"];
-        let restore =
-            json!({ "id": id, "action": "restore", "expected_revision": revision, "reason": "test" });
+        let restore = json!({ "id": id, "action": "restore", "expected_revision": revision, "reason": "test" });
         let file = env.tool_ok(&jwt, "manage_document", restore).await?;
         assert!(file.get("files_archived").is_none(), "{file}");
     }
@@ -523,7 +522,9 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
         "rauthy-sub-alice",
         "context:read context:write vault:read vault:write",
     )?;
-    let attached = env.tool_ok(&no_sharing, LINKS, call("link", hidden)).await?;
+    let attached = env
+        .tool_ok(&no_sharing, LINKS, call("link", hidden))
+        .await?;
     assert!(attached.get("cannot_see").is_none(), "{attached}");
 
     // An archived circle shows nobody anything: Bob misses a file that only it has, and it misses nothing itself.
@@ -535,7 +536,8 @@ pub async fn attaching(env: &TestServer) -> Result<()> {
     env.tool_ok(&alice_jwt, "manage_circle", invite).await?;
     let old = add_scan(env, "old.txt", None).await?;
     for id in [document, old] {
-        let share = json!({ "id": id, "action": "link_circle", "circle": "club", "reason": "test" });
+        let share =
+            json!({ "id": id, "action": "link_circle", "circle": "club", "reason": "test" });
         env.tool_ok(&alice_jwt, "manage_document_access", share)
             .await?;
     }

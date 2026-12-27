@@ -1043,7 +1043,11 @@ async fn text_worker_checks_once(env: &TestServer) -> Result<()> {
     let next = next_candidate(&mut tx, false, None, &UnreadableFiles::new()).await?;
     assert!(next.is_none());
     let after: i64 = sqlx::query_scalar(calls).fetch_one(&mut *tx).await?;
-    assert!((1..10).contains(&(after - before)), "{} calls", after - before);
+    assert!(
+        (1..10).contains(&(after - before)),
+        "{} calls",
+        after - before
+    );
     Ok(())
 }
 
