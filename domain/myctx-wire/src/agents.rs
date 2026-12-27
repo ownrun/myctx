@@ -1,10 +1,12 @@
 use jiff::Timestamp;
 use myctx_types::{
-    AclRole, AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentUuid, FileUuid,
-    SecretFieldId, SpaceName, StoredOidcIssuer,
+    AclRole, AgentId, CircleName, QuestionUuid, RecordPrefix, RecordUuid, SpaceName,
+    StoredOidcIssuer,
 };
-pub use myctx_types::{ApprovalDecision, AuthScope};
+pub use myctx_types::{ApprovalTime, AuthScope, RecordKind, RecordLevel};
 use serde::{Deserialize, Serialize};
+
+use crate::content::DocumentAccessSummary;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTokenView {
@@ -21,9 +23,11 @@ pub struct AgentView {
     pub seen: Timestamp,
     pub revision: i64,
     pub selected: bool,
-    pub files: bool,
+    /// What it may do with ordinary documents and files without asking.
+    pub documents: RecordLevel,
+    pub files: RecordLevel,
     #[serde(default)]
-    pub documents: Vec<DocumentUuid>,
+    pub records: Vec<RecordUuid>,
     #[serde(default)]
     pub circles: Vec<CircleName>,
     #[serde(default)]
@@ -31,31 +35,31 @@ pub struct AgentView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentDocumentView {
-    pub id: DocumentUuid,
+pub struct AgentRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
     pub title: String,
     pub space: SpaceName,
+    pub prefix: RecordPrefix,
     pub role: AclRole,
     pub archived: bool,
-    pub has_secret: bool,
-    #[serde(default)]
-    pub files: Vec<String>,
+    pub sensitive: bool,
     #[serde(default)]
     pub circles: Vec<CircleName>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentDocumentsView {
+pub struct AgentRecordsView {
     pub revision: i64,
     #[serde(default)]
     pub circles: Vec<CircleName>,
     #[serde(default)]
-    pub documents: Vec<AgentDocumentView>,
+    pub records: Vec<AgentRecordView>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct AgentDocumentsQuery {
+pub struct AgentRecordsQuery {
     pub q: String,
     pub offset: u32,
     pub edit: bool,
@@ -66,12 +70,13 @@ pub struct AgentDocumentsQuery {
 pub struct AgentLimitsRequest {
     pub revision: i64,
     pub selected: bool,
-    pub files: bool,
-    pub documents: Vec<DocumentUuid>,
+    pub documents: RecordLevel,
+    pub files: RecordLevel,
+    pub records: Vec<RecordUuid>,
     pub circles: Vec<CircleName>,
 }
 
-/// Whether agents that connect for the first time start without access to any document.
+/// Whether agents that connect for the first time start without access to any record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewAgentDefaults {
@@ -84,37 +89,91 @@ pub struct InactiveAgentView {
     pub name: String,
 }
 
+/// A record in a question, for the person who decides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecretApprovalView {
-    pub id: ApprovalUuid,
-    pub document_id: DocumentUuid,
-    pub title: Option<String>,
-    pub space: Option<SpaceName>,
-    pub key: String,
-    #[serde(default)]
-    pub file_id: Option<FileUuid>,
-    pub issuer: StoredOidcIssuer,
-    pub client_id: String,
-    pub connection_id: ConnectionId,
+pub struct QuestionRecordView {
+    pub id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
+    pub sensitive: bool,
+    pub asked: RecordLevel,
+    /// Who else can see it.
+    pub access: DocumentAccessSummary,
+}
+
+/// What an assistant asked for, at `/a/{id}`. Without open records, somebody answered it or its time is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionView {
+    pub id: QuestionUuid,
     pub agent_id: AgentId,
-    #[serde(default)]
-    pub access_agent_id: Option<AgentId>,
-    #[serde(default)]
-    pub default_name: Option<String>,
-    #[serde(default)]
-    pub custom_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: String,
+    /// The name that the app gave itself. Only a hint.
     pub reported_name: Option<String>,
-    pub field_id: SecretFieldId,
-    pub can_remember: bool,
-    pub decision: ApprovalDecision,
-    pub requested_at: Timestamp,
-    pub granted_at: Option<Timestamp>,
-    pub expires_at: Option<Timestamp>,
-    pub available: bool,
-    #[serde(default)]
-    pub nested: Option<bool>,
-    /// The title when the secret was saved or shared with this person, if it changed since.
-    #[serde(default)]
-    pub earlier_title: Option<String>,
+    pub client: String,
+    pub issuer: StoredOidcIssuer,
+    /// Nobody can tell this app apart from others, so it gets no more than ten minutes.
+    pub unidentified: bool,
+    /// The words of the assistant.
+    pub why: Option<String>,
+    pub asked_at: Timestamp,
+    pub answer_until: Timestamp,
+    pub records: Vec<QuestionRecordView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedRecord {
+    pub id: RecordUuid,
+    pub level: RecordLevel,
+    pub time: ApprovalTime,
+}
+
+/// Every record of the question that is not listed is denied for a day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerQuestionRequest {
+    pub allow: Vec<AllowedRecord>,
+}
+
+/// The records that were allowed. One that the person or the assistant lost in the meantime is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerQuestionResponse {
+    pub allowed: Vec<RecordUuid>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentApprovalsQuery {
+    pub limit: Option<u32>,
+}
+
+/// What a person allowed or denied an assistant for one record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentApprovalView {
+    pub record_id: RecordUuid,
+    pub kind: RecordKind,
+    pub title: String,
+    pub space: SpaceName,
+    pub sensitive: bool,
+    /// What it asked for if this is a denial.
+    pub level: RecordLevel,
+    /// Missing if the approval lasts until the person ends it. After a denial, the assistant can ask again then.
+    pub ends_at: Option<Timestamp>,
+    pub decided_at: Timestamp,
+    pub last_read_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentApprovalsResponse {
+    pub approvals: Vec<AgentApprovalView>,
+    pub total: i64,
+    pub denied: Vec<AgentApprovalView>,
+}
+
+/// How many approvals or denials ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedApprovalsResponse {
+    pub ended: i64,
 }

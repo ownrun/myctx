@@ -120,9 +120,8 @@ impl EffectiveScopes {
         self.agent_id.as_ref()
     }
 
-    /// Readers may ask. Only an approved, audited request returns a field.
-    /// Preserve access by ID for vault-only clients.
-    pub fn can_request_secrets(&self) -> bool {
+    /// Whoever may read one kind of record can ask for a record of that kind.
+    pub fn can_ask(&self) -> bool {
         self.has(AuthScope::ContextRead) || self.has(AuthScope::VaultRead)
     }
 

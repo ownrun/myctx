@@ -124,7 +124,6 @@ impl MultipartUploadStatus {
 #[strum(serialize_all = "lowercase")]
 pub enum FileLinkKind {
     Download,
-    Secret,
     Upload,
 }
 

@@ -51,25 +51,9 @@ fn circle_access_and_approval_enums_roundtrip() -> anyhow::Result<()> {
     assert_eq!(CircleAccess::parse_case_insensitive("owner"), None);
     assert!("owner".parse::<CircleAccess>().is_err());
 
-    assert_enum_roundtrip(ApprovalDecision::VARIANTS)?;
-    assert!(ApprovalDecision::Pending.is_pending());
-    assert!(!ApprovalDecision::Once.is_pending());
-    assert!(!ApprovalDecision::Always.is_pending());
-    assert!(" pending ".parse::<ApprovalDecision>().is_err());
-    assert!("denied".parse::<ApprovalDecision>().is_err());
-
-    assert_enum_roundtrip(ApprovalAction::VARIANTS)?;
-    assert_eq!(
-        ApprovalAction::parse_exact("once"),
-        Some(ApprovalAction::Once)
-    );
-    assert_eq!(
-        ApprovalAction::parse_exact("revoke_connection"),
-        Some(ApprovalAction::RevokeConnection)
-    );
-    assert_eq!(ApprovalAction::parse_exact(" once "), None);
-    assert_eq!(ApprovalAction::parse_exact("ONCE"), None);
-    assert_eq!(ApprovalAction::parse_exact("allow"), None);
+    assert_enum_roundtrip(ApprovalTime::VARIANTS)?;
+    assert_enum_roundtrip(AskStatus::VARIANTS)?;
+    assert!("always".parse::<ApprovalTime>().is_err());
     Ok(())
 }
 
@@ -132,7 +116,7 @@ fn circle_name_and_space_name_cover_all_variants() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn agent_name_digest_ids_and_secret_keys_enforce_rules() -> Result<(), ValidationError> {
+fn agent_name_and_id_enforce_rules() -> Result<(), ValidationError> {
     let name = AgentName::try_new("  Research Assistant  ")?;
     assert_eq!(name.as_str(), "Research Assistant");
     assert_eq!(AgentName::try_new("  \t "), Err(AgentNameError::Empty));
@@ -150,30 +134,8 @@ fn agent_name_digest_ids_and_secret_keys_enforce_rules() -> Result<(), Validatio
 
     let digest = "0123456789abcdef".repeat(4);
     assert_eq!(AgentId::try_new(&digest)?.as_str(), digest);
-    assert_eq!(SecretFieldId::try_new(&digest)?.as_str(), digest);
-    assert_eq!(ConnectionId::try_new(&digest)?.as_str(), digest);
     assert!(AgentId::try_new("not-a-digest").is_err());
-    assert!(SecretFieldId::try_new("A".repeat(64)).is_err());
-    assert!(ConnectionId::try_new("0".repeat(63)).is_err());
-
-    let key = "名".repeat(SecretFieldKey::MAX_CHARS);
-    assert_eq!(SecretFieldKey::try_new(&key)?.as_str(), key);
-    assert_ne!(
-        SecretFieldKey::try_new(" pin ")?,
-        SecretFieldKey::try_new("pin")?
-    );
-    assert_eq!(
-        SecretFieldKey::try_new("  "),
-        Err(SecretFieldKeyError::Empty)
-    );
-    assert_eq!(
-        SecretFieldKey::try_new(format!("{key} ")),
-        Err(SecretFieldKeyError::TooLong)
-    );
-    assert_eq!(
-        SecretFieldKey::try_new("pin\n"),
-        Err(SecretFieldKeyError::ControlCharacters)
-    );
+    assert!(AgentId::try_new("A".repeat(64)).is_err());
     Ok(())
 }
 

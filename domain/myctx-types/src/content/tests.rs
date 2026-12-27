@@ -1,6 +1,5 @@
 use super::*;
 use crate::error::ValidationError;
-use crate::ids::FileUuid;
 use crate::macros::assert_enum_roundtrip;
 
 #[test]
@@ -305,69 +304,5 @@ fn tag_limits_apply_before_normalization() -> Result<(), ValidationError> {
         Err(ValidationError::TooManyTags { max_count: 3 })
     );
     assert!(Tag::normalize_list(&["bad\ntag".into()], 1).is_err());
-    Ok(())
-}
-
-#[test]
-fn search_match_and_secret_file_ref_roundtrip() -> anyhow::Result<()> {
-    let file_id = FileUuid::now_v7();
-    let samples = vec![
-        SearchMatch::SecretField {
-            key: "policy_pin".to_string(),
-        },
-        SearchMatch::SecretFile {
-            file_id,
-            filename: "id-card.pdf".to_string(),
-            page: PageNumber::try_new(2).ok(),
-        },
-        SearchMatch::File {
-            file_id,
-            filename: "policy.pdf".to_string(),
-            page: None,
-            excerpt: Some("Coverage until 2027".to_string()),
-        },
-    ];
-
-    assert!(samples[0].is_secret_field());
-    assert_eq!(samples[0].file_id(), None);
-    assert_eq!(samples[0].filename(), None);
-    assert_eq!(samples[0].page(), None);
-    assert_eq!(samples[0].label(), "Secret field: policy_pin");
-    assert_eq!(samples[0].unique_key(), "key:policy_pin");
-
-    assert_eq!(samples[1].file_id(), Some(file_id));
-    assert_eq!(samples[1].filename(), Some("id-card.pdf"));
-    assert_eq!(samples[1].page(), PageNumber::try_new(2).ok());
-    assert_eq!(samples[1].excerpt(), None);
-    assert_eq!(samples[1].label(), "Secret file: id-card.pdf (page 2)");
-    assert_eq!(samples[1].unique_key(), format!("sfile:{file_id}:2"));
-
-    assert_eq!(samples[2].file_id(), Some(file_id));
-    assert_eq!(samples[2].filename(), Some("policy.pdf"));
-    assert_eq!(samples[2].page(), None);
-    assert_eq!(samples[2].excerpt(), Some("Coverage until 2027"));
-    assert_eq!(samples[2].label(), "File: policy.pdf");
-    assert_eq!(samples[2].unique_key(), format!("file:{file_id}"));
-
-    let json = serde_json::to_string(&samples)?;
-    let back: Vec<SearchMatch> = serde_json::from_str(&json)?;
-    assert_eq!(back, samples);
-
-    let file_ref = SecretFileRef {
-        file_id,
-        filename: "passport.pdf".to_string(),
-    };
-    let file_json = serde_json::to_value(&file_ref)?;
-    assert_eq!(
-        file_json,
-        serde_json::json!({
-            "file_id": file_id,
-            "filename": "passport.pdf",
-        })
-    );
-    assert_eq!(
-        serde_json::from_value::<SecretFileRef>(file_json)?,
-        file_ref
-    );
     Ok(())
 }

@@ -1,8 +1,9 @@
 use jiff::Timestamp;
 pub use myctx_types::{AclRole, CircleAccess};
-use myctx_types::{AuditReason, CircleName, DocumentUuid, ShortDescription, SpaceName, Username};
+use myctx_types::{AuditReason, CircleName, RecordUuid, ShortDescription, SpaceName, Username};
 use serde::{Deserialize, Serialize};
 
+use crate::content::RecordRef;
 use crate::{
     DocumentCircleView, DocumentMemberView, deserialize_opt_blank_as_none,
     deserialize_opt_query_bool,
@@ -39,6 +40,7 @@ pub struct CircleView {
     pub auto_co_own: bool,
     pub my_role: AclRole,
     pub document_count: i64,
+    pub file_count: i64,
     pub members: Vec<CircleMemberView>,
     pub created_at: Timestamp,
     pub archived_at: Option<Timestamp>,
@@ -78,7 +80,7 @@ pub struct OptionalReasonRequest {
 #[serde(deny_unknown_fields)]
 pub struct RestoreCircleRequest {
     #[serde(default)]
-    pub confirm_share_secret: Option<bool>,
+    pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -89,7 +91,7 @@ pub struct InviteCircleMemberRequest {
     pub member: Username,
     pub role: AclRole,
     #[serde(default)]
-    pub confirm_share_secret: Option<bool>,
+    pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -106,6 +108,7 @@ pub struct SetRoleRequest {
 pub struct RemoveCircleMemberResponse {
     pub removed: bool,
     pub detached_document_count: i64,
+    pub detached_file_count: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circle: Option<CircleView>,
 }
@@ -116,7 +119,7 @@ pub struct AddDocumentMemberRequest {
     pub member: Username,
     pub role: AclRole,
     #[serde(default)]
-    pub confirm_share_secret: Option<bool>,
+    pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -128,7 +131,7 @@ pub struct LinkDocumentCircleRequest {
     #[serde(default)]
     pub access: Option<CircleAccess>,
     #[serde(default)]
-    pub confirm_share_secret: Option<bool>,
+    pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
@@ -143,31 +146,42 @@ pub struct SetCircleAccessRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentAclMutationResponse {
-    pub document_id: DocumentUuid,
+    pub record_id: RecordUuid,
+    /// Missing once the caller lost the record.
+    pub revision: Option<i32>,
     pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,
-    pub has_secret: bool,
+    pub sensitive: bool,
+    /// Attached files that the caller may share and the new person or circle cannot see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_not_shared: Vec<RecordRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveDocumentSpaceRequest {
     pub space: SpaceName,
+    /// Attached files that move with the document.
     #[serde(default)]
-    pub confirm_share_secret: Option<bool>,
+    pub also: Vec<RecordUuid>,
+    #[serde(default)]
+    pub confirm_share_sensitive: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
     pub reason: Option<AuditReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveDocumentSpaceResponse {
-    pub document_id: DocumentUuid,
+    pub record_id: RecordUuid,
     pub space: SpaceName,
-    pub version: i32,
+    pub revision: i32,
     pub updated_at: Timestamp,
     pub my_access: Option<AclRole>,
     pub members: Vec<DocumentMemberView>,
     pub circles: Vec<DocumentCircleView>,
-    pub has_secret: bool,
+    pub sensitive: bool,
+    /// Attached files that the caller may share and the new person or circle cannot see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_not_shared: Vec<RecordRef>,
 }
