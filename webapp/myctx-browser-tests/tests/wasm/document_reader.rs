@@ -539,6 +539,34 @@ async fn document_editor_enforces_local_draft_version_and_user_scope_and_normali
     page.close().await
 }
 
+#[tokio::test]
+async fn done_during_an_automatic_save_closes_the_editor_after_it() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let doc_id = RecordUuid::now_v7();
+    let fixture = setup_policy_notes_editor(&page, doc_id, false).await?;
+
+    page.goto(&env.url(&format!("/?document={doc_id}"))).await?;
+    page.get_by_role("button", Some(NameMatch::exact("Edit")))
+        .click()
+        .await?;
+    // The server does not answer the save before this is dropped.
+    let no_answer = fixture.server_doc.lock().await;
+    page.get_by_label("Document title")
+        .fill("Saved by itself")
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Saving...")))
+        .click()
+        .await?;
+    drop(no_answer);
+
+    page.get_by_role("heading", Some(NameMatch::exact("Saved by itself")))
+        .wait_for()
+        .await?;
+    assert_eq!(fixture.patches.lock().await.len(), 1);
+    page.close().await
+}
+
 /// Answers like the server: a long text in parts, and a change only for the current revision.
 async fn one_document(
     server: Arc<Mutex<ContentDocumentDetailResponse>>,
