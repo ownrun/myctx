@@ -1,18 +1,18 @@
 # Lock in the database, and store files so that they need no lock
 
-**Accepted.** Most of the code already works like this. [Section 5](#5-what-changes) lists what does not.
+**Accepted.** The code works like this, except for [two parts](#5-what-is-left) that have open pull requests.
 
 ## 1. Context
 
 Several people, servers and commands can change the same thing at the same moment.
-The code protects them in different ways, and nothing says which one to use.
+The code protected them in different ways, and nothing said which one to use.
 
-The one that does not fit is `.maintenance.lock`, a file in every encrypted local
-store. Every upload, import and copy into such a store holds it until the database
-has saved the file, and `gc-blobs` holds it alone while it deletes. So the code for
-uploads, imports and web pages has to know how one kind of store works.
-During a clean-up, uploads wait, and fail if it takes too long.
-Plain local stores and S3 have no such lock and lose nothing.
+The one that did not fit was `.maintenance.lock`, a file in every encrypted local
+store. Every upload, import and copy into such a store held it until the database
+had saved the file, and `gc-blobs` held it alone while it deleted. So the code for
+uploads, imports and web pages had to know how one kind of store works.
+During a clean-up, uploads waited, and failed if it took too long.
+Plain local stores and S3 had no such lock and lost nothing.
 
 ## 2. Decision
 
@@ -58,8 +58,8 @@ the claim ends.
 
 ### 2.4 Key files
 
-Only `keys rewrap` replaces a file that others use. It creates `.gen-1.age.rewrap`,
-which fails if the file exists. Then it checks that the key file is still the one it
+Only `keys rewrap` replaces a file that others use. For key 1 it creates
+`.gen-1.age.rewrap`, which fails if the file exists. Then it checks that the key file is still the one it
 read, writes the new one and renames it over the old one. So the temporary file is
 the lock, and the rename ends it. S3 does the same with a condition on the write.
 
@@ -70,7 +70,7 @@ New keys and new stores need no lock. Their files are published only if none exi
 
 ## 3. Alternatives
 
-- **Keep `.maintenance.lock`.** It protects uploads from a clean-up with a very short
+- **Keep `.maintenance.lock`.** It protected uploads from a clean-up with a very short
   grace period, but only in one kind of store.
 - **Hide the lock inside the store.** The store does not know when the database has
   saved the file, so the lock would end too early to help.
@@ -83,20 +83,20 @@ New keys and new stores need no lock. Their files are published only if none exi
 
 - Uploads no longer wait for a clean-up or fail because of it.
 - `gc-blobs --allow-short-grace` is safe only while nobody uploads or copies contents.
-  That is already its rule. Encrypted local stores lose their extra protection.
+  That was already its rule. Encrypted local stores lost their extra protection.
 - Two clean-ups can run at once. The second finds some contents already gone.
 - An existing `.maintenance.lock` stays and does nothing, so going back to an older
   version works. That version does not open a store that was created without the file,
   until someone adds an empty one.
 - Backups still must not run during maintenance. No lock ever covered that.
 
-## 5. What changes
+## 5. What is left
 
-1. **Remove `.maintenance.lock`** from uploads, imports, `migrate-blobs`, `rotate-gen`,
-   `gc-blobs`, `keys`, `doctor` and `local-qualify`. Before that, add two tests: a
-   clean-up during an upload keeps the new contents, and of two `keys rewrap` at
-   once, one is refused.
-2. **Syncs** hold a connection for their lock.
+`.maintenance.lock` is gone since [#344](https://github.com/ownrun/myctx/pull/344). Its tests check
+that a clean-up during an upload keeps the new contents, and that only one of several `keys rewrap`
+at once succeeds.
+
+1. **Syncs** hold a connection for their lock.
    [#295](https://github.com/ownrun/myctx/pull/295) replaces it with a claim.
-3. **The order of locks for files** comes with the entries in
+2. **The order of locks for files** comes with the entries in
    [#318](https://github.com/ownrun/myctx/pull/318), with tests in which two people change the same file.
