@@ -3,7 +3,7 @@ use myctx_wire::content::{
     ContentDocumentVersionsResponse, ContentVersionSummary, VersionMutationRequest,
 };
 
-use super::{AFTER_DELETING, FilePage};
+use super::FilePage;
 use crate::api::build_file_download_url;
 use crate::components::Loaded;
 use crate::ui::{
@@ -54,6 +54,8 @@ pub(super) fn VersionsSection(
                     deleted.track();
                     file.api.get_value().document_versions(current.get().0)
                 }
+                // The person lost the file, so the whole page says so.
+                on_missing=file.reload
                 on_auth_err=file.on_auth_err
                 show=move |history: ContentDocumentVersionsResponse| {
                     let latest = history.current_version;
@@ -76,7 +78,7 @@ pub(super) fn VersionsSection(
             <ConfirmModal
                 spec=ConfirmDialogSpec {
                     title: format!("Delete version {version}?"),
-                    body: format!("Only this version goes to the trash. {AFTER_DELETING}"),
+                    body: "Only this version goes to the trash. An owner can restore it from there until its days are over. Backups keep a copy until they expire, and people or assistants may have copied it. A password that leaked must still be changed.".to_string(),
                     confirm_label: "Delete version".to_string(),
                     danger: true,
                 }

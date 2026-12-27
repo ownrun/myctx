@@ -38,6 +38,9 @@ pub fn Loaded<T, V>(
     /// The title to show if the server does not find it.
     #[prop(optional)]
     missing: &'static str,
+    /// The server does not find it.
+    #[prop(optional)]
+    on_missing: Option<Callback<()>>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView
 where
@@ -50,10 +53,15 @@ where
         load().into_future()
     });
     Effect::new(move || {
-        if let Some(Err(err)) = loaded.get()
-            && err.requires_auth_redirect()
-        {
+        let Some(Err(err)) = loaded.get() else {
+            return;
+        };
+        if err.requires_auth_redirect() {
             let _ = on_auth_err.try_run(err);
+        } else if err.status == 404
+            && let Some(on_missing) = on_missing
+        {
+            let _ = on_missing.try_run(());
         }
     });
     move || match loaded.get() {

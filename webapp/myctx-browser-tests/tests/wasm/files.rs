@@ -9,14 +9,15 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{FilePayload, NameMatch, Page, RouteAction, RouteRequest, WasmTestEnv};
 use myctx_types::{
-    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, VersionUuid,
+    AclRole, PageNumber, RecordPrefix, RecordUuid, SpaceName, StoreName, UploadUuid, Username,
+    VersionUuid,
 };
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
-    ContentOverviewResponse, FileListEntry, FilesResponse, MultipartInitRequest,
+    CannotSee, ContentOverviewResponse, FileListEntry, FilesResponse, MultipartInitRequest,
     MultipartInitResponse, MultipartPartResponse,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 #[tokio::test]
 async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_and_2_step_dropzone_upload_flow()
@@ -667,5 +668,83 @@ async fn the_list_narrows_to_a_prefix_and_to_kinds_of_files() -> Result<()> {
     // The other filters stay.
     let last = asked.lock().await.last().cloned().unwrap_or_default();
     assert_eq!(last, "space=household&prefix=House%2FLease&archived=1");
+    page.close().await
+}
+
+#[tokio::test]
+async fn a_file_for_a_sensitive_document_starts_sensitive_and_leaving_does_not_stop_its_upload()
+-> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let document = RecordUuid::now_v7();
+    sign_in(&page, false).await?;
+    let mut passports = document_summary(document, "alice", "Passports")?;
+    passports.sensitive = true;
+    let mut documents = empty_documents_response();
+    documents.documents = vec![passports];
+    page.route_json("**/api/content/{documents,search}*", documents)
+        .await?;
+    let mut done = uploaded_file(
+        RecordUuid::now_v7(),
+        Some(document),
+        "scan.txt",
+        "text/plain",
+        4,
+    )?;
+    done.cannot_see = Some(CannotSee {
+        members: vec![Username::try_new("bob")?],
+        circles: Vec::new(),
+    });
+    let release = Arc::new(Notify::new());
+    let posted: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let (gate, posts) = (Arc::clone(&release), Arc::clone(&posted));
+    page.route("**/api/content/files*", move |req| {
+        let (gate, posts, done) = (Arc::clone(&gate), Arc::clone(&posts), done.clone());
+        async move {
+            if req.method != "POST" {
+                return RouteAction::json(empty_files_response());
+            }
+            posts.lock().await.push(req.query_param("sensitive"));
+            gate.notified().await;
+            RouteAction::json_status(201, done)
+        }
+    })
+    .await?;
+
+    page.goto(&env.url("/?tab=files&prefix=Travel")).await?;
+    choose_file(&page, "scan.txt", "scan").await?;
+    page.get_by_role("tab", Some(NameMatch::exact("Attach to document")))
+        .click()
+        .await?;
+    page.get_by_role("option", Some(NameMatch::contains("Passports")))
+        .click()
+        .await?;
+    page.get_by_role("button", Some(NameMatch::exact("Attach sensitive file")))
+        .click()
+        .await?;
+    page.get_by_text("Uploading... Cancelling may not undo a committed write.")
+        .wait_for()
+        .await?;
+
+    // The person learns that the upload still runs. Another filter does not stop it.
+    page.get_by_role("button", Some(NameMatch::exact("Trash")))
+        .click()
+        .await?;
+    page.get_by_text("before leaving this page.")
+        .wait_for()
+        .await?;
+    assert!(page.url().await?.contains("tab=files"));
+    page.get_by_role("button", Some(NameMatch::exact("Clear all")))
+        .first()
+        .click()
+        .await?;
+    page.wait_for_url(|url| url.query() == Some("tab=files"))
+        .await?;
+    release.notify_one();
+    page.get_by_role("dialog", Some(NameMatch::exact("Share scan.txt too?")))
+        .get_by_text("not this sensitive file")
+        .wait_for()
+        .await?;
+    assert_eq!(*posted.lock().await, [Some("true".to_string())]);
     page.close().await
 }

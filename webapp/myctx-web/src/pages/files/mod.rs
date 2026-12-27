@@ -45,6 +45,7 @@ pub fn FilesView(
     spaces: Signal<Vec<SpaceName>>,
     on_update_route: Callback<(ConsoleRoute, bool)>,
     on_navigate: Callback<ConsoleRoute>,
+    on_unsaved: Callback<bool>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -205,7 +206,7 @@ pub fn FilesView(
         user_id,
         Signal::stored(true),
         uploads,
-        Callback::new(|_| ()),
+        on_unsaved,
         Callback::new(move |()| {
             fetch_page(None, false);
             if let Some(known) = known_prefixes {

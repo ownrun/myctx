@@ -148,11 +148,12 @@ pub(super) fn SignedInRouteView(
         ConsoleRoute::Settings(s) => s,
         _ => SettingsRoute::account(),
     });
+    // Only for filters of a list. They keep the page, so an upload there goes on.
     let update_route_cb = Callback::new(move |(next, replace): (ConsoleRoute, bool)| {
         if replace {
-            state.replace_route(next);
+            state.replace_with(next);
         } else {
-            state.navigate(next);
+            state.go_to(next);
         }
     });
     let app_on_flash = Callback::new(move |msg: FlashMessage| state.show_flash_message(msg));
@@ -310,6 +311,7 @@ pub(super) fn SignedInRouteView(
                         spaces=allowed_spaces
                         on_update_route=update_route_cb
                         on_navigate
+                        on_unsaved=app_on_unsaved
                         on_flash=app_on_flash
                         on_auth_err=move |err| state.handle_auth_error(err)
                     />

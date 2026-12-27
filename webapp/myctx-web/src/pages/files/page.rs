@@ -9,8 +9,7 @@ use leptos::task::spawn_local;
 use myctx_types::{RecordKind, RecordUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{
-    ContentDocumentDetailResponse, ContentDocumentMutationRequest, DeleteRecordRequest,
-    DocumentDetailQuery,
+    ContentDocumentDetailResponse, ContentDocumentMutationRequest, DocumentDetailQuery,
 };
 use wasm_bindgen::JsCast;
 
@@ -24,13 +23,12 @@ use crate::pages::documents::access::AccessPanel;
 use crate::pages::documents::attachments::{
     ReplaceTarget, UploadController, UploadStagingAndProgress,
 };
+use crate::pages::documents::delete::{DeleteRecordDialog, RecordToDelete};
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, CopyButton, CopyFeedback, FilePreviewModal,
-    GenCounter, IconName, PreviewTarget, date_text, format_bytes, format_place,
+    AliveGuard, CopyButton, CopyFeedback, FilePreviewModal, GenCounter, IconName, PreviewTarget,
+    date_text, format_bytes, format_place,
 };
-
-const AFTER_DELETING: &str = "An owner can restore it from there until its days are over. Backups keep a copy until they expire, and people or assistants may have copied it. A password that leaked must still be changed.";
 
 /// The open file, and how its page changes it.
 #[derive(Clone, Copy)]
@@ -211,7 +209,15 @@ fn FileDetails(
     let record = file.record;
     let id = record.with_untracked(|record| record.id);
     let editing = RwSignal::new(false);
-    let deleting = RwSignal::new(false);
+    let deleting = RwSignal::new(Option::<RecordToDelete>::None);
+    let (details_changed, uploading) = (RwSignal::new(false), RwSignal::new(false));
+    Effect::new(move || {
+        let _ = on_unsaved.try_run(details_changed.get() || uploading.get());
+    });
+    on_cleanup(move || {
+        let _ = on_unsaved.try_run(false);
+    });
+    let blocked = Signal::derive(move || file.busy.get() || editing.get() || uploading.get());
     let preview = RwSignal::new(Option::<PreviewTarget>::None);
     let can_change = Memo::new(move |_| file.can_change());
     let is_owner = Memo::new(move |_| record.with(|record| record.my_access.is_owner()));
@@ -231,7 +237,9 @@ fn FileDetails(
         user_id,
         can_change.into(),
         uploads,
-        Callback::new(|_| ()),
+        Callback::new(move |busy| {
+            let _ = uploading.try_set(busy);
+        }),
         file.reload,
         file.on_flash,
         file.on_auth_err,
@@ -295,20 +303,6 @@ fn FileDetails(
             move |_| file.reload.run(()),
         );
     };
-    let delete = Callback::new(move |()| {
-        let req = DeleteRecordRequest {
-            expected_revision: record.with_untracked(|record| record.revision),
-            also: Vec::new(),
-            reason: None,
-        };
-        file.run(
-            move |api| api.delete_record(id, &req),
-            "Moved the file to the trash.",
-            move |_| {
-                let _ = file.on_navigate.try_run(ConsoleRoute::files_all());
-            },
-        );
-    });
     let shown = Memo::new(move |_| {
         record
             .with(|record| record.contents.clone())
@@ -389,20 +383,32 @@ fn FileDetails(
                     <Show
                         when=move || archived.get()
                         fallback=move || view! {
-                            <button type="button" class="btn" disabled=move || file.busy.get() on:click=archive>
+                            <button type="button" class="btn" disabled=move || blocked.get() on:click=archive>
                                 "Archive"
                             </button>
                         }
                     >
-                        <button type="button" class="btn" disabled=move || file.busy.get() on:click=restore>
+                        <button type="button" class="btn" disabled=move || blocked.get() on:click=restore>
                             "Restore"
                         </button>
                     </Show>
                     <button
                         type="button"
                         class="btn btn-danger"
-                        disabled=move || file.busy.get()
-                        on:click=move |_| deleting.set(true)
+                        disabled=move || blocked.get()
+                        on:click=move |_| {
+                            deleting.set(Some(record.with_untracked(|record| RecordToDelete {
+                                id,
+                                kind: RecordKind::File,
+                                title: record.title.clone(),
+                                revision: record.revision,
+                                on_documents: record
+                                    .attached_to
+                                    .iter()
+                                    .map(|document| document.title.clone())
+                                    .collect(),
+                            })));
+                        }
                     >
                         "Delete"
                     </button>
@@ -417,7 +423,9 @@ fn FileDetails(
             >
                 <DetailsForm
                     file
-                    on_unsaved
+                    on_unsaved=Callback::new(move |changed| {
+                        let _ = details_changed.try_set(changed);
+                    })
                     on_close=Callback::new(move |()| editing.set(false))
                 />
             </Show>
@@ -460,21 +468,16 @@ fn FileDetails(
                 on_auth_err=file.on_auth_err
             />
         })}
-        {move || deleting.get().then(|| view! {
-            <ConfirmModal
-                spec=ConfirmDialogSpec {
-                    title: record.with_untracked(|record| format!("Delete {}?", record.title)),
-                    body: format!(
-                        "It goes to the trash with all versions, and the documents that it is on lose it. {AFTER_DELETING}"
-                    ),
-                    confirm_label: "Delete".to_string(),
-                    danger: true,
-                }
-                busy=file.busy.into()
-                on_confirm=delete
-                on_cancel=Callback::new(move |()| deleting.set(false))
-            />
-        })}
+        <DeleteRecordDialog
+            api_store=file.api
+            deleting
+            on_deleted=Callback::new(move |()| {
+                let _ = file.on_navigate.try_run(ConsoleRoute::files_all());
+            })
+            on_reload=file.reload
+            on_flash=file.on_flash
+            on_auth_err=file.on_auth_err
+        />
     }
 }
 

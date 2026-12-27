@@ -417,7 +417,7 @@ async fn file_on_its_own(env: &TestServer) -> Result<()> {
         .get_by_role("button", Some(NameMatch::exact("Delete")))
         .click()
         .await?;
-    page.get_by_text("Moved the file to the trash.")
+    page.get_by_text("You can restore it until")
         .wait_for()
         .await?;
     web.get_status(&format!("/api/content/records/{id}"), StatusCode::NOT_FOUND)

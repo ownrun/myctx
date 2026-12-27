@@ -19,7 +19,7 @@ use myctx_wire::content::{
     DeleteDocumentLinkResponse, DeleteRecordResponse, PreviewKind, VersionContentsView,
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 /// The server with one file. It keeps each change that the page sends.
 struct Server {
@@ -502,7 +502,7 @@ async fn an_owner_archives_restores_and_deletes() -> Result<()> {
 
     page.get_by_role("button", button("Delete")).click().await?;
     let dialog = page.get_by_role("dialog", None);
-    page.get_by_text("Delete lease.pdf?").wait_for().await?;
+    page.get_by_text("Delete \"lease.pdf\"?").wait_for().await?;
     page.screenshots("file-delete").await?;
     dialog
         .get_by_role("button", button("Delete"))
@@ -567,6 +567,90 @@ async fn somebody_who_only_reads_sees_no_change_no_hidden_document_and_no_count(
     })
     .await?;
     page.reload().await?;
+    page.get_by_text("This file does not exist, or you have no access to it.")
+        .wait_for()
+        .await?;
+    assert_eq!(page.get_by_text("lease.pdf").count().await?, 0);
+    page.close().await
+}
+
+#[tokio::test]
+async fn leaving_the_page_does_not_stop_a_running_replacement() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let server = open(&page, lease()?).await?;
+    let id = server.lock().await.file.id;
+    let release = Arc::new(Notify::new());
+    let gate = Arc::clone(&release);
+    page.route("**/api/content/files*", move |req| {
+        let gate = Arc::clone(&gate);
+        async move {
+            if req.method == "GET" {
+                return RouteAction::json(empty_files_response());
+            }
+            gate.notified().await;
+            RouteAction::from_result(
+                uploaded_file(id, None, "lease.pdf", "application/pdf", 3)
+                    .map(|file| RouteAction::json_status(201, file)),
+            )
+        }
+    })
+    .await?;
+    page.get_by_role("button", button("Replace"))
+        .wait_for()
+        .await?;
+    page.get_by_label("Choose the new contents")
+        .set_input_files(&[FilePayload::new(
+            "scan.pdf",
+            "application/pdf",
+            b"new".to_vec(),
+        )])
+        .await?;
+    page.get_by_role("button", button("Replace file"))
+        .click()
+        .await?;
+    page.get_by_text("Uploading... Cancelling may not undo a committed write.")
+        .wait_for()
+        .await?;
+    assert!(
+        page.get_by_role("button", button("Delete"))
+            .is_disabled()
+            .await?
+    );
+    let trash = page.get_by_role("button", button("Trash"));
+    trash.click().await?;
+    page.get_by_text("before leaving this page.")
+        .wait_for()
+        .await?;
+    // The browser asks before it closes the tab.
+    let asks = "!window.dispatchEvent(new Event('beforeunload', {cancelable: true}))";
+    assert_eq!(page.eval_json(asks).await?, json!(true));
+
+    release.notify_one();
+    page.get_by_text("Replaced lease.pdf.").wait_for().await?;
+    assert_eq!(page.eval_json(asks).await?, json!(false));
+    trash.click().await?;
+    page.wait_for_url(|url| url.query() == Some("tab=trash"))
+        .await?;
+    page.close().await
+}
+
+/// Alice stops sharing the file while Bob has its page open.
+#[tokio::test]
+async fn versions_of_a_file_that_is_no_longer_shared_close_the_page() -> Result<()> {
+    let env = WasmTestEnv::shared().await?;
+    let page = env.new_page().await?;
+    let mut file = lease()?;
+    file.my_access = AclRole::Read;
+    let id = file.id;
+    open(&page, file).await?;
+    let versions = page.get_by_role("link", button("Versions"));
+    versions.wait_for().await?;
+    page.route(format!("**/api/content/records/{id}*"), |_| async {
+        RouteAction::json_status(404, api_error("Document not found."))
+    })
+    .await?;
+    versions.click().await?;
     page.get_by_text("This file does not exist, or you have no access to it.")
         .wait_for()
         .await?;

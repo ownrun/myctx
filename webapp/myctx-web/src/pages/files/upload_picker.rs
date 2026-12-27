@@ -24,6 +24,7 @@ pub(super) struct AttachDocument {
     pub id: RecordUuid,
     title: String,
     pub place: Place,
+    sensitive: bool,
 }
 
 /// Chooses a file, its name and its place. `upload` then sends it.
@@ -117,6 +118,10 @@ impl UploadPickerState {
 
     fn choose_document(self, document: Option<AttachDocument>) {
         self.upload.place.reset(document.as_ref().map(|d| &d.place));
+        // As on the page of the document. The person can still untick it.
+        if document.as_ref().is_some_and(|d| d.sensitive) {
+            self.set_upload_sensitive.set(true);
+        }
         self.attach_to.set(document);
     }
 
@@ -216,12 +221,15 @@ impl UploadPickerState {
         let Some(file) = self.pending_file.try_get_value().flatten() else {
             return;
         };
+        let sensitive = self.upload_sensitive.get_untracked();
+        // The offer to share the file names it as sensitive.
+        self.upload.set_choice_sensitive.set(sensitive);
         let target = UploadTarget::New {
             filename: Some(filename),
             space: place.space,
             prefix: place.prefix,
             attach_to: self.attach_to.get_untracked().map(|document| document.id),
-            sensitive: self.upload_sensitive.get_untracked(),
+            sensitive,
         };
         self.set_picking_upload.set(false);
         self.clear_staged();
@@ -425,6 +433,7 @@ pub(super) fn FilesUploadPicker(
                                                                     space: doc.space,
                                                                     prefix: doc.prefix,
                                                                 },
+                                                                sensitive: doc.sensitive,
                                                             }));
                                                         }
                                                     })

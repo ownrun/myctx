@@ -623,6 +623,12 @@ impl AppState {
             );
             return false;
         }
+        self.go_to(next);
+        true
+    }
+
+    /// Without asking about unsaved edits.
+    pub(super) fn go_to(self, next: ConsoleRoute) {
         let prev = self.route.get_untracked();
         if !prev.is_settings_rail_route() && next.is_settings_rail_route() {
             self.settings_return_route.set_value(prev);
@@ -637,7 +643,6 @@ impl AppState {
         self.history_idx.set_value(next_idx);
         push_browser_route_indexed(&next, next_idx);
         self.set_route.set(next);
-        true
     }
 
     pub(super) fn navigate(self, next: ConsoleRoute) {
@@ -648,6 +653,11 @@ impl AppState {
         if self.editor_unsaved.get_untracked() {
             return;
         }
+        self.replace_with(next);
+    }
+
+    /// Without asking about unsaved edits.
+    pub(super) fn replace_with(self, next: ConsoleRoute) {
         let _ = self.nav_gen.next_token();
         self.set_mobile_drawer_open.set(false);
         replace_browser_route_indexed(&next, self.history_idx.get_value());
