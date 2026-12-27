@@ -91,6 +91,21 @@ BEGIN
     END;
   END LOOP;
 
+  -- An assistant that may not add anything hears so, because there is no record yet that it could ask for.
+  FOR attempt IN SELECT * FROM (VALUES
+    (true, 'edit', 'assistant_cannot_add'), (false, 'read', 'assistant_cannot_add'), (false, 'edit', 'added')
+  ) c (limited, level, expected) LOOP
+    RESET ROLE;
+    UPDATE context.agents SET selected_only = attempt.limited, documents_level = attempt.level WHERE agent_id = aid;
+    SET LOCAL ROLE myctx_user;
+    BEGIN
+      PERFORM context.add_record('document', 'w_mom', 'New');
+      RAISE EXCEPTION USING ERRCODE = 'UNDO0', DETAIL = 'added';
+    EXCEPTION WHEN insufficient_privilege OR SQLSTATE 'UNDO0' THEN GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+    END;
+    IF got <> attempt.expected THEN problems := problems || format(E'\nadd by an assistant %s: %s', attempt, got); END IF;
+  END LOOP;
+
   -- A change of tags or dates makes a version and keeps the chunks. A new text drops them.
   RESET ROLE;
   PERFORM set_config('myctx.agent_id', '', true), set_config('myctx.scopes', 'console:full', true);

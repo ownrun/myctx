@@ -399,10 +399,15 @@ BEGIN
       RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
     END IF;
   END IF;
+  -- An assistant limited to a selection can only add files to a document in it.
+  IF context.is_assistant() AND (
+    context.my_level(p_kind) < 3 OR p_attach_to IS NULL AND NOT context.agent_allows_circle(NULL::text)
+  ) THEN
+    RAISE EXCEPTION 'permission denied: this assistant cannot add a %', p_kind
+      USING ERRCODE = '42501', DETAIL = 'assistant_cannot_add';
+  END IF;
   IF NOT coalesce(
     context.my_level(p_kind) >= 3
-    -- An assistant limited to a selection can only add files to a document in it.
-    AND (p_attach_to IS NOT NULL OR context.agent_allows_circle(NULL::text))
     AND (p_space = context.acting_user() OR context.my_circle_access(p_space) >= 2 AND context.agent_allows_circle(p_space))
     AND (NOT p_sensitive OR NOT context.is_assistant() OR doc.sensitive), false)
   THEN

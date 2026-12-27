@@ -327,6 +327,12 @@ impl AppError {
                             )
                         } else if detail == "person_required" {
                             Self::person_required()
+                        } else if detail == "assistant_cannot_add" {
+                            // There is no record yet that it could ask for.
+                            Self::tool(
+                                ErrorCode::WriteAccessDenied,
+                                "The person does not let this assistant add records here, and an approval cannot allow it. They can change this in the console, on the page of the assistant.",
+                            )
                         } else if detail == "sharing_scope_required" {
                             Self::insufficient_scope(&[AuthScope::SharingWrite])
                         } else {
@@ -396,7 +402,7 @@ impl AppError {
                             constraint,
                             "record_versions_number" | "record_versions_current"
                         ) {
-                            Self::Conflict(REPLACED.to_string())
+                            Self::tool(ErrorCode::VersionConflict, REPLACED)
                         } else if constraint == "uq_mcp_blob_uploads_cap_hash" {
                             Self::Conflict(
                                 "An active upload session already exists for this upload link."
@@ -444,7 +450,7 @@ impl AppError {
                             ErrorCode::InvalidInput,
                             "Circle name conflicts with an existing user.",
                         ),
-                        "version_replaced" => Self::Conflict(REPLACED.to_string()),
+                        "version_replaced" => Self::tool(ErrorCode::VersionConflict, REPLACED),
                         "record_archived" => Self::tool(
                             ErrorCode::DocumentArchived,
                             "It is archived. Restore it first.",
