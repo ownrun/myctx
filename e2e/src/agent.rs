@@ -11,19 +11,20 @@ use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 use url::Url;
 
-pub const MCP_URL: &str = "http://localhost:8090/mcp";
+pub const MCP_URL: &str = "http://localhost:18090/mcp";
 
-// The accounts of the demo, from `rauthy-external-as/bootstrap/users.json`.
-pub const DEMO: Person = Person("demo@localhost", "LocalDevUser123!");
-pub const ALEX: Person = Person("alex@localhost", "LocalDevUser123!");
-/// This person is not in the group that may use myctx.
-pub const OUTSIDER: Person = Person("outsider@localhost", "LocalDevOutsider123!");
+// The accounts are in `setup/accounts/users.json`.
+pub const ALICE: Person = Person("alice@example.com");
+pub const BOB: Person = Person("bob@example.com");
+/// Harvey is not in the group that may use myctx.
+pub const HARVEY: Person = Person("harvey@example.com");
+const PASSWORD: &str = "test-Password-123";
 
 /// Nothing listens here. The test reads the code from the address.
 const CALLBACK: &str = "http://127.0.0.1:9999/callback";
 
-/// The email address and password of an account.
-pub struct Person(&'static str, &'static str);
+/// The email address of an account.
+pub struct Person(&'static str);
 
 pub struct Agent(RunningService<RoleClient, ()>);
 
@@ -98,7 +99,7 @@ async fn fill_in_sign_in_page(page: &Url, person: Person) -> Result<String> {
         form.insert("scopes".to_owned(), scopes.split(' ').collect());
     }
     form.insert("email".to_owned(), json!(person.0));
-    form.insert("password".to_owned(), json!(person.1));
+    form.insert("password".to_owned(), json!(PASSWORD));
     form.insert("pow".to_owned(), json!(solution));
     let mut address = page.clone();
     address.set_query(None);

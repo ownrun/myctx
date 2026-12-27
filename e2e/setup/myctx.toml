@@ -1,0 +1,21 @@
+[server]
+bind_addr = "0.0.0.0:8090"
+public_base_url = "http://localhost:18090"
+
+[auth.provider]
+id = "rauthy"
+display_name = "Rauthy"
+issuer = "http://localhost:18085/auth/v1"
+internal_url = "http://rauthy:18085"
+forward_public_host = true
+client_id = "myctx-console"
+client_auth = "none"
+scopes = ["openid", "profile", "email", "groups"]
+registration = "group"
+groups_claim = "groups"
+allowed_groups = ["myctx"]
+
+[auth.external_as]
+provider = "rauthy"
+scopes_supported = ["context:read", "context:write", "vault:read", "vault:write", "sharing:write"]
+required_scopes = ["context:read", "context:write"]

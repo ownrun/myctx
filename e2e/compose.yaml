@@ -1,17 +1,80 @@
-# Changes the agent demo to run the image in MYCTX_IMAGE instead of building one.
+# What the tests run: the image in MYCTX_IMAGE as server and worker, PostgreSQL, and Rauthy to
+# sign in. The passwords and accounts are public. The ports are reachable only on this machine.
+name: myctx-e2e
+
 x-image: &image
   image: ${MYCTX_IMAGE:?Set it to the image to test}
 
 services:
-  bootstrap: *image
-
-  myctx:
-    <<: *image
-    build: !reset null
+  postgres:
+    extends:
+      file: ../examples/compose.postgres.yaml
+      service: postgres
+    environment:
+      POSTGRES_DB: context
+      POSTGRES_PASSWORD: only-for-tests-postgres-password
     volumes:
-      - ./myctx.toml:/etc/myctx/config.toml:ro
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d context"]
+      interval: 1s
+      retries: 60
+
+  bootstrap:
+    <<: *image
+    command: ["db", "bootstrap", "--host", "postgres"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_PASSWORD: only-for-tests-postgres-password
+      CONTEXT_OWNER_PASSWORD: only-for-tests-owner-password
+      MYCTX_MCP_PASSWORD: only-for-tests-server-password
 
   rauthy:
+    image: ghcr.io/sebadob/rauthy:0.38.5
+    command: ["serve", "--config-file", "/app/rauthy.toml"]
+    ports:
+      - "127.0.0.1:18085:18085"
     environment:
-      # Every test registers a new agent.
-      DYN_CLIENT_RATE_LIMIT_REG: 0s
+      BOOTSTRAP_ADMIN_PASSWORD_PLAIN: test-Admin-123
+      ENC_KEYS: test/b25seS1mb3ItdGVzdHMtb25seS1mb3ItdGVzdHMtMDA=
+      ENC_KEY_ACTIVE: test
+      HQL_SECRET_RAFT: only-for-tests-raft
+      HQL_SECRET_API: only-for-tests-api
+    volumes:
+      - ./setup/rauthy.toml:/app/rauthy.toml:ro
+      - ./setup/accounts:/app/bootstrap:ro
+      - sign_in:/app/data
+
+  myctx: &myctx
+    <<: *image
+    command: ["serve"]
+    ports:
+      - "127.0.0.1:18090:8090"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      rauthy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/myctx", "healthcheck"]
+      interval: 1s
+      retries: 60
+    environment:
+      MYCTX_DB_URL: postgresql://myctx_mcp:only-for-tests-server-password@postgres:5432/context
+    volumes:
+      - ./setup/myctx.toml:/etc/myctx/config.toml:ro
+      - files:/var/lib/myctx
+
+  worker:
+    <<: *myctx
+    command: ["worker"]
+    ports: []
+    healthcheck:
+      disable: true
+
+volumes:
+  database:
+  files:
+  sign_in:

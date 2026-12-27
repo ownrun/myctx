@@ -69,7 +69,7 @@ cargo test --locked -p myctx-database-tests -p myctx-api-tests -p myctx-files -p
 
 ### MCP end to end
 
-These tests start an image with PostgreSQL and Rauthy, sign in as an agent does and call the MCP tools. They need Docker with Compose, and the free ports 8085 and 8090.
+These tests run an image with PostgreSQL and Rauthy, as described in [compose.yaml](e2e/compose.yaml). They sign in as an agent does and call the MCP tools. They need Docker with Compose.
 
 ```sh
 docker build -f examples/integrations/docker/Dockerfile -t myctx:e2e .
@@ -123,6 +123,6 @@ AI tools and agents are welcome. They may write code and guides, and open issues
 
 Submit the workspace version bump, lockfile and a nonempty `## vX.Y.Z` section in [the changelog](CHANGELOG.md) together. CI checks the release notes and validates the versioned MCP Registry metadata before merge. After merging, wait for [CI](.github/workflows/ci.yml) on `main`, then run [Release](.github/workflows/release.yml) on that commit from GitHub Actions. Release creates the tag. Public stable releases also run [Release to the MCP registry](.github/workflows/release-mcp-registry.yml). Prereleases skip the registry and leave `latest` unchanged.
 
-[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. [Tests](tests/install/test_install.py) install each image with Docker Compose, and the last release is upgraded with each download. [More tests](e2e/tests/mcp.rs) use the amd64 image over MCP. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
+[Package](.github/workflows/package.yml) builds the production Dockerfile natively and copies the Linux downloads out of the images. [Tests](tests/install/test_install.py) install each image with Docker Compose, and the last release is upgraded with each download. [More tests](e2e/tests/) use the amd64 image over MCP. It runs for every commit on `main`, and for pull requests that change packaging files. The final CI summary identifies release bundles. If the current commit has no bundle or it expired, manually run CI on `main` first. Release uses the successful run's artifacts without rebuilding them.
 
 Restrict the GitHub `release` environment to `main`. To retry, rerun the failed jobs. A retry replaces an unfinished draft, but never a published version.

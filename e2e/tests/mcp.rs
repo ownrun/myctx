@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_e2e_tests::agent::{ALEX, Agent, DEMO, MCP_URL, OUTSIDER, Person, sign_in};
+use myctx_e2e_tests::agent::{ALICE, Agent, BOB, HARVEY, MCP_URL, Person, sign_in};
 use myctx_e2e_tests::stack::Stack;
 use reqwest::{Client, StatusCode, header};
 use rstest::{fixture, rstest};
@@ -17,9 +17,9 @@ async fn stack() -> Result<Stack> {
 async fn a_note_from_one_chat_is_found_in_another(#[future] stack: Result<Stack>) -> Result<()> {
     let _stack = stack.await?;
     let body = "After 6 pm, use the courtyard entrance.";
-    let saved = save(&Agent::connect(DEMO, &[]).await?, "Studio access", body).await?;
+    let saved = save(&Agent::connect(ALICE, &[]).await?, "Studio access", body).await?;
 
-    let agent = Agent::connect(DEMO, &[]).await?;
+    let agent = Agent::connect(ALICE, &[]).await?;
     assert_eq!(
         search(&agent, "courtyard").await?,
         std::slice::from_ref(&saved)
@@ -35,23 +35,23 @@ async fn another_person_finds_a_note_only_while_it_is_shared(
     #[future] stack: Result<Stack>,
 ) -> Result<()> {
     let _stack = stack.await?;
-    let demo = Agent::connect(DEMO, &["sharing:write"]).await?;
-    let alex = Agent::connect(ALEX, &[]).await?;
-    let id = save(&demo, "Tent", "The poles are in the attic.").await?;
+    let alice = Agent::connect(ALICE, &["sharing:write"]).await?;
+    let bob = Agent::connect(BOB, &[]).await?;
+    let id = save(&alice, "Tent", "The poles are in the attic.").await?;
     let access = async |change: Value| {
-        let mut arguments = json!({"id": id, "member": "alex", "reason": "test"});
+        let mut arguments = json!({"id": id, "member": "bob", "reason": "test"});
         arguments
             .as_object_mut()
             .context("arguments")?
             .extend(change.as_object().cloned().context("change")?);
-        demo.call("manage_document_access", arguments).await
+        alice.call("manage_document_access", arguments).await
     };
 
-    assert_eq!(search(&alex, "attic").await?, [] as [Value; 0]);
+    assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
     access(json!({"action": "add_member", "role": "read"})).await?;
-    assert_eq!(search(&alex, "attic").await?, std::slice::from_ref(&id));
+    assert_eq!(search(&bob, "attic").await?, std::slice::from_ref(&id));
     access(json!({"action": "remove_member"})).await?;
-    assert_eq!(search(&alex, "attic").await?, [] as [Value; 0]);
+    assert_eq!(search(&bob, "attic").await?, [] as [Value; 0]);
     Ok(())
 }
 
@@ -61,10 +61,10 @@ async fn an_agent_cannot_share_unless_the_person_allowed_it(
     #[future] stack: Result<Stack>,
 ) -> Result<()> {
     let _stack = stack.await?;
-    let agent = Agent::connect(DEMO, &[]).await?;
+    let agent = Agent::connect(ALICE, &[]).await?;
     let id = save(&agent, "Boat", "The key is under the bench.").await?;
     let share = json!({
-        "id": id, "action": "add_member", "member": "alex", "role": "read", "reason": "test"
+        "id": id, "action": "add_member", "member": "bob", "role": "read", "reason": "test"
     });
     let refusal = agent.call_refused("manage_document_access", share).await?;
     assert_eq!(refusal, "INSUFFICIENT_SCOPE");
@@ -77,7 +77,7 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
     #[future] stack: Result<Stack>,
 ) -> Result<()> {
     let _stack = stack.await?;
-    let agent = Agent::connect(DEMO, &["vault:read", "vault:write"]).await?;
+    let agent = Agent::connect(ALICE, &["vault:read", "vault:write"]).await?;
     let id = save(&agent, "Packing", "See the attached list.").await?;
     let contents = "Lee brings the spare lantern.";
     let link = json!({"document_id": id, "reason": "test"});
@@ -120,7 +120,7 @@ async fn an_uploaded_file_can_be_searched_and_downloaded(
 
 #[rstest]
 #[case::without_signing_in(None, StatusCode::UNAUTHORIZED)]
-#[case::with_an_account_outside_the_group(Some(OUTSIDER), StatusCode::FORBIDDEN)]
+#[case::with_an_account_outside_the_group(Some(HARVEY), StatusCode::FORBIDDEN)]
 #[tokio::test]
 async fn nobody_else_gets_in(
     #[future] stack: Result<Stack>,
@@ -142,7 +142,7 @@ async fn nobody_else_gets_in(
 
 /// Save a private note. Returns its ID.
 async fn save(agent: &Agent, title: &str, body: &str) -> Result<Value> {
-    let note = json!({"space": "demo", "title": title, "body": body, "reason": "test"});
+    let note = json!({"space": "alice", "title": title, "body": body, "reason": "test"});
     Ok(agent.call("save_document", note).await?["id"].take())
 }
 
