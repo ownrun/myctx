@@ -78,6 +78,8 @@ services:
 
   worker:
     <<: *myctx
+    # After myctx: Docker fails if two containers fill the new, empty volume at the same moment.
+    depends_on: [myctx]
     command: ["worker"]
     ports: []
     healthcheck:

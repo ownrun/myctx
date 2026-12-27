@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. The other containers now wait for `myctx`.
+
 ## v0.2.0
 
 Documents and files are now managed the same way. A file has its own readers and can be on several documents, anything can be marked as sensitive, assistants ask once for a whole task, and what you delete goes to a trash first. See [decision 0019](docs/decisions/0019-standalone-files.md).

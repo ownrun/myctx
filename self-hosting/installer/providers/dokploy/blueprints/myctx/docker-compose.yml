@@ -78,9 +78,8 @@ services:
   gc:
     image: ghcr.io/ownrun/myctx:latest
     restart: unless-stopped
-    depends_on:
-      bootstrap:
-        condition: service_completed_successfully
+    # After myctx: Docker fails if two containers fill the new, empty volume at the same moment.
+    depends_on: [myctx]
     command: ["gc", "--daily"]
     healthcheck:
       disable: true
