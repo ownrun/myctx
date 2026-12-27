@@ -4,13 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, circle_summary, content_file_view, document_summary, empty_documents_response,
-    empty_files_response, empty_overview, file_list_entry, signed_in_me, signed_in_me_builder,
-    space_summary, vault_overview,
+    empty_files_response, empty_overview, file_list_entry, record_ref, signed_in_me,
+    signed_in_me_builder, space_summary, uploaded_file,
 };
 use myctx_browser_tests::{FilePayload, NameMatch, RouteAction, WasmTestEnv};
-use myctx_types::{DocumentUuid, FileUuid, PageNumber};
+use myctx_types::{PageNumber, RecordUuid};
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::{FileStorageKind, UploadedFileView};
 use tokio::sync::Mutex;
 
 #[tokio::test]
@@ -18,9 +17,9 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f801")?;
-    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f802")?;
-    let uploaded_file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f809")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f801")?;
+    let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f802")?;
+    let uploaded_file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f809")?;
     let uploaded_count = Arc::new(AtomicUsize::new(0));
 
     let me = signed_in_me_builder()
@@ -33,7 +32,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .build()?;
     page.route_json("**/api/me", me).await?;
 
-    let mut overview = vault_overview()?;
+    let mut overview = empty_overview()?;
     overview.allowed_spaces = vec![
         myctx_types::SpaceName::try_new("alice")?,
         myctx_types::SpaceName::try_new("household")?,
@@ -62,23 +61,13 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 return RouteAction::from_result((|| -> Result<RouteAction> {
                     Ok(RouteAction::json_status(
                         201,
-                        UploadedFileView {
-                            file_id: uploaded_file_id,
-                            document_id: doc_id,
-                            space: myctx_types::SpaceName::try_new("alice")?,
-                            filename: "receipt.pdf".to_string(),
-                            description: String::new(),
-                            mime_type: "application/pdf".to_string(),
-                            size_bytes: 12,
-                            checksum: myctx_types::Sha256Hex::try_new("a".repeat(64))?,
-                            storage: FileStorageKind::Blob,
-                            external_uri: None,
-                            replaced_file_id: None,
-                            created_by: "alice".to_string(),
-                            created_at: myctx_browser_tests::fixtures::utc_ts(
-                                2026, 12, 22, 0, 0, 0,
-                            ),
-                        },
+                        uploaded_file(
+                            uploaded_file_id,
+                            None,
+                            "receipt.pdf",
+                            "application/pdf",
+                            12,
+                        )?,
                     ))
                 })());
             }
@@ -95,9 +84,8 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
                 file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
 
-                let Ok(mut entry) =
-                    file_list_entry(file, doc_id, "Home insurance 2026", "household")
-                else {
+                let attached_to = vec![record_ref(doc_id, "Home insurance 2026")];
+                let Ok(mut entry) = file_list_entry(file, "household", attached_to) else {
                     return RouteAction::Abort;
                 };
                 entry.page = PageNumber::try_new(1).ok();
@@ -114,7 +102,7 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
     doc.file_count = 1;
     let mut docs_resp = empty_documents_response();
     docs_resp.documents = vec![doc];
-    page.route_json("**/api/content/documents*", docs_resp)
+    page.route_json("**/api/content/{documents,search}*", docs_resp)
         .await?;
 
     page.goto(&env.url("/?tab=files")).await?;
@@ -161,13 +149,13 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .wait_for()
         .await?;
     assert_eq!(
-        page.get_by_role("tab", Some(NameMatch::contains("New private document")))
+        page.get_by_role("tab", Some(NameMatch::contains("On its own")))
             .count()
             .await?,
         0
     );
 
-    // 4. Selecting a file stages it with picked-file-bar + destination tabs and submits privately.
+    // 4. Selecting a file stages it with picked-file-bar + destination tabs and submits it on its own.
     let file_input = page.locator(r#"input[aria-label="Choose a file to upload"]"#);
     file_input
         .set_input_files(&[FilePayload::new(
@@ -180,16 +168,16 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
         .filter_has_text("receipt.pdf")
         .wait_for()
         .await?;
-    page.get_by_role("tab", Some(NameMatch::contains("New private document")))
+    page.get_by_role("tab", Some(NameMatch::contains("On its own")))
         .wait_for()
         .await?;
     page.get_by_role("tab", Some(NameMatch::contains("Attach to document")))
         .wait_for()
         .await?;
-    page.get_by_role("button", Some(NameMatch::exact("Upload privately")))
+    page.get_by_role("button", Some(NameMatch::exact("Upload file")))
         .click()
         .await?;
-    page.get_by_text(NameMatch::exact("Saved receipt.pdf as a private document."))
+    page.get_by_text(NameMatch::exact("Uploaded receipt.pdf to alice."))
         .wait_for()
         .await?;
     assert_eq!(uploaded_count.load(Ordering::Acquire), 1);
@@ -201,14 +189,14 @@ async fn files_view_shows_personal_circle_space_menu_details_type_filter_chips_a
 async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
-    let file_id = FileUuid::parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")?;
-    let seed_id = FileUuid::parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")?;
+    let doc_id = RecordUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
+    let file_id = RecordUuid::parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")?;
+    let seed_id = RecordUuid::parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", vault_overview()?)
+    page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
+    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
         .await?;
 
     let files_fail_once = Arc::new(AtomicBool::new(true));
@@ -233,7 +221,8 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 let mut seed = content_file_view(seed_id, "notes-2026.pdf", "application/pdf");
                 seed.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 seed.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                let Ok(entry) = file_list_entry(seed, doc_id, "Notes Doc", "alice") else {
+                let attached_to = vec![record_ref(doc_id, "Notes Doc")];
+                let Ok(entry) = file_list_entry(seed, "alice", attached_to) else {
                     return RouteAction::Abort;
                 };
                 resp.files.push(entry);
@@ -241,7 +230,8 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
                 let mut file = content_file_view(file_id, "invoice-2026.pdf", "application/pdf");
                 file.preview_kind = Some(myctx_wire::content::PreviewKind::Pdf);
                 file.created_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 0, 0, 0);
-                let Ok(entry) = file_list_entry(file, doc_id, "Invoice Doc", "alice") else {
+                let attached_to = vec![record_ref(doc_id, "Invoice Doc")];
+                let Ok(entry) = file_list_entry(file, "alice", attached_to) else {
                     return RouteAction::Abort;
                 };
                 resp.files.push(entry);
@@ -304,12 +294,12 @@ async fn files_inline_debounce_cancels_on_revert_and_retry_recovers_after_error(
 async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f811")?;
-    let file_id = FileUuid::parse("01950000-0000-7000-8000-00000000f812")?;
+    let doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f811")?;
+    let file_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f812")?;
 
     // Alice is in no circle. Mom shared one document with her.
     page.route_json("**/api/me", signed_in_me()?).await?;
-    let mut overview = vault_overview()?;
+    let mut overview = empty_overview()?;
     overview.allowed_spaces = vec![myctx_types::SpaceName::try_new("alice")?];
     overview.spaces = vec![space_summary("alice", 0)?, space_summary("mom", 1)?];
     overview.total_documents = 1;
@@ -317,14 +307,13 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
         .await?;
     let mut documents = empty_documents_response();
     documents.documents = vec![document_summary(doc_id, "mom", "Home insurance")?];
-    page.route_json("**/api/content/documents*", documents)
+    page.route_json("**/api/content/{documents,search}*", documents)
         .await?;
     let mut files = empty_files_response();
     files.files = vec![file_list_entry(
         content_file_view(file_id, "home-policy.pdf", "application/pdf"),
-        doc_id,
-        "Home insurance",
         "mom",
+        vec![record_ref(doc_id, "Home insurance")],
     )?];
     page.route_json("**/api/content/files*", files).await?;
 
@@ -337,26 +326,6 @@ async fn space_menus_offer_spaces_of_directly_shared_documents() -> Result<()> {
     page.goto(&env.url("/?tab=files")).await?;
     space_menu.click().await?;
     mom.wait_for().await?;
-
-    page.close().await
-}
-
-#[tokio::test]
-async fn files_capability_empty_state_reflects_vault_access() -> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-
-    // Vault-disabled Files view shows explicit vault notice.
-    page.route_json("**/api/me", signed_in_me()?).await?;
-    page.route_json("**/api/content/overview*", empty_overview()?)
-        .await?;
-    page.route_json("**/api/content/files*", empty_files_response())
-        .await?;
-
-    page.goto(&env.url("/?tab=files")).await?;
-    page.get_by_role("heading", Some(NameMatch::exact("Vault access required")))
-        .wait_for()
-        .await?;
 
     page.close().await
 }

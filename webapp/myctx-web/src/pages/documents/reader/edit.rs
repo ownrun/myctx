@@ -128,6 +128,14 @@ impl EditorController {
             on_auth_err,
         };
 
+        // Remove the draft of a document that became sensitive after it was stored.
+        Effect::new(move || {
+            if doc_state.with(|state| matches!(state, Some(Ok(doc)) if doc.sensitive)) {
+                ctrl.clear_draft();
+                set_recovered_draft.set(None);
+            }
+        });
+
         // Flush unsaved edits to server/sessionStorage when tab hides or unloads.
         let vis_listener = window_event_listener(ev::visibilitychange, move |_| {
             if web_sys::window()

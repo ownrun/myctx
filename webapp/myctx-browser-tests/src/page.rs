@@ -1254,9 +1254,17 @@ pub(crate) fn is_transient_nav_error(err: &anyhow::Error) -> bool {
 }
 
 /// Glob matcher where `*` and `**` match any sequence of characters (including `/` and query
-/// parameters) so route patterns like `**/api/content/documents/{id}*` and `**/api/circles*`
+/// parameters) so route patterns like `**/api/content/records/{id}*` and `**/api/circles*`
 /// can intercept both base endpoints and nested sub-paths.
 pub fn url_matches_glob(pattern: &str, url: &str) -> bool {
+    // `{a,b}` stands for one of the texts, as in Playwright.
+    if let Some((before, rest)) = pattern.split_once('{')
+        && let Some((choices, after)) = rest.split_once('}')
+    {
+        return choices
+            .split(',')
+            .any(|choice| url_matches_glob(&format!("{before}{choice}{after}"), url));
+    }
     let p: Vec<char> = pattern.chars().collect();
     let s: Vec<char> = url.chars().collect();
     let (mut pi, mut si) = (0usize, 0usize);
@@ -1324,6 +1332,8 @@ mod tests {
         ));
         assert!(url_matches_glob("a?c", "abc"));
         assert!(!url_matches_glob("a?c", "ac"));
+        assert!(url_matches_glob("**/{a,b}*", "http://x/b?q=1"));
+        assert!(!url_matches_glob("**/{a,b}*", "http://x/c"));
     }
 
     #[test]
@@ -1452,7 +1462,7 @@ mod tests {
     #[tokio::test]
     async fn route_continue_falls_through_to_earlier_matching_handler() -> Result<()> {
         let req = RouteRequest {
-            url: "http://127.0.0.1:4175/api/content/documents/1/relations".to_string(),
+            url: "http://127.0.0.1:4175/api/content/records/1/relations".to_string(),
             method: "GET".to_string(),
             headers: HashMap::new(),
             post_data: None,

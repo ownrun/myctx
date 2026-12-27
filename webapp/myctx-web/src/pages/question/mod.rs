@@ -30,7 +30,7 @@ pub fn QuestionView(
                             {if closed {
                                 "This question is no longer open. The agent can ask again.".to_string()
                             } else {
-                                format!("You can answer until {}.", format_relative_future_ts(question.answer_until))
+                                format!("This question ends {}.", format_relative_future_ts(question.answer_until))
                             }}
                         </p>
                         <div class="flush-list">

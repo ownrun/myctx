@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
-    AGENT_1, AGENT_2, api_error, empty_overview, empty_secret_approvals, future_expiry,
-    secret_approval_view, signed_in_me, signed_in_me_builder, utc_ts,
+    AGENT_1, AGENT_2, api_error, empty_overview, future_expiry, signed_in_me, signed_in_me_builder,
+    utc_ts,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::{AgentId, ApprovalUuid, CircleName, DocumentUuid};
+use myctx_types::{AgentId, CircleName, RecordKind, RecordLevel, RecordPrefix, RecordUuid};
 use myctx_wire::OkResponse;
 use myctx_wire::agents::{
-    AgentDocumentView, AgentDocumentsView, AgentLimitsRequest, AgentTokenView, AgentView,
-    ApprovalDecision, InactiveAgentView, NewAgentDefaults,
+    AgentLimitsRequest, AgentRecordView, AgentRecordsView, AgentTokenView, AgentView,
+    InactiveAgentView, NewAgentDefaults,
 };
 use tokio::sync::{Mutex, watch};
 use url::Url;
@@ -36,8 +36,8 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
 
-    let doc_in_circle = DocumentUuid::parse(DOC_IN_CIRCLE)?;
-    let doc_excluded = DocumentUuid::parse(DOC_EXCLUDED)?;
+    let doc_in_circle = RecordUuid::parse(DOC_IN_CIRCLE)?;
+    let doc_excluded = RecordUuid::parse(DOC_EXCLUDED)?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let family_circle = CircleName::try_new("family")?;
     let expiry = future_expiry(3_600);
@@ -50,8 +50,9 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         seen: utc_ts(2026, 12, 20, 12, 0, 0),
         revision: 3,
         selected: false,
-        files: true,
-        documents: Vec::new(),
+        files: RecordLevel::Read,
+        documents: RecordLevel::Edit,
+        records: Vec::new(),
         circles: Vec::new(),
         tokens: vec![AgentTokenView {
             until: expiry,
@@ -66,12 +67,10 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
     let force_browse_mismatch = Arc::new(AtomicBool::new(false));
 
     page.route_json(
-        "**/api/secret-agents/inactive",
+        "**/api/agents/inactive",
         Vec::<InactiveAgentView>::new(),
     )
     .await?;
-    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
-        .await?;
 
     let agent_list = Arc::clone(&agent);
     page.route("**/api/agents", move |_| {
@@ -99,26 +98,28 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
         async move {
             if req.method == "GET" {
                 let edit_mode = req.query_param("edit").as_deref() == Some("true");
-                let mut docs = vec![AgentDocumentView {
+                let mut docs = vec![AgentRecordView {
                     id: doc_in_circle,
+                    kind: RecordKind::Document,
+                    prefix: RecordPrefix::default(),
                     title: "Tax Return".to_string(),
                     space: alice_space.clone(),
                     role: myctx_types::AclRole::Owner,
                     archived: false,
-                    has_secret: false,
-                    files: Vec::new(),
+                    sensitive: false,
                     circles: vec![family_circle_route.clone()],
                 }];
                 if edit_mode {
-                    docs.push(AgentDocumentView {
+                    docs.push(AgentRecordView {
                         id: doc_excluded,
+                        kind: RecordKind::File,
+                        prefix: RecordPrefix::default(),
                         title: "Private Diary".to_string(),
                         space: alice_space,
                         role: myctx_types::AclRole::Owner,
                         archived: false,
-                        has_secret: false,
-                        files: Vec::new(),
-                        circles: Vec::new(),
+                        sensitive: false,
+                            circles: Vec::new(),
                     });
                 }
                 let rev = agent_detail.lock().await.revision;
@@ -127,10 +128,10 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                 } else {
                     rev
                 };
-                return RouteAction::json(AgentDocumentsView {
+                return RouteAction::json(AgentRecordsView {
                     revision: out_rev,
                     circles: vec![family_circle_route],
-                    documents: docs,
+                    records: docs,
                 });
             }
 
@@ -155,6 +156,7 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
                 current.selected = limits.selected;
                 current.files = limits.files;
                 current.documents = limits.documents;
+                current.records = limits.records;
                 current.circles = limits.circles;
             }
             RouteAction::json(OkResponse::OK)
@@ -171,8 +173,6 @@ async fn setup_agent_limits_routes(page: &Page) -> Result<AgentLimitsRoutes> {
 }
 
 struct TwoAgentsRoutes {
-    approvals_get_count: Arc<AtomicUsize>,
-    revoke_checks: Arc<Mutex<Vec<(String, bool)>>>,
     release_stalled_browse: watch::Sender<bool>,
     release_delayed_refresh: watch::Sender<bool>,
 }
@@ -184,68 +184,18 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
     page.route_json("**/api/agent-defaults", NewAgentDefaults { limited: false })
         .await?;
 
-    let approval_id = ApprovalUuid::parse("88888888-8888-4888-8888-888888888888")?;
-    let doc_id = DocumentUuid::parse("99999999-9999-4999-8999-999999999999")?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let agent_2 = AgentId::try_new(AGENT_2)?;
     let expiry = future_expiry(3_600);
 
-    let approvals_get_count = Arc::new(AtomicUsize::new(0));
     let agents_get_count = Arc::new(AtomicUsize::new(0));
-    let revoke_checks = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
-    let mut initial_approval = secret_approval_view(
-        approval_id,
-        doc_id,
-        "Vault Key",
-        "secret.api_key",
-        ApprovalDecision::Always,
-    )?;
-    initial_approval.default_name = Some("Connected Bot".to_string());
-    initial_approval.reported_name = None;
-    initial_approval.nested = Some(false);
-    let approvals_list = Arc::new(Mutex::new(vec![initial_approval]));
 
     let (release_stalled_browse, stalled_browse_rx) = watch::channel(false);
     let (release_delayed_refresh, delayed_refresh_rx) = watch::channel(false);
 
     page.route_json(
-        "**/api/secret-agents/inactive",
+        "**/api/agents/inactive",
         Vec::<InactiveAgentView>::new(),
-    )
-    .await?;
-
-    // Register the broader wildcard before the specific approval ID so LIFO precedence
-    // routes POST /api/secret-approvals/{approval_id} to the specific handler.
-    let approvals_get_count_route = Arc::clone(&approvals_get_count);
-    let approvals_list_get = Arc::clone(&approvals_list);
-    page.route("**/api/secret-approvals*", move |_| {
-        let approvals_get_count_route = Arc::clone(&approvals_get_count_route);
-        let approvals_list_get = Arc::clone(&approvals_list_get);
-        async move {
-            approvals_get_count_route.fetch_add(1, Ordering::AcqRel);
-            let list = approvals_list_get.lock().await.clone();
-            RouteAction::json(list)
-        }
-    })
-    .await?;
-
-    let approvals_list_revoke = Arc::clone(&approvals_list);
-    let revoke_checks_route = Arc::clone(&revoke_checks);
-    page.route(
-        format!("**/api/secret-approvals/{approval_id}"),
-        move |req| {
-            let approvals_list_revoke = Arc::clone(&approvals_list_revoke);
-            let revoke_checks_route = Arc::clone(&revoke_checks_route);
-            async move {
-                let csrf_ok = req.has_csrf("fixture");
-                if !csrf_ok {
-                    return RouteAction::json_status(403, api_error("Missing CSRF token"));
-                }
-                revoke_checks_route.lock().await.push((req.method, csrf_ok));
-                approvals_list_revoke.lock().await.clear();
-                RouteAction::json(OkResponse::OK)
-            }
-        },
     )
     .await?;
 
@@ -272,8 +222,9 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         seen: utc_ts(2026, 12, 20, 12, 0, 0),
                         revision: if count >= 2 { 2 } else { 1 },
                         selected: false,
-                        files: true,
-                        documents: Vec::new(),
+                        files: RecordLevel::Read,
+                        documents: RecordLevel::Edit,
+                        records: Vec::new(),
                         circles: Vec::new(),
                         tokens: vec![AgentTokenView {
                             until: expiry,
@@ -288,8 +239,9 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
                         seen: utc_ts(2026, 12, 19, 12, 0, 0),
                         revision: 1,
                         selected: false,
-                        files: true,
-                        documents: Vec::new(),
+                        files: RecordLevel::Read,
+                        documents: RecordLevel::Edit,
+                        records: Vec::new(),
                         circles: Vec::new(),
                         tokens: Vec::new(),
                     },
@@ -305,18 +257,16 @@ async fn setup_two_agents_routes(page: &Page) -> Result<TwoAgentsRoutes> {
             if stalled_rx.wait_for(|released| *released).await.is_err() {
                 return RouteAction::Abort;
             }
-            RouteAction::json(AgentDocumentsView {
+            RouteAction::json(AgentRecordsView {
                 revision: 1,
                 circles: Vec::new(),
-                documents: Vec::new(),
+                records: Vec::new(),
             })
         }
     })
     .await?;
 
     Ok(TwoAgentsRoutes {
-        approvals_get_count,
-        revoke_checks,
         release_stalled_browse,
         release_delayed_refresh,
     })
@@ -356,14 +306,14 @@ async fn settings_agents_tab_uses_canonical_permalink_and_keeps_circle_and_direc
     page.get_by_role("button", Some(NameMatch::contains("Edit access")))
         .click()
         .await?;
-    // Under "All documents", the selection table stays hidden until "Only selected documents and circles" is chosen.
+    // Under "All documents", the selection table stays hidden until "Only selected documents, files and circles" is chosen.
     assert_eq!(
         page.get_by_role("link", Some(NameMatch::contains("Private Diary")))
             .count()
             .await?,
         0
     );
-    page.get_by_label("Only selected documents and circles")
+    page.get_by_label("Only selected documents, files and circles")
         .check()
         .await?;
     let private_diary_link = page.get_by_role("link", Some(NameMatch::contains("Private Diary")));
@@ -406,7 +356,7 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
     page.get_by_role("button", Some(NameMatch::contains("Edit access")))
         .click()
         .await?;
-    page.get_by_label("Only selected documents and circles")
+    page.get_by_label("Only selected documents, files and circles")
         .check()
         .await?;
     page.get_by_label("family").check().await?;
@@ -424,8 +374,9 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
         Some(AgentLimitsRequest {
             revision: 3,
             selected: true,
-            files: true,
-            documents: vec![DocumentUuid::parse(DOC_IN_CIRCLE)?],
+            files: RecordLevel::Read,
+            documents: RecordLevel::Edit,
+            records: vec![RecordUuid::parse(DOC_IN_CIRCLE)?],
             circles: vec![routes.family_circle],
         })
     );
@@ -451,42 +402,6 @@ async fn settings_agents_tab_saves_optimistic_revision_and_discards_edit_page_on
         0
     );
 
-    page.close().await
-}
-
-#[tokio::test]
-async fn settings_agents_tab_shares_approvals_state_and_revokes_without_duplicate_gets()
--> Result<()> {
-    let env = WasmTestEnv::shared().await?;
-    let page = env.new_page().await?;
-    let routes = setup_two_agents_routes(&page).await?;
-
-    // Load Connected Bot directly (browse GET is stalled).
-    page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
-        .await?;
-    page.get_by_role("heading", Some(NameMatch::contains("Connected Bot")))
-        .wait_for()
-        .await?;
-    page.get_by_role("heading", Some(NameMatch::contains("Approved secrets")))
-        .wait_for()
-        .await?;
-    // Embedded SecretApprovalsView shares parent state: only ONE GET /api/secret-approvals!
-    assert_eq!(routes.approvals_get_count.load(Ordering::Acquire), 1);
-
-    // Revoke inside embedded view triggers exactly 1 shared refresh and clears approved secrets.
-    page.get_by_role("button", Some(NameMatch::regex("Revoke")))
-        .click()
-        .await?;
-    page.get_by_text("No secret approvals or pending requests.")
-        .wait_for()
-        .await?;
-    let recorded_revokes = routes.revoke_checks.lock().await.clone();
-    assert_eq!(recorded_revokes, vec![("POST".to_string(), true)]);
-    assert_eq!(routes.approvals_get_count.load(Ordering::Acquire), 2);
-
-    routes
-        .release_stalled_browse
-        .send_modify(|released| *released = true);
     page.close().await
 }
 
@@ -547,7 +462,6 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000e201")?;
     let agent_1 = AgentId::try_new(AGENT_1)?;
     let expiry = future_expiry(3_600);
 
@@ -556,33 +470,6 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
 
-    let mut pending = secret_approval_view(
-        ApprovalUuid::parse("01950000-0000-7000-8000-00000000e301")?,
-        doc_id,
-        "Policy",
-        "policy_number",
-        ApprovalDecision::Pending,
-    )?;
-    pending.space = Some(myctx_types::SpaceName::try_new("family")?);
-    pending.reported_name = Some("codex-mcp-client".to_string());
-    pending.expires_at = Some(expiry);
-    pending.nested = Some(false);
-
-    let mut granted = secret_approval_view(
-        ApprovalUuid::parse("01950000-0000-7000-8000-00000000e302")?,
-        doc_id,
-        "Policy",
-        "agent_pin",
-        ApprovalDecision::Always,
-    )?;
-    granted.space = Some(myctx_types::SpaceName::try_new("family")?);
-    granted.reported_name = None;
-    granted.requested_at = utc_ts(2026, 12, 20, 11, 0, 0);
-    granted.granted_at = Some(utc_ts(2026, 12, 20, 11, 1, 0));
-    granted.nested = Some(false);
-
-    page.route_json("**/api/secret-approvals*", vec![pending, granted])
-        .await?;
     page.route_json(
         "**/api/agents",
         vec![AgentView {
@@ -593,8 +480,9 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
             seen: utc_ts(2026, 12, 20, 12, 0, 0),
             revision: 1,
             selected: false,
-            files: true,
-            documents: Vec::new(),
+            files: RecordLevel::Read,
+            documents: RecordLevel::Edit,
+            records: Vec::new(),
             circles: Vec::new(),
             tokens: vec![AgentTokenView {
                 until: expiry,
@@ -610,15 +498,15 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     .await?;
     page.route_json(
         format!("**/api/agents/{AGENT_1}*"),
-        AgentDocumentsView {
+        AgentRecordsView {
             revision: 1,
             circles: Vec::new(),
-            documents: Vec::new(),
+            records: Vec::new(),
         },
     )
     .await?;
     page.route_json(
-        "**/api/secret-agents/inactive",
+        "**/api/agents/inactive",
         Vec::<InactiveAgentView>::new(),
     )
     .await?;
@@ -626,16 +514,13 @@ async fn settings_agents_tab_renders_capability_summary_and_connected_sources_no
     // Read-only capability summary includes Sources when sources:read is active.
     page.goto(&env.url(&format!("/?tab=agents&agent={AGENT_1}")))
         .await?;
-    page.get_by_text(NameMatch::exact("Read and edit"))
-        .wait_for()
-        .await?;
-    page.get_by_text(NameMatch::exact("1 approved"))
-        .wait_for()
-        .await?;
-    page.locator(".agents .summary")
+    let summary = page.locator(".agents .summary");
+    summary
         .get_by_text(NameMatch::contains("Sources"))
         .wait_for()
         .await?;
+    let text = summary.inner_text().await?;
+    assert!(text.contains("Edit") && text.contains("Read"), "{text}");
 
     page.close().await
 }
@@ -650,10 +535,8 @@ async fn settings_agents_directory_limits_new_agents() -> Result<()> {
         .await?;
     page.route_json("**/api/agents", Vec::<AgentView>::new())
         .await?;
-    page.route_json("**/api/secret-approvals*", empty_secret_approvals())
-        .await?;
     page.route_json(
-        "**/api/secret-agents/inactive",
+        "**/api/agents/inactive",
         Vec::<InactiveAgentView>::new(),
     )
     .await?;

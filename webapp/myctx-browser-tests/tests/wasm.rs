@@ -2,8 +2,8 @@
 mod circles;
 #[path = "wasm/command_palette.rs"]
 mod command_palette;
-#[path = "wasm/document_access_secret.rs"]
-mod document_access_secret;
+#[path = "wasm/document_access.rs"]
+mod document_access;
 #[path = "wasm/document_attachments.rs"]
 mod document_attachments;
 #[path = "wasm/document_history_relations.rs"]
@@ -18,12 +18,12 @@ mod feed;
 mod files;
 #[path = "wasm/navigation_rail.rs"]
 mod navigation_rail;
+#[path = "wasm/record_pages.rs"]
+mod record_pages;
 #[path = "wasm/settings_account.rs"]
 mod settings_account;
 #[path = "wasm/settings_agents.rs"]
 mod settings_agents;
-#[path = "wasm/settings_secrets.rs"]
-mod settings_secrets;
 #[path = "wasm/settings_sources.rs"]
 mod settings_sources;
 #[path = "wasm/sign_in.rs"]

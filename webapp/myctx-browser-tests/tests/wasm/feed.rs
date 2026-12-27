@@ -8,7 +8,7 @@ use myctx_browser_tests::fixtures::{
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, SourceUuid,
+    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, PaperlessDocId, RecordUuid, SourceUuid,
     SpaceName,
 };
 use myctx_wire::sources::{
@@ -295,7 +295,7 @@ async fn setup_paperless_clinic_routes(
     )
     .await?;
 
-    let imported_doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000f699")?;
+    let imported_doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000f699")?;
     let imported_payloads_route = Arc::clone(&imported_payloads);
     page.route(
         format!("**/api/sources/{src_pl}/paperless/import*"),
@@ -320,6 +320,8 @@ async fn setup_paperless_clinic_routes(
                         title: "Clinic Lab Summary".to_string(),
                         external_key: ExternalKey::try_new("paperless:doc/99")?,
                         attachments_saved: 0,
+                        file_ids: Vec::new(),
+                        attachments_not_allowed: 0,
                         link_added: false,
                         messages_imported: None,
                         pdf_saved: Some(false),
@@ -339,7 +341,7 @@ async fn setup_imap_and_paperless_feed_routes(
 ) -> Result<Arc<Mutex<Option<EmailImportPayload>>>> {
     let imap_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c010")?;
     let pl_id = SourceUuid::parse("01950000-0000-7000-8000-00000000c011")?;
-    let imported_doc_id = DocumentUuid::parse("01950000-0000-7000-8000-00000000d099")?;
+    let imported_doc_id = RecordUuid::parse("01950000-0000-7000-8000-00000000d099")?;
     let import_req_body: Arc<Mutex<Option<EmailImportPayload>>> = Arc::new(Mutex::new(None));
 
     let me = signed_in_me_builder()
@@ -453,6 +455,8 @@ async fn setup_imap_and_paperless_feed_routes(
                         title: "Quarterly dental receipt".to_string(),
                         external_key: ExternalKey::try_new("email:42")?,
                         attachments_saved: 1,
+                        file_ids: Vec::new(),
+                        attachments_not_allowed: 0,
                         link_added: false,
                         messages_imported: None,
                         pdf_saved: None,
@@ -1536,7 +1540,7 @@ async fn narrow_paperless_feed_reader_uses_single_topbar_2_radio_attachment_mode
     let ref_radio = radio_group.get_by_role("radio", Some(NameMatch::regex("Reference only")));
     let copy_radio = radio_group.get_by_role(
         "radio",
-        Some(NameMatch::regex("Also save PDF copy to vault")),
+        Some(NameMatch::regex("Also save the PDF as a file")),
     );
     assert_eq!(
         copy_radio.get_attribute("aria-checked").await?.as_deref(),

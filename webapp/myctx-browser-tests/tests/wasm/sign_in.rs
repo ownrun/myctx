@@ -124,7 +124,7 @@ async fn mount_signed_in_empty_console_apis(page: &Page) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
+    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
         .await?;
     Ok(())
 }

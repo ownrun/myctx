@@ -332,6 +332,7 @@ impl EditorState {
     ) -> Option<(u64, UpdateContentDocumentRequest)> {
         self.in_flight_rev = None;
         self.unresolved_ambiguous = false;
+        self.sensitive = updated.sensitive;
         self.acked_revision = updated.revision;
         self.acked_title = updated.title.clone();
         if !updated.body_truncated {

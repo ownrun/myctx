@@ -37,7 +37,7 @@ async fn sign_in(env: &TestServer, user_id: UserId, subject: &str) -> Result<Pag
 async fn search_docs(page: &Page) -> Result<Value> {
     page.keyboard().press("Control+k").await?;
     let wait_resp = page.watch_response(|url, _| {
-        url.path() == "/api/content/documents"
+        url.path() == "/api/content/search"
             && url.query_pairs().any(|(k, v)| k == "q" && v == TITLE)
     });
     page.get_by_role(
@@ -75,11 +75,9 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
         .tool_ok(&env.alice_jwt()?, "save_document", note)
         .await?;
     // Search and direct reads use separate access rules, so check both.
-    let path = format!("/api/content/documents/{}", json_str(&saved, "id")?);
-    env.bob_web()
-        .await?
-        .get_status(&path, StatusCode::NOT_FOUND)
-        .await?;
+    let path = format!("/api/content/records/{}", json_str(&saved, "id")?);
+    let bob_web = env.bob_web().await?;
+    bob_web.get_status(&path, StatusCode::NOT_FOUND).await?;
 
     let alice = sign_in(env, env.alice_id, "rauthy-sub-alice").await?;
     let bob = sign_in(env, env.bob_id, "rauthy-sub-bob").await?;
@@ -135,6 +133,19 @@ async fn edit_attach_and_share(env: &TestServer) -> Result<()> {
     people
         .get_by_label(format!("Access role for {}", env.bob_role))
         .wait_for()
+        .await?;
+
+    // The file keeps its own access until Alice shares it too.
+    let alice_web = env.alice_web().await?;
+    let files = alice_web.get_json(&path).await?["files"].clone();
+    assert_eq!(bob_web.get_json(&path).await?["files"], json!([]));
+    let share = json!({
+        "ids": [files[0]["id"]],
+        "member": env.bob_role,
+        "role": "read",
+    });
+    alice_web
+        .post_json("/api/content/records/access", share, StatusCode::OK)
         .await?;
 
     open_document(&bob).await?;

@@ -6,10 +6,10 @@ use std::time::Duration;
 use anyhow::Result;
 use myctx_browser_tests::fixtures::{
     api_error, document_summary, empty_documents_response, empty_overview, signed_in_me,
-    signed_in_me_builder, tag_summary, vault_overview,
+    signed_in_me_builder, tag_summary,
 };
 use myctx_browser_tests::{NameMatch, Page, RouteAction, WasmTestEnv};
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::content::{ContentBulkArchiveRequest, ContentBulkArchiveResponse, ListingMode};
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -25,7 +25,12 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<()>>,
 {
-    let wait_resp = page.watch_response(|url, _| url.path().starts_with("/api/content/documents"));
+    let wait_resp = page.watch_response(|url, _| {
+        matches!(
+            url.path(),
+            "/api/content/documents" | "/api/content/search"
+        )
+    });
     action().await?;
     drop(wait_resp.await?);
     let recorded = std::mem::take(&mut *requests.lock().await);
@@ -36,8 +41,8 @@ where
 
 async fn setup_owned_and_readonly_documents(
     page: &Page,
-    owned_id: DocumentUuid,
-    read_only_id: DocumentUuid,
+    owned_id: RecordUuid,
+    read_only_id: RecordUuid,
 ) -> Result<()> {
     page.route_json("**/api/me", signed_in_me()?).await?;
 
@@ -47,7 +52,7 @@ async fn setup_owned_and_readonly_documents(
     page.route_json("**/api/content/overview*", overview)
         .await?;
 
-    page.route("**/api/content/documents*", move |req| async move {
+    page.route("**/api/content/{documents,search}*", move |req| async move {
         let sort = req
             .query_param("sort")
             .as_deref()
@@ -61,7 +66,6 @@ async fn setup_owned_and_readonly_documents(
         owned.tags = vec!["home".to_string(), "insurance".to_string()];
         owned.ends_on = Some(myctx_browser_tests::fixtures::utc_ts(2026, 12, 31, 0, 0, 0));
         owned.days_left = Some(11);
-        owned.version = 3;
         owned.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 20, 10, 0, 0);
         owned.my_access = myctx_types::AclRole::Owner;
 
@@ -71,7 +75,6 @@ async fn setup_owned_and_readonly_documents(
         };
         read_only.snippet = "Read only notes".to_string();
         read_only.tags = vec!["home".to_string()];
-        read_only.version = 1;
         read_only.updated_at = myctx_browser_tests::fixtures::utc_ts(2026, 12, 19, 10, 0, 0);
         read_only.my_access = myctx_types::AclRole::Read;
 
@@ -88,7 +91,7 @@ async fn setup_owned_and_readonly_documents(
 async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("33333333-3333-4333-8333-333333333333")?;
+    let doc_id = RecordUuid::parse("33333333-3333-4333-8333-333333333333")?;
     let requests = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
 
     page.route_json("**/api/me", signed_in_me()?).await?;
@@ -98,7 +101,7 @@ async fn text_searches_request_relevance_and_browsing_keeps_the_updated_sort() -
         .await?;
 
     let requests_route = Arc::clone(&requests);
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let requests_route = Arc::clone(&requests_route);
         async move {
             let q = req.query_param("q");
@@ -184,7 +187,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("66666666-6666-4666-8666-666666666666")?;
+    let doc_id = RecordUuid::parse("66666666-6666-4666-8666-666666666666")?;
 
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
@@ -194,7 +197,7 @@ async fn inline_keyword_filter_responds_to_slash_shortcut_ignores_whitespace_and
     let fail_next = Arc::new(AtomicBool::new(true));
     let queries_route = Arc::clone(&queries);
 
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let queries_route = Arc::clone(&queries_route);
         let fail_next_route = Arc::clone(&fail_next);
         async move {
@@ -280,14 +283,14 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("11111111-1111-4111-8111-111111111111")?;
+    let doc_id = RecordUuid::parse("11111111-1111-4111-8111-111111111111")?;
 
     page.route_json(
         "**/api/me",
         signed_in_me_builder().with_sources_enabled(true).build()?,
     )
     .await?;
-    let mut overview = vault_overview()?;
+    let mut overview = empty_overview()?;
     overview.total_documents = 1;
     overview.email_count = 1;
     page.route_json("**/api/content/overview*", overview)
@@ -295,7 +298,7 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 
     let doc_queries: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
     let doc_queries_route = Arc::clone(&doc_queries);
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let doc_queries_route = Arc::clone(&doc_queries_route);
         async move {
             let q = req.query_param("q");
@@ -365,14 +368,14 @@ async fn inline_debounce_type_and_revert_cancels_cleanly_and_failed_replacement_
 async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let doc_id = DocumentUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
+    let doc_id = RecordUuid::parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc")?;
 
     page.route_json(
         "**/api/me",
         signed_in_me_builder().with_sources_enabled(true).build()?,
     )
     .await?;
-    let mut overview = vault_overview()?;
+    let mut overview = empty_overview()?;
     overview.total_documents = 1;
     overview.email_count = 1;
     page.route_json("**/api/content/overview*", overview)
@@ -380,7 +383,7 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
 
     let doc_calls = Arc::new(Mutex::new(Vec::<(Option<String>, Option<String>)>::new()));
     let doc_calls_route = Arc::clone(&doc_calls);
-    page.route("**/api/content/documents*", move |req| {
+    page.route("**/api/content/{documents,search}*", move |req| {
         let doc_calls_route = Arc::clone(&doc_calls_route);
         async move {
             let q = req.query_param("q");
@@ -471,8 +474,8 @@ async fn palette_search_resets_origin_filter_and_reuses_preview_in_one_request()
 async fn documents_list_shows_expiry_banner_and_multi_tag_filters() -> Result<()> {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let owned_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000911")?;
-    let read_only_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000912")?;
+    let owned_id = RecordUuid::parse("01950000-0000-7000-8000-000000000911")?;
+    let read_only_id = RecordUuid::parse("01950000-0000-7000-8000-000000000912")?;
 
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
@@ -510,8 +513,8 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
 {
     let env = WasmTestEnv::shared().await?;
     let page = env.new_page().await?;
-    let owned_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000911")?;
-    let read_only_id = DocumentUuid::parse("01950000-0000-7000-8000-000000000912")?;
+    let owned_id = RecordUuid::parse("01950000-0000-7000-8000-000000000911")?;
+    let read_only_id = RecordUuid::parse("01950000-0000-7000-8000-000000000912")?;
     let bulk_payloads: Arc<Mutex<Vec<ContentBulkArchiveRequest>>> =
         Arc::new(Mutex::new(Vec::new()));
 
@@ -519,7 +522,7 @@ async fn documents_list_owner_only_select_mode_and_confirmed_bulk_archive_with_r
     setup_owned_and_readonly_documents(&page, owned_id, read_only_id).await?;
 
     let bulk_payloads_route = Arc::clone(&bulk_payloads);
-    page.route("**/api/content/documents/bulk-archive", move |req| {
+    page.route("**/api/content/records/bulk-archive", move |req| {
         let bulk_payloads_route = Arc::clone(&bulk_payloads_route);
         async move {
             if req.method != "POST" {
@@ -604,7 +607,7 @@ async fn documents_capability_empty_state_reflects_sources_enabled() -> Result<(
     page.route_json("**/api/me", signed_in_me()?).await?;
     page.route_json("**/api/content/overview*", empty_overview()?)
         .await?;
-    page.route_json("**/api/content/documents*", empty_documents_response())
+    page.route_json("**/api/content/{documents,search}*", empty_documents_response())
         .await?;
 
     page.goto(&env.url("/")).await?;
