@@ -38,6 +38,8 @@ pub const BCL_EVENT_URI: &str = "http://schemas.openid.net/event/backchannel-log
 pub const MAX_OIDC_RESPONSE_BYTES: usize = 256 * 1024;
 pub const DISCOVERY_CACHE_TTL: StdDuration = StdDuration::from_secs(3600);
 pub const DISCOVERY_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
+/// Nobody can sign in before the first answer. The provider often starts together with myctx.
+pub const DISCOVERY_FIRST_RETRY: StdDuration = StdDuration::from_secs(5);
 pub const JWKS_CACHE_TTL: StdDuration = StdDuration::from_secs(600);
 pub const JWKS_REFRESH_COOLDOWN: StdDuration = StdDuration::from_secs(60);
 pub const JWT_CLOCK_SKEW: StdDuration = StdDuration::from_secs(30);
@@ -686,8 +688,13 @@ pub async fn discover_oidc_provider(
         {
             return Ok(doc.clone());
         }
+        let wait = if cache.doc.is_some() {
+            DISCOVERY_REFRESH_COOLDOWN
+        } else {
+            DISCOVERY_FIRST_RETRY
+        };
         if let Some(last_attempt) = cache.last_refresh_attempt
-            && last_attempt.elapsed() < DISCOVERY_REFRESH_COOLDOWN
+            && last_attempt.elapsed() < wait
         {
             // Bound retries from public metadata requests even on a cold cache.
             return cache.doc.clone().context("OIDC discovery retry pending");

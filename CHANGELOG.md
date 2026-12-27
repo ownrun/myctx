@@ -57,6 +57,7 @@ A source no longer reports "already in progress in another process" for a while 
 
 ### Sign-in
 
+- If the sign-in service starts after myctx, as in the one-click installation, people can sign in about 5 seconds after it is ready. Before, sign-in could fail for a minute after every start.
 - Removing a sign-in identity that is already gone answers "not found". Before, the server reported an internal error.
 
 ### Upgrade from v0.1.10

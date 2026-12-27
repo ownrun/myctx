@@ -806,7 +806,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
                     provider_id = %provider_id,
                     error = format!("{err:#}"),
                     issuer = %issuer,
-                    "OIDC Discovery unavailable at startup; will retry on first request"
+                    "OIDC Discovery unavailable at startup; will retry when someone signs in"
                 );
             }
         });
