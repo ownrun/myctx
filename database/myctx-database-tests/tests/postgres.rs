@@ -797,6 +797,160 @@ async fn a_share_waits_for_an_open_replacement() -> Result<()> {
     .await
 }
 
+// Dad's assistant has an approval for one record that Dad reaches in two ways. ASK is its question about two
+// others that he reaches in one way.
+const RECORDS_FOR_AN_ASSISTANT: &str = "
+    INSERT INTO context.circles (name) VALUES ('home');
+    INSERT INTO context.circle_members (circle, user_id, role) VALUES ('home', context.resolve_user_id('dad'), 'read');
+    SELECT context.add_record('document', 'mom', title) FROM unnest('{Circle,Direct,Both}'::text[]) title;
+    INSERT INTO context.record_circles (record_id, circle, access)
+        SELECT id, 'home', 'read' FROM context.records WHERE title IN ('Circle', 'Both');
+    INSERT INTO context.record_members (record_id, user_id, role)
+        SELECT id, context.resolve_user_id('dad'), 'read' FROM context.records WHERE title IN ('Direct', 'Both');
+    RESET ROLE;
+    INSERT INTO context.agents (user_id, agent_id, default_name)
+        VALUES (context.resolve_user_id('dad'), repeat('a', 64), 'Helper');
+    INSERT INTO context.record_grants (user_id, agent_id, record_id, asked, level, granted_at)
+        SELECT user_id, agent_id, id, 'read', 'read', now() FROM context.agents, context.records WHERE title = 'Both'";
+const ASK: &str = "
+    INSERT INTO context.record_grants (question_id, user_id, agent_id, record_id, asked)
+    SELECT '00000000-0000-0000-0000-000000000000', user_id, agent_id, id, 'read'
+    FROM context.agents, context.records WHERE title <> 'Both'";
+const ALLOW: &str = "
+    SELECT context.answer_question('00000000-0000-0000-0000-000000000000', array_agg(id), '{read,read}',
+        '{until_ended,one_day}')
+    FROM context.records WHERE title <> 'Both'";
+
+async fn approvals(db: &TestDatabase) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM context.record_grants WHERE level IS NOT NULL")
+        .fetch_one(&db.admin)
+        .await
+}
+
+// The first transaction has done its work. Commit it when the second one waits for it.
+async fn finish_in_turn(
+    db: &TestDatabase,
+    first: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut second: sqlx::Transaction<'_, sqlx::Postgres>,
+    query: &'static str,
+) -> Result<()> {
+    let (committed, waited) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            commit_once_blocked(&db.admin, first),
+            second.execute(query)
+        )
+    })
+    .await
+    .context("the second transaction never waited for the first")?;
+    committed?;
+    anyhow::ensure!(waited?.rows_affected() > 0, "{query} did nothing");
+    second.commit().await?;
+    Ok(())
+}
+
+const LEAVE: &str =
+    "DELETE FROM context.circle_members WHERE user_id = context.resolve_user_id('dad')";
+const ARCHIVE_CIRCLE: &str = "UPDATE context.circles SET archived_at = now()";
+const MAKE_SENSITIVE: &str =
+    "SELECT context.set_sensitive(id, revision, true) FROM context.records WHERE title = 'Direct'";
+// Nobody may write these columns directly, so this one resets the role before it.
+const TRASH: &str = "UPDATE context.records SET deleted_at = now(), purge_at = now() + interval '30 days'
+     WHERE title = 'Direct'";
+
+enum Order {
+    AskLoseAnswer,
+    LoseAskAnswer,
+    AskAnswerLose,
+}
+
+// Dad allows two records at the moment when he loses one, or when it becomes sensitive. In every order only
+// the approvals of the other records stay.
+#[rstest]
+#[case::leave(LEAVE)]
+#[case::archive(ARCHIVE_CIRCLE)]
+#[case::unlink("DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Circle')")]
+#[case::remove("DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
+     AND record_id = (SELECT id FROM context.records WHERE title = 'Direct')")]
+#[case::sensitive(MAKE_SENSITIVE)]
+#[case::trash(TRASH)]
+#[tokio::test]
+async fn no_approval_stays_for_a_lost_record(
+    #[case] lose: &'static str,
+    #[values(Order::AskLoseAnswer, Order::LoseAskAnswer, Order::AskAnswerLose)] order: Order,
+) -> Result<()> {
+    isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        let dad = db.create_user("dad").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        tx.execute(RECORDS_FOR_AN_ASSISTANT).await?;
+        tx.commit().await?;
+        if !matches!(order, Order::LoseAskAnswer) {
+            db.admin.execute(ASK).await?;
+        }
+
+        let mut losing = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        if lose == TRASH {
+            losing.execute("RESET ROLE").await?;
+        }
+        let mut answering = begin_role_tx(&db.admin, "myctx_user", dad).await?;
+        if matches!(order, Order::AskAnswerLose) {
+            answering.execute(ALLOW).await?;
+            finish_in_turn(db, answering, losing, lose).await?;
+        } else {
+            losing.execute(lose).await?;
+            if matches!(order, Order::LoseAskAnswer) {
+                // A change of one record locks it, so that nobody can ask in the meantime.
+                let mut ask = db.admin.begin().await?;
+                ask.execute("SET LOCAL lock_timeout = '200ms'").await?;
+                if ask.execute(ASK).await.is_err() {
+                    assert!(![LEAVE, ARCHIVE_CIRCLE].contains(&lose), "{lose} locked a record");
+                    return Ok(());
+                }
+                ask.commit().await?;
+            }
+            finish_in_turn(db, losing, answering, ALLOW).await?;
+        }
+        // An assistant may ask for a record that is sensitive already, so this answer counts.
+        let counts = lose == MAKE_SENSITIVE && matches!(order, Order::LoseAskAnswer);
+        assert_eq!(approvals(db).await?, if counts { 3 } else { 2 });
+        Ok(())
+    })
+    .await
+}
+
+// Dad has a record in two ways and loses both at once. Neither session sees what the other one took.
+#[rstest]
+#[case::leave(LEAVE)]
+#[case::archive(ARCHIVE_CIRCLE)]
+#[case::unlink("DELETE FROM context.record_circles WHERE record_id = (SELECT id FROM context.records WHERE title = 'Both')")]
+#[tokio::test]
+async fn an_approval_ends_when_both_ways_end_at_once(
+    #[case] circle: &'static str,
+    #[values(true, false)] circle_first: bool,
+) -> Result<()> {
+    const DIRECT: &str = "DELETE FROM context.record_members WHERE user_id = context.resolve_user_id('dad')
+         AND record_id = (SELECT id FROM context.records WHERE title = 'Both')";
+    isolated(async |db| {
+        db.prepare().await?;
+        let mom = db.create_user("mom").await?;
+        db.create_user("dad").await?;
+        let mut tx = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        tx.execute(RECORDS_FOR_AN_ASSISTANT).await?;
+        tx.commit().await?;
+        assert_eq!(approvals(db).await?, 1);
+
+        let (one, two) = if circle_first { (circle, DIRECT) } else { (DIRECT, circle) };
+        let mut first = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        first.execute(one).await?;
+        let second = begin_role_tx(&db.admin, "myctx_user", mom).await?;
+        finish_in_turn(db, first, second, two).await?;
+        assert_eq!(approvals(db).await?, 0);
+        Ok(())
+    })
+    .await
+}
+
 async fn apply(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<()> {
     let mut tx = conn.begin().await?;
     tx.execute(sqlx::AssertSqlSafe(m.sql.as_ref())).await?;
