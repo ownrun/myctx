@@ -10,7 +10,7 @@ Documents and files are now managed the same way. A file has its own readers and
 
 - **A file is no longer part of a document.** It has its own page, name, description, prefix, tags, dates, readers and history. It can be on several documents or on none. See [files on a document](docs/sharing.md#files).
 - **Sharing a document no longer shares its files, and attaching a file shows it to nobody.** The console asks about the files each time. Who could open a file before the upgrade still can.
-- An assistant that shares or moves a document gets a list of the files that did not follow.
+- An assistant that shares, stops sharing, moves or restores a document gets a list of the files that did not follow. When it uploads or attaches a file, it hears who cannot see it.
 - **Replace** adds a version to a file and keeps its name and readers. Every other upload is a new file, also with the same name. You can rename a file without uploading it again.
 - **Trash:** owners can delete documents, files and single earlier versions in the console, and restore them for some days. See [delete and restore](docs/using.md#delete-and-restore).
 - **Prefixes** sort the documents and files of a space like folders, such as `Travel/2026`. They give no access.
@@ -59,7 +59,9 @@ Assistants load the new tools when they reconnect. Prompts, scripts and skills t
 - New: `create_approval_link` asks for several records at once, to read or to edit. `prefix` sorts and filters.
 - `save_document` with an ID also changes the name, description, tags and dates of a file. `manage_document_links` with the relation `attachment` attaches a file, also one that is on another document.
 - Without a `document_id`, `upload_file` and `create_upload_link` make a file of its own. Before, they made a private document for it.
-- `search_documents` finds documents and files. `kind` says which.
+- `search_documents` finds documents and files. `kind` says which. With only a space, or without any filter, it lists documents. `expiring_soon` and the tags in `orient` include files too.
+- If the sign-in misses a scope, `create_approval_link` answers `INSUFFICIENT_SCOPE` and asks the person nothing.
+- `move_space` no longer returns `audit_redaction`, because the log holds no texts.
 - An import says in `attachments_not_allowed` what the assistant may not save.
 - New error `APPROVAL_REQUIRED`. The scopes keep their names.
 - In the web API, `/api/content/documents/{id}` is now `/api/content/records/{id}`, for documents and files. The routes for secrets are gone.
@@ -151,7 +153,7 @@ If the space runs out, the migration fails and nothing is changed. PostgreSQL it
 - Stop your own scheduled jobs that run `myctx gc-blobs`, and make sure that your backup job and the new daily clean-up [never overlap](docs/operations/backup-and-restore.md#back-up-the-instance).
 - If another login uses the database, for example for backups or monitoring, run `GRANT CONNECT ON DATABASE context TO` that login once after the migration.
 
-**Never run `myctx gc-blobs` of v0.1.10 or earlier on the upgraded database. It would delete the stored files.** It looks for them where the old version kept them, finds none in use and does not notice the upgrade.
+`myctx gc-blobs` of v0.1.10 or earlier stops with an error on the upgraded database and deletes nothing. Remove old jobs that run it.
 
 **5. Migrate.** If your server has secret fields, `myctx db migrate` or the setup job needs their key this one time. See [give the key to the upgrade](docs/operations/secrets.md#give-the-key-to-the-upgrade). If the key is lost, [delete the fields first](docs/operations/secrets.md#if-the-key-is-lost), while the database is still the old one. If the command stops, it has changed nothing:
 
@@ -163,9 +165,9 @@ This is what the migration does to your data:
 
 - [Secret fields](#secret-fields) become sensitive documents, and secret files become sensitive files.
 - Files keep their IDs, versions and readers. Old links to files and documents still work.
-- Files of archived documents become archived too.
+- Files of archived documents become archived too. An archived document still shows them. When you restore it, also tick its files, or they stay in the archive.
 - Links between two documents that you called `attachment` are now called `attached_document`.
-- **Always allow** for a file stays as reading until you end it. All other approvals, open questions and unused upload links end.
+- **Always allow** for a file stays as reading until you end it. All other approvals, open questions, and links to upload or download that an assistant made end.
 
 **6. Start `myctx`**, and then the worker. Sign in and open a document, a file and a former secret field.
 
@@ -201,7 +203,7 @@ Then start the service `gc` or the timer. The service cleans up at once, the tim
 
 <a name="go-back-to-v0110"></a>
 
-**To go back to v0.1.10**, [restore the backup](docs/operations/backup-and-restore.md#go-back-to-a-backup) with the old image or binary, the old configuration and the key. What was saved since is lost. `myctx db revert` works only right after the upgrade, and not if there were secret fields. Otherwise it stops and changes nothing. To open an encrypted local store made with this version, v0.1.10 needs an empty file `.maintenance.lock` with mode `0600` in it.
+**To go back to v0.1.10**, [restore the backup](docs/operations/backup-and-restore.md#go-back-to-a-backup) with the old image or binary, the old configuration and the key. If the daily clean-up or `gc-blobs` has run since, restore the file stores too. What was saved since is lost. `myctx db revert` works only right after the upgrade, and not if there were secret fields. Otherwise it stops and changes nothing. To open an encrypted local store made with this version, v0.1.10 needs an empty file `.maintenance.lock` with mode `0600` in it.
 
 ## v0.1.10
 

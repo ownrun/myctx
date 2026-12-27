@@ -104,8 +104,8 @@ Sharing is offered, and never done or preselected:
 - Only an owner of a file can share it. The count in a question covers only files that the person
   who is asked can share.
 - MCP tools say who cannot see the file. Sharing it is a separate call that the person asks for.
-- An import has nobody to ask. Its documents and files both go to the place that the person chose
-  for the source.
+- An import has nobody to ask. Its documents and files both go to the space that the person or the
+  assistant names for the import, and otherwise to the person's own space.
 
 ### 2.2 Versions and names
 
@@ -234,7 +234,7 @@ stateDiagram-v2
   when. The upgrade removes them from old entries, after it copied them to the versions. Otherwise a
   password would stay in the entry of the next change.
 - After the last day, the log still tells the former owners the title, who deleted it and when. The
-  entry keeps their IDs for that.
+  entry keeps their IDs for that. No page shows it yet, only the database.
 
 **One command cleans up.** `myctx gc` does two things:
 
@@ -777,6 +777,16 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - **Assistants cannot share or move a sensitive record at all**, not even with an approval. The
   confirmation is for people in the console.
 - Only the console restores an earlier version.
+- An answer allows no more than the person and the assistant can do at that moment. An archived record is
+  denied, also if the question still names it.
+- If the sign-in misses a scope, the assistant gets that as an error, and no question is made.
+- Lists leave out the description of a sensitive file, also for people, because only opening a file is
+  logged.
+- An archived file cannot be attached, and nothing can be attached to an archived document. An archived
+  document still shows its archived files.
+- An assistant that browses by prefix, tag or date finds files too. Without these it lists documents.
+- A link to upload holds no right to share. So the assistant hears who cannot see the file when it makes the
+  link, not when the file arrives.
 - An assistant finds a file without its description, because that is the text of the file.
 - A document is no longer found by the text or the names of its files. Each file is a result of its own.
 - An approval ends when the person or the assistant can no longer find the record. Raising the role of

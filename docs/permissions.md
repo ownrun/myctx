@@ -503,7 +503,7 @@ sequenceDiagram
 | An app that [cannot be identified](#limits-set-by-the-person) gets 10 minutes at most, and only for the token that asked. | Function |
 | After a denial the same assistant cannot ask for that record again for one day, unless the person allows it. | Function |
 | A question stays open for one day. The number of new ones per assistant is limited. | Function |
-| Access, limits and approval are checked again at the answer and at each read or save. | Function |
+| Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow an archived record, or editing to somebody who may only read. | Function |
 | Each read is recorded. A file is recorded once in 10 minutes, because a program loads it with many requests. | Function |
 
 `read` is enough to approve reading. The record's owner is not asked, and cannot see or end another person's approvals. The owner can see [who opened it](#audit-logs) afterwards.
@@ -591,7 +591,7 @@ Every tool also needs the person's role from the tables above. A record that is 
 | --- | --- |
 | `orient`, `search_documents`, `get_document` | `context:read`. The source list in `orient` also needs `sources:read` |
 | `search_files`, `get_file` | `vault:read`. With only `context:read` it finds files but does not open them |
-| `create_approval_link` | `context:read` or `vault:read` |
+| `create_approval_link` | `context:read` or `vault:read`, and for each record what reading or editing it needs. Otherwise it names the missing scopes and asks nothing |
 | `save_document` | `context:write`. For a file, `vault:write` is enough. Adding co-owners or other circles also needs `sharing:write` |
 | `manage_document`: archive, restore | `context:write` for documents, `vault:write` for files |
 | `manage_document`: move | The same, plus `sharing:write` |

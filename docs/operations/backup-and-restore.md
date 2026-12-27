@@ -189,5 +189,8 @@ Use this when [undoing an upgrade](../operations.md#undo-an-upgrade) needs the b
      -c 'ALTER DATABASE context OWNER TO context'
    ```
 
-5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). Skip step 3, because the uploaded files are still in place.
+5. Continue at step 2 of the restore for [Compose](#restore-docker-compose) or a [host](#restore-host-postgresql). In step 3, the setup files are done already. The file stores depend on the clean-up:
+
+   - Neither `myctx gc` nor `myctx gc-blobs` has run since the backup: leave the stores alone. The uploaded files are still in place.
+   - One of them has run, for example the daily service `gc`: it may have deleted files that the backup needs. Copy those that are missing from the backup of the stores, and delete nothing there. For S3, restore the deleted objects from the mirror or the versions of the bucket.
 6. When everything works, run `DROP DATABASE context_undone` as `postgres`. It still holds the newer data.
