@@ -52,6 +52,8 @@ BEGIN
   INSERT INTO context.record_circles (record_id, circle, access) VALUES
     (shared, 'agent_selected', 'read'), (shared, 'agent_hidden', 'read'), (hidden, 'agent_hidden', 'read');
   INSERT INTO context.record_links (from_id, to_id, relation) VALUES (direct, hidden, 'evidence_for');
+  PERFORM pg_temp.same('log of the circles', (SELECT string_agg(DISTINCT space, ', ' ORDER BY space) FROM context.audit_log
+    WHERE table_name ~ 'circle'), 'agent_hidden, agent_selected');
 
   -- Every statement below names its assistant or is the console.
   PERFORM set_config('myctx.caller', '', true);
@@ -90,6 +92,8 @@ BEGIN
      OR EXISTS (SELECT FROM context.my_circles() WHERE circle = 'agent_hidden')
      OR EXISTS (SELECT FROM context.record_circles WHERE circle = 'agent_hidden') THEN
     RAISE EXCEPTION 'FAIL: a record or circle outside the selection'; END IF;
+  PERFORM pg_temp.same('log of the selected circles', (SELECT string_agg(DISTINCT concat_ws(' ', table_name, space), ', ')
+    FROM context.audit_log WHERE table_name ~ 'circle'), 'context.circles agent_selected, context.record_circles agent_selected');
   IF context.may_read(scan) OR EXISTS (SELECT FROM context.record_versions WHERE record_id = scan) OR context.has_scope('sharing:write') THEN
     RAISE EXCEPTION 'FAIL: more than the level Find for files'; END IF;
   UPDATE context.circles SET archived_at = now() WHERE name = 'agent_selected';

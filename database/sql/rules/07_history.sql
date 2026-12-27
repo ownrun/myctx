@@ -38,7 +38,9 @@ GRANT SELECT ON context.audit_log TO myctx_user;
 CREATE POLICY read ON context.audit_log FOR SELECT
 USING (CASE
   WHEN table_name IN ('context.circles', 'context.circle_members')
-    THEN (SELECT context.has_scope('context:read')) AND context.my_circle_member_exists(space)
+    THEN
+      (SELECT context.has_scope('context:read')) AND context.my_circle_member_exists(space)
+      AND context.agent_allows_circle(space)
   WHEN table_name IN ('context.users', 'mcp.user_invites', 'mcp.user_identities')
     THEN
       (SELECT context.is_console())
@@ -50,6 +52,9 @@ USING (CASE
     AND (
       action <> 'READ' OR (SELECT context.is_console())
       AND (changed_by = context.acting_user_id() OR context.my_record_access(record_id) = 3)
+    )
+    AND (
+      table_name NOT IN ('context.document_circles', 'context.record_circles') OR context.agent_allows_circle(space)
     )
     AND (
       table_name NOT IN ('context.document_links', 'context.record_links')
@@ -138,7 +143,11 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME = 'record_circles' AND v_space IS NOT NULL THEN
     v_space := COALESCE(NEW.circle, OLD.circle);
-    IF pg_trigger_depth() > 1 AND TG_OP = 'DELETE' AND v_reason IS NULL THEN
+    -- A record that moves to another space also leaves its circle here, but one of its owners is still in that.
+    IF pg_trigger_depth() > 1 AND TG_OP = 'DELETE' AND v_reason IS NULL AND NOT EXISTS (
+      SELECT FROM context.record_members m JOIN context.circle_members c ON c.user_id = m.user_id
+      WHERE m.record_id = v_record_id AND m.role = 'owner' AND c.circle = v_space
+    ) THEN
       v_reason := 'Auto-detached after sole owner left circle';
     END IF;
   END IF;

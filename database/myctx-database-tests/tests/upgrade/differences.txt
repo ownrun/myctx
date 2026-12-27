@@ -86,3 +86,9 @@ lost: search Invoice zqpaperless (bob, bob-home)
 lost: search Passport front (bob, bob-home, dad, dad-home, dad-unknown, lee, mom, mom-circle, mom-home, mom-nofiles, mom-notes, mom-selected)
 lost: search Passport zqbackpage (bob, bob-home, dad, dad-home, dad-unknown, lee, mom, mom-circle, mom-home, mom-selected)
 lost: search Passport zqfrontpage (bob, dad, dad-home, lee, mom, mom-selected)
+
+# An assistant that is limited to some records and circles does not read the log of the other circles.
+lost: log context.circle_members INSERT 8 (mom-selected)
+lost: log context.circle_members INSERT 9 (mom-selected)
+lost: log context.circles INSERT 7 (mom-selected)
+lost: log context.document_circles INSERT 26 (mom-selected)

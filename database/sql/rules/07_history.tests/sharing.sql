@@ -61,5 +61,23 @@ BEGIN
     END IF;
   END LOOP;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL: audit entries:%', problems; END IF;
+
+  -- The log gives a reason of its own only when the last owner leaves a circle, not when a record moves away.
+  SET LOCAL ROLE myctx_user;
+  UPDATE context.records SET space = 'au_other' WHERE id = doc;
+  UPDATE context.records SET space = 'au_owner' WHERE id = doc;
+  DELETE FROM context.record_circles WHERE record_id = doc;
+  INSERT INTO context.circle_members (circle, user_id, role) VALUES ('au_circle', (ids->>'au_new')::uuid, 'owner');
+  INSERT INTO context.record_circles (record_id, circle, access) VALUES (doc, 'au_circle', 'read');
+  RESET ROLE;
+  SELECT max(id) INTO last_entry FROM context.audit_log;
+  IF EXISTS (SELECT FROM context.audit_log WHERE change_reason IS NOT NULL) THEN RAISE EXCEPTION 'FAIL: an invented reason'; END IF;
+  SET LOCAL ROLE myctx_user;
+  DELETE FROM context.circle_members WHERE circle = 'au_circle' AND user_id = (ids->>'au_owner')::uuid;
+  RESET ROLE;
+  IF (SELECT array_agg(change_reason::text) FROM context.audit_log WHERE id > last_entry AND table_name = 'context.record_circles')
+    IS DISTINCT FROM ARRAY['Auto-detached after sole owner left circle'] THEN
+    RAISE EXCEPTION 'FAIL: no reason when the last owner left';
+  END IF;
 END $$;
 ROLLBACK;
