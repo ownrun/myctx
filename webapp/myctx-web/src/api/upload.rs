@@ -1,10 +1,13 @@
 use std::time::Duration;
 
-use myctx_types::{DocumentUuid, FileUuid, UploadUuid, UserId};
+use myctx_types::{
+    RecordPrefix, RecordUuid, ShortDescription, SpaceName, UploadFilename, UploadUuid, UserId,
+};
 use myctx_wire::auth::UploadCapabilitiesView;
+use myctx_wire::content::MultipartInitRequest;
 use serde::{Deserialize, Serialize};
 
-pub const MULTIPART_STORAGE_KEY: &str = "myctx.multipart.uploads.v1";
+pub const MULTIPART_STORAGE_KEY: &str = "myctx.multipart.uploads.v2";
 pub const MAX_STORED_SESSIONS: usize = 16;
 pub const MAX_PART_RETRIES: u32 = 5;
 
@@ -59,28 +62,93 @@ pub enum PendingInitAction {
     Cancel,
 }
 
+/// What an upload becomes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadTarget {
+    /// A new file. Without a space, it goes where the document is, or into the personal space.
+    New {
+        space: Option<SpaceName>,
+        prefix: Option<RecordPrefix>,
+        attach_to: Option<RecordUuid>,
+        sensitive: bool,
+    },
+    /// A new version of a file, based on this revision.
+    Replace { file_id: RecordUuid, revision: i32 },
+}
+
+impl UploadTarget {
+    /// A file in the place of this document.
+    pub const fn attached(document: RecordUuid, sensitive: bool) -> Self {
+        Self::New {
+            space: None,
+            prefix: None,
+            attach_to: Some(document),
+            sensitive,
+        }
+    }
+
+    pub const fn attach_to(&self) -> Option<RecordUuid> {
+        match self {
+            Self::New { attach_to, .. } => *attach_to,
+            Self::Replace { .. } => None,
+        }
+    }
+
+    pub const fn sensitive(&self) -> bool {
+        matches!(
+            self,
+            Self::New {
+                sensitive: true,
+                ..
+            }
+        )
+    }
+
+    pub fn init_request(
+        &self,
+        filename: UploadFilename,
+        total_size_bytes: u64,
+        description: Option<ShortDescription>,
+        mime_type: Option<String>,
+    ) -> MultipartInitRequest {
+        let (space, prefix, replace_file_id, expected_revision) = match self {
+            Self::New { space, prefix, .. } => (space.clone(), prefix.clone(), None, None),
+            Self::Replace { file_id, revision } => (None, None, Some(*file_id), Some(*revision)),
+        };
+        MultipartInitRequest {
+            space,
+            prefix,
+            attach_to: self.attach_to(),
+            replace_file_id,
+            expected_revision,
+            sensitive: self.sensitive(),
+            filename,
+            total_size_bytes,
+            description,
+            mime_type,
+            expected_sha256: None,
+            reason: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredMultipartSession {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "userId")]
     pub user_id: Option<UserId>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "replaceFileId"
-    )]
-    pub replace_file_id: Option<FileUuid>,
+    pub target: UploadTarget,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         rename = "replaceFilename"
     )]
     pub replace_filename: Option<String>,
-    #[serde(default, rename = "isSecret")]
-    pub is_secret: bool,
     #[serde(default)]
     pub description: String,
     pub upload_id: UploadUuid,
-    pub document_id: DocumentUuid,
+    /// The document or file whose page started the upload.
+    pub record_id: RecordUuid,
     pub filename: String,
     pub size: u64,
     #[serde(rename = "lastModified")]
@@ -92,12 +160,11 @@ pub struct StoredMultipartSession {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionIdentity<'a> {
     pub user_id: UserId,
-    pub document_id: DocumentUuid,
+    pub record_id: RecordUuid,
     pub filename: &'a str,
     pub size: u64,
     pub last_modified: i64,
-    pub replace_file_id: Option<FileUuid>,
-    pub is_secret: bool,
+    pub target: &'a UploadTarget,
     pub description: &'a str,
 }
 
@@ -132,21 +199,8 @@ pub fn resolve_attachment_upload_mode(
     }
 }
 
-pub fn can_upload_attachment(
-    can_write: bool,
-    can_access_vault: bool,
-    uploads: Option<&UploadCapabilitiesView>,
-) -> bool {
-    can_write
-        && can_access_vault
-        && resolve_attachment_upload_mode(uploads) != AttachmentUploadMode::None
-}
-
-pub fn can_upload_private_file(
-    can_access_vault: bool,
-    uploads: Option<&UploadCapabilitiesView>,
-) -> bool {
-    can_access_vault && uploads.is_some_and(|u| u.single_shot_enabled)
+pub fn can_upload_attachment(can_write: bool, uploads: Option<&UploadCapabilitiesView>) -> bool {
+    can_write && resolve_attachment_upload_mode(uploads) != AttachmentUploadMode::None
 }
 
 pub fn is_retryable_http_status(status: u16) -> bool {
@@ -258,9 +312,8 @@ pub fn session_matches_identity(
     identity: &SessionIdentity<'_>,
 ) -> bool {
     session.user_id == Some(identity.user_id)
-        && session.document_id == identity.document_id
-        && session.replace_file_id == identity.replace_file_id
-        && session.is_secret == identity.is_secret
+        && session.record_id == identity.record_id
+        && session.target == *identity.target
         && session.description.trim() == identity.description.trim()
         && session.filename == identity.filename
         && session.size == identity.size
@@ -268,8 +321,8 @@ pub fn session_matches_identity(
 }
 
 /// Validate an explicit manual-resume session candidate or fall back to a matching stored session.
-/// Rejects any session whose full identity (user, document, filename, size, last_modified,
-/// replacement target, secret flag, and description) does not match `identity`.
+/// Rejects any session whose full identity (user, record, filename, size, last_modified,
+/// target, and description) does not match `identity`.
 pub fn resolve_resumable_session(
     manual_candidate: Option<StoredMultipartSession>,
     stored_sessions: &[StoredMultipartSession],
@@ -283,33 +336,21 @@ pub fn resolve_resumable_session(
     find_matching_session(stored_sessions, identity)
 }
 
-/// Parse stored multipart sessions JSON, upgrading legacy `item_id` keys to `document_id`
-/// and dropping invalid or malformed entries.
-pub fn parse_stored_sessions_json(raw: &str) -> (Vec<StoredMultipartSession>, bool) {
+/// Parse stored multipart sessions JSON without invalid or malformed entries.
+pub fn parse_stored_sessions_json(raw: &str) -> Vec<StoredMultipartSession> {
     let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return (Vec::new(), false);
+        return Vec::new();
     };
-    let mut migrated = false;
-    let out = items
+    items
         .into_iter()
-        .filter_map(|mut item| {
-            if let Some(obj) = item.as_object_mut()
-                && !obj.contains_key("document_id")
-                && let Some(item_id) = obj.remove("item_id")
-            {
-                obj.insert("document_id".to_string(), item_id);
-                migrated = true;
-            }
-            serde_json::from_value::<StoredMultipartSession>(item).ok()
-        })
+        .filter_map(|item| serde_json::from_value::<StoredMultipartSession>(item).ok())
         .filter(|session| {
             session.size > 0
                 && session.part_size_bytes > 0
                 && session.total_parts >= 1
                 && !session.filename.is_empty()
         })
-        .collect();
-    (out, migrated)
+        .collect()
 }
 
 pub fn serialize_stored_sessions(sessions: &[StoredMultipartSession]) -> Option<String> {
@@ -327,9 +368,8 @@ pub fn upsert_session(
     sessions.retain(|s| {
         s.upload_id != session.upload_id
             && !(s.user_id == session.user_id
-                && s.document_id == session.document_id
-                && s.replace_file_id == session.replace_file_id
-                && s.is_secret == session.is_secret
+                && s.record_id == session.record_id
+                && s.target == session.target
                 && s.description.trim() == session.description.trim()
                 && s.filename == session.filename
                 && s.size == session.size
@@ -354,14 +394,14 @@ pub fn find_matching_session(
         .cloned()
 }
 
-pub fn filter_sessions_for_user_document(
+pub fn filter_sessions_for_user_record(
     sessions: Vec<StoredMultipartSession>,
     user_id: UserId,
-    document_id: DocumentUuid,
+    record_id: RecordUuid,
 ) -> Vec<StoredMultipartSession> {
     sessions
         .into_iter()
-        .filter(|s| s.user_id == Some(user_id) && s.document_id == document_id)
+        .filter(|s| s.user_id == Some(user_id) && s.record_id == record_id)
         .collect()
 }
 
@@ -376,11 +416,7 @@ pub fn load_stored_sessions() -> Vec<StoredMultipartSession> {
     let Ok(Some(raw)) = storage.get_item(MULTIPART_STORAGE_KEY) else {
         return Vec::new();
     };
-    let (sessions, migrated) = parse_stored_sessions_json(&raw);
-    if migrated {
-        write_stored_sessions(&sessions);
-    }
-    sessions
+    parse_stored_sessions_json(&raw)
 }
 
 fn write_stored_sessions(sessions: &[StoredMultipartSession]) {
@@ -420,11 +456,11 @@ pub fn clear_stored_sessions() {
     }
 }
 
-pub fn list_stored_sessions_for_document(
+pub fn list_stored_sessions_for_record(
     user_id: UserId,
-    document_id: DocumentUuid,
+    record_id: RecordUuid,
 ) -> Vec<StoredMultipartSession> {
-    filter_sessions_for_user_document(load_stored_sessions(), user_id, document_id)
+    filter_sessions_for_user_record(load_stored_sessions(), user_id, record_id)
 }
 
 #[cfg(test)]
@@ -442,7 +478,7 @@ mod tests {
 
     fn sample_session(
         user_id: Option<UserId>,
-        doc_id: DocumentUuid,
+        doc_id: RecordUuid,
         upload_id: UploadUuid,
         filename: &str,
         size: u64,
@@ -450,12 +486,11 @@ mod tests {
     ) -> StoredMultipartSession {
         StoredMultipartSession {
             user_id,
-            replace_file_id: None,
+            target: UploadTarget::attached(doc_id, false),
             replace_filename: None,
-            is_secret: false,
             description: String::new(),
             upload_id,
-            document_id: doc_id,
+            record_id: doc_id,
             filename: filename.to_string(),
             size,
             last_modified,
@@ -471,22 +506,17 @@ mod tests {
             AttachmentUploadMode::None
         );
         let both = sample_caps(true, true);
-        assert!(can_upload_attachment(true, true, Some(&both)));
-        assert!(!can_upload_attachment(true, false, Some(&both)));
-        assert!(!can_upload_attachment(false, true, Some(&both)));
-        assert!(can_upload_private_file(true, Some(&both)));
-        assert!(!can_upload_private_file(false, Some(&both)));
+        assert!(can_upload_attachment(true, Some(&both)));
+        assert!(!can_upload_attachment(false, Some(&both)));
 
         let multipart_only = sample_caps(true, false);
-        assert!(can_upload_attachment(true, true, Some(&multipart_only)));
-        assert!(!can_upload_private_file(true, Some(&multipart_only)));
+        assert!(can_upload_attachment(true, Some(&multipart_only)));
 
         let single_only = sample_caps(false, true);
         assert_eq!(
             resolve_attachment_upload_mode(Some(&single_only)),
             AttachmentUploadMode::SingleShot
         );
-        assert!(can_upload_private_file(true, Some(&single_only)));
     }
 
     #[test]
@@ -507,7 +537,8 @@ mod tests {
     #[test]
     fn manual_resume_rejects_mismatched_file_session_across_pause_switch() -> anyhow::Result<()> {
         let user_1 = UserId::from_non_nil(uuid::Uuid::from_u128(101))?;
-        let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(10))?;
+        let doc_id = RecordUuid::from_non_nil(uuid::Uuid::from_u128(10))?;
+        let attached = UploadTarget::attached(doc_id, false);
         let session_a = sample_session(
             Some(user_1),
             doc_id,
@@ -518,12 +549,11 @@ mod tests {
         );
         let identity_b = SessionIdentity {
             user_id: user_1,
-            document_id: doc_id,
+            record_id: doc_id,
             filename: "file-b.bin",
             size: 10_000_000,
             last_modified: 2000,
-            replace_file_id: None,
-            is_secret: false,
+            target: &attached,
             description: "",
         };
         assert_eq!(
@@ -537,12 +567,11 @@ mod tests {
 
         let identity_a_changed_desc = SessionIdentity {
             user_id: user_1,
-            document_id: doc_id,
+            record_id: doc_id,
             filename: "file-a.bin",
             size: 10_000_000,
             last_modified: 1000,
-            replace_file_id: None,
-            is_secret: false,
+            target: &attached,
             description: "updated description",
         };
         assert_eq!(
@@ -556,12 +585,11 @@ mod tests {
 
         let identity_a_exact = SessionIdentity {
             user_id: user_1,
-            document_id: doc_id,
+            record_id: doc_id,
             filename: "file-a.bin",
             size: 10_000_000,
             last_modified: 1000,
-            replace_file_id: None,
-            is_secret: false,
+            target: &attached,
             description: "",
         };
         assert_eq!(
@@ -584,12 +612,11 @@ mod tests {
         long_session.description = long_desc.clone();
         let long_identity = SessionIdentity {
             user_id: user_1,
-            document_id: doc_id,
+            record_id: doc_id,
             filename: "report.pdf",
             size: 12_000_000,
             last_modified: 2000,
-            replace_file_id: None,
-            is_secret: false,
+            target: &attached,
             description: &long_desc,
         };
         let resumed = resolve_resumable_session(
@@ -608,12 +635,12 @@ mod tests {
     -> anyhow::Result<()> {
         let user_alice = UserId::from_non_nil(uuid::Uuid::from_u128(201))?;
         let user_bob = UserId::from_non_nil(uuid::Uuid::from_u128(202))?;
-        let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
+        let doc_id = RecordUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
         let s1 = sample_session(
             Some(user_alice),
             doc_id,
             UploadUuid::from_non_nil(uuid::Uuid::from_u128(1))?,
-            "secret.pdf",
+            "tax.pdf",
             2048,
             10,
         );
@@ -635,10 +662,10 @@ mod tests {
         );
 
         let all = vec![s1.clone(), s2.clone(), legacy];
-        let alice_list = filter_sessions_for_user_document(all.clone(), user_alice, doc_id);
+        let alice_list = filter_sessions_for_user_record(all.clone(), user_alice, doc_id);
         assert_eq!(alice_list, vec![s1]);
 
-        let bob_list = filter_sessions_for_user_document(all, user_bob, doc_id);
+        let bob_list = filter_sessions_for_user_record(all, user_bob, doc_id);
         assert_eq!(bob_list, vec![s2]);
         Ok(())
     }
@@ -728,44 +755,43 @@ mod tests {
     }
 
     #[test]
-    fn parses_migrates_and_matches_stored_sessions() -> anyhow::Result<()> {
+    fn parses_and_matches_stored_sessions() -> anyhow::Result<()> {
         let user_1 = UserId::from_non_nil(uuid::Uuid::from_u128(101))?;
         let user_2 = UserId::from_non_nil(uuid::Uuid::from_u128(102))?;
         let upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(7))?;
-        let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
-        let raw = format!(
-            r#"[{{"userId":"{user_1}","item_id":"{doc_id}","upload_id":"{upload_id}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#
-        );
-        let (sessions, migrated) = parse_stored_sessions_json(&raw);
-        assert!(migrated);
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].document_id, doc_id);
-        assert_eq!(sessions[0].user_id, Some(user_1));
+        let doc_id = RecordUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
+        let attached = UploadTarget::attached(doc_id, false);
+        let stored = sample_session(Some(user_1), doc_id, upload_id, "a.pdf", 1024, 99);
+        let raw = serialize_stored_sessions(std::slice::from_ref(&stored))
+            .ok_or_else(|| anyhow::anyhow!("a session was stored"))?;
+        let sessions = parse_stored_sessions_json(&raw);
+        assert_eq!(sessions, [stored]);
 
         // Entries with a nil UUID are dropped cleanly.
-        let nil_raw = format!(
-            r#"[{{"userId":"{user_1}","document_id":"{doc_id}","upload_id":"{}","filename":"a.pdf","size":1024,"lastModified":99,"part_size_bytes":512,"total_parts":2}}]"#,
-            uuid::Uuid::nil()
-        );
-        assert!(parse_stored_sessions_json(&nil_raw).0.is_empty());
+        let nil_raw = raw.replace(&upload_id.to_string(), &uuid::Uuid::nil().to_string());
+        assert!(parse_stored_sessions_json(&nil_raw).is_empty());
 
         let match_id = SessionIdentity {
             user_id: user_1,
-            document_id: doc_id,
+            record_id: doc_id,
             filename: "a.pdf",
             size: 1024,
             last_modified: 99,
-            replace_file_id: None,
-            is_secret: false,
+            target: &attached,
             description: "",
         };
         assert!(find_matching_session(&sessions, &match_id).is_some());
 
-        let wrong_secret = SessionIdentity {
-            is_secret: true,
-            ..match_id
+        // Without this, a file could lose its mark, or end up in another place.
+        let sensitive = UploadTarget::attached(doc_id, true);
+        let replaced = UploadTarget::Replace {
+            file_id: doc_id,
+            revision: 1,
         };
-        assert!(find_matching_session(&sessions, &wrong_secret).is_none());
+        [sensitive, replaced].iter().for_each(|target| {
+            let other = SessionIdentity { target, ..match_id };
+            assert!(find_matching_session(&sessions, &other).is_none());
+        });
 
         let wrong_user = SessionIdentity {
             user_id: user_2,

@@ -5,15 +5,17 @@ mod table;
 mod tests;
 mod toolbar;
 
-use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentSortOrder, DocumentUuid, OriginFilter, SourcePrefix, SpaceName, Tag};
+use myctx_types::{
+    DocumentSortOrder, OriginFilter, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SpaceName,
+    Tag,
+};
 use myctx_wire::content::{
-    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
+    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
 };
 
 use self::bulk::{BulkActionBar, BulkSelectState};
@@ -23,8 +25,8 @@ use self::model::{
 };
 use self::table::DocumentTable;
 use self::toolbar::{
-    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar,
-    ListRouteSignals, build_toolbar_menus,
+    ActiveFilterChips, ExpiryNoticeBanner, ListDesktopTopbar, ListMobileFilterbar, ListRouteSignals,
+    build_toolbar_menus,
 };
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::app::AppOverlayState;
@@ -42,6 +44,7 @@ pub fn DocumentsView(
     overview: Signal<Option<ContentOverviewResponse>>,
     sources_enabled: bool,
     space: Signal<Option<SpaceName>>,
+    prefix: Signal<Option<RecordPrefix>>,
     query: Signal<Option<String>>,
     tags: Signal<Vec<String>>,
     origin: Signal<Option<OriginFilter>>,
@@ -51,7 +54,7 @@ pub fn DocumentsView(
     archived: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
     on_update_route: Callback<(ConsoleRoute, bool)>,
-    on_open: Callback<(DocumentUuid, Option<SearchMatch>)>,
+    on_open: Callback<(RecordUuid, RecordKind)>,
     on_recent_loaded: Callback<Vec<ContentDocumentSummary>>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -86,7 +89,6 @@ pub fn DocumentsView(
     let (next_offset, set_next_offset) = signal(Option::<i64>::None);
     let (expired_count, set_expired_count) = signal(0usize);
     let (expiring_soon_30_count, set_expiring_soon_30_count) = signal(0usize);
-    let (expanded_hits, set_expanded_hits) = signal(BTreeSet::<DocumentUuid>::new());
     let (filter_input, set_filter_input) = signal(query.get_untracked().unwrap_or_default());
     let (retry_nonce, set_retry_nonce) = signal(0u64);
     let (handoff_tick, set_handoff_tick) = signal(0u64);
@@ -100,6 +102,7 @@ pub fn DocumentsView(
 
     let route = ListRouteSignals {
         space,
+        prefix,
         query,
         tags,
         origin,
@@ -122,6 +125,7 @@ pub fn DocumentsView(
     // Sync external route changes into local keyword input and cancel stale debounce timers.
     Effect::new(move || {
         let _ = space.get();
+        let _ = prefix.get();
         let _ = tags.get();
         let _ = origin.get();
         let _ = source_prefix.get();
@@ -169,7 +173,6 @@ pub fn DocumentsView(
         set_related_tags.set(Vec::new());
         set_next_offset.set(None);
         bulk.clear_for_replacement();
-        set_expanded_hits.set(BTreeSet::new());
         set_loading_more.set(false);
     };
 
@@ -198,6 +201,7 @@ pub fn DocumentsView(
         }
 
         let sp = space.get_untracked();
+        let prefix_val = prefix.get_untracked();
         let q = query.get_untracked();
         let active_tags = tags.get_untracked();
         let exp = expiring.get_untracked();
@@ -207,6 +211,7 @@ pub fn DocumentsView(
         let sort_val = effective_sort.get_untracked();
         let is_unfiltered_browse = !append
             && sp.is_none()
+            && prefix_val.is_none()
             && q.is_none()
             && active_tags.is_empty()
             && !exp
@@ -233,6 +238,7 @@ pub fn DocumentsView(
         let req = DocumentsQuery {
             q,
             space: sp,
+            prefix: prefix_val,
             tag: single_tag,
             tags: multi_tags,
             origin: origin_val,
@@ -245,7 +251,12 @@ pub fn DocumentsView(
         };
 
         spawn_local(async move {
-            let res = client.documents(&req).signal_opt(signal.as_ref()).await;
+            let call = if has_q {
+                client.search(&req)
+            } else {
+                client.documents(&req)
+            };
+            let res = call.signal_opt(signal.as_ref()).await;
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
             }
@@ -326,6 +337,7 @@ pub fn DocumentsView(
     // Main reactive fetch effect triggered by route/filter/sort/retry/handoff changes.
     Effect::new(move || {
         let sp = space.get();
+        let cur_prefix = prefix.get();
         let q = query.get();
         let active_tags = tags.get();
         let orig = origin.get();
@@ -340,6 +352,7 @@ pub fn DocumentsView(
         let _ = retry_nonce.get();
 
         let default_handoff_eligible = sp.is_none()
+            && cur_prefix.is_none()
             && active_tags.is_empty()
             && !exp
             && !arch
@@ -485,6 +498,7 @@ pub fn DocumentsView(
 
     let has_any_filter = move || {
         space.get().is_some()
+            || prefix.get().is_some()
             || query.get().is_some()
             || !tags.get().is_empty()
             || expiring.get()
@@ -577,6 +591,7 @@ pub fn DocumentsView(
     let total_expected = Signal::derive(move || {
         let sp = space.get();
         let has_other_filter = query.get().is_some()
+            || prefix.get().is_some()
             || !tags.get().is_empty()
             || origin.get().is_some()
             || source_prefix.get().is_some()
@@ -751,7 +766,7 @@ pub fn DocumentsView(
                                 view! {
                                     <EmptyState
                                         scene=MascotScene::Search
-                                        title="No matching documents"
+                                        title="No matches"
                                     >
                                         <button
                                             type="button"
@@ -805,8 +820,6 @@ pub fn DocumentsView(
                             effective_sort=effective_sort
                             tags=tags
                             bulk=bulk
-                            expanded_hits=expanded_hits
-                            set_expanded_hits=set_expanded_hits
                             is_desktop_rail=is_desktop_rail
                             on_set_sort=on_set_sort_cb
                             on_toggle_tag=on_toggle_tag_cb

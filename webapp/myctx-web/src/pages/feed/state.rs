@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentUuid, SourceUuid, SpaceName};
+use myctx_types::{RecordUuid, SourceUuid, SpaceName};
 use myctx_wire::Date;
 use myctx_wire::content::ContentDocumentSummary;
 use myctx_wire::sources::{
@@ -37,10 +37,10 @@ pub(super) struct FeedState {
     pub selected_source_id: Signal<Option<SourceUuid>>,
     pub status_filter: Signal<FeedStatusFilter>,
     pub route_query: Signal<Option<String>>,
-    pub route_link_id: Signal<Option<DocumentUuid>>,
+    pub route_link_id: Signal<Option<RecordUuid>>,
     pub allowed_spaces: Signal<Vec<SpaceName>>,
     pub on_update_route: Callback<FeedRouteParams>,
-    pub on_open_doc: Callback<DocumentUuid>,
+    pub on_open_doc: Callback<RecordUuid>,
     pub on_open_sources_settings: Callback<()>,
     pub on_imported_doc: Callback<()>,
     pub on_flash: Callback<FlashMessage>,
@@ -102,8 +102,8 @@ pub(super) struct FeedState {
     pub set_import_title: WriteSignal<String>,
     pub import_tags: ReadSignal<String>,
     pub set_import_tags: WriteSignal<String>,
-    pub link_target_id: ReadSignal<Option<DocumentUuid>>,
-    pub set_link_target_id: WriteSignal<Option<DocumentUuid>>,
+    pub link_target_id: ReadSignal<Option<RecordUuid>>,
+    pub set_link_target_id: WriteSignal<Option<RecordUuid>>,
     pub link_target_label: ReadSignal<Option<String>>,
     pub set_link_target_label: WriteSignal<Option<String>>,
     pub link_relation: ReadSignal<LinkRelationPreset>,
@@ -166,11 +166,11 @@ impl FeedState {
         selected_source_id: Signal<Option<SourceUuid>>,
         status_filter: Signal<FeedStatusFilter>,
         route_query: Signal<Option<String>>,
-        route_link_id: Signal<Option<DocumentUuid>>,
+        route_link_id: Signal<Option<RecordUuid>>,
         allowed_spaces: Signal<Vec<SpaceName>>,
         target_space: SpaceName,
         on_update_route: Callback<FeedRouteParams>,
-        on_open_doc: Callback<DocumentUuid>,
+        on_open_doc: Callback<RecordUuid>,
         on_open_sources_settings: Callback<()>,
         on_imported_doc: Callback<()>,
         on_flash: Callback<FlashMessage>,

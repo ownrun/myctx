@@ -10,7 +10,7 @@ mod tests;
 mod toolbar;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentUuid, SourceUuid, SpaceName};
+use myctx_types::{RecordUuid, SourceUuid, SpaceName};
 use myctx_wire::sources::SourceView;
 
 use self::list::FeedListPane;
@@ -31,11 +31,11 @@ pub fn FeedView(
     selected_source_id: Signal<Option<SourceUuid>>,
     status_filter: Signal<FeedStatusFilter>,
     route_query: Signal<Option<String>>,
-    route_link_id: Signal<Option<DocumentUuid>>,
+    route_link_id: Signal<Option<RecordUuid>>,
     allowed_spaces: Signal<Vec<SpaceName>>,
     target_space: SpaceName,
     on_update_route: Callback<FeedRouteParams>,
-    on_open_doc: Callback<DocumentUuid>,
+    on_open_doc: Callback<RecordUuid>,
     on_open_sources_settings: Callback<()>,
     on_imported_doc: Callback<()>,
     on_flash: Callback<FlashMessage>,

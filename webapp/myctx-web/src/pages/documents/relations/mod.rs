@@ -8,7 +8,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentSortOrder, DocumentUuid, ShortDescription};
+use myctx_types::{DocumentSortOrder, RecordUuid, ShortDescription};
 use myctx_wire::content::{
     ContentDocumentRelationsResponse, ContentDocumentSummary, CreateDocumentLinkRequest,
     DeleteDocumentLinkRequest, DocumentLinkDirection, DocumentsQuery, RelatedDocumentKind,
@@ -29,12 +29,12 @@ use crate::ui::{
 #[component]
 pub fn RelationsPanel(
     api: ConsoleApi,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     #[prop(into)] can_write: Signal<bool>,
     #[prop(optional, into)] can_import_email: Signal<bool>,
     #[prop(optional)] on_import_email: Option<Callback<()>>,
     #[prop(optional)] on_links_mutated: Option<Callback<()>>,
-    on_open_doc: Callback<DocumentUuid>,
+    on_open_doc: Callback<RecordUuid>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -53,7 +53,7 @@ pub fn RelationsPanel(
     let (search_error, set_search_error) = signal(Option::<String>::None);
     let (submit_error, set_submit_error) = signal(Option::<String>::None);
     let (selected_target, set_selected_target) =
-        signal(Option::<(DocumentUuid, String, String)>::None);
+        signal(Option::<(RecordUuid, String, String)>::None);
     let (relation_input, set_relation_input) = signal(LinkRelationPreset::RelatedTo);
     let (note_input, set_note_input) = signal(String::new());
     let (busy, set_busy) = signal(false);
@@ -154,7 +154,7 @@ pub fn RelationsPanel(
             fetch_candidates(String::new());
             return;
         }
-        if let Ok(parsed_id) = DocumentUuid::parse(&trimmed)
+        if let Ok(parsed_id) = RecordUuid::parse(&trimmed)
             && parsed_id != document_id
         {
             search_gen.bump();
@@ -197,7 +197,7 @@ pub fn RelationsPanel(
         set_submit_error.set(None);
         let to_id = if let Some((id, _, _)) = selected_target.get() {
             id
-        } else if let Ok(id) = DocumentUuid::parse(picker_query.get().trim()) {
+        } else if let Ok(id) = RecordUuid::parse(picker_query.get().trim()) {
             id
         } else {
             set_submit_error.set(Some(
@@ -328,7 +328,7 @@ pub fn RelationsPanel(
                 id: doc.id,
                 title: doc.title,
                 meta: doc.space.into_inner(),
-                badge: Some(format!("v{}", doc.version)),
+                badge: None,
                 disabled: false,
             })
             .collect::<Vec<_>>()
@@ -458,7 +458,7 @@ pub fn RelationsPanel(
                                                             set_picker_query.set(val.clone());
                                                             schedule_doc_search(val);
                                                         })
-                                                        on_select=Callback::new(move |did: DocumentUuid| {
+                                                        on_select=Callback::new(move |did: RecordUuid| {
                                                             let picked = picker_results
                                                                 .get_untracked()
                                                                 .into_iter()
@@ -571,7 +571,6 @@ pub fn RelationsPanel(
                                                 let updated_rel =
                                                     format_relative_past_ts(link.document.updated_at);
                                                 let updated_iso = format_ts_iso(link.document.updated_at);
-                                                let ver = link.document.version;
                                                 let sp = link.document.space.into_inner();
                                                 let note_text = link.note;
                                                 let created_by = link.created_by;
@@ -600,7 +599,7 @@ pub fn RelationsPanel(
                                                                         <span class="archived-badge">"Archived"</span>
                                                                     })}
                                                                     <span class="item-updated" title=updated_iso>
-                                                                        {format!("v{ver} \u{00B7} {updated_rel}")}
+                                                                        {updated_rel}
                                                                     </span>
                                                                 </span>
                                                             </span>
@@ -686,7 +685,7 @@ pub fn RelationsPanel(
 fn render_related_group(
     heading: &'static str,
     items: Vec<RelatedDocumentView>,
-    on_open_doc: Callback<DocumentUuid>,
+    on_open_doc: Callback<RecordUuid>,
 ) -> AnyView {
     if items.is_empty() {
         return ().into_any();
@@ -713,7 +712,6 @@ fn render_related_group(
                     } else {
                         None
                     };
-                    let ver = r.version;
                     let updated = format_relative_past_ts(r.updated_at);
                     let updated_iso = format_ts_iso(r.updated_at);
                     let shared_tags = r.shared_tags;
@@ -743,7 +741,7 @@ fn render_related_group(
                                             <span class="relation-dir">{dl}</span>
                                         })}
                                         <span class="item-updated" title=updated_iso>
-                                            {format!("v{ver} \u{00B7} {updated}")}
+                                            {updated}
                                         </span>
                                     </span>
                                 </span>

@@ -7,7 +7,7 @@ use super::engine::UploadController;
 use crate::api::upload::{
     PendingInitAction, UploadPhase, calculate_upload_progress, remove_stored_session,
 };
-use crate::ui::{Icon, IconName, IconSize, SecretFileOption, format_bytes};
+use crate::ui::{Icon, IconName, IconSize, SensitiveFileOption, format_bytes};
 
 #[component]
 pub(super) fn UploadHeaderSection(
@@ -107,11 +107,11 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
     view! {
         {move || {
             if let Some(choice) = upload.pending_choice.get() {
-                let is_replace = choice.replace_file_id.is_some();
+                let is_replace = choice.replaces.is_some();
                 let is_resuming = choice.resuming_session_id.is_some();
                 return view! {
                     <section class="upload-panel" aria-label="Review upload">
-                        {if let Some(old_name) = choice.replace_filename.clone() {
+                        {if let Some(old_name) = choice.replaces.clone().map(|file| file.filename) {
                             view! {
                                 <div>
                                     <strong class="mono-wrap">
@@ -122,11 +122,7 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                         )}
                                     </strong>
                                     <div class="muted u-mt-4">
-                                        {move || if upload.choice_secret.get() {
-                                            "Stays secret. Agents need fresh approval."
-                                        } else {
-                                            "Not secret. Agents with file access can download."
-                                        }}
+                                        "Earlier versions are kept."
                                     </div>
                                 </div>
                             }
@@ -141,8 +137,8 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                     {is_resuming.then(|| view! {
                                         <span class="badge u-ml-6">"Resuming saved upload"</span>
                                     })}
-                                    <Show when=move || upload.choice_secret.get()>
-                                        <span class="badge badge-warn u-ml-6">"Secret"</span>
+                                    <Show when=move || upload.choice_sensitive.get()>
+                                        <span class="badge badge-warn u-ml-6">"Sensitive"</span>
                                     </Show>
                                     <div class="u-flex u-gap-10 u-items-center u-flex-wrap u-mt-8">
                                         <input
@@ -156,13 +152,13 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                                 upload.set_choice_description.set(event_target_value(&ev));
                                             }
                                         />
-                                        <SecretFileOption
-                                            checked=upload.choice_secret
+                                        <SensitiveFileOption
+                                            checked=upload.choice_sensitive
                                             disabled=Signal::derive(move || {
                                                 is_resuming || upload.upload_state.get().phase.is_busy()
                                             })
                                             on_change=Callback::new(move |val| {
-                                                upload.set_choice_secret.set(val);
+                                                upload.set_choice_sensitive.set(val);
                                             })
                                         />
                                     </div>
@@ -180,8 +176,8 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                     "Resume upload"
                                 } else if is_replace {
                                     "Replace file"
-                                } else if upload.choice_secret.get() {
-                                    "Upload secret file"
+                                } else if upload.choice_sensitive.get() {
+                                    "Upload sensitive file"
                                 } else {
                                     "Confirm upload"
                                 }}
@@ -216,9 +212,7 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                             .map(|saved| {
                                 let uid = saved.upload_id;
                                 let saved_for_resume = saved.clone();
-                                let replace_label = saved.replace_filename.clone().or_else(|| {
-                                    saved.replace_file_id.map(|_| "existing file".to_string())
-                                });
+                                let replace_label = saved.replace_filename.clone();
                                 view! {
                                     <div class="upload-resume-hint">
                                         <div>
@@ -227,8 +221,8 @@ pub(super) fn UploadStagingAndProgress(upload: UploadController) -> impl IntoVie
                                                 <strong class="mono-wrap">{saved.filename}</strong>
                                                 {format!(" ({})", format_bytes(saved.size))}
                                             </span>
-                                            {saved.is_secret.then(|| view! {
-                                                <span class="badge badge-warn u-ml-6">"Secret"</span>
+                                            {saved.target.sensitive().then(|| view! {
+                                                <span class="badge badge-warn u-ml-6">"Sensitive"</span>
                                             })}
                                             {replace_label.map(|r| view! {
                                                 <span class="badge u-ml-6">{format!("Replaces {r}")}</span>

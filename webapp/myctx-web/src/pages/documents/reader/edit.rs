@@ -4,13 +4,12 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentTitle, DocumentUuid, Tag, UserId};
+use myctx_types::{RecordTitle, RecordUuid, Tag, UserId};
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
 
 use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
 };
-use super::secret_bar::InlineSecretController;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::editor::{EditorState, LocalDraftBackup, SaveBanner};
 use crate::pages::documents::history::HistoryMode;
@@ -22,7 +21,7 @@ use crate::ui::{
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorController {
-    pub id: DocumentUuid,
+    pub id: RecordUuid,
     pub user_id: UserId,
     pub api_store: StoredValue<ConsoleApi>,
     pub alive: AliveGuard,
@@ -51,9 +50,7 @@ pub(super) struct EditorController {
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
     pub lifecycle_busy: ReadSignal<bool>,
-    pub secret_dirty: ReadSignal<bool>,
     pub upload_busy: ReadSignal<bool>,
-    pub inline_secret: InlineSecretController,
     pub on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
     pub on_flash: Callback<FlashMessage>,
     pub on_auth_err: Callback<ApiClientError>,
@@ -62,10 +59,10 @@ pub(super) struct EditorController {
 impl EditorController {
     #[allow(
         clippy::too_many_arguments,
-        reason = "coordinates document edit state with reader panel lifecycle, vault secret state, and URL sync"
+        reason = "coordinates document edit state with reader panel lifecycle and URL sync"
     )]
     pub(super) fn new(
-        id: DocumentUuid,
+        id: RecordUuid,
         user_id: UserId,
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
@@ -75,9 +72,7 @@ impl EditorController {
         active_panel: ReadSignal<DocPanel>,
         set_active_panel: WriteSignal<DocPanel>,
         lifecycle_busy: ReadSignal<bool>,
-        secret_dirty: ReadSignal<bool>,
         upload_busy: ReadSignal<bool>,
-        inline_secret: InlineSecretController,
         on_sync_url: Callback<(DocPanel, HistoryMode, Option<i32>, Option<i32>)>,
         on_flash: Callback<FlashMessage>,
         on_auth_err: Callback<ApiClientError>,
@@ -127,9 +122,7 @@ impl EditorController {
             active_panel,
             set_active_panel,
             lifecycle_busy,
-            secret_dirty,
             upload_busy,
-            inline_secret,
             on_sync_url,
             on_flash,
             on_auth_err,
@@ -168,8 +161,11 @@ impl EditorController {
         clear_local_draft(self.user_id, self.id);
     }
 
-    fn back_up_draft(self, backup: &LocalDraftBackup) {
-        let failed = !save_local_draft(self.user_id, self.id, backup);
+    fn back_up_draft(self, editor: &EditorState) {
+        let Some(backup) = editor.to_backup(js_sys::Date::now()) else {
+            return;
+        };
+        let failed = !save_local_draft(self.user_id, self.id, &backup);
         if failed && !self.backup_failed.get_value() {
             let _ = self.on_flash.try_run(FlashMessage::err(
                 "Could not back up the draft in this tab. Check that your edits save before leaving.",
@@ -183,7 +179,7 @@ impl EditorController {
             && ed.editing
             && ed.is_dirty()
         {
-            self.back_up_draft(&ed.to_backup(js_sys::Date::now()));
+            self.back_up_draft(&ed);
         }
     }
 
@@ -233,7 +229,7 @@ impl EditorController {
                         let _ = self.set_editor.try_update(|slot| {
                             if let Some(ed) = slot.as_mut() {
                                 ed.on_save_err(is_conflict, msg, ambiguous);
-                                self.back_up_draft(&ed.to_backup(js_sys::Date::now()));
+                                self.back_up_draft(ed);
                             }
                         });
                         break;
@@ -308,7 +304,6 @@ impl EditorController {
     pub(super) fn start_edit_with_backup(self, pending_backup: Option<LocalDraftBackup>) {
         if self.lifecycle_busy.get_untracked()
             || self.loading_full.get_untracked()
-            || self.secret_dirty.get_untracked()
             || self.upload_busy.get_untracked()
             || self.editor.get_untracked().is_some_and(|ed| ed.editing)
         {
@@ -320,7 +315,6 @@ impl EditorController {
         if !doc.my_access.can_write() || doc.archived_at.is_some() {
             return;
         }
-        self.inline_secret.clear();
         if !doc.body_truncated {
             self.load_gen.bump();
             self.edit_load_gen.bump();
@@ -366,7 +360,6 @@ impl EditorController {
                         .try_get_untracked()
                         .flatten()
                         .is_some_and(|ed| ed.editing)
-                        || self.secret_dirty.try_get_untracked().unwrap_or(false)
                         || self.lifecycle_busy.try_get_untracked().unwrap_or(false)
                         || self.active_panel.try_get_untracked() != Some(DocPanel::Reader);
                     if !blocked {
@@ -496,7 +489,7 @@ pub(super) fn EditorBanners(edit: EditorController, on_copy_body: Callback<()>) 
             let backup = edit.recovered_draft.get()?;
             let cur_doc = edit.doc_state.get().and_then(Result::ok)?;
             let can_edit = cur_doc.my_access.can_write() && cur_doc.archived_at.is_none();
-            if !can_edit || backup.version != cur_doc.version {
+            if !can_edit || backup.revision != cur_doc.revision {
                 return None;
             }
             let backup_restore = backup;
@@ -631,7 +624,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
             <input
                 class="reader-edit-title-input"
                 type="text"
-                maxlength=DocumentTitle::MAX_CHARS.to_string()
+                maxlength=RecordTitle::MAX_CHARS.to_string()
                 placeholder="Document title"
                 aria-label="Document title"
                 prop:value=move || edit.editor.get().map(|ed| ed.draft_title).unwrap_or_default()
@@ -648,7 +641,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
             />
             {move || {
                 let raw = edit.editor.get().map(|ed| ed.draft_title).unwrap_or_default();
-                DocumentTitle::try_new(&raw).err().map(|err| view! {
+                RecordTitle::try_new(&raw).err().map(|err| view! {
                     <div class="field-error">{err.to_string()}</div>
                 })
             }}

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::content::UploadedFileView;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -82,7 +82,7 @@ pub(crate) enum ResponseDecoder<T> {
     Json(fn(Effect, u16, &str, Option<String>) -> Result<T, ApiClientError>),
     UploadedFile {
         allowed_statuses: &'static [u16],
-        expected_document_id: Option<DocumentUuid>,
+        expected_document_id: Option<RecordUuid>,
         map: fn(UploadedFileView) -> T,
     },
     Empty(fn() -> T),
@@ -219,7 +219,7 @@ impl ApiRequest<UploadedFileView> {
     pub fn expect_uploaded_file(
         mut self,
         allowed_statuses: &'static [u16],
-        expected_document_id: Option<DocumentUuid>,
+        expected_document_id: Option<RecordUuid>,
     ) -> Self {
         self.decoder = ResponseDecoder::UploadedFile {
             allowed_statuses,
@@ -359,7 +359,7 @@ mod tests {
             ))
         ));
 
-        let del = ApiRequest::delete_empty("/api/content/documents/1/files/multipart/2");
+        let del = ApiRequest::delete_empty("/api/content/records/1/files/multipart/2");
         assert_eq!(del.method(), HttpMethod::Delete);
         assert!(del.requires_csrf());
         assert!(del.json_body().is_none());

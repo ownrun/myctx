@@ -1,4 +1,4 @@
-use myctx_types::{DocumentSortOrder, DocumentUuid, SpaceName, Tag};
+use myctx_types::{DocumentSortOrder, RecordKind, RecordPrefix, RecordUuid, SpaceName, Tag};
 use myctx_wire::Timestamp;
 use myctx_wire::content::{AclRole, ContentDocumentSummary};
 use uuid::Uuid;
@@ -8,8 +8,8 @@ use super::model::{
     date_group_label_from_ms, default_sort_for_view, expiry_group_label, is_archivable_row,
     resolve_effective_sort, toggle_tag_list,
 };
-fn doc_id(n: u128) -> anyhow::Result<DocumentUuid> {
-    Ok(DocumentUuid::from_non_nil(Uuid::from_u128(n))?)
+fn doc_id(n: u128) -> anyhow::Result<RecordUuid> {
+    Ok(RecordUuid::from_non_nil(Uuid::from_u128(n))?)
 }
 
 fn sample_summary(
@@ -18,7 +18,9 @@ fn sample_summary(
 ) -> anyhow::Result<ContentDocumentSummary> {
     Ok(ContentDocumentSummary {
         id: doc_id(1)?,
+        kind: RecordKind::Document,
         space: SpaceName::try_new("alice")?,
+        prefix: RecordPrefix::default(),
         title: "Policy".to_string(),
         snippet: String::new(),
         snippet_segments: None,
@@ -27,15 +29,16 @@ fn sample_summary(
         starts_on: None,
         ends_on: None,
         days_left: None,
-        version: 1,
+        revision: 1,
         updated_at: Timestamp::UNIX_EPOCH,
         archived_at,
         file_count: 0,
-        has_secret: false,
+        sensitive: false,
         my_access,
         score: None,
-        matches: None,
         match_type: None,
+        page: None,
+        excerpt: None,
     })
 }
 
@@ -199,7 +202,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
             DocTableKey::Group("Expired"),
             DocTableKey::Doc {
                 id: doc_id(20)?,
-                version: 1,
+                revision: 1,
                 archived: false,
                 is_search: false,
                 search_gen: 0,
@@ -207,7 +210,7 @@ fn build_doc_table_entries_groups_by_date_or_expiry_and_preserves_stable_keys() 
             DocTableKey::Group("Next 30 days"),
             DocTableKey::Doc {
                 id: doc_id(10)?,
-                version: 1,
+                revision: 1,
                 archived: false,
                 is_search: false,
                 search_gen: 0,
@@ -268,7 +271,7 @@ fn doc_table_key_tracks_search_gen_only_in_search_mode() -> anyhow::Result<()> {
         search_gen_2[0].key(),
         DocTableKey::Doc {
             id: doc_id(42)?,
-            version: 1,
+            revision: 1,
             archived: false,
             is_search: true,
             search_gen: 2,
@@ -289,7 +292,7 @@ fn doc_table_key_tracks_search_gen_only_in_search_mode() -> anyhow::Result<()> {
         browse_gen_2[1].key(),
         DocTableKey::Doc {
             id: doc_id(42)?,
-            version: 1,
+            revision: 1,
             archived: false,
             is_search: false,
             search_gen: 0,
@@ -310,7 +313,7 @@ fn append_unique_documents_skips_overlapping_offset_ids() -> anyhow::Result<()> 
     let mut all = vec![doc_a, doc_b.clone()];
     append_unique_documents(&mut all, vec![doc_b, doc_c.clone(), doc_c]);
 
-    let ids: Vec<DocumentUuid> = all.iter().map(|d| d.id).collect();
+    let ids: Vec<RecordUuid> = all.iter().map(|d| d.id).collect();
     assert_eq!(ids, vec![doc_id(1)?, doc_id(2)?, doc_id(3)?]);
     Ok(())
 }

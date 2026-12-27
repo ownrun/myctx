@@ -1,4 +1,4 @@
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 use uuid::Uuid;
@@ -7,12 +7,13 @@ use super::model::{group_related_documents, relation_label};
 
 fn related(id: u128, kind: RelatedDocumentKind) -> anyhow::Result<RelatedDocumentView> {
     Ok(RelatedDocumentView {
-        id: DocumentUuid::from_non_nil(Uuid::from_u128(id))?,
+        id: RecordUuid::from_non_nil(Uuid::from_u128(id))?,
         title: format!("Doc {id}"),
+        kind: myctx_types::RecordKind::Document,
         space: myctx_types::SpaceName::try_new("alice")?,
         tags: Vec::new(),
         external_key: None,
-        version: 1,
+        revision: 1,
         updated_at: Timestamp::UNIX_EPOCH,
         archived_at: None,
         relation_kind: kind,
@@ -42,13 +43,13 @@ fn group_related_documents_partitions_known_kinds() -> anyhow::Result<()> {
     assert_eq!(grouped.superseded.len(), 1);
     assert_eq!(
         grouped.superseded[0].id,
-        DocumentUuid::from_non_nil(Uuid::from_u128(1))?
+        RecordUuid::from_non_nil(Uuid::from_u128(1))?
     );
     assert_eq!(grouped.mentioned.len(), 2);
     assert_eq!(grouped.similar.len(), 1);
     assert_eq!(
         grouped.similar[0].id,
-        DocumentUuid::from_non_nil(Uuid::from_u128(4))?
+        RecordUuid::from_non_nil(Uuid::from_u128(4))?
     );
     Ok(())
 }

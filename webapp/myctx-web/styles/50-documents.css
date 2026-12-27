@@ -173,7 +173,6 @@
 
 /* Sortable Structured Document Table */
 .doc-table,
-.vault-kv-row + .vault-kv-row,
 .flush-list {
   border-top: 1px solid var(--border);
 }
@@ -194,14 +193,14 @@
 .doc-table-head,
 .doc-table-row {
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) 84px 168px 44px 72px 76px;
+  grid-template-columns: minmax(200px, 1fr) 84px 168px 72px 76px;
   gap: 12px;
   align-items: center;
 }
 
 .doc-table-selecting .doc-table-head,
 .doc-table-selecting .doc-table-row {
-  grid-template-columns: 22px minmax(180px, 1fr) 84px 168px 44px 72px 76px;
+  grid-template-columns: 22px minmax(180px, 1fr) 84px 168px 72px 76px;
 }
 
 .doc-col-select {
@@ -339,7 +338,6 @@
 .doc-col-title,
 .doc-col-space,
 .doc-col-tags,
-.doc-col-ver,
 .doc-col-expiry,
 .doc-col-updated {
   min-width: 0;
@@ -359,23 +357,6 @@
   text-align: left;
   cursor: pointer;
 }
-
-.doc-match {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 0 0;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.doc-match span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.doc-match:hover { color: var(--fg); text-decoration: underline; }
 
 .doc-row-open-btn::after {
   content: '';
@@ -436,7 +417,7 @@
 
 .doc-tag-token:hover, .doc-tag-token-active { background: var(--rail-active); color: var(--fg); }
 
-.doc-ver-text, .doc-updated-text, .feed-thread-date {
+.doc-updated-text, .feed-thread-date {
   font-size: 12px;
   color: var(--subtle);
   white-space: nowrap;
@@ -458,11 +439,11 @@
   .collection-canvas { padding: 20px 24px 72px; }
   .doc-table-head,
   .doc-table-row {
-    grid-template-columns: minmax(170px, 1fr) 74px minmax(110px, 148px) 38px 64px 70px; gap: 10px;
+    grid-template-columns: minmax(170px, 1fr) 74px minmax(110px, 148px) 64px 70px; gap: 10px;
   }
   .doc-table-selecting .doc-table-head,
   .doc-table-selecting .doc-table-row {
-    grid-template-columns: 22px minmax(150px, 1fr) 74px minmax(110px, 148px) 38px 64px 70px;
+    grid-template-columns: 22px minmax(150px, 1fr) 74px minmax(110px, 148px) 64px 70px;
   }
 }
 
@@ -471,7 +452,6 @@
   .doc-table-head,
   .doc-col-space,
   .doc-col-tags,
-  .doc-col-ver,
   .doc-col-expiry,
   .doc-col-updated {
     display: none;

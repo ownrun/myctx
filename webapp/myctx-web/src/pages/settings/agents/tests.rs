@@ -1,7 +1,7 @@
-use myctx_types::{
-    ApprovalUuid, AuthScope, ConnectionId, SecretFieldId, SpaceName, StoredOidcIssuer,
-};
-use myctx_wire::agents::AgentDocumentView;
+use std::time::Duration;
+
+use myctx_types::{AuthScope, RecordPrefix, SpaceName, StoredOidcIssuer};
+use myctx_wire::agents::{AgentRecordView, RecordKind, RecordLevel};
 use myctx_wire::circles::AclRole;
 use uuid::Uuid;
 
@@ -16,22 +16,28 @@ fn sample_agent(selected: bool) -> anyhow::Result<AgentView> {
         seen: "2026-12-20T00:00:00Z".parse()?,
         revision: 2,
         selected,
-        files: true,
-        documents: Vec::new(),
+        documents: RecordLevel::Edit,
+        files: RecordLevel::Read,
+        records: Vec::new(),
         circles: Vec::new(),
         tokens: Vec::new(),
     })
 }
 
-fn sample_doc(role: AclRole, has_secret: bool) -> anyhow::Result<AgentDocumentView> {
-    Ok(AgentDocumentView {
-        id: DocumentUuid::from_non_nil(Uuid::from_u128(1))?,
+fn sample_record(
+    kind: RecordKind,
+    role: AclRole,
+    sensitive: bool,
+) -> anyhow::Result<AgentRecordView> {
+    Ok(AgentRecordView {
+        id: RecordUuid::from_non_nil(Uuid::from_u128(1))?,
+        kind,
         title: "Taxes".to_string(),
+        prefix: RecordPrefix::default(),
         space: SpaceName::try_new("personal")?,
         role,
         archived: false,
-        has_secret,
-        files: vec!["form.pdf".to_string()],
+        sensitive,
         circles: Vec::new(),
     })
 }
@@ -57,71 +63,82 @@ fn validates_agent_names_and_toggles_selection_items() -> anyhow::Result<()> {
 }
 
 #[test]
-fn computes_effective_document_access_summary() -> anyhow::Result<()> {
+fn access_to_a_record_is_the_least_of_level_role_and_scopes() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
-    let scopes: HashSet<AuthScope> = [
+    let all: HashSet<AuthScope> = [
         AuthScope::ContextRead,
         AuthScope::ContextWrite,
         AuthScope::VaultRead,
         AuthScope::VaultWrite,
-        AuthScope::SharingWrite,
     ]
     .into_iter()
     .collect();
-    let doc = sample_doc(AclRole::Owner, true)?;
+    let documents_only: HashSet<AuthScope> = [AuthScope::ContextRead].into_iter().collect();
+    let owned = sample_record(RecordKind::Document, AclRole::Owner, false)?;
+    let read = sample_record(RecordKind::Document, AclRole::Read, false)?;
+    let sensitive = sample_record(RecordKind::Document, AclRole::Owner, true)?;
+    let file = sample_record(RecordKind::File, AclRole::Owner, false)?;
 
+    assert_eq!(format_record_access(&agent, &all, &owned, true), "Edit");
+    assert_eq!(format_record_access(&agent, &all, &read, true), "Read");
+    assert_eq!(format_record_access(&agent, &all, &sensitive, true), "Find");
+    assert_eq!(format_record_access(&agent, &all, &file, true), "Read");
     assert_eq!(
-        format_document_access(&agent, &scopes, &doc, false, true),
-        "Edit / Upload / Share / Ask first"
+        format_record_access(&agent, &documents_only, &owned, true),
+        "Read"
     );
     assert_eq!(
-        format_document_access(&agent, &scopes, &doc, true, true),
-        "Edit / Upload / Share / Approved secrets"
+        format_record_access(&agent, &documents_only, &file, true),
+        "Find"
     );
     assert_eq!(
-        format_document_access(&agent, &scopes, &doc, true, false),
+        format_record_access(&agent, &HashSet::new(), &owned, true),
+        "No access"
+    );
+    assert_eq!(
+        format_record_access(&agent, &all, &owned, false),
         "Disconnected"
     );
-    let empty_selected = sample_agent(true)?;
     assert_eq!(
-        format_document_access(&empty_selected, &scopes, &doc, true, true),
+        format_record_access(&sample_agent(true)?, &all, &owned, true),
         "No access"
     );
     Ok(())
 }
 
 #[test]
-fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyhow::Result<()> {
+fn a_draft_of_the_limits_is_saved_only_over_what_the_person_saw() -> anyhow::Result<()> {
     let agent = sample_agent(false)?;
+    let initial = AgentLimits::of(&agent);
+    let changed = |change: fn(&mut AgentLimits)| {
+        let mut draft = initial.clone();
+        change(&mut draft);
+        draft.differs(&initial)
+    };
+    assert!(!changed(|_| {}));
+    assert!(changed(|d| d.selected = true));
+    assert!(changed(|d| d.documents = RecordLevel::Find));
+    assert!(changed(|d| d.files = RecordLevel::Edit));
+    assert!(changed(|d| d.records = vec![RecordUuid::now_v7()]));
+    let family = CircleName::try_new("family")?;
+    let cabin = CircleName::try_new("cabin")?;
+    let with_circles = |circles: Vec<CircleName>| AgentLimits {
+        circles,
+        ..initial.clone()
+    };
+    let both = with_circles(vec![family.clone(), cabin.clone()]);
+    assert!(both.differs(&initial));
+    assert!(!both.differs(&with_circles(vec![cabin, family.clone()])));
+
     let snap = AgentEditSnapshot {
         agent_id: agent.id.clone(),
         revision: 2,
-        initial_selected_only: false,
-        initial_files: true,
-        initial_documents: Vec::new(),
-        initial_circles: Vec::new(),
+        initial,
     };
-    assert!(!is_edit_draft_dirty(&snap, false, true, &[], &[]));
-    assert!(is_edit_draft_dirty(&snap, true, true, &[], &[]));
-    assert!(is_edit_draft_dirty(&snap, false, false, &[], &[]));
-    assert!(is_edit_draft_dirty(
-        &snap,
-        false,
-        true,
-        &[DocumentUuid::from_non_nil(Uuid::from_u128(1))?],
-        &[]
-    ));
-    assert!(is_edit_draft_dirty(
-        &snap,
-        false,
-        true,
-        &[],
-        &[CircleName::try_new("family")?]
-    ));
-    let matching_page = AgentDocumentsView {
+    let matching_page = AgentRecordsView {
         revision: 2,
-        circles: vec![CircleName::try_new("family")?],
-        documents: Vec::new(),
+        circles: vec![family],
+        records: Vec::new(),
     };
     assert_eq!(
         validate_edit_save(Some(&snap), Some(&agent), Some(&matching_page), false),
@@ -138,19 +155,18 @@ fn validates_edit_snapshot_optimistic_lock_and_browse_page_consistency() -> anyh
     // Missing page or browse error or mismatched page revision fails closed.
     assert!(validate_edit_save(Some(&snap), Some(&agent), None, false).is_err());
     assert!(validate_edit_save(Some(&snap), Some(&agent), Some(&matching_page), true).is_err());
-    let stale_page = AgentDocumentsView {
+    let stale_page = AgentRecordsView {
         revision: 1,
         circles: Vec::new(),
-        documents: Vec::new(),
+        records: Vec::new(),
     };
     assert!(validate_edit_save(Some(&snap), Some(&agent), Some(&stale_page), false).is_err());
     Ok(())
 }
 
 #[test]
-fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agents()
--> anyhow::Result<()> {
-    let doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(7))?;
+fn formats_independent_direct_and_circle_inclusion() -> anyhow::Result<()> {
+    let doc_id = RecordUuid::from_non_nil(Uuid::from_u128(7))?;
     let family = CircleName::try_new("family")?;
     let cabin = CircleName::try_new("cabin")?;
     let doc_circles = vec![family.clone(), cabin];
@@ -175,44 +191,6 @@ fn formats_independent_direct_and_circle_inclusion_and_merges_approval_only_agen
         format_edit_inclusion(doc_id, &doc_circles, &[], &[]),
         "Excluded"
     );
-
-    let agent = sample_agent(false)?;
-    let approval_only = SecretApprovalView {
-        id: ApprovalUuid::from_non_nil(Uuid::from_u128(10))?,
-        document_id: doc_id,
-        title: Some("Doc".to_string()),
-        space: Some(SpaceName::try_new("alice")?),
-        key: "secret.pin".to_string(),
-        file_id: None,
-        issuer: StoredOidcIssuer::try_new("https://idp.example.com")?,
-        client_id: "dyn$old".to_string(),
-        connection_id: ConnectionId::try_new(
-            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        )?,
-        agent_id: AgentId::try_new(
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        )?,
-        access_agent_id: None,
-        default_name: Some("Historical Bot".to_string()),
-        custom_name: None,
-        reported_name: None,
-        field_id: SecretFieldId::try_new(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        )?,
-        can_remember: true,
-        decision: myctx_wire::agents::ApprovalDecision::Always,
-        requested_at: "2026-12-20T00:00:00Z".parse()?,
-        granted_at: None,
-        expires_at: None,
-        available: true,
-        nested: None,
-        earlier_title: None,
-    };
-    let merged = merge_directory_entries(&[agent], &[approval_only]);
-    assert_eq!(merged.len(), 2);
-    assert!(merged[0].agent.is_some());
-    assert!(merged[1].agent.is_none());
-    assert_eq!(merged[1].name, "Historical Bot");
     Ok(())
 }
 
@@ -259,20 +237,39 @@ fn checks_agent_connection_and_active_scopes_from_expiry_timestamps() {
 }
 
 #[test]
-fn formats_cimd_url_agent_name_in_directory_entries() -> anyhow::Result<()> {
-    let mut cimd_agent = sample_agent(false)?;
-    cimd_agent.client = "https://www.client.example.com/oauth/client-metadata.json".to_string();
-    cimd_agent.name = cimd_agent.client.clone();
+fn an_agent_without_a_name_of_its_own_is_called_by_its_host() -> anyhow::Result<()> {
+    let mut agent = sample_agent(false)?;
+    agent.client = "https://www.client.example.com/oauth/client-metadata.json".to_string();
+    agent.name = agent.client.clone();
+    assert_eq!(display_agent_name(&agent), "client.example.com");
+    agent.name = "My Named Agent".to_string();
+    assert_eq!(display_agent_name(&agent), "My Named Agent");
 
-    let mut custom_agent = sample_agent(false)?;
-    custom_agent.id =
-        AgentId::try_new("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")?;
-    custom_agent.client = "https://client.example.com/oauth/client-metadata.json".to_string();
-    custom_agent.name = "My Named Agent".to_string();
-
-    let merged = merge_directory_entries(&[cimd_agent, custom_agent], &[]);
-    assert_eq!(merged.len(), 2);
-    assert_eq!(merged[0].name, "client.example.com");
-    assert_eq!(merged[1].name, "My Named Agent");
+    let shown = [
+        ("HTTPS://WWW.Client.Example.com/meta.json", "client.example.com"),
+        ("  http://www.example.com:8080/oauth  ", "example.com"),
+        ("https://www.", "www."),
+        ("dyn$abc", "dyn$abc"),
+        (
+            "ftp://client.example.com/meta.json",
+            "ftp://client.example.com/meta.json",
+        ),
+        ("https://not a valid url", "https://not a valid url"),
+    ];
+    shown.into_iter().for_each(|(raw, expected)| {
+        assert_eq!(format_client_id_display(raw), expected);
+    });
     Ok(())
+}
+
+#[test]
+fn waits_until_just_after_the_next_deadline() {
+    let most = Duration::from_secs(10);
+    assert_eq!(next_deadline_delay([], 1_000.0, most), None);
+    assert_eq!(next_deadline_delay([500.0, 1_000.0], 1_000.0, most), None);
+    assert_eq!(
+        next_deadline_delay([4_000.0, 50_000.0], 1_000.0, most),
+        Some(Duration::from_millis(3_050))
+    );
+    assert_eq!(next_deadline_delay([50_000.0], 1_000.0, most), Some(most));
 }

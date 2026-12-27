@@ -59,6 +59,7 @@ impl FilesToolbarState {
                 ConsoleRoute::Files {
                     kind: kind.get_untracked(),
                     space: next_sp,
+                    prefix: None,
                     query: query.get_untracked(),
                 },
                 false,
@@ -94,6 +95,7 @@ impl FilesToolbarState {
                 ConsoleRoute::Files {
                     kind: next_kind,
                     space: space.get_untracked(),
+                    prefix: None,
                     query: query.get_untracked(),
                 },
                 false,
@@ -153,7 +155,6 @@ pub(super) fn FilesDesktopTopbar(
     show_rail_expand: Signal<bool>,
     on_expand_rail: Callback<()>,
     on_open_palette: Callback<()>,
-    can_access_vault: Signal<bool>,
     show_space_picker: Signal<bool>,
     show_file_filters: Signal<bool>,
     toolbar: FilesToolbarState,
@@ -186,27 +187,25 @@ pub(super) fn FilesDesktopTopbar(
                     <TopbarSearchButton on_open=on_open_palette />
 
                     <div class="canvas-topbar-right">
-                        <Show when=move || can_access_vault.get()>
-                            <Show when=move || show_file_filters.get()>
-                                <DropdownMenu
-                                    label=toolbar.type_label
-                                    icon=IconName::Filter
-                                    aria_label="Filter files by type"
-                                    sheet_title="File type"
-                                    options=toolbar.type_menu_options
-                                    variant=DropdownVariant::Secondary
-                                    align=DropdownAlign::Right
-                                    active=toolbar.type_active
-                                    on_select=toolbar.on_select_type
-                                />
-                            </Show>
-                            <UploadToggleButton
-                                can_upload=toolbar.can_upload
-                                picking_upload=toolbar.picking_upload
-                                uploading=toolbar.uploading
-                                on_toggle_upload=toolbar.on_toggle_upload
+                        <Show when=move || show_file_filters.get()>
+                            <DropdownMenu
+                                label=toolbar.type_label
+                                icon=IconName::Filter
+                                aria_label="Filter files by type"
+                                sheet_title="File type"
+                                options=toolbar.type_menu_options
+                                variant=DropdownVariant::Secondary
+                                align=DropdownAlign::Right
+                                active=toolbar.type_active
+                                on_select=toolbar.on_select_type
                             />
                         </Show>
+                        <UploadToggleButton
+                            can_upload=toolbar.can_upload
+                            picking_upload=toolbar.picking_upload
+                            uploading=toolbar.uploading
+                            on_toggle_upload=toolbar.on_toggle_upload
+                        />
                     </div>
                 </div>
             </div>
@@ -325,6 +324,7 @@ pub(super) fn FilesActiveChips(
                                 ConsoleRoute::Files {
                                     kind: kind.get_untracked(),
                                     space: None,
+                                    prefix: None,
                                     query: query.get_untracked(),
                                 },
                                 false,
@@ -340,6 +340,7 @@ pub(super) fn FilesActiveChips(
                                 ConsoleRoute::Files {
                                     kind: FileKindFilter::ALL,
                                     space: space.get_untracked(),
+                                    prefix: None,
                                     query: query.get_untracked(),
                                 },
                                 false,

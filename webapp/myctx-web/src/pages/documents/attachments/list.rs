@@ -1,13 +1,11 @@
-use std::collections::BTreeMap;
-
 use leptos::prelude::*;
-use myctx_types::FileUuid;
 use myctx_wire::content::{ContentFileView, PreviewKind};
 
 use super::engine::UploadController;
-use super::model::{AttachmentKind, count_attachment_kinds, filter_attachments};
+use super::model::{AttachmentKind, ReplaceTarget, count_attachment_kinds, filter_attachments};
+use super::sensitive::SensitiveToggle;
 use crate::api::build_file_download_url;
-use crate::routes::FlashMessage;
+use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
     Icon, IconName, IconSize, InlineFilterInput, PreviewTarget, format_bytes,
     format_file_type_label, format_relative_past_ts, format_ts_iso, middle_truncate_filename,
@@ -103,17 +101,12 @@ pub(super) fn AttachmentsTable(
     set_file_filter: WriteSignal<String>,
     file_kind_filter: ReadSignal<Option<AttachmentKind>>,
     set_file_kind_filter: WriteSignal<Option<AttachmentKind>>,
-    file_agents_map: Memo<BTreeMap<FileUuid, Vec<String>>>,
-    highlight_file_id: Signal<Option<FileUuid>>,
-    busy_file: ReadSignal<Option<FileUuid>>,
+    toggle: SensitiveToggle,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
     is_owner: bool,
-    can_access_vault: Signal<bool>,
     max_upload_label: Option<String>,
     on_preview: Callback<PreviewTarget>,
-    on_toggle_history: Callback<FileUuid>,
-    on_request_protect: Callback<(FileUuid, String, bool)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let filtered_files = Signal::derive(move || {
@@ -190,7 +183,7 @@ pub(super) fn AttachmentsTable(
                             (
                                 file.id,
                                 file.revision,
-                                file.is_secret,
+                                file.sensitive,
                                 file.filename.clone(),
                                 file.description.clone(),
                                 file.size_bytes,
@@ -199,16 +192,11 @@ pub(super) fn AttachmentsTable(
                         children=move |file| view! {
                             <AttachmentRow
                                 file=file
-                                file_agents_map=file_agents_map
-                                highlight_file_id=highlight_file_id
-                                busy_file=busy_file
+                                toggle=toggle
                                 upload=upload
                                 upload_input_ref=upload_input_ref
                                 is_owner=is_owner
-                                can_access_vault=can_access_vault
                                 on_preview=on_preview
-                                on_toggle_history=on_toggle_history
-                                on_request_protect=on_request_protect
                                 on_flash=on_flash
                             />
                         }
@@ -222,26 +210,29 @@ pub(super) fn AttachmentsTable(
 #[component]
 fn AttachmentRow(
     file: ContentFileView,
-    file_agents_map: Memo<BTreeMap<FileUuid, Vec<String>>>,
-    highlight_file_id: Signal<Option<FileUuid>>,
-    busy_file: ReadSignal<Option<FileUuid>>,
+    toggle: SensitiveToggle,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
     is_owner: bool,
-    can_access_vault: Signal<bool>,
     on_preview: Callback<PreviewTarget>,
-    on_toggle_history: Callback<FileUuid>,
-    on_request_protect: Callback<(FileUuid, String, bool)>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
     let fid = file.id;
     let row_id = format!("attachment-row-{fid}");
-    let is_highlighted = move || highlight_file_id.get() == Some(fid);
-    let is_secret = file.is_secret;
+    let sensitive = file.sensitive;
     let is_ref = !file.downloadable && file.external_uri.is_some();
-    let rev = file.revision;
-    let fname_for_replace = StoredValue::new(file.filename.clone());
-    let fname_for_protect = StoredValue::new(file.filename.clone());
+    let version = file.version;
+    let versions_href = ConsoleRoute::File {
+        id: fid,
+        view: DocPanel::History,
+    }
+    .to_href();
+    let replaced = StoredValue::new(ReplaceTarget {
+        id: fid,
+        filename: file.filename.clone(),
+        revision: file.revision,
+    });
+    let file_store = StoredValue::new(file.clone());
     let ext_uri = file.external_uri.clone();
     let ext_uri_row_click = file.external_uri.clone();
     let type_label = format_file_type_label(
@@ -264,11 +255,10 @@ fn AttachmentRow(
     let is_image = file.mime_type.starts_with("image/");
 
     let show_replace = move || upload.can_upload() && can_dl && !is_ref;
-    let show_protect = move || is_owner && can_access_vault.get() && !is_ref;
-    let show_subactions = move || rev > 1 || show_replace() || show_protect();
+    let show_subactions = move || version > 1 || show_replace() || is_owner;
 
     view! {
-        <div id=row_id class="files-row" class:row-highlight=is_highlighted>
+        <div id=row_id class="files-row">
             <div class="files-row-main">
                 <button
                     type="button"
@@ -276,7 +266,7 @@ fn AttachmentRow(
                     title=file.filename.clone()
                     on:click=move |_| {
                         if can_preview {
-                            let _ = on_preview.try_run(PreviewTarget::new(preview_file_row.clone(), None));
+                            let _ = on_preview.try_run(PreviewTarget::new(preview_file_row.clone()));
                         } else if can_dl {
                             if let Some(w) = web_sys::window() {
                                 crate::ui::report_browser_error(
@@ -323,10 +313,10 @@ fn AttachmentRow(
                     <span class="files-row-copy">
                         <span class="files-row-title-line">
                             <span class="files-row-name">{middle_truncate_filename(&file.filename, 46)}</span>
-                            {is_secret.then(|| view! {
-                                <span class="files-row-secret-pill" title="Protected secret file">
+                            {sensitive.then(|| view! {
+                                <span class="files-row-sensitive-pill" title="Assistants have to ask before they read it">
                                     <Icon name=IconName::Lock size=IconSize::Sm />
-                                    <span>"Secret"</span>
+                                    <span>"Sensitive"</span>
                                 </span>
                             })}
                         </span>
@@ -348,21 +338,14 @@ fn AttachmentRow(
 
                 <Show when=show_subactions>
                     <div class="files-row-subactions">
-                        {(rev > 1).then(|| view! {
-                            <button
-                                type="button"
-                                class="files-subaction-btn"
-                                on:click=move |_| {
-                                    let _ = on_toggle_history.try_run(fid);
-                                }
-                            >
-                                {format!("History (v{rev})")}
-                            </button>
+                        {(version > 1).then(|| view! {
+                            <a class="files-subaction-btn" href=versions_href.clone()>
+                                {format!("Versions (v{version})")}
+                            </a>
                         })}
                         <Show when=show_replace>
                             {move || {
-                                let old_name = fname_for_replace.get_value();
-                                let aria_replace = format!("Replace {old_name}");
+                                let aria_replace = format!("Replace {}", replaced.get_value().filename);
                                 view! {
                                     <button
                                         type="button"
@@ -370,11 +353,7 @@ fn AttachmentRow(
                                         aria-label=aria_replace
                                         disabled=move || upload.upload_state.get().phase.is_busy()
                                         on:click=move |_| {
-                                            upload.pending_replace_target.set_value(Some((
-                                                fid,
-                                                old_name.clone(),
-                                                is_secret,
-                                            )));
+                                            upload.pending_replace_target.set_value(Some(replaced.get_value()));
                                             if let Some(el) = upload_input_ref.get_untracked() {
                                                 el.click();
                                             }
@@ -385,48 +364,20 @@ fn AttachmentRow(
                                 }
                             }}
                         </Show>
-                        <Show when=show_protect>
-                            {move || {
-                                let fname = fname_for_protect.get_value();
-                                let aria_prot = if is_secret {
-                                    format!("Remove protection from {fname}")
-                                } else {
-                                    format!("Make secret {fname}")
-                                };
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="files-subaction-btn"
-                                        aria-label=aria_prot
-                                        disabled=move || busy_file.get() == Some(fid)
-                                        on:click=move |_| {
-                                            let _ = on_request_protect.try_run((fid, fname.clone(), is_secret));
-                                        }
-                                    >
-                                        <Icon name=IconName::Lock size=IconSize::Sm />
-                                        <span>{if is_secret { "Remove protection" } else { "Make secret" }}</span>
-                                    </button>
-                                }
-                            }}
-                        </Show>
+                        {is_owner.then(|| view! {
+                            <button
+                                type="button"
+                                class="files-subaction-btn"
+                                disabled=move || toggle.busy_file.get() == Some(fid)
+                                on:click=move |_| toggle.set_confirm.set(Some(file_store.get_value()))
+                            >
+                                <Icon name=IconName::Lock size=IconSize::Sm />
+                                <span>{if sensitive { "Not sensitive" } else { "Mark as sensitive" }}</span>
+                            </button>
+                        })}
                     </div>
                 </Show>
 
-                {move || {
-                    let granted_agents = file_agents_map.with(|m| m.get(&fid).cloned()).unwrap_or_default();
-                    (!granted_agents.is_empty()).then(|| {
-                        let label = if granted_agents.len() == 1 {
-                            format!("Agent: {}", granted_agents[0])
-                        } else {
-                            format!("{} of your agents", granted_agents.len())
-                        };
-                        view! {
-                            <div class="files-row-shared">
-                                <a class="shared" href="/?tab=secrets">{label}</a>
-                            </div>
-                        }
-                    })
-                }}
             </div>
 
             <span class="files-row-added tabular" title=added_iso>{added_rel}</span>
@@ -440,7 +391,7 @@ fn AttachmentRow(
                             type="button"
                             class="btn btn-sm files-action-btn"
                             on:click=move |_| {
-                                let _ = on_preview.try_run(PreviewTarget::new(pf.clone(), None));
+                                let _ = on_preview.try_run(PreviewTarget::new(pf.clone()));
                             }
                         >
                             "Preview"

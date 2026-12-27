@@ -46,7 +46,6 @@ pub enum IconName {
     Sidebar,
     SidebarRight,
     Eye,
-    EyeOff,
     Upload,
     File,
     Menu,
@@ -81,7 +80,6 @@ impl IconName {
             | Self::Sidebar
             | Self::SidebarRight
             | Self::Eye
-            | Self::EyeOff
             | Self::Upload
             | Self::File
             | Self::Layers
@@ -328,14 +326,6 @@ pub fn Icon(name: IconName, #[prop(default = IconSize::Md)] size: IconSize) -> i
             <>
                 <path d="M1.75 8s2.25-4 6.25-4 6.25 4 6.25 4-2.25 4-6.25 4-6.25-4-6.25-4z" />
                 <circle cx="8" cy="8" r="1.75" />
-            </>
-        }
-        .into_any(),
-        IconName::EyeOff => view! {
-            <>
-                <path d="M2.25 2.25 13.75 13.75" />
-                <path d="M6.7 4.2A6.4 6.4 0 0 1 8 4c4 0 6.25 4 6.25 4a11.3 11.3 0 0 1-2.2 2.65" />
-                <path d="M9.75 11.75A6.5 6.5 0 0 1 8 12c-4 0-6.25-4-6.25-4a11.4 11.4 0 0 1 2.7-2.95" />
             </>
         }
         .into_any(),

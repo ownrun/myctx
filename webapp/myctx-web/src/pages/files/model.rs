@@ -4,19 +4,19 @@ use crate::ui::format_bytes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UploadTargetMode {
-    PrivateDoc,
-    AttachToDoc,
+    Alone,
+    Attach,
 }
 
-pub(super) fn can_upload_any(can_access_vault: bool, uploads: &UploadCapabilitiesView) -> bool {
-    can_access_vault && (uploads.single_shot_enabled || uploads.multipart_enabled)
+pub(super) fn can_upload_any(uploads: &UploadCapabilitiesView) -> bool {
+    uploads.single_shot_enabled || uploads.multipart_enabled
 }
 
 pub(super) fn initial_upload_target_mode(uploads: &UploadCapabilitiesView) -> UploadTargetMode {
     if uploads.single_shot_enabled {
-        UploadTargetMode::PrivateDoc
+        UploadTargetMode::Alone
     } else {
-        UploadTargetMode::AttachToDoc
+        UploadTargetMode::Attach
     }
 }
 

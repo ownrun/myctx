@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_types::{
-    AuditReason, DocumentUuid, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, SourceUuid, SpaceName,
+    AuditReason, ImapFolder, MAX_THREAD_IMPORT_MESSAGES, RecordUuid, SourceUuid, SpaceName,
 };
 use myctx_wire::content::DocumentsQuery;
 use myctx_wire::sources::{
@@ -384,7 +384,7 @@ impl FeedState {
         self,
         key: &FeedItemKey,
         next_status: EmailImportStatusWire,
-        existing_doc: Option<DocumentUuid>,
+        existing_doc: Option<RecordUuid>,
         existing_space: Option<SpaceName>,
     ) {
         let key_owned = key.clone();
@@ -408,7 +408,7 @@ impl FeedState {
         key: &FeedItemKey,
         covered: &HashSet<FeedItemKey>,
         next_status: EmailImportStatusWire,
-        doc_id: DocumentUuid,
+        doc_id: RecordUuid,
         space: &SpaceName,
     ) {
         let key_owned = key.clone();
@@ -426,7 +426,7 @@ impl FeedState {
         parent_key: &FeedItemKey,
         m_key: &FeedItemKey,
         next_status: EmailImportStatusWire,
-        existing_doc: Option<DocumentUuid>,
+        existing_doc: Option<RecordUuid>,
         existing_space: Option<SpaceName>,
     ) {
         let parent_owned = parent_key.clone();
@@ -561,6 +561,7 @@ impl FeedState {
                         let req = PaperlessImportPayload {
                             doc_id,
                             space: custom.space,
+                            prefix: None,
                             title: custom.title,
                             tags: custom.tags,
                             save_pdf: pl_save_pdf,
@@ -592,6 +593,7 @@ impl FeedState {
                 let req = EmailThreadImportPayload {
                     messages,
                     space: custom.space,
+                    prefix: None,
                     title: custom.title,
                     tags: custom.tags,
                     save_attachments: Some(true),
@@ -613,6 +615,7 @@ impl FeedState {
                             uid,
                             uidvalidity,
                             space: custom.space,
+                            prefix: None,
                             title: custom.title,
                             tags: custom.tags,
                             save_attachments,
@@ -728,6 +731,7 @@ impl FeedState {
             uid: member.uid,
             uidvalidity: member.uidvalidity,
             space,
+            prefix: None,
             title: None,
             tags: Vec::new(),
             save_attachments: Some(true),
@@ -1252,6 +1256,7 @@ impl FeedState {
                                 &PaperlessImportPayload {
                                     doc_id,
                                     space: target_sp.clone(),
+                                    prefix: None,
                                     title: None,
                                     tags: Vec::new(),
                                     save_pdf: None,
@@ -1282,6 +1287,7 @@ impl FeedState {
                                 &EmailThreadImportPayload {
                                     messages,
                                     space: target_sp.clone(),
+                                    prefix: None,
                                     title: None,
                                     tags: Vec::new(),
                                     save_attachments: Some(true),
@@ -1310,6 +1316,7 @@ impl FeedState {
                                     uid,
                                     uidvalidity,
                                     space: target_sp.clone(),
+                                    prefix: None,
                                     title: None,
                                     tags: Vec::new(),
                                     save_attachments: Some(true),

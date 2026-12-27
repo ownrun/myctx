@@ -4,7 +4,7 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, UploadFilename};
+use myctx_types::{RecordUuid, UploadFilename};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentDocumentSummary, DocumentsQuery};
 use wasm_bindgen::JsCast;
@@ -12,12 +12,12 @@ use wasm_bindgen::JsCast;
 use super::model::{
     UploadTargetMode, can_upload_any, initial_upload_target_mode, validate_staged_file_size,
 };
-use crate::api::upload::{SINGLE_SHOT_CANCEL_WARNING, can_upload_private_file};
+use crate::api::upload::{SINGLE_SHOT_CANCEL_WARNING, UploadTarget};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
 use crate::ui::{
     AliveGuard, DocPickerOption, DocumentSearchPicker, GenCounter, Icon, IconName, IconSize,
-    SecretFileOption, TimerSlot, format_bytes,
+    SensitiveFileOption, TimerSlot, format_bytes,
 };
 
 #[derive(Clone, Copy)]
@@ -27,7 +27,6 @@ pub(super) struct UploadPickerState {
     upload_gen: GenCounter,
     doc_search_gen: GenCounter,
     uploads_store: StoredValue<UploadCapabilitiesView>,
-    can_access_vault: Signal<bool>,
     max_blob_bytes: u64,
     upload_abort: StoredValue<Option<web_sys::AbortController>, LocalStorage>,
     pending_file: StoredValue<Option<web_sys::File>, LocalStorage>,
@@ -42,16 +41,16 @@ pub(super) struct UploadPickerState {
     set_pending_filename: WriteSignal<String>,
     upload_mode: ReadSignal<UploadTargetMode>,
     set_upload_mode: WriteSignal<UploadTargetMode>,
-    upload_secret: ReadSignal<bool>,
-    set_upload_secret: WriteSignal<bool>,
+    upload_sensitive: ReadSignal<bool>,
+    set_upload_sensitive: WriteSignal<bool>,
     attach_doc_query: ReadSignal<String>,
     set_attach_doc_query: WriteSignal<String>,
     attach_doc_results: ReadSignal<Vec<ContentDocumentSummary>>,
     set_attach_doc_results: WriteSignal<Vec<ContentDocumentSummary>>,
     attach_doc_loading: ReadSignal<bool>,
     set_attach_doc_loading: WriteSignal<bool>,
-    attach_target_doc: ReadSignal<Option<(DocumentUuid, String, String)>>,
-    set_attach_target_doc: WriteSignal<Option<(DocumentUuid, String, String)>>,
+    attach_target_doc: ReadSignal<Option<(RecordUuid, String, String)>>,
+    set_attach_target_doc: WriteSignal<Option<(RecordUuid, String, String)>>,
     on_uploaded: Callback<()>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
@@ -61,7 +60,6 @@ impl UploadPickerState {
     pub(super) fn new(
         api_store: StoredValue<ConsoleApi>,
         alive: AliveGuard,
-        can_access_vault: Signal<bool>,
         uploads: UploadCapabilitiesView,
         on_uploaded: Callback<()>,
         on_flash: Callback<FlashMessage>,
@@ -75,13 +73,13 @@ impl UploadPickerState {
         let (pending_meta, set_pending_meta) = signal(Option::<(String, u64)>::None);
         let (pending_filename, set_pending_filename) = signal(String::new());
         let (upload_mode, set_upload_mode) = signal(initial_upload_mode);
-        let (upload_secret, set_upload_secret) = signal(false);
+        let (upload_sensitive, set_upload_sensitive) = signal(false);
         let (attach_doc_query, set_attach_doc_query) = signal(String::new());
         let (attach_doc_results, set_attach_doc_results) =
             signal(Vec::<ContentDocumentSummary>::new());
         let (attach_doc_loading, set_attach_doc_loading) = signal(false);
         let (attach_target_doc, set_attach_target_doc) =
-            signal(Option::<(DocumentUuid, String, String)>::None);
+            signal(Option::<(RecordUuid, String, String)>::None);
 
         Self {
             api_store,
@@ -89,7 +87,6 @@ impl UploadPickerState {
             upload_gen: GenCounter::new(),
             doc_search_gen: GenCounter::new(),
             uploads_store,
-            can_access_vault,
             max_blob_bytes,
             upload_abort: StoredValue::new_local(Option::<web_sys::AbortController>::None),
             pending_file: StoredValue::new_local(Option::<web_sys::File>::None),
@@ -104,8 +101,8 @@ impl UploadPickerState {
             set_pending_filename,
             upload_mode,
             set_upload_mode,
-            upload_secret,
-            set_upload_secret,
+            upload_sensitive,
+            set_upload_sensitive,
             attach_doc_query,
             set_attach_doc_query,
             attach_doc_results,
@@ -123,19 +120,13 @@ impl UploadPickerState {
     pub(super) fn can_upload(self) -> bool {
         self.uploads_store
             .try_get_value()
-            .is_some_and(|u| can_upload_any(self.can_access_vault.get(), &u))
+            .is_some_and(|u| can_upload_any(&u))
     }
 
-    pub(super) fn can_upload_untracked(self) -> bool {
+    pub(super) fn can_upload_alone(self) -> bool {
         self.uploads_store
             .try_get_value()
-            .is_some_and(|u| can_upload_any(self.can_access_vault.get_untracked(), &u))
-    }
-
-    pub(super) fn can_upload_private(self) -> bool {
-        self.uploads_store
-            .try_get_value()
-            .is_some_and(|u| can_upload_private_file(self.can_access_vault.get(), Some(&u)))
+            .is_some_and(|u| u.single_shot_enabled)
     }
 
     pub(super) fn picking_upload(self) -> ReadSignal<bool> {
@@ -230,7 +221,7 @@ impl UploadPickerState {
     }
 
     pub(super) fn accept_staged_file(self, file: web_sys::File) {
-        if !self.can_upload_untracked() || self.uploading.get_untracked() {
+        if !self.can_upload() || self.uploading.get_untracked() {
             return;
         }
         let size_bytes = file.size() as u64;
@@ -243,20 +234,20 @@ impl UploadPickerState {
         self.set_pending_meta.set(Some((name.clone(), size_bytes)));
         self.set_pending_filename.set(name);
         self.set_picking_upload.set(true);
-        if !self.can_upload_private() {
-            self.set_upload_mode.set(UploadTargetMode::AttachToDoc);
+        if !self.can_upload_alone() {
+            self.set_upload_mode.set(UploadTargetMode::Attach);
             self.schedule_attach_doc_search(self.attach_doc_query.get_untracked());
         }
     }
 
-    pub(super) fn submit_staged_upload(self, target_doc: Option<(DocumentUuid, String)>) {
-        if !self.can_upload_untracked() || self.uploading.get_untracked() {
+    pub(super) fn submit_staged_upload(self, target_doc: Option<(RecordUuid, String)>) {
+        if !self.can_upload() || self.uploading.get_untracked() {
             return;
         }
         let Some(file) = self.pending_file.try_get_value().flatten() else {
             return;
         };
-        let private_filename = if target_doc.is_none() {
+        let own_filename = if target_doc.is_none() {
             let name_trimmed = self.pending_filename.get_untracked().trim().to_string();
             match UploadFilename::try_new(name_trimmed) {
                 Ok(valid) => Some(valid.into_inner()),
@@ -285,25 +276,29 @@ impl UploadPickerState {
         };
         let signal = ctrl.signal();
         self.upload_abort.set_value(Some(ctrl));
-        let is_secret = self.upload_secret.get_untracked();
+        let sensitive = self.upload_sensitive.get_untracked();
         let file_name_display = file.name();
         self.set_uploading.set(true);
         spawn_local(async move {
             let res = if let Some((doc_id, ref doc_title)) = target_doc {
                 client
-                    .upload_document_file(doc_id, &file)
-                    .secret(is_secret)
+                    .upload_file(UploadTarget::attached(doc_id, sensitive), &file)
                     .signal(&signal)
                     .await
                     .map(|u| format!("Attached {} to \"{doc_title}\".", u.filename))
             } else {
+                let target = UploadTarget::New {
+                    space: None,
+                    prefix: None,
+                    attach_to: None,
+                    sensitive,
+                };
                 client
-                    .upload_private_file(&file)
-                    .filename(private_filename.as_deref())
-                    .secret(is_secret)
+                    .upload_file(target, &file)
+                    .filename(own_filename.as_deref())
                     .signal(&signal)
                     .await
-                    .map(|u| format!("Saved {} as a private document.", u.filename))
+                    .map(|u| format!("Uploaded {} to {}.", u.filename, u.space))
             };
             if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
                 return;
@@ -476,31 +471,31 @@ pub(super) fn FilesUploadPicker(
                                     </div>
                                 </div>
 
-                                <Show when=move || state.can_upload_private()>
+                                <Show when=move || state.can_upload_alone()>
                                     <div class="dest-switch" role="tablist" aria-label="Upload destination">
                                         <button
                                             type="button"
                                             role="tab"
-                                            aria-selected=move || if state.upload_mode.get() == UploadTargetMode::PrivateDoc { "true" } else { "false" }
+                                            aria-selected=move || if state.upload_mode.get() == UploadTargetMode::Alone { "true" } else { "false" }
                                             disabled=move || state.uploading.get()
                                             class="dest-tab"
-                                            class:dest-tab-active=move || state.upload_mode.get() == UploadTargetMode::PrivateDoc
+                                            class:dest-tab-active=move || state.upload_mode.get() == UploadTargetMode::Alone
                                             on:click=move |_| {
-                                                state.set_upload_mode.set(UploadTargetMode::PrivateDoc);
+                                                state.set_upload_mode.set(UploadTargetMode::Alone);
                                                 state.set_attach_target_doc.set(None);
                                             }
                                         >
-                                            "New private document"
+                                            "On its own"
                                         </button>
                                         <button
                                             type="button"
                                             role="tab"
-                                            aria-selected=move || if state.upload_mode.get() == UploadTargetMode::AttachToDoc { "true" } else { "false" }
+                                            aria-selected=move || if state.upload_mode.get() == UploadTargetMode::Attach { "true" } else { "false" }
                                             disabled=move || state.uploading.get()
                                             class="dest-tab"
-                                            class:dest-tab-active=move || state.upload_mode.get() == UploadTargetMode::AttachToDoc
+                                            class:dest-tab-active=move || state.upload_mode.get() == UploadTargetMode::Attach
                                             on:click=move |_| {
-                                                state.set_upload_mode.set(UploadTargetMode::AttachToDoc);
+                                                state.set_upload_mode.set(UploadTargetMode::Attach);
                                                 state.schedule_attach_doc_search(state.attach_doc_query.get_untracked());
                                             }
                                         >
@@ -510,8 +505,8 @@ pub(super) fn FilesUploadPicker(
                                 </Show>
 
                                 {move || {
-                                    let private_mode = state.upload_mode.get() == UploadTargetMode::PrivateDoc && state.can_upload_private();
-                                    if private_mode {
+                                    let alone = state.upload_mode.get() == UploadTargetMode::Alone && state.can_upload_alone();
+                                    if alone {
                                         let valid_name = move || {
                                             let raw = state.pending_filename.get();
                                             let stripped = raw.trim().trim_start_matches(['.', ' ']);
@@ -538,10 +533,10 @@ pub(super) fn FilesUploadPicker(
                                                 <Show when=move || !valid_name()>
                                                     <p class="dest-err" role="alert">"Enter a filename without slashes."</p>
                                                 </Show>
-                                                <SecretFileOption
-                                                    checked=state.upload_secret
+                                                <SensitiveFileOption
+                                                    checked=state.upload_sensitive
                                                     disabled=state.uploading
-                                                    on_change=Callback::new(move |val| state.set_upload_secret.set(val))
+                                                    on_change=Callback::new(move |val| state.set_upload_sensitive.set(val))
                                                 />
                                                 <div class="dest-actions">
                                                     <button
@@ -551,10 +546,10 @@ pub(super) fn FilesUploadPicker(
                                                     >
                                                         {move || if state.uploading.get() {
                                                             "Uploading..."
-                                                        } else if state.upload_secret.get() {
-                                                            "Upload secret file"
+                                                        } else if state.upload_sensitive.get() {
+                                                            "Upload sensitive file"
                                                         } else {
-                                                            "Upload privately"
+                                                            "Upload file"
                                                         }}
                                                     </button>
                                                     <Show when=move || state.uploading.get()>
@@ -587,10 +582,10 @@ pub(super) fn FilesUploadPicker(
                                                         "Change"
                                                     </button>
                                                 </div>
-                                                <SecretFileOption
-                                                    checked=state.upload_secret
+                                                <SensitiveFileOption
+                                                    checked=state.upload_sensitive
                                                     disabled=state.uploading
-                                                    on_change=Callback::new(move |val| state.set_upload_secret.set(val))
+                                                    on_change=Callback::new(move |val| state.set_upload_sensitive.set(val))
                                                 />
                                                 <div class="dest-actions">
                                                     <button
@@ -601,8 +596,8 @@ pub(super) fn FilesUploadPicker(
                                                     >
                                                         {move || if state.uploading.get() {
                                                             "Uploading..."
-                                                        } else if state.upload_secret.get() {
-                                                            "Attach secret file"
+                                                        } else if state.upload_sensitive.get() {
+                                                            "Attach sensitive file"
                                                         } else {
                                                             "Attach file"
                                                         }}
@@ -638,7 +633,7 @@ pub(super) fn FilesUploadPicker(
                                                         state.set_attach_doc_query.set(val.clone());
                                                         state.schedule_attach_doc_search(val);
                                                     })
-                                                    on_select=Callback::new(move |did: DocumentUuid| {
+                                                    on_select=Callback::new(move |did: RecordUuid| {
                                                         if let Some(doc) = state
                                                             .attach_doc_results
                                                             .get_untracked()

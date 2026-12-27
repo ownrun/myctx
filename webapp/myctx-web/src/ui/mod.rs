@@ -19,7 +19,7 @@ mod quiet_controls;
 mod section;
 
 pub(crate) use confirm_modal::{ConfirmDialogSpec, ConfirmModal, PendingConfirm};
-pub(crate) use copy_button::{CopyButton, CopyFeedback, KeyedCopyFeedback};
+pub(crate) use copy_button::{CopyButton, CopyFeedback};
 pub(crate) use dest_split_button::DestSplitButton;
 pub(crate) use diff_view::DiffView;
 pub(crate) use doc_search_picker::{DocPickerOption, DocumentSearchPicker};
@@ -35,7 +35,7 @@ pub(crate) use format::{
     clean_browse_snippet, format_bytes, format_email_date, format_email_date_ts,
     format_file_type_label, format_opt_relative_past_ts, format_person, format_relative_future_ts,
     format_relative_past, format_relative_past_ts, format_short_date_ts, format_ts_iso,
-    middle_truncate_filename,
+    middle_truncate_filename, record_level_label,
 };
 pub(crate) use hooks::{
     AliveGuard, FileDropTracker, GenCounter, TimerSlot, capture_active_element, consume_spa_click,
@@ -46,7 +46,7 @@ pub(crate) use icon::{Icon, IconName, IconSize};
 pub(crate) use markdown_view::MarkdownBodyView;
 pub(crate) use mascot::MascotScene;
 pub(crate) use modal::{InspectorDrawerShell, ModalShell};
-pub(crate) use quiet_controls::{FlushRadioRow, QuietCheckbox, SecretFileOption, ToggleSwitch};
+pub(crate) use quiet_controls::{FlushRadioRow, QuietCheckbox, SensitiveFileOption, ToggleSwitch};
 pub(crate) use section::{EmptyState, LoadingBox, SectionHead};
 
 /// Best-effort browser effects must not log user data or JavaScript exceptions.

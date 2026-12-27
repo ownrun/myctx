@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::content::FileListEntry;
 
 use crate::api::build_file_download_url;
@@ -17,7 +17,7 @@ pub(super) fn FilesTable(
     next_cursor: ReadSignal<Option<String>>,
     has_any_filter: Signal<bool>,
     on_clear_all: Callback<()>,
-    on_open_doc: Callback<DocumentUuid>,
+    on_open_doc: Callback<RecordUuid>,
     on_preview: Callback<PreviewTarget>,
     on_load_more: Callback<String>,
 ) -> impl IntoView {
@@ -36,7 +36,7 @@ pub(super) fn FilesTable(
                     view! {
                         <EmptyState
                             scene=if filtered { MascotScene::Search } else { MascotScene::Empty }
-                            title=if filtered { "No matching files" } else { "No files attached yet" }
+                            title=if filtered { "No matching files" } else { "No files yet" }
                         >
                             {filtered.then(|| view! {
                                 <button
@@ -75,11 +75,10 @@ pub(super) fn FilesTable(
 
                     <For
                         each=move || items.get()
-                        key=|e| (e.file.id, e.page, e.file.revision, e.file.is_secret)
+                        key=|e| (e.file.id, e.page, e.file.revision, e.file.sensitive)
                         children=move |entry| {
-                            let doc_id = entry.document_id;
                             let fid = entry.file.id;
-                            let is_secret = entry.file.is_secret;
+                            let sensitive = entry.file.sensitive;
                             let can_preview = entry.file.preview_kind.is_some() && entry.file.downloadable;
                             let dl_url = build_file_download_url(fid, false, None);
                             let preview_file = entry.file.clone();
@@ -111,7 +110,7 @@ pub(super) fn FilesTable(
                                                             title=format!("Preview {fname_title}")
                                                             on:click=move |_| {
                                                                 let _ = on_preview.try_run(
-                                                                    PreviewTarget::new(preview_file_name.clone(), None)
+                                                                    PreviewTarget::new(preview_file_name.clone())
                                                                         .with_page(page),
                                                                 );
                                                             }
@@ -122,24 +121,26 @@ pub(super) fn FilesTable(
                                                 } else {
                                                     view! { <span class="doc-row-title">{entry.file.filename.clone()}</span> }.into_any()
                                                 }}
-                                                {is_secret.then(|| view! {
-                                                    <span class="files-secret-pill" title="Protected secret file">
+                                                {sensitive.then(|| view! {
+                                                    <span class="files-sensitive-pill" title="Assistants have to ask before they read it">
                                                         <Icon name=IconName::Lock size=IconSize::Sm />
-                                                        <span>"Secret"</span>
+                                                        <span>"Sensitive"</span>
                                                     </span>
                                                 })}
                                             </div>
 
-                                            <button
-                                                type="button"
-                                                class="doc-row-snippet files-parent-btn"
-                                                title=format!("Open {}", entry.title)
-                                                on:click=move |_| {
-                                                    let _ = on_open_doc.try_run(doc_id);
-                                                }
-                                            >
-                                                {entry.title.clone()}
-                                            </button>
+                                            {entry.attached_to.into_iter().map(|doc| view! {
+                                                <button
+                                                    type="button"
+                                                    class="doc-row-snippet files-parent-btn"
+                                                    title=format!("Open {}", doc.title)
+                                                    on:click=move |_| {
+                                                        let _ = on_open_doc.try_run(doc.id);
+                                                    }
+                                                >
+                                                    {doc.title.clone()}
+                                                </button>
+                                            }).collect_view()}
 
                                             {page.map(|p| {
                                                 let text = match excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -176,7 +177,7 @@ pub(super) fn FilesTable(
                                                     aria-label=format!("Preview {fname_aria}")
                                                     on:click=move |_| {
                                                         let _ = on_preview.try_run(
-                                                            PreviewTarget::new(pf.clone(), None).with_page(page),
+                                                            PreviewTarget::new(pf.clone()).with_page(page),
                                                         );
                                                     }
                                                 >

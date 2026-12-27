@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use myctx_types::{DocumentSortOrder, OriginFilter, SourcePrefix, SpaceName, Tag};
+use myctx_types::{DocumentSortOrder, OriginFilter, RecordPrefix, SourcePrefix, SpaceName, Tag};
 use myctx_wire::content::{ContentOverviewResponse, TagSummary};
 
 use super::bulk::BulkSelectState;
@@ -15,6 +15,7 @@ use crate::ui::{
 #[derive(Clone, Copy)]
 pub(super) struct ListRouteSignals {
     pub space: Signal<Option<SpaceName>>,
+    pub prefix: Signal<Option<RecordPrefix>>,
     pub query: Signal<Option<String>>,
     pub tags: Signal<Vec<String>>,
     pub origin: Signal<Option<OriginFilter>>,
@@ -27,6 +28,7 @@ pub(super) struct ListRouteSignals {
 }
 
 impl ListRouteSignals {
+    /// Keeps the prefix as long as the space stays the same.
     #[allow(
         clippy::too_many_arguments,
         reason = "constructs all Documents route query parameters"
@@ -43,6 +45,10 @@ impl ListRouteSignals {
         next_archived: bool,
     ) -> ConsoleRoute {
         ConsoleRoute::Documents {
+            prefix: self
+                .prefix
+                .get_untracked()
+                .filter(|_| next_space == self.space.get_untracked()),
             space: next_space,
             query: next_query,
             tags: next_tags,

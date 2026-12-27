@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{CircleName, DocumentUuid, SpaceName, Username};
+use myctx_types::{CircleName, RecordUuid, SpaceName, Username};
 use myctx_wire::circles::{
     AclRole, AddDocumentMemberRequest, CircleAccess, CircleView, LinkDocumentCircleRequest,
     MoveDocumentSpaceRequest, OptionalReasonRequest, SetCircleAccessRequest, SetRoleRequest,
@@ -41,7 +41,7 @@ pub fn AccessPanel(
     let (target_space, set_target_space) = signal(Option::<SpaceName>::None);
     let (moving_space, set_moving_space) = signal(false);
     let (panel_error, set_panel_error) = signal(Option::<String>::None);
-    let last_space_doc_key = StoredValue::new_local(Option::<(DocumentUuid, SpaceName)>::None);
+    let last_space_doc_key = StoredValue::new_local(Option::<(RecordUuid, SpaceName)>::None);
     let (member_name, set_member_name) = signal(String::new());
     let (member_role, set_member_role) = signal(AclRole::Read);
     let (circle_name, set_circle_name) = signal(String::new());
@@ -98,7 +98,7 @@ pub fn AccessPanel(
     let is_archived = Memo::new(move |_| doc.get().archived_at.is_some());
     let is_owner = Memo::new(move |_| doc.get().my_access.is_owner());
     let can_manage = Memo::new(move |_| is_owner.get() && !is_archived.get());
-    let has_secret = Memo::new(move |_| doc.get().has_secret);
+    let sensitive = Memo::new(move |_| doc.get().sensitive);
     let owner_count = Memo::new(move |_| {
         doc.get()
             .members
@@ -130,7 +130,7 @@ pub fn AccessPanel(
             .collect::<Vec<_>>()
     });
 
-    let execute_move_space = move |sp: SpaceName, confirm_share_secret: bool| {
+    let execute_move_space = move |sp: SpaceName, confirm_share_sensitive: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -141,7 +141,8 @@ pub fn AccessPanel(
         let sp_retry = sp.clone();
         let req = MoveDocumentSpaceRequest {
             space: sp,
-            confirm_share_secret: confirm_share_secret.then_some(true),
+            confirm_share_sensitive: confirm_share_sensitive.then_some(true),
+            also: Vec::new(),
             reason: None,
         };
         set_busy.set(true);
@@ -163,7 +164,7 @@ pub fn AccessPanel(
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
-                    } else if err.requires_secret_share_confirm() && !confirm_share_secret {
+                    } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
                         let _ = set_pending_action.try_set(Some(
                             PendingAccessAction::ConfirmMoveSpace { space: sp_retry },
                         ));
@@ -189,14 +190,14 @@ pub fn AccessPanel(
             return;
         }
         let is_own_personal = current_user_store.with_value(|me| sp.as_str() == me.as_str());
-        if doc_now.has_secret && !is_own_personal {
+        if doc_now.sensitive && !is_own_personal {
             set_pending_action.set(Some(PendingAccessAction::ConfirmMoveSpace { space: sp }));
         } else {
             execute_move_space(sp, false);
         }
     };
 
-    let execute_add_member = move |member: Username, role: AclRole, confirm_share_secret: bool| {
+    let execute_add_member = move |member: Username, role: AclRole, confirm_share_sensitive: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -208,7 +209,7 @@ pub fn AccessPanel(
         let req = AddDocumentMemberRequest {
             member,
             role,
-            confirm_share_secret: confirm_share_secret.then_some(true),
+            confirm_share_sensitive: confirm_share_sensitive.then_some(true),
             reason: None,
         };
         set_busy.set(true);
@@ -230,12 +231,12 @@ pub fn AccessPanel(
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
-                    } else if err.requires_secret_share_confirm() && !confirm_share_secret {
+                    } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
                         let _ = set_pending_action.try_set(Some(
                             PendingAccessAction::ConfirmAddMember {
                                 member: member_retry,
                                 role,
-                                has_secret: true,
+                                sensitive: true,
                             },
                         ));
                     } else {
@@ -260,11 +261,11 @@ pub fn AccessPanel(
         };
         let role = member_role.get();
         let doc_now = doc.get_untracked();
-        if doc_now.has_secret || role == AclRole::Owner {
+        if doc_now.sensitive || role == AclRole::Owner {
             set_pending_action.set(Some(PendingAccessAction::ConfirmAddMember {
                 member,
                 role,
-                has_secret: doc_now.has_secret,
+                sensitive: doc_now.sensitive,
             }));
         } else {
             execute_add_member(member, role, false);
@@ -272,7 +273,7 @@ pub fn AccessPanel(
     };
 
     let execute_link_circle =
-        move |circle: CircleName, access: CircleAccess, confirm_share_secret: bool| {
+        move |circle: CircleName, access: CircleAccess, confirm_share_sensitive: bool| {
             let Some(client) = api_store.try_get_value() else {
                 return;
             };
@@ -284,7 +285,7 @@ pub fn AccessPanel(
             let req = LinkDocumentCircleRequest {
                 circle,
                 access: Some(access),
-                confirm_share_secret: confirm_share_secret.then_some(true),
+                confirm_share_sensitive: confirm_share_sensitive.then_some(true),
                 reason: None,
             };
             set_busy.set(true);
@@ -306,7 +307,7 @@ pub fn AccessPanel(
                     Err(err) => {
                         if err.requires_auth_redirect() {
                             let _ = on_auth_err.try_run(err);
-                        } else if err.requires_secret_share_confirm() && !confirm_share_secret {
+                        } else if err.requires_sensitive_share_confirm() && !confirm_share_sensitive {
                             let _ = set_pending_action.try_set(Some(
                                 PendingAccessAction::ConfirmLinkCircle {
                                     circle: circle_retry,
@@ -334,7 +335,7 @@ pub fn AccessPanel(
             }
         };
         let access = circle_access.get();
-        if doc.get_untracked().has_secret {
+        if doc.get_untracked().sensitive {
             set_pending_action.set(Some(PendingAccessAction::ConfirmLinkCircle {
                 circle,
                 access,
@@ -400,9 +401,9 @@ pub fn AccessPanel(
             PendingAccessAction::ConfirmAddMember {
                 member,
                 role,
-                has_secret,
+                sensitive,
             } => {
-                execute_add_member(member, role, has_secret);
+                execute_add_member(member, role, sensitive);
             }
             PendingAccessAction::ConfirmLinkCircle { circle, access } => {
                 execute_link_circle(circle, access, true);
@@ -490,25 +491,25 @@ pub fn AccessPanel(
     let confirm_modal_spec = Signal::derive(move || {
         pending_action.get().map(|act| match act {
             PendingAccessAction::ConfirmMoveSpace { space } => ConfirmDialogSpec {
-                title: format!("Move secret document to \"{}\"?", space.as_str()),
+                title: format!("Move sensitive document to \"{}\"?", space.as_str()),
                 body: format!(
-                    "Members of \"{}\" will be able to reveal this document's vault secret.",
+                    "Members of \"{}\" will be able to read this document.",
                     space.as_str()
                 ),
-                confirm_label: "Move & share secret".to_string(),
+                confirm_label: "Move & share".to_string(),
                 danger: true,
             },
             PendingAccessAction::ConfirmAddMember {
                 member,
                 role,
-                has_secret,
+                sensitive,
             } => {
                 if role == AclRole::Owner {
                     ConfirmDialogSpec {
                         title: format!("Add {} as joint owner?", member.as_str()),
-                        body: if has_secret {
+                        body: if sensitive {
                             format!(
-                                "Joint owners cannot be removed by another owner, and {} can reveal the vault secret.",
+                                "Joint owners cannot be removed by another owner, and {} can read this sensitive document.",
                                 member.as_str()
                             )
                         } else {
@@ -520,25 +521,25 @@ pub fn AccessPanel(
                     }
                 } else {
                     ConfirmDialogSpec {
-                        title: format!("Share secret document with {}?", member.as_str()),
+                        title: format!("Share sensitive document with {}?", member.as_str()),
                         body: format!(
-                            "Granting {} {} access allows them to reveal the vault secret.",
+                            "With {1} access, {0} will be able to read this document.",
                             member.as_str(),
                             role.as_str()
                         ),
-                        confirm_label: "Share secret".to_string(),
+                        confirm_label: "Share".to_string(),
                         danger: true,
                     }
                 }
             }
             PendingAccessAction::ConfirmLinkCircle { circle, access } => ConfirmDialogSpec {
-                title: format!("Share secret document with \"{}\"?", circle.as_str()),
+                title: format!("Share sensitive document with \"{}\"?", circle.as_str()),
                 body: format!(
-                    "Linking \"{}\" ({}) allows circle members to reveal the vault secret.",
+                    "Members of \"{}\" ({}) will be able to read this document.",
                     circle.as_str(),
                     access.as_str()
                 ),
-                confirm_label: "Link & share secret".to_string(),
+                confirm_label: "Link & share".to_string(),
                 danger: true,
             },
             PendingAccessAction::PromoteOrDemoteMember {
@@ -559,7 +560,7 @@ pub fn AccessPanel(
                 } else {
                     ConfirmDialogSpec {
                         title: format!("Make {member} an owner?"),
-                        body: "Owners can share, move, archive, and manage secrets on this document."
+                        body: "Owners can share, move and archive this document, and choose whether it is sensitive."
                             .to_string(),
                         confirm_label: "Make owner".to_string(),
                         danger: true,
@@ -905,12 +906,12 @@ pub fn AccessPanel(
                     }}
                 </div>
 
-                <Show when=move || has_secret.get()>
+                <Show when=move || sensitive.get()>
                     <div class="flush-inline-note">
                         <span class="access-exposure-icon" aria-hidden="true">
                             <Icon name=IconName::Lock size=IconSize::Sm />
                         </span>
-                        <span>"People above can access secrets and secret files."</span>
+                        <span>"Sensitive. The people above can read it. Assistants have to ask first."</span>
                     </div>
                 </Show>
 

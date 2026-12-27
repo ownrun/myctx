@@ -1,7 +1,7 @@
 use myctx_types::{
-    AgentId, ApprovalUuid, CircleName, ConnectionId, DocumentSortOrder, DocumentUuid, FileKind,
-    LinkRelation, LinkRelationError, OidcProviderId, OriginFilter, SecretFieldId, SourcePrefix,
-    SourceUuid, SpaceName, Tag,
+    AgentId, CircleName, DocumentSortOrder, FileKind, LinkRelation, LinkRelationError,
+    OidcProviderId, OriginFilter, QuestionUuid, RecordKind, RecordPrefix, RecordUuid, SourcePrefix, SourceUuid,
+    SpaceName, Tag,
 };
 use myctx_wire::auth::ConsoleFlashError;
 use strum::{AsRefStr, EnumString, IntoStaticStr, VariantArray};
@@ -60,7 +60,6 @@ pub enum SettingsTab {
     Account,
     Sources,
     Agents,
-    Secrets,
 }
 
 #[derive(
@@ -103,10 +102,8 @@ pub struct SettingsRoute {
     pub tab: SettingsTab,
     pub source: Option<SourceRouteTarget>,
     pub agent: Option<AgentId>,
-    pub field: Option<SecretFieldId>,
-    pub connection: Option<ConnectionId>,
-    pub focus_approval: Option<ApprovalUuid>,
-    pub shared_grant: Option<ApprovalUuid>,
+    /// All approvals of the agent instead of its page.
+    pub approvals: bool,
     pub audit_filter: AuditFilter,
 }
 
@@ -120,10 +117,7 @@ impl SettingsRoute {
             tab: SettingsTab::Account,
             source: None,
             agent: None,
-            field: None,
-            connection: None,
-            focus_approval: None,
-            shared_grant: None,
+            approvals: false,
             audit_filter,
         }
     }
@@ -133,10 +127,7 @@ impl SettingsRoute {
             tab: SettingsTab::Sources,
             source,
             agent: None,
-            field: None,
-            connection: None,
-            focus_approval: None,
-            shared_grant: None,
+            approvals: false,
             audit_filter: AuditFilter::All,
         }
     }
@@ -146,51 +137,15 @@ impl SettingsRoute {
             tab: SettingsTab::Agents,
             source: None,
             agent,
-            field: None,
-            connection: None,
-            focus_approval: None,
-            shared_grant: None,
+            approvals: false,
             audit_filter: AuditFilter::All,
         }
     }
 
-    pub fn agents_connection(agent: AgentId, connection: ConnectionId) -> Self {
+    pub fn agent_approvals(agent: AgentId) -> Self {
         Self {
-            tab: SettingsTab::Agents,
-            source: None,
-            agent: Some(agent),
-            field: None,
-            connection: Some(connection),
-            focus_approval: None,
-            shared_grant: None,
-            audit_filter: AuditFilter::All,
-        }
-    }
-
-    pub fn secrets(field: Option<SecretFieldId>, focus_approval: Option<ApprovalUuid>) -> Self {
-        Self {
-            tab: SettingsTab::Secrets,
-            source: None,
-            agent: None,
-            field,
-            connection: None,
-            focus_approval,
-            shared_grant: None,
-            audit_filter: AuditFilter::All,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn secrets_shared(shared_grant: ApprovalUuid) -> Self {
-        Self {
-            tab: SettingsTab::Secrets,
-            source: None,
-            agent: None,
-            field: None,
-            connection: None,
-            focus_approval: None,
-            shared_grant: Some(shared_grant),
-            audit_filter: AuditFilter::All,
+            approvals: true,
+            ..Self::agents(Some(agent))
         }
     }
 }
@@ -329,17 +284,16 @@ pub enum DocPanel {
     Files,
     Relations,
     Access,
-    Secret,
 }
 
 impl DocPanel {
     pub fn from_view_query(raw: Option<&str>) -> Self {
         match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             Some("history") => Self::History,
-            Some("links" | "relations") => Self::Relations,
+            // Secret fields became documents that are linked to their old one.
+            Some("links" | "relations" | "secret") => Self::Relations,
             Some("files") => Self::Files,
             Some("access") => Self::Access,
-            Some("secret") => Self::Secret,
             _ => Self::Reader,
         }
     }
@@ -351,7 +305,6 @@ impl DocPanel {
             Self::Relations => Some("links"),
             Self::Files => Some("files"),
             Self::Access => Some("access"),
-            Self::Secret => Some("secret"),
         }
     }
 }
@@ -385,6 +338,7 @@ impl HistoryMode {
 pub enum ConsoleRoute {
     Documents {
         space: Option<SpaceName>,
+        prefix: Option<RecordPrefix>,
         query: Option<String>,
         tags: Vec<String>,
         origin: Option<OriginFilter>,
@@ -394,22 +348,37 @@ pub enum ConsoleRoute {
         archived: bool,
     },
     Document {
-        id: DocumentUuid,
+        id: RecordUuid,
         view: DocPanel,
         hmode: HistoryMode,
         version: Option<i32>,
         compare_from: Option<i32>,
     },
+    /// The page of one file. `view` is `Reader`, `History` or `Access`.
+    File {
+        id: RecordUuid,
+        view: DocPanel,
+    },
     Files {
         kind: FileKindFilter,
         space: Option<SpaceName>,
+        prefix: Option<RecordPrefix>,
         query: Option<String>,
+    },
+    Trash,
+    /// What others share with me, or what one person or circle can see.
+    Shared {
+        with: Option<SpaceName>,
+    },
+    /// The question of an agent. The server redirects `/a/{id}` here.
+    Question {
+        id: QuestionUuid,
     },
     Feed {
         source: Option<SourceUuid>,
         status: FeedStatusFilter,
         query: Option<String>,
-        link: Option<DocumentUuid>,
+        link: Option<RecordUuid>,
     },
     Circles {
         circle: Option<CircleRouteTarget>,
@@ -429,6 +398,7 @@ impl ConsoleRoute {
     pub const fn documents_all() -> Self {
         Self::Documents {
             space: None,
+            prefix: None,
             query: None,
             tags: Vec::new(),
             origin: None,
@@ -439,7 +409,16 @@ impl ConsoleRoute {
         }
     }
 
-    pub const fn document(id: DocumentUuid) -> Self {
+    pub const fn files_all() -> Self {
+        Self::Files {
+            kind: FileKindFilter::ALL,
+            space: None,
+            prefix: None,
+            query: None,
+        }
+    }
+
+    pub const fn document(id: RecordUuid) -> Self {
         Self::Document {
             id,
             view: DocPanel::Reader,
@@ -449,11 +428,26 @@ impl ConsoleRoute {
         }
     }
 
+    pub const fn file(id: RecordUuid) -> Self {
+        Self::File {
+            id,
+            view: DocPanel::Reader,
+        }
+    }
+
+    pub const fn record(id: RecordUuid, kind: RecordKind) -> Self {
+        match kind {
+            RecordKind::Document => Self::document(id),
+            RecordKind::File => Self::file(id),
+        }
+    }
+
     pub fn to_href(&self) -> String {
         let mut ser = form_urlencoded::Serializer::new(String::new());
         match self {
             Self::Documents {
                 space,
+                prefix,
                 query,
                 tags,
                 origin,
@@ -464,6 +458,9 @@ impl ConsoleRoute {
             } => {
                 if let Some(sp) = space {
                     ser.append_pair("space", sp.as_str());
+                }
+                if let Some(prefix) = prefix {
+                    ser.append_pair("prefix", prefix.as_str());
                 }
                 let trimmed_q = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
                 if let Some(q) = trimmed_q {
@@ -523,13 +520,39 @@ impl ConsoleRoute {
                     }
                 }
             }
-            Self::Files { kind, space, query } => {
+            Self::File { id, view } => {
+                ser.append_pair("file", &id.to_string());
+                if let Some(v) = view.as_view_query() {
+                    ser.append_pair("view", v);
+                }
+            }
+            Self::Trash => {
+                ser.append_pair("tab", "trash");
+            }
+            Self::Shared { with } => {
+                ser.append_pair("tab", "shared");
+                if let Some(with) = with {
+                    ser.append_pair("with", with.as_str());
+                }
+            }
+            Self::Question { id } => {
+                ser.append_pair("question", &id.to_string());
+            }
+            Self::Files {
+                kind,
+                space,
+                prefix,
+                query,
+            } => {
                 ser.append_pair("tab", "files");
                 if let Some(k) = kind.query_value() {
                     ser.append_pair("kind", k);
                 }
                 if let Some(sp) = space {
                     ser.append_pair("space", sp.as_str());
+                }
+                if let Some(prefix) = prefix {
+                    ser.append_pair("prefix", prefix.as_str());
                 }
                 if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
                     ser.append_pair("q", q);
@@ -590,23 +613,9 @@ impl ConsoleRoute {
                     ser.append_pair("tab", "agents");
                     if let Some(agent) = &settings.agent {
                         ser.append_pair("agent", agent.as_str());
-                        if let Some(conn) = &settings.connection {
-                            ser.append_pair("connection", conn.as_str());
+                        if settings.approvals {
+                            ser.append_pair("view", "approvals");
                         }
-                    }
-                }
-                SettingsTab::Secrets => {
-                    ser.append_pair("tab", "secrets");
-                    if let Some(id) = settings.focus_approval {
-                        let encoded = ser.finish();
-                        return format!("/?{encoded}#approval-{id}");
-                    }
-                    if let Some(id) = settings.shared_grant {
-                        let encoded = ser.finish();
-                        return format!("/?{encoded}#shared-{id}");
-                    }
-                    if let Some(field) = &settings.field {
-                        ser.append_pair("field", field.as_str());
                     }
                 }
             },
@@ -627,6 +636,10 @@ impl ConsoleRoute {
         let raw = search.strip_prefix('?').unwrap_or(search);
         let mut tab: Option<String> = None;
         let mut document: Option<String> = None;
+        let mut file: Option<String> = None;
+        let mut question: Option<String> = None;
+        let mut with: Option<String> = None;
+        let mut prefix: Option<String> = None;
         let mut legacy_item: Option<String> = None;
         let mut space: Option<String> = None;
         let mut query: Option<String> = None;
@@ -634,9 +647,7 @@ impl ConsoleRoute {
         let mut circle: Option<String> = None;
         let mut action: Option<String> = None;
         let mut agent: Option<String> = None;
-        let mut field: Option<String> = None;
         let mut selected: Option<String> = None;
-        let mut connection: Option<String> = None;
         let mut view: Option<String> = None;
         let mut approval: Option<String> = None;
         let mut audit: Option<String> = None;
@@ -657,6 +668,10 @@ impl ConsoleRoute {
         form_urlencoded::parse(raw.as_bytes()).for_each(|(k, v)| match k.as_ref() {
             "tab" => tab = Some(v.into_owned()),
             "document" => document = Some(v.into_owned()),
+            "file" => file = Some(v.into_owned()),
+            "question" => question = Some(v.into_owned()),
+            "with" => with = Some(v.into_owned()),
+            "prefix" => prefix = Some(v.into_owned()),
             "item" => legacy_item = Some(v.into_owned()),
             "space" => space = Some(v.into_owned()),
             "q" => query = Some(v.into_owned()),
@@ -680,9 +695,7 @@ impl ConsoleRoute {
             "circle" => circle = Some(v.into_owned()),
             "action" => action = Some(v.into_owned()),
             "agent" => agent = Some(v.into_owned()),
-            "field" => field = Some(v.into_owned()),
             "selected" => selected = Some(v.into_owned()),
-            "connection" => connection = Some(v.into_owned()),
             "view" => view = Some(v.into_owned()),
             "approval" => approval = Some(v.into_owned()),
             "audit" => audit = Some(v.into_owned()),
@@ -694,7 +707,7 @@ impl ConsoleRoute {
 
         if let Some(id) = document
             .or(legacy_item)
-            .and_then(|s| DocumentUuid::parse(s.trim()).ok())
+            .and_then(|s| RecordUuid::parse(s.trim()).ok())
         {
             let doc_view = DocPanel::from_view_query(view.as_deref());
             let is_hist = doc_view == DocPanel::History;
@@ -727,47 +740,51 @@ impl ConsoleRoute {
             };
         }
 
+        if let Some(id) = file.and_then(|s| RecordUuid::parse(s.trim()).ok()) {
+            return Self::File {
+                id,
+                view: match DocPanel::from_view_query(view.as_deref()) {
+                    view @ (DocPanel::History | DocPanel::Access) => view,
+                    _ => DocPanel::Reader,
+                },
+            };
+        }
+
+        // Older links to a question had it in the hash or as an approval.
+        if let Some(id) = question
+            .as_deref()
+            .or_else(|| hash.trim().strip_prefix("#approval-"))
+            .or(approval.as_deref())
+            .and_then(|s| QuestionUuid::parse(s.trim()).ok())
+        {
+            return Self::Question { id };
+        }
+
+        let validated_prefix = prefix
+            .and_then(|s| RecordPrefix::try_new(s).ok())
+            .filter(|p| !p.as_str().is_empty());
         let validated_space = space.and_then(|s| SpaceName::try_new(s).ok());
         let cleaned_query = query
             .map(|q| q.trim().chars().take(MAX_QUERY_LEN).collect::<String>())
             .filter(|q| !q.is_empty());
-        let parse_agent = |raw: Option<String>| -> Option<AgentId> {
-            raw.and_then(|s| AgentId::try_new(s.trim()).ok())
-        };
-        let parse_field = |raw: Option<String>| -> Option<SecretFieldId> {
-            raw.and_then(|s| SecretFieldId::try_new(s.trim()).ok())
-        };
-        let parse_conn = |raw: Option<String>| -> Option<ConnectionId> {
-            raw.and_then(|s| ConnectionId::try_new(s.trim()).ok())
-        };
-
-        let trimmed_hash = hash.trim();
-        let hash_approval = trimmed_hash
-            .strip_prefix("#approval-")
-            .and_then(|s| ApprovalUuid::parse(s.trim()).ok());
-        let hash_shared = trimmed_hash
-            .strip_prefix("#shared-")
-            .and_then(|s| ApprovalUuid::parse(s.trim()).ok());
-        let focus_approval =
-            hash_approval.or_else(|| approval.and_then(|s| ApprovalUuid::parse(s.trim()).ok()));
-        let shared_grant = if focus_approval.is_none() {
-            hash_shared
-        } else {
-            None
-        };
 
         let norm_tab = tab.as_deref().map(|t| t.trim().to_ascii_lowercase());
         match norm_tab.as_deref() {
             Some("files") => Self::Files {
                 kind: FileKindFilter::from_query(kind.as_deref()),
                 space: validated_space,
+                prefix: validated_prefix,
                 query: cleaned_query,
+            },
+            Some("trash") => Self::Trash,
+            Some("shared") => Self::Shared {
+                with: with.and_then(|s| SpaceName::try_new(s.trim()).ok()),
             },
             Some("feed") => Self::Feed {
                 source: source.and_then(|s| SourceUuid::parse(s.trim()).ok()),
                 status: FeedStatusFilter::from_query(status.as_deref()),
                 query: cleaned_query,
-                link: link.and_then(|s| DocumentUuid::parse(s.trim()).ok()),
+                link: link.and_then(|s| RecordUuid::parse(s.trim()).ok()),
             },
             Some("sources") => {
                 let parsed_source = source.and_then(|raw| {
@@ -798,90 +815,22 @@ impl ConsoleRoute {
                     circle: parsed_circle,
                 }
             }
-            Some("agents") => {
-                let sel = parse_agent(agent.or(selected));
-                let conn = if sel.is_some() {
-                    parse_conn(connection)
-                } else {
-                    None
-                };
+            // Links to the page of secret fields lead to the agents, where approvals are now.
+            Some("agents" | "secrets") => {
+                let is_agents = norm_tab.as_deref() == Some("agents");
+                let agent = agent
+                    .or(selected.filter(|_| is_agents))
+                    .and_then(|s| AgentId::try_new(s.trim()).ok());
                 Self::Settings(SettingsRoute {
-                    tab: SettingsTab::Agents,
-                    source: None,
-                    agent: sel,
-                    field: None,
-                    connection: conn,
-                    focus_approval: None,
-                    shared_grant: None,
-                    audit_filter: AuditFilter::All,
-                })
-            }
-            Some("secrets") => {
-                let field_sel = parse_field(field.or(selected));
-                let agent_sel = parse_agent(agent);
-                // Legacy secret-directory agent links (`?tab=secrets&agent=<digest>`) open the Agents tab.
-                if focus_approval.is_none()
-                    && shared_grant.is_none()
-                    && agent_sel.is_some()
-                    && field_sel.is_none()
-                    && view.as_deref() != Some("shared")
-                {
-                    let conn = parse_conn(connection);
-                    Self::Settings(SettingsRoute {
-                        tab: SettingsTab::Agents,
-                        source: None,
-                        agent: agent_sel,
-                        field: None,
-                        connection: conn,
-                        focus_approval: None,
-                        shared_grant: None,
-                        audit_filter: AuditFilter::All,
-                    })
-                } else {
-                    Self::Settings(SettingsRoute {
-                        tab: SettingsTab::Secrets,
-                        source: None,
-                        agent: None,
-                        field: if focus_approval.is_some() || shared_grant.is_some() {
-                            None
-                        } else {
-                            field_sel
-                        },
-                        connection: None,
-                        focus_approval,
-                        shared_grant,
-                        audit_filter: AuditFilter::All,
-                    })
-                }
-            }
-            Some("auth" | "settings" | "ai" | "activity")
-                if focus_approval.is_some() || shared_grant.is_some() =>
-            {
-                Self::Settings(SettingsRoute {
-                    tab: SettingsTab::Secrets,
-                    source: None,
-                    agent: None,
-                    field: None,
-                    connection: None,
-                    focus_approval,
-                    shared_grant,
-                    audit_filter: AuditFilter::All,
+                    approvals: agent.is_some() && view.as_deref() == Some("approvals"),
+                    ..SettingsRoute::agents(agent)
                 })
             }
             Some("auth" | "settings" | "ai" | "activity") => Self::Settings(
                 SettingsRoute::account_with_audit(AuditFilter::from_query(audit.as_deref())),
             ),
-            None if focus_approval.is_some() || shared_grant.is_some() => {
-                Self::Settings(SettingsRoute {
-                    tab: SettingsTab::Secrets,
-                    source: None,
-                    agent: None,
-                    field: None,
-                    connection: None,
-                    focus_approval,
-                    shared_grant,
-                    audit_filter: AuditFilter::All,
-                })
+            None if hash.trim().starts_with("#shared-") => {
+                Self::Settings(SettingsRoute::agents(None))
             }
             _ => {
                 let mut parsed_tags: Vec<String> = Vec::new();
@@ -910,6 +859,7 @@ impl ConsoleRoute {
                 let eff_expiring = expiring && !has_query;
                 Self::Documents {
                     space: validated_space,
+                    prefix: validated_prefix,
                     query: cleaned_query,
                     tags: parsed_tags,
                     origin: origin
@@ -979,6 +929,11 @@ impl ConsoleRoute {
                 space: Some(sp), ..
             } => format!("Files / {sp}"),
             Self::Files { .. } => "Files".to_string(),
+            Self::File { .. } => "File".to_string(),
+            Self::Trash => "Trash".to_string(),
+            Self::Shared { with: None } => "Shared with me".to_string(),
+            Self::Shared { with: Some(name) } => format!("What {name} can see"),
+            Self::Question { .. } => "Question".to_string(),
             Self::Feed { .. } => "Feed".to_string(),
             Self::Circles {
                 circle: Some(CircleRouteTarget::Detail(name)),
@@ -996,10 +951,6 @@ impl ConsoleRoute {
                 tab: SettingsTab::Agents,
                 ..
             }) => "Agents".to_string(),
-            Self::Settings(SettingsRoute {
-                tab: SettingsTab::Secrets,
-                ..
-            }) => "Secret access".to_string(),
         }
     }
 }
@@ -1217,19 +1168,17 @@ mod tests {
     use super::*;
 
     const AGENT_DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    const CONN_DIGEST: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-    const FIELD_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     #[test]
     fn route_roundtrips_documents_files_circles_and_settings() -> anyhow::Result<()> {
         let family = SpaceName::try_new("family")?;
-        let doc_id = DocumentUuid::now_v7();
+        let doc_id = RecordUuid::now_v7();
         let source_id = SourceUuid::now_v7();
-        let approval_id = ApprovalUuid::now_v7();
         let cases = [
             ConsoleRoute::documents_all(),
             ConsoleRoute::Documents {
                 space: Some(family.clone()),
+                prefix: None,
                 query: Some("boiler".to_string()),
                 tags: vec!["home".to_string(), "heating".to_string()],
                 origin: Some(OriginFilter::Note),
@@ -1240,6 +1189,7 @@ mod tests {
             },
             ConsoleRoute::Documents {
                 space: None,
+                prefix: None,
                 query: None,
                 tags: Vec::new(),
                 origin: None,
@@ -1250,6 +1200,7 @@ mod tests {
             },
             ConsoleRoute::Documents {
                 space: None,
+                prefix: None,
                 query: None,
                 tags: Vec::new(),
                 origin: None,
@@ -1261,6 +1212,7 @@ mod tests {
             // Valid 40-char multibyte Unicode tag (> 64 UTF-8 bytes) round-trips cleanly.
             ConsoleRoute::Documents {
                 space: None,
+                prefix: None,
                 query: None,
                 tags: vec!["\u{00e9}".repeat(40)],
                 origin: None,
@@ -1287,6 +1239,7 @@ mod tests {
             ConsoleRoute::Files {
                 kind: FileKindFilter::of(FileKind::Pdf),
                 space: Some(family),
+                prefix: None,
                 query: Some("vaccine".to_string()),
             },
             ConsoleRoute::Feed {
@@ -1321,59 +1274,49 @@ mod tests {
                 source_id,
             )))),
             ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?))),
-            ConsoleRoute::Settings(SettingsRoute::agents_connection(
-                AgentId::try_new(AGENT_DIGEST)?,
-                ConnectionId::try_new(CONN_DIGEST)?,
-            )),
-            ConsoleRoute::Settings(SettingsRoute::secrets(
-                Some(SecretFieldId::try_new(FIELD_DIGEST)?),
-                None,
-            )),
-            ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(approval_id))),
-            ConsoleRoute::Settings(SettingsRoute::secrets_shared(approval_id)),
+            ConsoleRoute::Settings(SettingsRoute::agent_approvals(AgentId::try_new(
+                AGENT_DIGEST,
+            )?)),
+            ConsoleRoute::file(doc_id),
+            ConsoleRoute::File {
+                id: doc_id,
+                view: DocPanel::History,
+            },
+            ConsoleRoute::Trash,
+            ConsoleRoute::Shared { with: None },
+            ConsoleRoute::Shared {
+                with: Some(SpaceName::try_new("lee")?),
+            },
+            ConsoleRoute::Question {
+                id: QuestionUuid::now_v7(),
+            },
         ];
         cases.into_iter().for_each(|route| {
             let href = route.to_href();
-            let (before_hash, hash) = href
-                .split_once('#')
-                .map_or((href.as_str(), String::new()), |(a, h)| {
-                    (a, format!("#{h}"))
-                });
-            let search = before_hash.split_once('?').map_or("", |(_, s)| s);
-            assert_eq!(ConsoleRoute::from_search_and_hash(search, &hash), route);
+            let search = href.split_once('?').map_or("", |(_, s)| s);
+            assert_eq!(ConsoleRoute::from_search(search), route);
         });
         Ok(())
     }
 
     #[test]
     fn route_matches_canonical_and_legacy_permalinks() -> anyhow::Result<()> {
-        let id = ApprovalUuid::from_non_nil(uuid::Uuid::from_u128(
-            0x5555_5555_5555_4555_8555_5555_5555_5555,
-        ))?;
         let agent = AgentId::try_new(AGENT_DIGEST)?;
-        let conn = ConnectionId::try_new(CONN_DIGEST)?;
-        let field = SecretFieldId::try_new(FIELD_DIGEST)?;
         assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::agents_connection(agent.clone(), conn)).to_href(),
-            format!("/?tab=agents&agent={AGENT_DIGEST}&connection={CONN_DIGEST}")
+            ConsoleRoute::Settings(SettingsRoute::agent_approvals(agent)).to_href(),
+            format!("/?tab=agents&agent={AGENT_DIGEST}&view=approvals")
         );
+        // The list of approvals belongs to one agent.
         assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::secrets(Some(field), None)).to_href(),
-            format!("/?tab=secrets&field={FIELD_DIGEST}")
+            ConsoleRoute::from_search("?tab=agents&view=approvals"),
+            ConsoleRoute::Settings(SettingsRoute::agents(None))
         );
+        let file = RecordUuid::now_v7();
         assert_eq!(
-            ConsoleRoute::Settings(SettingsRoute::secrets(None, Some(id))).to_href(),
-            format!("/?tab=secrets#approval-{id}")
+            ConsoleRoute::from_search(&format!("?file={file}&view=files")),
+            ConsoleRoute::file(file)
         );
-        assert_eq!(
-            ConsoleRoute::from_search(&format!("?tab=secrets&agent={AGENT_DIGEST}")),
-            ConsoleRoute::Settings(SettingsRoute::agents(Some(agent)))
-        );
-        assert_eq!(
-            ConsoleRoute::from_search_and_hash("?tab=secrets", &format!("#shared-{id}")),
-            ConsoleRoute::Settings(SettingsRoute::secrets_shared(id))
-        );
-        // Non-digest agent/field parameters are rejected.
+        // Agents that are not a digest are rejected.
         assert_eq!(
             ConsoleRoute::from_search("?tab=agents&agent=not-a-digest"),
             ConsoleRoute::Settings(SettingsRoute::agents(None))
@@ -1402,9 +1345,52 @@ mod tests {
     }
 
     #[test]
+    fn links_to_removed_pages_lead_to_the_page_that_replaced_them() -> anyhow::Result<()> {
+        let agents = ConsoleRoute::Settings(SettingsRoute::agents(None));
+        assert_eq!(ConsoleRoute::from_search("?tab=secrets"), agents);
+        assert_eq!(
+            ConsoleRoute::from_search(&format!("?tab=secrets&field={AGENT_DIGEST}")),
+            agents
+        );
+        assert_eq!(
+            ConsoleRoute::from_search(&format!("?tab=secrets&agent={AGENT_DIGEST}")),
+            ConsoleRoute::Settings(SettingsRoute::agents(Some(AgentId::try_new(AGENT_DIGEST)?)))
+        );
+
+        let id = QuestionUuid::now_v7();
+        ["", "?tab=secrets", "?tab=auth"]
+            .into_iter()
+            .for_each(|search| {
+                assert_eq!(
+                    ConsoleRoute::from_search_and_hash(search, &format!("#approval-{id}")),
+                    ConsoleRoute::Question { id }
+                );
+            });
+        assert_eq!(
+            ConsoleRoute::from_search(&format!("?tab=secrets&approval={id}")),
+            ConsoleRoute::Question { id }
+        );
+        assert_eq!(
+            ConsoleRoute::from_search_and_hash("?tab=secrets", &format!("#shared-{id}")),
+            agents
+        );
+        assert_eq!(
+            ConsoleRoute::from_search_and_hash("", &format!("#shared-{id}")),
+            agents
+        );
+
+        let doc_id = RecordUuid::now_v7();
+        assert_eq!(
+            ConsoleRoute::from_search(&format!("?document={doc_id}&view=secret")).to_href(),
+            format!("/?document={doc_id}&view=links")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn route_reads_legacy_item_bookmark_and_gives_document_precedence() {
-        let legacy = DocumentUuid::now_v7();
-        let current = DocumentUuid::now_v7();
+        let legacy = RecordUuid::now_v7();
+        let current = RecordUuid::now_v7();
         assert_eq!(
             ConsoleRoute::from_search(&format!("?item={legacy}")),
             ConsoleRoute::document(legacy)
@@ -1422,6 +1408,7 @@ mod tests {
             ConsoleRoute::Files {
                 kind: FileKindFilter::ALL,
                 space: None,
+                prefix: None,
                 query: None,
             }
         );
@@ -1434,6 +1421,7 @@ mod tests {
             ConsoleRoute::from_search("?expiring=1&archived=1"),
             ConsoleRoute::Documents {
                 space: None,
+                prefix: None,
                 query: None,
                 tags: Vec::new(),
                 origin: None,
@@ -1447,7 +1435,7 @@ mod tests {
 
     #[test]
     fn login_href_and_reauth_validation_preserve_return_to_and_reject_unsafe_urls() {
-        let doc_id = DocumentUuid::now_v7();
+        let doc_id = RecordUuid::now_v7();
         let href = build_login_href(&ConsoleRoute::document(doc_id));
         assert!(href.starts_with("/login?return_to="));
         assert!(href.contains(&doc_id.to_string()));
@@ -1557,9 +1545,6 @@ mod tests {
         assert!(ConsoleRoute::Settings(SettingsRoute::sources(None)).is_settings_rail_route());
         assert!(ConsoleRoute::Circles { circle: None }.is_settings_rail_route());
         assert!(!ConsoleRoute::Settings(SettingsRoute::agents(None)).is_settings_rail_route());
-        assert!(
-            !ConsoleRoute::Settings(SettingsRoute::secrets(None, None)).is_settings_rail_route()
-        );
         assert!(!ConsoleRoute::documents_all().is_settings_rail_route());
 
         let family = SpaceName::try_new("family")?;
@@ -1570,6 +1555,7 @@ mod tests {
         assert_eq!(
             ConsoleRoute::Documents {
                 space: Some(family.clone()),
+                prefix: None,
                 query: None,
                 tags: vec!["home".to_string()],
                 origin: None,
@@ -1585,6 +1571,7 @@ mod tests {
             ConsoleRoute::Files {
                 kind: FileKindFilter::ALL,
                 space: Some(family),
+                prefix: None,
                 query: None,
             }
             .topbar_title(),

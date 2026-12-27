@@ -3,30 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::FileUuid;
-use myctx_wire::content::{ContentDocumentsResponse, DocumentsQuery, SearchMatch};
+use myctx_wire::content::{ContentDocumentsResponse, DocumentsQuery};
 
 use crate::api::{ApiClientError, ConsoleApi};
 
 static NEXT_PREVIEW_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Ephemeral focus target when opening a document from a `SearchMatch` hit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DocumentFocusTarget {
-    File(FileUuid),
-    SecretField(String),
-}
-
-impl DocumentFocusTarget {
-    pub fn from_match(hit: &SearchMatch) -> Self {
-        match hit {
-            SearchMatch::SecretField { key } => Self::SecretField(key.clone()),
-            SearchMatch::File { file_id, .. } | SearchMatch::SecretFile { file_id, .. } => {
-                Self::File(*file_id)
-            }
-        }
-    }
-}
 
 /// Lifecycle state of an in-flight or completed first-page search preview.
 #[derive(Clone)]
@@ -36,7 +17,7 @@ pub enum PreviewFetchState {
     Failed(ApiClientError),
 }
 
-/// Shared handle for a Command Palette live-search preview (`GET /api/content/documents?q=...`).
+/// Shared handle for a Command Palette live-search preview (`GET /api/content/search?q=...`).
 ///
 /// Uses an `ArcRwSignal` so the reactive state outlives `CommandPalette` unmounting when handed
 /// off to `DocumentsView` for "Show all results".
@@ -62,7 +43,7 @@ impl SearchPreviewHandle {
             ..DocumentsQuery::default()
         };
         spawn_local(async move {
-            let res = client.documents(&req).signal_opt(signal.as_ref()).await;
+            let res = client.search(&req).signal_opt(signal.as_ref()).await;
             match res {
                 Ok(page) => state_bg.set(PreviewFetchState::Ready(page)),
                 Err(err) => state_bg.set(PreviewFetchState::Failed(err)),
@@ -153,8 +134,6 @@ impl Default for PreviewHandoffSlot {
 
 #[cfg(test)]
 mod tests {
-    use myctx_types::PageNumber;
-
     use super::*;
 
     fn test_handle(id: u64, query: &str) -> SearchPreviewHandle {
@@ -164,41 +143,6 @@ mod tests {
             abort: None,
             state: ArcRwSignal::new(PreviewFetchState::Loading),
         }
-    }
-
-    #[test]
-    fn document_focus_target_maps_all_search_match_variants() -> anyhow::Result<()> {
-        let secret_hit = SearchMatch::SecretField {
-            key: "wifi_password".to_string(),
-        };
-        assert_eq!(
-            DocumentFocusTarget::from_match(&secret_hit),
-            DocumentFocusTarget::SecretField("wifi_password".to_string())
-        );
-
-        let file_id = FileUuid::from_non_nil(uuid::Uuid::from_u128(42))?;
-        let file_hit = SearchMatch::File {
-            file_id,
-            filename: "policy.pdf".to_string(),
-            page: PageNumber::try_new(3).ok(),
-            excerpt: Some("deductible".to_string()),
-        };
-        assert_eq!(
-            DocumentFocusTarget::from_match(&file_hit),
-            DocumentFocusTarget::File(file_id)
-        );
-
-        let secret_file_id = FileUuid::from_non_nil(uuid::Uuid::from_u128(99))?;
-        let secret_file_hit = SearchMatch::SecretFile {
-            file_id: secret_file_id,
-            filename: "passport.pdf".to_string(),
-            page: None,
-        };
-        assert_eq!(
-            DocumentFocusTarget::from_match(&secret_file_hit),
-            DocumentFocusTarget::File(secret_file_id)
-        );
-        Ok(())
     }
 
     #[test]

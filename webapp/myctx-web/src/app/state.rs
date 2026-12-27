@@ -5,11 +5,10 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, SpaceName, UserId, Username};
-use myctx_wire::agents::ApprovalDecision;
+use myctx_types::{QuestionUuid, RecordKind, RecordUuid, SpaceName, UserId, Username};
 use myctx_wire::auth::{AuthProviderView, MeResponse, UploadCapabilitiesView};
 use myctx_wire::content::{
-    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, SearchMatch, TagSummary,
+    ContentDocumentSummary, ContentOverviewResponse, DocumentsQuery, TagSummary,
 };
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
@@ -25,7 +24,7 @@ use crate::routes::{
     ConsoleRoute, FlashKind, FlashMessage, SettingsRoute, SettingsTab, ThemeMode,
     is_auth_redirect_error, is_safe_external_nav_url,
 };
-use crate::search_preview::{DocumentFocusTarget, PreviewHandoffSlot};
+use crate::search_preview::PreviewHandoffSlot;
 use crate::ui::focus_inline_filter_input;
 use crate::ui::{GenCounter, TimerSlot, has_blocking_dialog, is_typing_target, trap_dialog_tab};
 
@@ -49,8 +48,12 @@ pub struct ShellContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ActivePage {
     Documents,
-    Document { id: DocumentUuid },
+    Document { id: RecordUuid },
+    File { id: RecordUuid },
     Files,
+    Trash,
+    Shared,
+    Question { id: QuestionUuid },
     Feed,
     Circles,
     Settings,
@@ -61,7 +64,11 @@ impl ActivePage {
         match route {
             ConsoleRoute::Documents { .. } => Self::Documents,
             ConsoleRoute::Document { id, .. } => Self::Document { id: *id },
+            ConsoleRoute::File { id, .. } => Self::File { id: *id },
             ConsoleRoute::Files { .. } => Self::Files,
+            ConsoleRoute::Trash => Self::Trash,
+            ConsoleRoute::Shared { .. } => Self::Shared,
+            ConsoleRoute::Question { id } => Self::Question { id: *id },
             ConsoleRoute::Feed { .. } => Self::Feed,
             ConsoleRoute::Circles { .. } => Self::Circles,
             ConsoleRoute::Settings(_) => Self::Settings,
@@ -112,8 +119,8 @@ pub(super) struct AppState {
     pub set_space_tags: WriteSignal<BTreeMap<SpaceName, Vec<TagSummary>>>,
     pub loading_space_tags: ReadSignal<BTreeSet<SpaceName>>,
     pub set_loading_space_tags: WriteSignal<BTreeSet<SpaceName>>,
-    pub secret_pending_count: ReadSignal<usize>,
-    pub set_secret_pending_count: WriteSignal<usize>,
+    pub open_question_count: ReadSignal<usize>,
+    pub set_open_question_count: WriteSignal<usize>,
     pub signing_out: ReadSignal<bool>,
     pub set_signing_out: WriteSignal<bool>,
     pub palette_open: ReadSignal<bool>,
@@ -134,10 +141,8 @@ pub(super) struct AppState {
     pub set_recent_documents: WriteSignal<Vec<ContentDocumentSummary>>,
     pub recent_documents_fetched: ReadSignal<bool>,
     pub set_recent_documents_fetched: WriteSignal<bool>,
-    pub pending_doc_focus: ReadSignal<Option<(DocumentUuid, DocumentFocusTarget)>>,
-    pub set_pending_doc_focus: WriteSignal<Option<(DocumentUuid, DocumentFocusTarget)>>,
-    pub doc_traversal_stack: ReadSignal<Vec<(DocumentUuid, String)>>,
-    pub set_doc_traversal_stack: WriteSignal<Vec<(DocumentUuid, String)>>,
+    pub doc_traversal_stack: ReadSignal<Vec<(RecordUuid, String)>>,
+    pub set_doc_traversal_stack: WriteSignal<Vec<(RecordUuid, String)>>,
     pub flash: ReadSignal<Option<FlashMessage>>,
     pub set_flash_state: WriteSignal<Option<FlashMessage>>,
     pub editor_unsaved: ReadSignal<bool>,
@@ -186,7 +191,7 @@ impl AppState {
         let (expanded_spaces, set_expanded_spaces) = signal(BTreeSet::<SpaceName>::new());
         let (space_tags, set_space_tags) = signal(BTreeMap::<SpaceName, Vec<TagSummary>>::new());
         let (loading_space_tags, set_loading_space_tags) = signal(BTreeSet::<SpaceName>::new());
-        let (secret_pending_count, set_secret_pending_count) = signal(0usize);
+        let (open_question_count, set_open_question_count) = signal(0usize);
         let (signing_out, set_signing_out) = signal(false);
         let (palette_open, set_palette_open) = signal(false);
         let (shortcuts_open, set_shortcuts_open) = signal(false);
@@ -197,10 +202,8 @@ impl AppState {
         let (feed_expanded, set_feed_expanded) = signal(false);
         let (recent_documents, set_recent_documents) = signal(Vec::<ContentDocumentSummary>::new());
         let (recent_documents_fetched, set_recent_documents_fetched) = signal(false);
-        let (pending_doc_focus, set_pending_doc_focus) =
-            signal(Option::<(DocumentUuid, DocumentFocusTarget)>::None);
         let (doc_traversal_stack, set_doc_traversal_stack) =
-            signal(Vec::<(DocumentUuid, String)>::new());
+            signal(Vec::<(RecordUuid, String)>::new());
         let (flash, set_flash_state) = signal(initial_flash);
         let (editor_unsaved, set_editor_unsaved) = signal(false);
         let (sources, set_sources) = signal(Vec::<SourceView>::new());
@@ -244,8 +247,8 @@ impl AppState {
             set_space_tags,
             loading_space_tags,
             set_loading_space_tags,
-            secret_pending_count,
-            set_secret_pending_count,
+            open_question_count,
+            set_open_question_count,
             signing_out,
             set_signing_out,
             palette_open,
@@ -266,8 +269,6 @@ impl AppState {
             set_recent_documents,
             recent_documents_fetched,
             set_recent_documents_fetched,
-            pending_doc_focus,
-            set_pending_doc_focus,
             doc_traversal_stack,
             set_doc_traversal_stack,
             flash,
@@ -325,23 +326,14 @@ impl AppState {
         });
     }
 
-    pub(super) fn load_pending_approvals(self, csrf_token: String) {
+    pub(super) fn load_open_questions(self, csrf_token: String) {
         spawn_local(async move {
             let client = ConsoleApi::new(csrf_token);
-            match client.secret_approvals(None).await {
+            match client.open_questions().await {
                 Ok(list) => {
-                    let now = js_sys::Date::now();
-                    let count = list
-                        .iter()
-                        .filter(|a| {
-                            a.decision == ApprovalDecision::Pending
-                                && a.expires_at
-                                    .is_none_or(|ts| ts.as_millisecond() as f64 > now)
-                        })
-                        .count();
-                    let _ = self.set_secret_pending_count.try_set(count);
+                    let _ = self.set_open_question_count.try_set(list.len());
                 }
-                res => crate::ui::report_browser_error(res, "load pending secret approvals"),
+                res => crate::ui::report_browser_error(res, "load open questions"),
             }
         });
     }
@@ -394,11 +386,11 @@ impl AppState {
                 if !matches!(
                     cur_route,
                     ConsoleRoute::Settings(SettingsRoute {
-                        tab: SettingsTab::Agents | SettingsTab::Secrets,
+                        tab: SettingsTab::Agents,
                         ..
                     })
                 ) {
-                    self.load_pending_approvals(token.clone());
+                    self.load_open_questions(token.clone());
                 }
                 if let Some(draft_tok) = self.pending_draft_token.get_untracked() {
                     let _ = self.set_pending_draft_token.try_set(None);
@@ -472,7 +464,7 @@ impl AppState {
             self.set_loading_space_tags.set(BTreeSet::new());
             self.set_recent_documents.set(Vec::new());
             self.set_recent_documents_fetched.set(false);
-            self.set_secret_pending_count.set(0);
+            self.set_open_question_count.set(0);
             self.set_pending_draft.set(None);
             self.set_doc_traversal_stack.set(Vec::new());
             self.set_palette_open.set(false);
@@ -507,7 +499,7 @@ impl AppState {
         self.set_pending_draft.set(None);
         self.set_recent_documents.set(Vec::new());
         self.set_recent_documents_fetched.set(false);
-        self.set_secret_pending_count.set(0);
+        self.set_open_question_count.set(0);
         set_document_title("myctx");
         self.set_me.set(Some(Ok(MeResponse::SignedOut {
             authenticated: false,
@@ -635,7 +627,7 @@ impl AppState {
         self.set_route.set(next);
     }
 
-    pub(super) fn open_document_with_match(self, (id, hit): (DocumentUuid, Option<SearchMatch>)) {
+    pub(super) fn open_record(self, (id, kind): (RecordUuid, RecordKind)) {
         if self.editor_unsaved.get_untracked() {
             self.show_flash(
                 FlashKind::Err,
@@ -643,11 +635,8 @@ impl AppState {
             );
             return;
         }
-        let focus = hit.as_ref().map(DocumentFocusTarget::from_match);
-        self.set_pending_doc_focus
-            .set(focus.map(|target| (id, target)));
         self.set_doc_traversal_stack.set(Vec::new());
-        let _ = self.navigate_checked(ConsoleRoute::document(id));
+        let _ = self.navigate_checked(ConsoleRoute::record(id, kind));
     }
 
     pub(super) fn sync_from_browser_location(self) {
@@ -777,6 +766,10 @@ impl AppState {
                                 self.navigate(ConsoleRoute::documents_all());
                             }
                         }
+                        ConsoleRoute::File { .. } => {
+                            ev.prevent_default();
+                            self.navigate(ConsoleRoute::files_all());
+                        }
                         ConsoleRoute::Circles { circle: Some(_) } => {
                             ev.prevent_default();
                             self.navigate(ConsoleRoute::Circles { circle: None });
@@ -885,6 +878,7 @@ mod tests {
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Documents {
                 space: Some(SpaceName::try_new("family")?),
+                prefix: None,
                 query: Some("taxes".to_string()),
                 tags: vec!["finance".to_string()],
                 origin: Some(OriginFilter::Note),
@@ -896,8 +890,8 @@ mod tests {
             ActivePage::Documents
         );
 
-        let doc_a = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
-        let doc_b = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(2))?;
+        let doc_a = RecordUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
+        let doc_b = RecordUuid::from_non_nil(uuid::Uuid::from_u128(2))?;
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::document(doc_a)),
             ActivePage::Document { id: doc_a }
@@ -921,10 +915,24 @@ mod tests {
             ActivePage::from_route(&ConsoleRoute::Files {
                 kind: FileKindFilter::of(FileKind::Pdf),
                 space: Some(SpaceName::try_new("family")?),
+                prefix: None,
                 query: Some("receipt".to_string()),
             }),
             ActivePage::Files
         );
+
+        let question = QuestionUuid::from_non_nil(uuid::Uuid::from_u128(4))?;
+        [
+            (ConsoleRoute::file(doc_a), ActivePage::File { id: doc_a }),
+            (ConsoleRoute::Trash, ActivePage::Trash),
+            (ConsoleRoute::Shared { with: None }, ActivePage::Shared),
+            (
+                ConsoleRoute::Question { id: question },
+                ActivePage::Question { id: question },
+            ),
+        ]
+        .into_iter()
+        .for_each(|(route, page)| assert_eq!(ActivePage::from_route(&route), page));
 
         assert_eq!(
             ActivePage::from_route(&ConsoleRoute::Feed {
@@ -964,7 +972,9 @@ mod tests {
             ActivePage::Settings
         );
         assert_eq!(
-            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::secrets(None, None))),
+            ActivePage::from_route(&ConsoleRoute::Settings(SettingsRoute::agent_approvals(
+                myctx_types::AgentId::try_new("a".repeat(64))?
+            ))),
             ActivePage::Settings
         );
         Ok(())

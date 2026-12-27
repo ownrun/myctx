@@ -45,12 +45,12 @@ pub(super) enum PendingCircleAction {
     ArchiveCircle {
         circle: CircleName,
     },
-    InviteWithSecret {
+    InviteWithSensitive {
         circle: CircleName,
         member: Username,
         role: AclRole,
     },
-    RestoreWithSecret {
+    RestoreWithSensitive {
         circle: CircleName,
     },
 }
@@ -62,8 +62,8 @@ impl PendingCircleAction {
             | Self::ChangeRole { circle, .. }
             | Self::RemoveMember { circle, .. }
             | Self::ArchiveCircle { circle }
-            | Self::InviteWithSecret { circle, .. }
-            | Self::RestoreWithSecret { circle } => circle,
+            | Self::InviteWithSensitive { circle, .. }
+            | Self::RestoreWithSensitive { circle } => circle,
         }
     }
 }

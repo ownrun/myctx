@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use myctx_types::{
-    DocumentUuid, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES,
-    PaperlessDocId, SourceUuid, SpaceName,
+    ExternalKey, ImapFolder, ImapUid, ImapUidValidity, MAX_THREAD_IMPORT_MESSAGES, PaperlessDocId,
+    RecordUuid, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
@@ -120,8 +120,8 @@ fn imap_keys_distinguish_identical_uids_across_folders_and_prevent_wrong_externa
 #[test]
 fn bounded_thread_import_updates_only_submitted_members_and_preserves_existing_docs()
 -> anyhow::Result<()> {
-    let existing_doc = DocumentUuid::from_non_nil(Uuid::from_u128(500))?;
-    let new_chain_doc = DocumentUuid::from_non_nil(Uuid::from_u128(900))?;
+    let existing_doc = RecordUuid::from_non_nil(Uuid::from_u128(500))?;
+    let new_chain_doc = RecordUuid::from_non_nil(Uuid::from_u128(900))?;
     let src_id = sample_source_id()?;
 
     // 26-member thread where member #1 was already independently imported.
@@ -253,7 +253,7 @@ fn feed_helpers_handle_senders_thread_status_and_filters() -> anyhow::Result<()>
 
 #[test]
 fn custom_import_fields_validate_space_title_relation_and_note() -> anyhow::Result<()> {
-    let doc_id = DocumentUuid::now_v7();
+    let doc_id = RecordUuid::now_v7();
     let family = SpaceName::try_new("family")?;
     let c = build_custom_import_fields(&CustomImportInput {
         target_space: family.clone(),
@@ -477,7 +477,7 @@ fn build_feed_list_entries_disambiguates_non_monotonic_repeated_group_headers() 
 
 #[test]
 fn feed_list_key_changes_when_partial_thread_member_is_imported() -> anyhow::Result<()> {
-    let imported_doc_id = DocumentUuid::from_non_nil(Uuid::from_u128(99))?;
+    let imported_doc_id = RecordUuid::from_non_nil(Uuid::from_u128(99))?;
     let make_member =
         |uid: u32, status: EmailImportStatusWire| -> anyhow::Result<EmailThreadMemberView> {
             Ok(EmailThreadMemberView {

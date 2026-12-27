@@ -1,4 +1,13 @@
+use myctx_types::RecordLevel;
 use myctx_wire::Timestamp;
+
+pub const fn record_level_label(level: RecordLevel) -> &'static str {
+    match level {
+        RecordLevel::Find => "Find",
+        RecordLevel::Read => "Read",
+        RecordLevel::Edit => "Edit",
+    }
+}
 
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;

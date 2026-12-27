@@ -8,7 +8,7 @@ use myctx_wire::sources::SourceKindWire;
 use super::state::{AppState, SignedInSession};
 use crate::api::ConsoleApi;
 use crate::routes::{
-    ConsoleRoute, FeedStatusFilter, FileKindFilter, FlashKind, SettingsRoute, SettingsTab,
+    ConsoleRoute, FeedStatusFilter, FlashKind, SettingsRoute, SettingsTab,
 };
 use crate::ui::{Icon, IconName, IconSize, consume_spa_click};
 
@@ -204,23 +204,42 @@ pub(super) fn PrimaryRail(
                             <span class="rail-nav-label">"All documents"</span>
                         </span>
                     </button>
-                    <Show when=move || state.overview.get().and_then(Result::ok).is_none_or(|o| o.can_access_vault)>
-                        <button
-                            type="button"
-                            class="rail-nav-item"
-                            class:rail-nav-item-active=move || matches!(state.route.get(), ConsoleRoute::Files { .. })
-                            on:click=move |_| state.navigate(ConsoleRoute::Files {
-                                kind: FileKindFilter::ALL,
-                                space: None,
-                                query: None,
-                            })
-                        >
-                            <span class="rail-nav-left">
-                                <Icon name=IconName::Paperclip size=IconSize::Sm />
-                                <span class="rail-nav-label">"Files"</span>
-                            </span>
-                        </button>
-                    </Show>
+                    <button
+                        type="button"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || matches!(
+                            state.route.get(),
+                            ConsoleRoute::File { .. } | ConsoleRoute::Files { .. }
+                        )
+                        on:click=move |_| state.navigate(ConsoleRoute::files_all())
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Paperclip size=IconSize::Sm />
+                            <span class="rail-nav-label">"Files"</span>
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || matches!(state.route.get(), ConsoleRoute::Shared { .. })
+                        on:click=move |_| state.navigate(ConsoleRoute::Shared { with: None })
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Users size=IconSize::Sm />
+                            <span class="rail-nav-label">"Shared with me"</span>
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        class="rail-nav-item"
+                        class:rail-nav-item-active=move || state.route.get() == ConsoleRoute::Trash
+                        on:click=move |_| state.navigate(ConsoleRoute::Trash)
+                    >
+                        <span class="rail-nav-left">
+                            <Icon name=IconName::Trash size=IconSize::Sm />
+                            <span class="rail-nav-label">"Trash"</span>
+                        </span>
+                    </button>
                 </div>
 
                 <div class="rail-group">
@@ -298,6 +317,7 @@ pub(super) fn PrimaryRail(
                                                     title=format!("{kind_hint} space")
                                                     on:click=move |_| state.navigate(ConsoleRoute::Documents {
                                                         space: Some(sp_click.clone()),
+                                                        prefix: None,
                                                         query: None,
                                                         tags: Vec::new(),
                                                         origin: None,
@@ -357,6 +377,7 @@ pub(super) fn PrimaryRail(
                                                                                     }
                                                                                     on:click=move |_| state.navigate(ConsoleRoute::Documents {
                                                                                         space: Some(sp_tag_click.clone()),
+                                                                                        prefix: None,
                                                                                         query: None,
                                                                                         tags: vec![t_click.clone()],
                                                                                         origin: None,
@@ -495,7 +516,7 @@ pub(super) fn PrimaryRail(
                             state.route.get(),
                             ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Agents, .. })
                         ).then_some("page")
-                        title="Connected AI assistants and their document and file limits"
+                        title="Connected AI assistants, what they may do and what they ask for"
                         on:click=move |ev: web_sys::MouseEvent| {
                             if !consume_spa_click(&ev) {
                                 return;
@@ -507,36 +528,12 @@ pub(super) fn PrimaryRail(
                             <Icon name=IconName::Shield size=IconSize::Sm />
                             <span class="rail-nav-label">"Agents"</span>
                         </span>
-                    </a>
-                    <a
-                        href="/?tab=secrets"
-                        class="rail-nav-item"
-                        class:rail-nav-item-active=move || matches!(
-                            state.route.get(),
-                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
-                        )
-                        aria-current=move || matches!(
-                            state.route.get(),
-                            ConsoleRoute::Settings(SettingsRoute { tab: SettingsTab::Secrets, .. })
-                        ).then_some("page")
-                        title="Pending requests and approved agent access to secret fields and secret files"
-                        on:click=move |ev: web_sys::MouseEvent| {
-                            if !consume_spa_click(&ev) {
-                                return;
-                            }
-                            state.navigate(ConsoleRoute::Settings(SettingsRoute::secrets(None, None)));
-                        }
-                    >
-                        <span class="rail-nav-left">
-                            <Icon name=IconName::Key size=IconSize::Sm />
-                            <span class="rail-nav-label">"Secret access"</span>
-                        </span>
-                        <Show when=move || state.secret_pending_count.get() != 0>
+                        <Show when=move || state.open_question_count.get() != 0>
                             <span
                                 class="rail-badge tabular"
-                                aria-label=move || format!("{} pending", state.secret_pending_count.get())
+                                aria-label=move || format!("{} open questions", state.open_question_count.get())
                             >
-                                {move || state.secret_pending_count.get()}
+                                {move || state.open_question_count.get()}
                             </span>
                         </Show>
                     </a>

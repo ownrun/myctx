@@ -427,7 +427,7 @@
   flex-shrink: 0;
 }
 
-.mobile-topbar-left, .flash-content, .vault-head-row-primary, .feed-thread-attach-left {
+.mobile-topbar-left, .flash-content, .feed-thread-attach-left {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -635,7 +635,7 @@
   flex: 1;
   overflow: hidden;
 }
-.canvas-topbar-right, .secret-copy-btn { flex-shrink: 0; }
+.canvas-topbar-right { flex-shrink: 0; }
 
 .topbar-breadcrumbs {
   display: flex;

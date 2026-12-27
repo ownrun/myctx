@@ -192,13 +192,6 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             .map(|o| o.allowed_spaces)
             .unwrap_or_default()
     });
-    let can_access_vault = Signal::derive(move || {
-        state
-            .overview
-            .get()
-            .and_then(Result::ok)
-            .is_none_or(|o| o.can_access_vault)
-    });
     let sources_enabled = session.sources_enabled;
     let can_import = Signal::derive(move || sources_enabled && !state.sources.get().is_empty());
     let has_source_errors =
@@ -248,14 +241,18 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
             })
             .map_or_else(|| "Email source".to_string(), |s| s.name),
         ConsoleRoute::Documents { .. } => "All spaces".to_string(),
+        ConsoleRoute::File { .. } => "File".to_string(),
         ConsoleRoute::Files { .. } => "Files".to_string(),
+        ConsoleRoute::Trash => "Trash".to_string(),
+        ConsoleRoute::Shared { with: None } => "Shared with me".to_string(),
+        ConsoleRoute::Shared { with: Some(name) } => format!("What {name} can see"),
+        ConsoleRoute::Question { .. } => "Question".to_string(),
         ConsoleRoute::Feed { .. } => "Feed".to_string(),
         ConsoleRoute::Circles { .. } => "Circles".to_string(),
         ConsoleRoute::Settings(s) => match s.tab {
             SettingsTab::Account => "Account".to_string(),
             SettingsTab::Sources => "Connectors".to_string(),
             SettingsTab::Agents => "Agents".to_string(),
-            SettingsTab::Secrets => "Secret access".to_string(),
         },
         ConsoleRoute::Document { .. } => "Document".to_string(),
     });
@@ -344,7 +341,6 @@ fn SignedInWorkspace(state: AppState, session: SignedInSession) -> impl IntoView
                                     is_settings_rail=is_settings_rail
                                     overview_ok=overview_ok
                                     allowed_spaces=allowed_spaces
-                                    can_access_vault=can_access_vault
                                     can_import=can_import
                                     on_signed_out=on_signed_out
                                 />

@@ -6,8 +6,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::ParsedEmailBody;
 use myctx_text::markdown::{HeadingEntry, parse_markdown_with};
-use myctx_types::{DocumentUuid, SecretFieldId, SpaceName};
-use myctx_wire::agents::ApprovalDecision;
+use myctx_types::{RecordUuid, SpaceName};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::model::{
@@ -15,10 +14,10 @@ use super::model::{
     save_inspector_open_pref, source_prefix_from_external_key,
 };
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::{ConsoleRoute, SettingsRoute};
+use crate::routes::ConsoleRoute;
 use crate::ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
-    consume_spa_click, format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
+    format_bytes, format_relative_past_ts, format_short_date_ts, format_ts_iso,
 };
 
 #[derive(Clone, Copy)]
@@ -26,9 +25,8 @@ pub(super) struct InspectorState {
     pub inspector_open: ReadSignal<bool>,
     pub set_inspector_open: WriteSignal<bool>,
     pub is_wide_inspector: ReadSignal<bool>,
-    pub inspector_links: ReadSignal<Vec<(DocumentUuid, String, String)>>,
+    pub inspector_links: ReadSignal<Vec<(RecordUuid, String, String)>>,
     pub set_links_reload_nonce: WriteSignal<u64>,
-    pub inspector_shared_agents: ReadSignal<Vec<(SecretFieldId, String, String)>>,
 }
 
 impl InspectorState {
@@ -52,19 +50,15 @@ impl InspectorState {
         on_cleanup(move || inspector_resize_handle.remove());
 
         let (inspector_links, set_inspector_links) =
-            signal(Vec::<(DocumentUuid, String, String)>::new());
+            signal(Vec::<(RecordUuid, String, String)>::new());
         let (links_reload_nonce, set_links_reload_nonce) = signal(0u64);
-        let (inspector_shared_agents, set_inspector_shared_agents) =
-            signal(Vec::<(SecretFieldId, String, String)>::new());
         let relations_gen = GenCounter::new();
-        let approvals_gen = GenCounter::new();
 
         Effect::new(move || {
             let _ = links_reload_nonce.get();
             let loaded = doc_state.get().and_then(Result::ok);
             let Some(doc) = loaded else {
                 relations_gen.bump();
-                approvals_gen.bump();
                 return;
             };
             let Some(client) = api_store.try_get_value() else {
@@ -74,21 +68,18 @@ impl InspectorState {
                 return;
             };
             let doc_id = doc.id;
-            let has_sec = doc.has_secret;
             if let Some((rel_gen, rel_arc)) = relations_gen.next_token() {
-                let client_rel = client.clone();
-                let alive_rel = alive_tok.clone();
                 spawn_local(async move {
-                    let res = client_rel.document_relations(doc_id).await;
-                    if !alive_rel.load(Ordering::Acquire)
+                    let res = client.document_relations(doc_id).await;
+                    if !alive_tok.load(Ordering::Acquire)
                         || rel_arc.load(Ordering::Acquire) != rel_gen
                     {
                         return;
                     }
                     match res {
                         Ok(rel) => {
-                            let mut rows: Vec<(DocumentUuid, String, String)> = Vec::new();
-                            let mut seen = BTreeSet::<DocumentUuid>::new();
+                            let mut rows: Vec<(RecordUuid, String, String)> = Vec::new();
+                            let mut seen = BTreeSet::<RecordUuid>::new();
                             rel.links.into_iter().for_each(|l| {
                                 if seen.insert(l.document.id) {
                                     let sub = format!(
@@ -118,58 +109,6 @@ impl InspectorState {
                     }
                 });
             }
-            if has_sec {
-                if let Some((app_gen, app_arc)) = approvals_gen.next_token() {
-                    spawn_local(async move {
-                        let res = client.secret_approvals(Some(doc_id)).await;
-                        if !alive_tok.load(Ordering::Acquire)
-                            || app_arc.load(Ordering::Acquire) != app_gen
-                        {
-                            return;
-                        }
-                        match res {
-                            Ok(approvals) => {
-                                let mut chips: Vec<(SecretFieldId, String, String)> = Vec::new();
-                                approvals.into_iter().for_each(|a| {
-                                    if a.document_id == doc_id
-                                        && a.file_id.is_none()
-                                        && matches!(
-                                            a.decision,
-                                            ApprovalDecision::Always | ApprovalDecision::Once
-                                        )
-                                    {
-                                        let agent = a
-                                            .custom_name
-                                            .as_deref()
-                                            .filter(|s| !s.trim().is_empty())
-                                            .or_else(|| {
-                                                a.default_name
-                                                    .as_deref()
-                                                    .filter(|s| !s.trim().is_empty())
-                                            })
-                                            .unwrap_or(&a.client_id)
-                                            .to_string();
-                                        if !chips
-                                            .iter()
-                                            .any(|(_, k, ag)| k == &a.key && ag == &agent)
-                                        {
-                                            chips.push((a.field_id, a.key, agent));
-                                        }
-                                    }
-                                });
-                                let _ = set_inspector_shared_agents.try_set(chips);
-                            }
-                            Err(err) if err.requires_auth_redirect() => {
-                                let _ = on_auth_err.try_run(err);
-                            }
-                            Err(_) => {}
-                        }
-                    });
-                }
-            } else {
-                approvals_gen.bump();
-                set_inspector_shared_agents.set(Vec::new());
-            }
         });
 
         Self {
@@ -178,7 +117,6 @@ impl InspectorState {
             is_wide_inspector,
             inspector_links,
             set_links_reload_nonce,
-            inspector_shared_agents,
         }
     }
 
@@ -193,7 +131,7 @@ impl InspectorState {
 
 #[component]
 pub(super) fn ReaderInspector(
-    id: DocumentUuid,
+    id: RecordUuid,
     inspector: InspectorState,
     doc_state: ReadSignal<Option<Result<ContentDocumentDetailResponse, ApiClientError>>>,
     active_panel: ReadSignal<DocPanel>,
@@ -201,10 +139,9 @@ pub(super) fn ReaderInspector(
     display_body: Signal<String>,
     collapsed_sections: ReadSignal<BTreeSet<String>>,
     set_collapsed_sections: WriteSignal<BTreeSet<String>>,
-    can_access_vault: Signal<bool>,
     on_open_panel: Callback<DocPanel>,
     on_preview: Callback<PreviewTarget>,
-    on_open_related_doc: Option<Callback<(DocumentUuid, DocumentUuid, String)>>,
+    on_open_related_doc: Option<Callback<(RecordUuid, RecordUuid, String)>>,
     on_back: Callback<Option<SpaceName>>,
     on_navigate: Callback<ConsoleRoute>,
 ) -> impl IntoView {
@@ -314,9 +251,8 @@ pub(super) fn ReaderInspector(
                         </Show>
 
                         {move || doc_state.get().and_then(Result::ok).map(|doc| {
-                            let can_upload_insp = doc.my_access.can_write()
-                                && doc.archived_at.is_none()
-                                && can_access_vault.get();
+                            let can_upload_insp =
+                                doc.my_access.can_write() && doc.archived_at.is_none();
                             let file_count = doc.files.len();
                             let files_preview = doc.files.clone();
                             let space_str = doc.space.as_str().to_string();
@@ -417,8 +353,8 @@ pub(super) fn ReaderInspector(
                                                     .into_iter()
                                                     .take(5)
                                                     .map(|f| {
-                                                        let fname = if f.is_secret {
-                                                            format!("Secret \u{00B7} {}", f.filename)
+                                                        let fname = if f.sensitive {
+                                                            format!("Sensitive \u{00B7} {}", f.filename)
                                                         } else {
                                                             f.filename.clone()
                                                         };
@@ -434,7 +370,7 @@ pub(super) fn ReaderInspector(
                                                                 title=fname_title
                                                                 on:click=move |_| {
                                                                     if can_prev {
-                                                                        let _ = on_preview.try_run(PreviewTarget::new(f_prev.clone(), None));
+                                                                        let _ = on_preview.try_run(PreviewTarget::new(f_prev.clone()));
                                                                     } else {
                                                                         let _ = on_open_panel.try_run(DocPanel::Files);
                                                                     }
@@ -529,6 +465,7 @@ pub(super) fn ReaderInspector(
                                                                         on:click=move |_| {
                                                                             let _ = on_navigate.try_run(ConsoleRoute::Documents {
                                                                                 space: None,
+                                                                                prefix: None,
                                                                                 query: None,
                                                                                 tags: Vec::new(),
                                                                                 origin: None,
@@ -564,6 +501,7 @@ pub(super) fn ReaderInspector(
                                                                 on:click=move |_| {
                                                                     let _ = on_navigate.try_run(ConsoleRoute::Documents {
                                                                         space: None,
+                                                                        prefix: None,
                                                                         query: None,
                                                                         tags: vec![t_click.clone()],
                                                                         origin: None,
@@ -608,38 +546,6 @@ pub(super) fn ReaderInspector(
                                             })}
                                             <span class="insp-access-label">{access_label}</span>
                                         </div>
-                                        {move || {
-                                            let chips = inspector.inspector_shared_agents.get();
-                                            (!chips.is_empty()).then(|| view! {
-                                                <div class="shared-fields">
-                                                    <span>"Agent access"</span>
-                                                    {chips
-                                                        .into_iter()
-                                                        .map(|(fid, k, ag)| {
-                                                            let href = format!("/?tab=secrets&field={}", fid.as_str());
-                                                            view! {
-                                                                <a
-                                                                    class="shared"
-                                                                    href=href
-                                                                    on:click=move |ev: ev::MouseEvent| {
-                                                                        if !consume_spa_click(&ev) {
-                                                                            return;
-                                                                        }
-                                                                        let _ = on_navigate.try_run(
-                                                                            ConsoleRoute::Settings(
-                                                                                SettingsRoute::secrets(Some(fid.clone()), None),
-                                                                            ),
-                                                                        );
-                                                                    }
-                                                                >
-                                                                    {format!("{k} \u{00B7} {ag}")}
-                                                                </a>
-                                                            }
-                                                        })
-                                                        .collect_view()}
-                                                </div>
-                                            })
-                                        }}
                                     </section>
 
                                     {move || {

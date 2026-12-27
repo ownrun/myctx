@@ -1,4 +1,5 @@
 mod model;
+mod page;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -11,10 +12,11 @@ use std::time::Duration;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, SpaceName};
+use myctx_types::{RecordUuid, SpaceName};
 use myctx_wire::auth::UploadCapabilitiesView;
 use myctx_wire::content::{ContentOverviewResponse, FileListEntry, FilesQuery};
 
+pub use self::page::FilePageView;
 use self::table::FilesTable;
 use self::toolbar::{
     FilesActiveChips, FilesDesktopTopbar, FilesIntroRow, FilesMobileFilterbar, FilesToolbarState,
@@ -24,8 +26,8 @@ use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::ResolvedShellTopbar;
 use crate::routes::{ConsoleRoute, FileKindFilter, FlashMessage};
 use crate::ui::{
-    AliveGuard, EmptyState, FileDropTracker, FilePreviewModal, FlashError, GenCounter, MascotScene,
-    PreviewTarget, TimerSlot,
+    AliveGuard, FileDropTracker, FilePreviewModal, FlashError, GenCounter, PreviewTarget,
+    TimerSlot,
 };
 
 #[component]
@@ -35,10 +37,9 @@ pub fn FilesView(
     space: Signal<Option<SpaceName>>,
     query: Signal<Option<String>>,
     overview: Signal<Option<ContentOverviewResponse>>,
-    can_access_vault: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_update_route: Callback<(ConsoleRoute, bool)>,
-    on_open_doc: impl Fn(DocumentUuid) + Copy + Send + Sync + 'static,
+    on_open_doc: impl Fn(RecordUuid) + Copy + Send + Sync + 'static,
     on_flash: Callback<FlashMessage>,
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -108,10 +109,6 @@ pub fn FilesView(
     });
 
     let fetch_page = move |cursor: Option<String>, append: bool| {
-        if !can_access_vault.get_untracked() {
-            set_loading.set(false);
-            return;
-        }
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -126,7 +123,7 @@ pub fn FilesView(
             kind: kind.get_untracked().0,
             space: space.get_untracked(),
             before: cursor,
-            limit: None,
+            ..FilesQuery::default()
         };
         if append {
             abort_append();
@@ -189,7 +186,6 @@ pub fn FilesView(
     };
 
     Effect::new(move || {
-        let _ = can_access_vault.get();
         let _ = kind.get();
         let _ = space.get();
         let _ = query.get();
@@ -200,7 +196,6 @@ pub fn FilesView(
     let upload_state = UploadPickerState::new(
         api_store,
         alive,
-        can_access_vault,
         uploads,
         Callback::new(move |()| fetch_page(None, false)),
         on_flash,
@@ -255,6 +250,7 @@ pub fn FilesView(
                 ConsoleRoute::Files {
                     kind: kind.get_untracked(),
                     space: space.get_untracked(),
+                    prefix: None,
                     query: (!trimmed.is_empty()).then_some(trimmed),
                 },
                 true,
@@ -271,6 +267,7 @@ pub fn FilesView(
                 ConsoleRoute::Files {
                     kind: kind.get_untracked(),
                     space: space.get_untracked(),
+                    prefix: None,
                     query: None,
                 },
                 true,
@@ -290,6 +287,7 @@ pub fn FilesView(
             ConsoleRoute::Files {
                 kind: FileKindFilter::ALL,
                 space: None,
+                prefix: None,
                 query: None,
             },
             false,
@@ -314,7 +312,7 @@ pub fn FilesView(
             .get()
             .into_iter()
             .filter(|e| e.file.preview_kind.is_some() && e.file.downloadable)
-            .map(|e| PreviewTarget::new(e.file, None).with_page(e.page))
+            .map(|e| PreviewTarget::new(e.file).with_page(e.page))
             .collect::<Vec<_>>()
     });
 
@@ -322,10 +320,9 @@ pub fn FilesView(
         !no_files.get() || has_any_filter.get() || !filter_input.get().is_empty()
     });
     let show_space_picker = Signal::derive(move || {
-        can_access_vault.get()
-            && (space.get().is_some()
-                || (show_file_filters.get()
-                    && overview.with(|o| o.as_ref().is_some_and(|o| o.spaces.len() > 1))))
+        space.get().is_some()
+            || (show_file_filters.get()
+                && overview.with(|o| o.as_ref().is_some_and(|o| o.spaces.len() > 1)))
     });
 
     view! {
@@ -333,11 +330,11 @@ pub fn FilesView(
             class="collection-view files-drop-host"
             role="region"
             aria-label="Files library"
-            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, upload_state.can_upload_untracked())
-            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, upload_state.can_upload_untracked())
-            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, upload_state.can_upload_untracked())
+            on:dragenter=move |ev: ev::DragEvent| drop_tracker.on_dragenter(&ev, upload_state.can_upload())
+            on:dragover=move |ev: ev::DragEvent| drop_tracker.on_dragover(&ev, upload_state.can_upload())
+            on:dragleave=move |ev: ev::DragEvent| drop_tracker.on_dragleave(&ev, upload_state.can_upload())
             on:drop=move |ev: ev::DragEvent| {
-                if let Some(file) = drop_tracker.on_drop(&ev, upload_state.can_upload_untracked()) {
+                if let Some(file) = drop_tracker.on_drop(&ev, upload_state.can_upload()) {
                     upload_state.accept_staged_file(file);
                 }
             }
@@ -347,84 +344,73 @@ pub fn FilesView(
                 show_rail_expand=shell.show_rail_expand
                 on_expand_rail=shell.on_expand_rail
                 on_open_palette=shell.on_open_palette
-                can_access_vault=can_access_vault
                 show_space_picker=show_space_picker
                 show_file_filters=show_file_filters
                 toolbar=toolbar
             />
 
             <div class="collection-canvas">
-                <Show
-                    when=move || can_access_vault.get()
-                    fallback=|| view! {
-                        <EmptyState
-                            scene=MascotScene::Empty
-                            title="Vault access required"
-                        />
-                    }
-                >
-                    <FilesMobileFilterbar
+                <FilesMobileFilterbar
+                    is_desktop_rail=shell.is_desktop_rail
+                    show_space_picker=show_space_picker
+                    show_file_filters=show_file_filters
+                    toolbar=toolbar
+                    filter_input=filter_input
+                    on_inline_input=handle_inline_input
+                    on_clear_inline=clear_inline_filter
+                />
+
+                <Show when=move || show_file_filters.get()>
+                    <FilesIntroRow
                         is_desktop_rail=shell.is_desktop_rail
-                        show_space_picker=show_space_picker
-                        show_file_filters=show_file_filters
-                        toolbar=toolbar
                         filter_input=filter_input
                         on_inline_input=handle_inline_input
                         on_clear_inline=clear_inline_filter
                     />
-
-                    <Show when=move || show_file_filters.get()>
-                        <FilesIntroRow
-                            is_desktop_rail=shell.is_desktop_rail
-                            filter_input=filter_input
-                            on_inline_input=handle_inline_input
-                            on_clear_inline=clear_inline_filter
-                        />
-                    </Show>
-
-                    <FilesUploadPicker
-                        state=upload_state
-                        drag_over=drag_over
-                    />
-
-                    <FilesActiveChips
-                        kind=kind
-                        space=space
-                        query=query
-                        on_update_route=on_update_route
-                        on_clear_all=clear_all_filters
-                    />
-
-                    {move || error.get().map(|msg| view! {
-                        <FlashError
-                            message=msg
-                            on_retry=Callback::new(move |()| set_retry_nonce.update(|n| *n = n.saturating_add(1)))
-                        />
-                    })}
-
-                    <FilesTable
-                        items=items
-                        loading=loading
-                        loading_more=loading_more
-                        error=error
-                        next_cursor=next_cursor
-                        has_any_filter=has_any_filter
-                        on_clear_all=clear_all_filters
-                        on_open_doc=Callback::new(on_open_doc)
-                        on_preview=Callback::new(move |target| set_preview_target.set(Some(target)))
-                        on_load_more=Callback::new(move |cursor| fetch_page(Some(cursor), true))
-                    />
-
-                    {move || preview_target.get().map(|target| view! {
-                        <FilePreviewModal
-                            api=api_store.get_value()
-                            target=target
-                            gallery=preview_gallery.get_untracked()
-                            on_close=Callback::new(move |()| set_preview_target.set(None))
-                            on_auth_err=Callback::new(on_auth_err)
-                        />
-                    })}
                 </Show>
+
+                <FilesUploadPicker
+                    state=upload_state
+                    drag_over=drag_over
+                />
+
+                <FilesActiveChips
+                    kind=kind
+                    space=space
+                    query=query
+                    on_update_route=on_update_route
+                    on_clear_all=clear_all_filters
+                />
+
+                {move || error.get().map(|msg| view! {
+                    <FlashError
+                        message=msg
+                        on_retry=Callback::new(move |()| set_retry_nonce.update(|n| *n = n.saturating_add(1)))
+                    />
+                })}
+
+                <FilesTable
+                    items=items
+                    loading=loading
+                    loading_more=loading_more
+                    error=error
+                    next_cursor=next_cursor
+                    has_any_filter=has_any_filter
+                    on_clear_all=clear_all_filters
+                    on_open_doc=Callback::new(on_open_doc)
+                    on_preview=Callback::new(move |target| set_preview_target.set(Some(target)))
+                    on_load_more=Callback::new(move |cursor| fetch_page(Some(cursor), true))
+                />
+
+                {move || preview_target.get().map(|target| view! {
+                    <FilePreviewModal
+                        api=api_store.get_value()
+                        target=target
+                        gallery=preview_gallery.get_untracked()
+                        on_close=Callback::new(move |()| set_preview_target.set(None))
+                        on_auth_err=Callback::new(on_auth_err)
+                    />
+                })}
             </div>
         </div>
     }

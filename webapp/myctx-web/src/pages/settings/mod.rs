@@ -1,18 +1,16 @@
 mod account;
 mod agents;
-mod approvals;
 pub mod sources;
 
 use leptos::prelude::*;
-use myctx_types::{AgentId, DocumentUuid, SourceUuid, SpaceName, Username};
+use myctx_types::{SourceUuid, SpaceName, Username};
 use myctx_wire::sources::{SourceDefaultsView, SourceView};
 
 use self::account::AccountSettingsView;
 use self::agents::AgentsSettingsView;
-use self::approvals::SecretApprovalsView;
 use self::sources::{BoundSourceDraft, SourcesSettingsView};
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::{FlashMessage, SettingsRoute, SettingsTab, ThemeMode};
+use crate::routes::{ConsoleRoute, FlashMessage, SettingsRoute, SettingsTab, ThemeMode};
 
 #[component]
 pub fn SettingsView(
@@ -29,7 +27,7 @@ pub fn SettingsView(
     route: Signal<SettingsRoute>,
     on_select_route: Callback<SettingsRoute>,
     on_replace_route: Callback<SettingsRoute>,
-    on_open_doc: Callback<DocumentUuid>,
+    on_navigate: Callback<ConsoleRoute>,
     on_open_feed_source: Callback<Option<SourceUuid>>,
     on_sources_synced: Callback<()>,
     on_signed_out: Callback<Option<String>>,
@@ -41,7 +39,6 @@ pub fn SettingsView(
     on_auth_err: impl Fn(ApiClientError) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let active_tab = Memo::new(move |_| route.get().tab);
-    let no_embedded_agent = Signal::derive(|| Option::<AgentId>::None);
     let defaults_store = StoredValue::new_local(source_defaults);
     let display_name_store = StoredValue::new_local(display_name);
 
@@ -50,7 +47,7 @@ pub fn SettingsView(
     });
 
     Effect::new(move || match active_tab.get() {
-        SettingsTab::Account | SettingsTab::Secrets => {
+        SettingsTab::Account => {
             let _ = on_unsaved.try_run(false);
         }
         SettingsTab::Sources if !sources_enabled => {
@@ -126,22 +123,8 @@ pub fn SettingsView(
                         route=route
                         on_pending_count=on_pending_count
                         on_select_route=on_select_route
-                        on_replace_route=on_replace_route
-                        on_open_doc=on_open_doc
+                        on_navigate=on_navigate
                         on_unsaved=on_unsaved
-                        on_flash=on_flash
-                        on_auth_err=on_auth_err
-                    />
-                }.into_any(),
-                SettingsTab::Secrets => view! {
-                    <SecretApprovalsView
-                        api=api.clone()
-                        route=route
-                        embedded_agent_id=no_embedded_agent
-                        on_pending_count=on_pending_count
-                        on_select_route=on_select_route
-                        on_replace_route=on_replace_route
-                        on_open_doc=on_open_doc
                         on_flash=on_flash
                         on_auth_err=on_auth_err
                     />

@@ -1,7 +1,9 @@
-use myctx_types::{DocumentUuid, FileUuid, UploadUuid, UserId};
+use myctx_types::{RecordUuid, UploadUuid, UserId};
 use myctx_wire::content::{ContentFileView, PreviewKind};
 
-use crate::api::upload::{PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase};
+use crate::api::upload::{
+    PendingInitAction, SessionIdentity, StoredMultipartSession, UploadPhase, UploadTarget,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActiveUploadKind {
@@ -15,12 +17,19 @@ pub(super) enum UploadAbortReason {
     Cancel,
 }
 
+/// The file that gets a new version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReplaceTarget {
+    pub(super) id: RecordUuid,
+    pub(super) filename: String,
+    pub(super) revision: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingChoiceMeta {
     pub(super) filename: String,
     pub(super) size_bytes: u64,
-    pub(super) replace_file_id: Option<FileUuid>,
-    pub(super) replace_filename: Option<String>,
+    pub(super) replaces: Option<ReplaceTarget>,
     pub(super) resuming_session_id: Option<UploadUuid>,
 }
 
@@ -30,9 +39,8 @@ pub(super) struct ActiveFileMeta {
     pub(super) size_bytes: u64,
     pub(super) last_modified: i64,
     pub(super) mime_type: String,
-    pub(super) replace_file_id: Option<FileUuid>,
+    pub(super) target: UploadTarget,
     pub(super) replace_filename: Option<String>,
-    pub(super) is_secret: bool,
     pub(super) description: String,
 }
 
@@ -40,16 +48,15 @@ impl ActiveFileMeta {
     pub(super) fn identity<'a>(
         &'a self,
         user_id: UserId,
-        document_id: DocumentUuid,
+        record_id: RecordUuid,
     ) -> SessionIdentity<'a> {
         SessionIdentity {
             user_id,
-            document_id,
+            record_id,
             filename: &self.filename,
             size: self.size_bytes,
             last_modified: self.last_modified,
-            replace_file_id: self.replace_file_id,
-            is_secret: self.is_secret,
+            target: &self.target,
             description: &self.description,
         }
     }

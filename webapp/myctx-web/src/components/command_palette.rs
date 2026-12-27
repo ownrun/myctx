@@ -3,13 +3,12 @@ use std::time::Duration;
 
 use leptos::ev;
 use leptos::prelude::*;
-use myctx_types::DocumentUuid;
-use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse, SearchMatch};
+use myctx_types::{RecordKind, RecordUuid};
+use myctx_wire::content::{ContentDocumentSummary, ContentOverviewResponse};
 
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{
-    ConsoleRoute, FeedStatusFilter, FileKindFilter, SettingsRoute, SettingsTab,
-    is_auth_redirect_error,
+    ConsoleRoute, FeedStatusFilter, SettingsRoute, SettingsTab, is_auth_redirect_error,
 };
 use crate::search_preview::{PreviewFetchState, PreviewHandoffSlot, SearchPreviewHandle};
 use crate::ui::{
@@ -20,7 +19,6 @@ use crate::ui::{
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(180);
 const MAX_RECENT_DOCS: usize = 5;
 const MAX_SEARCH_RESULTS: usize = 8;
-const MAX_MATCHES_PER_DOC: usize = 3;
 const LISTBOX_ID: &str = "palette-listbox";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +42,7 @@ impl PaletteSection {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaletteEntryKind {
-    Document {
-        doc: Box<ContentDocumentSummary>,
-        hit: Option<SearchMatch>,
-    },
+    Record(Box<ContentDocumentSummary>),
     Nav {
         label: String,
         badge: Option<String>,
@@ -111,34 +106,37 @@ fn build_nav_targets(
         route: ConsoleRoute::documents_all(),
     }];
 
-    if overview.is_none_or(|o| o.can_access_vault) {
-        targets.push(NavTarget {
-            key: "nav:files".to_string(),
-            label: "Files".to_string(),
-            keywords: "files attachments pdf uploads documents library".to_string(),
-            badge: None,
-            route: ConsoleRoute::Files {
-                kind: FileKindFilter::ALL,
-                space: None,
-                query: None,
-            },
-        });
-    }
+    targets.push(NavTarget {
+        key: "nav:files".to_string(),
+        label: "Files".to_string(),
+        keywords: "files attachments pdf uploads documents library".to_string(),
+        badge: None,
+        route: ConsoleRoute::files_all(),
+    });
+
+    targets.push(NavTarget {
+        key: "nav:shared".to_string(),
+        label: "Shared with me".to_string(),
+        keywords: "shared with me others people circles documents files".to_string(),
+        badge: None,
+        route: ConsoleRoute::Shared { with: None },
+    });
+
+    targets.push(NavTarget {
+        key: "nav:trash".to_string(),
+        label: "Trash".to_string(),
+        keywords: "trash deleted removed restore put back".to_string(),
+        badge: None,
+        route: ConsoleRoute::Trash,
+    });
 
     targets.push(NavTarget {
         key: "nav:agents".to_string(),
         label: "Agents".to_string(),
-        keywords: "agents ai access mcp clients permissions tokens".to_string(),
+        keywords: "agents assistants ai access mcp clients permissions tokens approvals questions"
+            .to_string(),
         badge: None,
         route: ConsoleRoute::Settings(SettingsRoute::agents(None)),
-    });
-
-    targets.push(NavTarget {
-        key: "nav:secrets".to_string(),
-        label: "Secret access".to_string(),
-        keywords: "secret access approvals vault pending grants ai".to_string(),
-        badge: None,
-        route: ConsoleRoute::Settings(SettingsRoute::secrets(None, None)),
     });
 
     if let Some(ov) = overview {
@@ -150,6 +148,7 @@ fn build_nav_targets(
                 badge: None,
                 route: ConsoleRoute::Documents {
                     space: None,
+                    prefix: None,
                     query: None,
                     tags: Vec::new(),
                     origin: None,
@@ -164,10 +163,11 @@ fn build_nav_targets(
             targets.push(NavTarget {
                 key: "nav:archived".to_string(),
                 label: "Archived documents".to_string(),
-                keywords: "archived archive include hidden deleted".to_string(),
+                keywords: "archived archive include hidden".to_string(),
                 badge: None,
                 route: ConsoleRoute::Documents {
                     space: None,
+                    prefix: None,
                     query: None,
                     tags: Vec::new(),
                     origin: None,
@@ -210,6 +210,7 @@ fn build_nav_targets(
                 badge: Some(kind_label.to_string()),
                 route: ConsoleRoute::Documents {
                     space: Some(sp.space.clone()),
+                    prefix: None,
                     query: None,
                     tags: Vec::new(),
                     origin: None,
@@ -272,10 +273,7 @@ pub fn build_palette_entries(
                 out.push(PaletteEntry {
                     key: format!("recent:{}", doc.id),
                     section: PaletteSection::Recent,
-                    kind: PaletteEntryKind::Document {
-                        doc: Box::new(doc.clone()),
-                        hit: None,
-                    },
+                    kind: PaletteEntryKind::Record(Box::new(doc.clone())),
                 });
             });
         nav_targets.into_iter().for_each(|nav| {
@@ -294,26 +292,10 @@ pub fn build_palette_entries(
 
     let lower = trimmed.to_ascii_lowercase();
     results.iter().take(MAX_SEARCH_RESULTS).for_each(|doc| {
-        let hits = doc.parsed_matches();
-        if hits.is_empty() || !doc.snippet.trim().is_empty() {
-            out.push(PaletteEntry {
-                key: format!("res:{}", doc.id),
-                section: PaletteSection::Results,
-                kind: PaletteEntryKind::Document {
-                    doc: Box::new(doc.clone()),
-                    hit: None,
-                },
-            });
-        }
-        hits.iter().take(MAX_MATCHES_PER_DOC).for_each(|hit| {
-            out.push(PaletteEntry {
-                key: format!("res:{}:{}", doc.id, hit.unique_key()),
-                section: PaletteSection::Results,
-                kind: PaletteEntryKind::Document {
-                    doc: Box::new(doc.clone()),
-                    hit: Some(hit.clone()),
-                },
-            });
+        out.push(PaletteEntry {
+            key: format!("res:{}", doc.id),
+            section: PaletteSection::Results,
+            kind: PaletteEntryKind::Record(Box::new(doc.clone())),
         });
     });
 
@@ -381,7 +363,7 @@ pub fn CommandPalette(
     can_import: Signal<bool>,
     preview_handoff: PreviewHandoffSlot,
     on_close: Callback<()>,
-    on_open_document: Callback<(DocumentUuid, Option<SearchMatch>)>,
+    on_open_record: Callback<(RecordUuid, RecordKind)>,
     on_search_all: Callback<String, bool>,
     on_search_email: Callback<String>,
     on_navigate: Callback<ConsoleRoute>,
@@ -555,13 +537,9 @@ pub fn CommandPalette(
                 // Include mutable visual fields in the `<For>` key so updated badges, titles,
                 // or snippets always reconcile cleanly without stale cached row closures.
                 let render_key = match &entry.kind {
-                    PaletteEntryKind::Document { doc, hit } => format!(
-                        "{}:{}:{}:{:?}",
-                        entry.key,
-                        doc.title,
-                        doc.updated_at,
-                        hit.as_ref().map(SearchMatch::label)
-                    ),
+                    PaletteEntryKind::Record(doc) => {
+                        format!("{}:{}:{}", entry.key, doc.title, doc.updated_at)
+                    }
                     PaletteEntryKind::Nav { label, badge, .. } => {
                         format!("{}:{}:{:?}", entry.key, label, badge)
                     }
@@ -640,11 +618,11 @@ pub fn CommandPalette(
         PaletteEntryKind::SearchAll { query } => {
             trigger_search_all(query);
         }
-        PaletteEntryKind::Document { doc, hit } => {
+        PaletteEntryKind::Record(doc) => {
             cancel_debounce();
             abort_active_preview();
             let _ = on_close.try_run(());
-            let _ = on_open_document.try_run((doc.id, hit));
+            let _ = on_open_record.try_run((doc.id, doc.kind));
         }
         PaletteEntryKind::Nav { route, .. } => {
             cancel_debounce();
@@ -871,33 +849,21 @@ pub fn CommandPalette(
                                         };
 
                                         match &row.entry.kind {
-                                            PaletteEntryKind::Document { doc, hit } => {
-                                                let title = match hit {
-                                                    Some(h) => h.label(),
+                                            PaletteEntryKind::Record(doc) => {
+                                                let title = match doc.page {
+                                                    Some(page) => format!("{} \u{00B7} p. {page}", doc.title),
                                                     None => doc.title.clone(),
                                                 };
-                                                let item_icon = match hit {
-                                                    Some(
-                                                        SearchMatch::SecretField { .. }
-                                                        | SearchMatch::SecretFile { .. },
-                                                    ) => {
-                                                        IconName::Lock
-                                                    }
-                                                    Some(SearchMatch::File { .. }) => {
-                                                        IconName::Paperclip
-                                                    }
-                                                    None if doc.is_email_document() => {
-                                                        IconName::Mail
-                                                    }
-                                                    None => IconName::FileText,
+                                                let item_icon = if doc.kind == RecordKind::File {
+                                                    IconName::Paperclip
+                                                } else if doc.is_email_document() {
+                                                    IconName::Mail
+                                                } else {
+                                                    IconName::FileText
                                                 };
                                                 let snippet_view = if row.entry.section == PaletteSection::Results {
-                                                    if let Some(h) = hit {
-                                                        let sub = match h.excerpt() {
-                                                            Some(ex) => format!("{} \u{00B7} {ex}", doc.title),
-                                                            None => doc.title.clone(),
-                                                        };
-                                                        Some(view! { <span class="palette-item-snippet">{sub}</span> }.into_any())
+                                                    if let Some(excerpt) = doc.excerpt.clone() {
+                                                        Some(view! { <span class="palette-item-snippet">{excerpt}</span> }.into_any())
                                                     } else if let Some(segs) = &doc.snippet_segments && !segs.is_empty() {
                                                         let segs_owned = segs.clone();
                                                         Some(view! {
@@ -965,12 +931,14 @@ pub fn CommandPalette(
                                                         }
                                                     }
                                                     ConsoleRoute::Documents { .. } | ConsoleRoute::Document { .. } => IconName::FileText,
-                                                    ConsoleRoute::Files { .. } => IconName::Paperclip,
+                                                    ConsoleRoute::File { .. } | ConsoleRoute::Files { .. } => IconName::Paperclip,
+                                                    ConsoleRoute::Trash => IconName::Trash,
+                                                    ConsoleRoute::Shared { .. } => IconName::Users,
+                                                    ConsoleRoute::Question { .. } => IconName::Shield,
                                                     ConsoleRoute::Feed { .. } => IconName::Mail,
                                                     ConsoleRoute::Circles { .. } => IconName::Users,
                                                     ConsoleRoute::Settings(s) => match s.tab {
                                                         SettingsTab::Agents => IconName::Shield,
-                                                        SettingsTab::Secrets => IconName::Key,
                                                         SettingsTab::Sources => IconName::Mail,
                                                         SettingsTab::Account => IconName::User,
                                                     },
@@ -1072,13 +1040,12 @@ mod tests {
 
     use super::*;
 
-    fn sample_doc(
-        title: &str,
-        matches: Option<Vec<SearchMatch>>,
-    ) -> anyhow::Result<ContentDocumentSummary> {
+    fn sample_doc(title: &str) -> anyhow::Result<ContentDocumentSummary> {
         Ok(ContentDocumentSummary {
-            id: DocumentUuid::now_v7(),
+            id: RecordUuid::now_v7(),
+            kind: RecordKind::Document,
             space: SpaceName::try_new("alice")?,
+            prefix: myctx_types::RecordPrefix::default(),
             title: title.to_string(),
             snippet: "Sample snippet".to_string(),
             snippet_segments: None,
@@ -1087,25 +1054,27 @@ mod tests {
             starts_on: None,
             ends_on: None,
             days_left: None,
-            version: 1,
+            revision: 1,
             updated_at: Timestamp::UNIX_EPOCH,
             archived_at: None,
             file_count: 0,
-            has_secret: false,
+            sensitive: false,
             my_access: AclRole::Owner,
             score: None,
-            matches,
             match_type: None,
+            page: None,
+            excerpt: None,
         })
     }
 
     fn sample_overview() -> anyhow::Result<ContentOverviewResponse> {
         Ok(ContentOverviewResponse {
             allowed_spaces: vec![SpaceName::try_new("alice")?, SpaceName::try_new("family")?],
-            can_access_vault: true,
             total_documents: 3,
+            total_files: 1,
             email_count: 1,
             archived_count: 2,
+            archived_file_count: 0,
             expiring_soon_count: 1,
             circles: vec![CircleSummary {
                 circle: myctx_types::CircleName::try_new("family")?,
@@ -1114,19 +1083,23 @@ mod tests {
                 description: "Shared".to_string(),
                 member_count: 2,
                 document_count: 1,
+                file_count: 0,
             }],
             spaces: vec![
                 SpaceSummary {
                     space: SpaceName::try_new("alice")?,
                     document_count: 2,
+                    file_count: 0,
                     latest_updated_at: None,
                 },
                 SpaceSummary {
                     space: SpaceName::try_new("family")?,
                     document_count: 1,
+                    file_count: 0,
                     latest_updated_at: None,
                 },
             ],
+            prefixes: vec![],
             tags: vec![],
         })
     }
@@ -1134,12 +1107,13 @@ mod tests {
     #[test]
     fn empty_query_shows_recent_documents_and_jump_targets() -> anyhow::Result<()> {
         let ov = sample_overview()?;
-        let recent = vec![sample_doc("Home insurance", None)?];
+        let recent = vec![sample_doc("Home insurance")?];
         let entries = build_palette_entries("", Some(&ov), &recent, &[], true, true);
 
         assert_eq!(entries[0].section, PaletteSection::Recent);
         assert!(entries.iter().any(|e| e.key == "nav:files"));
-        assert!(entries.iter().any(|e| e.key == "nav:secrets"));
+        assert!(entries.iter().any(|e| e.key == "nav:shared"));
+        assert!(entries.iter().any(|e| e.key == "nav:trash"));
         assert!(entries.iter().any(|e| e.key == "nav:expiring"));
         assert!(entries.iter().any(|e| e.key == "nav:archived"));
         assert!(entries.iter().any(|e| e.key == "nav:feed"));
@@ -1149,31 +1123,22 @@ mod tests {
     }
 
     #[test]
-    fn non_empty_query_expands_search_matches_and_actions() -> anyhow::Result<()> {
+    fn non_empty_query_shows_documents_files_and_actions() -> anyhow::Result<()> {
         let ov = sample_overview()?;
-        let file_id = myctx_types::FileUuid::now_v7();
-        let res = vec![sample_doc(
-            "Router",
-            Some(vec![
-                SearchMatch::SecretField {
-                    key: "wifi_pass".to_string(),
-                },
-                SearchMatch::File {
-                    file_id,
-                    filename: "manual.pdf".to_string(),
-                    page: PageNumber::try_new(3).ok(),
-                    excerpt: None,
-                },
-            ]),
-        )?];
+        let mut file = sample_doc("manual.pdf")?;
+        file.kind = RecordKind::File;
+        file.page = PageNumber::try_new(3).ok();
+        let res = vec![sample_doc("Router")?, file];
         let entries = build_palette_entries("wifi", Some(&ov), &[], &res, true, true);
 
-        let result_count = entries
+        let kinds: Vec<RecordKind> = entries
             .iter()
-            .filter(|e| e.section == PaletteSection::Results)
-            .count();
-        // 1 document row + 2 match rows
-        assert_eq!(result_count, 3);
+            .filter_map(|e| match &e.kind {
+                PaletteEntryKind::Record(doc) => Some(doc.kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [RecordKind::Document, RecordKind::File]);
         assert!(
             entries.iter().any(
                 |e| matches!(&e.kind, PaletteEntryKind::SearchAll { query } if query == "wifi")
@@ -1186,11 +1151,9 @@ mod tests {
     }
 
     #[test]
-    fn hides_files_nav_when_vault_disabled() -> anyhow::Result<()> {
-        let mut ov = sample_overview()?;
-        ov.can_access_vault = false;
+    fn hides_feed_and_connectors_without_sources() -> anyhow::Result<()> {
+        let ov = sample_overview()?;
         let entries = build_palette_entries("", Some(&ov), &[], &[], false, false);
-        assert!(!entries.iter().any(|e| e.key == "nav:files"));
         assert!(!entries.iter().any(|e| e.key == "nav:feed"));
         assert!(!entries.iter().any(|e| e.key == "nav:sources"));
         Ok(())
@@ -1199,7 +1162,7 @@ mod tests {
     #[test]
     fn preserves_explicit_selection_when_live_results_arrive() -> anyhow::Result<()> {
         let ov = sample_overview()?;
-        let res = vec![sample_doc("Boiler manual", None)?];
+        let res = vec![sample_doc("Boiler manual")?];
         let before = build_palette_entries("boiler", Some(&ov), &[], &[], false, false);
         let after = build_palette_entries("boiler", Some(&ov), &[], &res, false, false);
         let search_all_key = "search-all:boiler";

@@ -24,6 +24,4 @@
 .u-text-12 { font-size: 12px; }
 .u-text-center { text-align: center; }
 .text-danger { color: var(--danger); }
-
-.row-highlight { background: var(--accent-soft); }
 .feed-pane-hidden { display: none !important; }

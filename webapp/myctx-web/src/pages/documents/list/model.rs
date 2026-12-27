@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use myctx_types::{DocumentSortOrder, DocumentUuid, Tag};
+use myctx_types::{DocumentSortOrder, RecordUuid, Tag};
 use myctx_wire::Timestamp;
 use myctx_wire::content::ContentDocumentSummary;
 
@@ -11,8 +11,8 @@ pub(super) const INLINE_DEBOUNCE: Duration = Duration::from_millis(180);
 pub(super) enum DocTableKey {
     Group(&'static str),
     Doc {
-        id: DocumentUuid,
-        version: i32,
+        id: RecordUuid,
+        revision: i32,
         archived: bool,
         is_search: bool,
         search_gen: u64,
@@ -39,7 +39,7 @@ impl DocTableEntry {
                 search_gen,
             } => DocTableKey::Doc {
                 id: doc.id,
-                version: doc.version,
+                revision: doc.revision,
                 archived: doc.archived_at.is_some(),
                 is_search: *is_search,
                 search_gen: *search_gen,
@@ -52,7 +52,7 @@ pub(super) fn append_unique_documents(
     all: &mut Vec<ContentDocumentSummary>,
     next: Vec<ContentDocumentSummary>,
 ) {
-    let mut existing: HashSet<DocumentUuid> = all.iter().map(|d| d.id).collect();
+    let mut existing: HashSet<RecordUuid> = all.iter().map(|d| d.id).collect();
     all.extend(next.into_iter().filter(|d| existing.insert(d.id)));
 }
 

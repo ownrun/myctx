@@ -2,425 +2,110 @@ use std::sync::atomic::Ordering;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::FileUuid;
-use myctx_wire::content::FileVersionsResponse;
+use myctx_types::RecordUuid;
+use myctx_wire::content::{ContentFileView, SetSensitiveRequest};
 
-use crate::api::{ApiClientError, ConsoleApi, build_file_download_url};
+use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::FlashMessage;
-use crate::ui::{
-    AliveGuard, ConfirmDialogSpec, ConfirmModal, FlashError, GenCounter, LoadingBox,
-    format_relative_past_ts, format_ts_iso,
-};
+use crate::ui::{AliveGuard, ConfirmDialogSpec, ConfirmModal};
 
+/// Marks one attached file as sensitive, or takes the mark away, after a question.
 #[derive(Clone, Copy)]
-pub(super) struct FileHistoryState {
-    pub api_store: StoredValue<ConsoleApi>,
-    pub alive: AliveGuard,
-    pub hist_gen: GenCounter,
-    pub busy_file: ReadSignal<Option<FileUuid>>,
-    pub set_busy_file: WriteSignal<Option<FileUuid>>,
-    pub open_history_file: ReadSignal<Option<FileUuid>>,
-    pub set_open_history_file: WriteSignal<Option<FileUuid>>,
-    pub file_history: ReadSignal<Option<Result<FileVersionsResponse, ApiClientError>>>,
-    pub set_file_history: WriteSignal<Option<Result<FileVersionsResponse, ApiClientError>>>,
-    pub loading_more_hist: ReadSignal<bool>,
-    pub set_loading_more_hist: WriteSignal<bool>,
-    pub confirm_protect: ReadSignal<Option<(FileUuid, String, bool)>>,
-    pub set_confirm_protect: WriteSignal<Option<(FileUuid, String, bool)>>,
-    pub confirm_restore_file: ReadSignal<Option<(FileUuid, FileUuid, i32, String)>>,
-    pub set_confirm_restore_file: WriteSignal<Option<(FileUuid, FileUuid, i32, String)>>,
-    pub on_reload_doc: Callback<()>,
-    pub on_flash: Callback<FlashMessage>,
-    pub on_auth_err: Callback<ApiClientError>,
+pub(super) struct SensitiveToggle {
+    pub busy_file: ReadSignal<Option<RecordUuid>>,
+    set_busy_file: WriteSignal<Option<RecordUuid>>,
+    confirm: ReadSignal<Option<ContentFileView>>,
+    pub set_confirm: WriteSignal<Option<ContentFileView>>,
 }
 
-impl FileHistoryState {
-    pub(super) fn new(
-        api_store: StoredValue<ConsoleApi>,
-        alive: AliveGuard,
-        on_reload_doc: Callback<()>,
-        on_flash: Callback<FlashMessage>,
-        on_auth_err: Callback<ApiClientError>,
-    ) -> Self {
-        let hist_gen = GenCounter::new();
-        let (busy_file, set_busy_file) = signal(Option::<FileUuid>::None);
-        let (open_history_file, set_open_history_file) = signal(Option::<FileUuid>::None);
-        let (file_history, set_file_history) =
-            signal(Option::<Result<FileVersionsResponse, ApiClientError>>::None);
-        let (loading_more_hist, set_loading_more_hist) = signal(false);
-        let (confirm_protect, set_confirm_protect) =
-            signal(Option::<(FileUuid, String, bool)>::None);
-        let (confirm_restore_file, set_confirm_restore_file) =
-            signal(Option::<(FileUuid, FileUuid, i32, String)>::None);
-
+impl SensitiveToggle {
+    pub(super) fn new() -> Self {
+        let (busy_file, set_busy_file) = signal(None);
+        let (confirm, set_confirm) = signal(None);
         Self {
-            api_store,
-            alive,
-            hist_gen,
             busy_file,
             set_busy_file,
-            open_history_file,
-            set_open_history_file,
-            file_history,
-            set_file_history,
-            loading_more_hist,
-            set_loading_more_hist,
-            confirm_protect,
-            set_confirm_protect,
-            confirm_restore_file,
-            set_confirm_restore_file,
-            on_reload_doc,
-            on_flash,
-            on_auth_err,
+            confirm,
+            set_confirm,
         }
-    }
-
-    pub(super) fn load_file_history(self, file_id: FileUuid, before: Option<i32>, append: bool) {
-        let Some(client) = self.api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = self.alive.token() else {
-            return;
-        };
-        let Some((req_gen, gen_arc)) = self.hist_gen.next_token() else {
-            return;
-        };
-        if append {
-            self.set_loading_more_hist.set(true);
-        } else {
-            self.set_open_history_file.set(Some(file_id));
-            self.set_file_history.set(None);
-        }
-        let set_file_history = self.set_file_history;
-        let set_loading_more_hist = self.set_loading_more_hist;
-        let on_auth_err = self.on_auth_err;
-        let on_flash = self.on_flash;
-        spawn_local(async move {
-            let res = client.file_versions(file_id, before).await;
-            if !alive_tok.load(Ordering::Acquire) || gen_arc.load(Ordering::Acquire) != req_gen {
-                return;
-            }
-            match res {
-                Ok(mut resp) => {
-                    if append {
-                        let _ = set_file_history.try_update(|slot| {
-                            if let Some(Ok(existing)) = slot.as_mut() {
-                                existing.versions.append(&mut resp.versions);
-                                existing.more = resp.more;
-                            } else {
-                                *slot = Some(Ok(resp));
-                            }
-                        });
-                    } else {
-                        let _ = set_file_history.try_set(Some(Ok(resp)));
-                    }
-                }
-                Err(err) => {
-                    if err.requires_auth_redirect() {
-                        let _ = on_auth_err.try_run(err);
-                    } else if append {
-                        let _ = on_flash.try_run(FlashMessage::err(err.message));
-                    } else {
-                        let _ = set_file_history.try_set(Some(Err(err)));
-                    }
-                }
-            }
-            let _ = set_loading_more_hist.try_set(false);
-        });
-    }
-
-    pub(super) fn toggle_history(self, file_id: FileUuid) {
-        if self.open_history_file.get_untracked() == Some(file_id) {
-            self.hist_gen.bump();
-            self.set_open_history_file.set(None);
-            self.set_file_history.set(None);
-            return;
-        }
-        self.load_file_history(file_id, None, false);
-    }
-
-    pub(super) fn close_history(self) {
-        self.hist_gen.bump();
-        self.set_open_history_file.set(None);
-        self.set_file_history.set(None);
     }
 }
 
 #[component]
-pub(super) fn FileHistoryAndModals(
-    history: FileHistoryState,
-    can_write: bool,
-    can_access_vault: Signal<bool>,
+pub(super) fn ConfirmSensitive(
+    toggle: SensitiveToggle,
+    api_store: StoredValue<ConsoleApi>,
+    alive: AliveGuard,
+    on_reload_doc: Callback<()>,
+    on_flash: Callback<FlashMessage>,
+    on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
-    let execute_protect_toggle = Callback::new(move |()| {
-        let Some((fid, _, was_secret)) = history.confirm_protect.get_untracked() else {
+    let execute = Callback::new(move |()| {
+        let Some(file) = toggle.confirm.get_untracked() else {
             return;
         };
-        let Some(client) = history.api_store.try_get_value() else {
+        let (Some(client), Some(alive_tok)) = (api_store.try_get_value(), alive.token()) else {
             return;
         };
-        let Some(alive_tok) = history.alive.token() else {
-            return;
-        };
-        history.set_busy_file.set(Some(fid));
+        toggle.set_busy_file.set(Some(file.id));
         spawn_local(async move {
-            let res = client.set_file_protection(fid, !was_secret).await;
+            let req = SetSensitiveRequest {
+                expected_revision: file.revision,
+                sensitive: !file.sensitive,
+                also: Vec::new(),
+                reason: None,
+            };
+            let res = client.set_sensitive(file.id, &req).await;
             if !alive_tok.load(Ordering::Acquire) {
-                crate::ui::report_browser_error(res, "change file protection");
+                crate::ui::report_browser_error(res, "change whether a file is sensitive");
                 return;
             }
-            let _ = history.set_confirm_protect.try_set(None);
+            toggle.set_confirm.set(None);
+            toggle.set_busy_file.set(None);
             match res {
                 Ok(_) => {
-                    let _ = history.on_flash.try_run(FlashMessage::ok(if was_secret {
-                        "Removed secret protection from file."
+                    let _ = on_flash.try_run(FlashMessage::ok(if file.sensitive {
+                        "The file is no longer sensitive."
                     } else {
-                        "Marked file as secret."
+                        "The file is now sensitive."
                     }));
-                    let _ = history.on_reload_doc.try_run(());
+                    let _ = on_reload_doc.try_run(());
+                }
+                Err(err) if err.requires_auth_redirect() => {
+                    let _ = on_auth_err.try_run(err);
                 }
                 Err(err) => {
-                    if err.requires_auth_redirect() {
-                        let _ = history.on_auth_err.try_run(err);
-                    } else {
-                        let _ = history.on_flash.try_run(FlashMessage::err(err.message));
-                    }
-                }
-            }
-            let _ = history.set_busy_file.try_set(None);
-        });
-    });
-
-    let execute_restore_file_version = Callback::new(move |()| {
-        let Some((root_fid, src_id, rev_num, _)) = history.confirm_restore_file.get_untracked()
-        else {
-            return;
-        };
-        let Some(client) = history.api_store.try_get_value() else {
-            return;
-        };
-        let Some(alive_tok) = history.alive.token() else {
-            return;
-        };
-        history.set_busy_file.set(Some(root_fid));
-        spawn_local(async move {
-            let res = client.restore_file_version(root_fid, src_id).await;
-            if !alive_tok.load(Ordering::Acquire) {
-                return;
-            }
-            let _ = history.set_confirm_restore_file.try_set(None);
-            let _ = history.set_busy_file.try_set(None);
-            match res {
-                Ok(_) => {
-                    let _ = history.on_flash.try_run(FlashMessage::ok(format!(
-                        "Restored file revision rev {rev_num}."
-                    )));
-                    let _ = history.set_open_history_file.try_set(None);
-                    let _ = history.on_reload_doc.try_run(());
-                }
-                Err(err) => {
-                    if err.requires_auth_redirect() {
-                        let _ = history.on_auth_err.try_run(err);
-                    } else {
-                        let _ = history.on_flash.try_run(FlashMessage::err(err.message));
-                    }
+                    let _ = on_flash.try_run(FlashMessage::err(err.message));
                 }
             }
         });
     });
 
-    let protect_modal_spec = Signal::derive(move || {
-        history.confirm_protect.get().map(|(_, fname, was_secret)| {
-            if was_secret {
+    view! {
+        {move || toggle.confirm.get().map(|file| {
+            let spec = if file.sensitive {
                 ConfirmDialogSpec {
-                    title: format!("Remove secret protection from {fname}?"),
-                    body: "Agents with file access can download without approval.".to_string(),
-                    confirm_label: "Unprotect file".to_string(),
+                    title: format!("Is {} not sensitive?", file.filename),
+                    body: "Assistants with access to files can then read it without asking.".to_string(),
+                    confirm_label: "Not sensitive".to_string(),
                     danger: true,
                 }
             } else {
                 ConfirmDialogSpec {
-                    title: format!("Mark {fname} as secret?"),
-                    body: "Agents will need explicit approval to read or download.".to_string(),
-                    confirm_label: "Make secret".to_string(),
+                    title: format!("Mark {} as sensitive?", file.filename),
+                    body: "Assistants then have to ask you before they read it.".to_string(),
+                    confirm_label: "Mark as sensitive".to_string(),
                     danger: false,
                 }
+            };
+            view! {
+                <ConfirmModal
+                    spec=spec
+                    busy=Signal::derive(move || toggle.busy_file.get().is_some())
+                    on_confirm=execute
+                    on_cancel=Callback::new(move |()| toggle.set_confirm.set(None))
+                />
             }
-        })
-    });
-
-    let restore_modal_spec = Signal::derive(move || {
-        history
-            .confirm_restore_file
-            .get()
-            .map(|(_, _, rev, fname)| ConfirmDialogSpec {
-                title: format!("Restore {fname} to rev {rev}?"),
-                body: format!("Creates a new revision from rev {rev}. Prior versions are kept."),
-                confirm_label: format!("Restore rev {rev}"),
-                danger: false,
-            })
-    });
-
-    let loaded_versions = Signal::derive(move || {
-        history.file_history.with(|slot| match slot {
-            Some(Ok(resp)) => resp.versions.clone(),
-            _ => Vec::new(),
-        })
-    });
-
-    let history_has_more = Signal::derive(move || {
-        history.file_history.with(|slot| match slot {
-            Some(Ok(resp)) => resp
-                .more
-                .then(|| resp.versions.last().map(|v| v.revision))
-                .flatten(),
-            _ => None,
-        })
-    });
-
-    view! {
-        {move || history.open_history_file.get().map(|root_fid| view! {
-            <div class="subpanel">
-                <div class="sheet-header u-mb-8">
-                    <strong>"Revisions"</strong>
-                    <button
-                        type="button"
-                        class="btn btn-sm"
-                        on:click=move |_| history.close_history()
-                    >
-                        "Close"
-                    </button>
-                </div>
-                {move || match history.file_history.with(|slot| match slot {
-                    None => 0u8,
-                    Some(Err(_)) => 1u8,
-                    Some(Ok(resp)) if resp.versions.is_empty() => 2u8,
-                    Some(Ok(_)) => 3u8,
-                }) {
-                    0 => view! { <LoadingBox message="Loading versions..." /> }.into_any(),
-                    1 => {
-                        let msg = history
-                            .file_history
-                            .with_untracked(|slot| match slot {
-                                Some(Err(err)) => err.message.clone(),
-                                _ => String::new(),
-                            });
-                        view! {
-                            <FlashError
-                                message=msg
-                                on_retry=Callback::new(move |()| {
-                                    history.load_file_history(root_fid, None, false);
-                                })
-                            />
-                        }
-                        .into_any()
-                    }
-                    2 => view! { <p class="muted">"No previous revisions."</p> }.into_any(),
-                    _ => view! {
-                        <div>
-                            <div class="table-card">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th>"Revision"</th>
-                                            <th>"Filename"</th>
-                                            <th>"Added"</th>
-                                            <th>"Actions"</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        <For
-                                            each=move || loaded_versions.get()
-                                            key=|v| v.id
-                                            children=move |v| {
-                                                let src_id = v.id;
-                                                let rev_num = v.revision;
-                                                let fname_restore = StoredValue::new(v.filename.clone());
-                                                let dl = StoredValue::new(build_file_download_url(
-                                                    src_id,
-                                                    false,
-                                                    Some(root_fid),
-                                                ));
-                                                let added_rel =
-                                                    format_relative_past_ts(v.created_at);
-                                                let added_iso = format_ts_iso(v.created_at);
-                                                view! {
-                                                    <tr>
-                                                        <td class="mono">{format!("rev {rev_num}")}</td>
-                                                        <td>{v.filename}</td>
-                                                        <td class="muted u-text-12" title=added_iso>{added_rel}</td>
-                                                        <td>
-                                                            <div class="pill-group">
-                                                                <Show when=move || can_access_vault.get()>
-                                                                    <a
-                                                                        href=move || dl.get_value()
-                                                                        download=move || fname_restore.get_value()
-                                                                        class="btn btn-sm"
-                                                                    >
-                                                                        "Download"
-                                                                    </a>
-                                                                </Show>
-                                                                <Show when=move || can_write && can_access_vault.get() && src_id != root_fid>
-                                                                    <button
-                                                                        type="button"
-                                                                        class="btn btn-sm"
-                                                                        disabled=move || history.busy_file.get() == Some(root_fid)
-                                                                        on:click=move |_| {
-                                                                            history.set_confirm_restore_file.set(Some((
-                                                                                root_fid,
-                                                                                src_id,
-                                                                                rev_num,
-                                                                                fname_restore.get_value(),
-                                                                            )));
-                                                                        }
-                                                                    >
-                                                                        "Restore"
-                                                                    </button>
-                                                                </Show>
-                                                            </div>
-                                                        </td>
-                                                    </tr>
-                                                }
-                                            }
-                                        />
-                                    </tbody>
-                                </table>
-                            </div>
-                            {move || history_has_more.get().map(|oldest_rev| view! {
-                                <div class="u-mt-8 u-text-center">
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        disabled=move || history.loading_more_hist.get()
-                                        on:click=move |_| history.load_file_history(root_fid, Some(oldest_rev), true)
-                                    >
-                                        {move || if history.loading_more_hist.get() { "Loading..." } else { "Load older revisions" }}
-                                    </button>
-                                </div>
-                            })}
-                        </div>
-                    }
-                    .into_any(),
-                }}
-            </div>
-        })}
-
-        {move || protect_modal_spec.get().map(|spec| view! {
-            <ConfirmModal
-                spec=spec
-                busy=Signal::derive(move || history.busy_file.get().is_some())
-                on_confirm=execute_protect_toggle
-                on_cancel=Callback::new(move |()| history.set_confirm_protect.set(None))
-            />
-        })}
-
-        {move || restore_modal_spec.get().map(|spec| view! {
-            <ConfirmModal
-                spec=spec
-                busy=Signal::derive(move || history.busy_file.get().is_some())
-                on_confirm=execute_restore_file_version
-                on_cancel=Callback::new(move |()| history.set_confirm_restore_file.set(None))
-            />
         })}
     }
 }

@@ -1,4 +1,4 @@
-use myctx_types::{DocumentUuid, LinkRelation};
+use myctx_types::{LinkRelation, RecordUuid};
 use myctx_wire::content::{DocumentLinkDirection, RelatedDocumentKind, RelatedDocumentView};
 
 use crate::routes::LinkRelationPreset;
@@ -10,7 +10,7 @@ pub(super) fn relation_label(raw: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingUnlink {
-    pub(super) to_id: DocumentUuid,
+    pub(super) to_id: RecordUuid,
     pub(super) title: String,
     pub(super) relation: LinkRelation,
     pub(super) direction: DocumentLinkDirection,

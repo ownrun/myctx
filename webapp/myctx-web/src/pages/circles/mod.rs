@@ -266,8 +266,8 @@ pub fn CirclesView(
         }
     };
 
-    // The server asks before a circle with a secret opens to more people.
-    let ask_about_secret = move |epoch: u64, show: bool, pending: PendingConfirm| {
+    // The server asks before a circle with a sensitive record opens to more people.
+    let ask_about_sensitive = move |epoch: u64, show: bool, pending: PendingConfirm| {
         let _ = coordinator
             .state
             .try_update(|m| m.finish_definitive_error(pending.action.circle_name(), epoch));
@@ -279,7 +279,7 @@ pub fn CirclesView(
     let execute_invite = move |typed_circle: CircleName,
                                typed_member: Username,
                                typed_role: AclRole,
-                               confirm_share_secret: bool| {
+                               confirm_share_sensitive: bool| {
         let Some(client) = api_store.try_get_value() else {
             return;
         };
@@ -300,7 +300,7 @@ pub fn CirclesView(
                     &InviteCircleMemberRequest {
                         member: typed_member.clone(),
                         role: typed_role,
-                        confirm_share_secret: confirm_share_secret.then_some(true),
+                        confirm_share_sensitive: confirm_share_sensitive.then_some(true),
                         reason: None,
                     },
                 )
@@ -329,20 +329,20 @@ pub fn CirclesView(
                         "Added {typed_member} to \"{typed_circle}\" as {typed_role}."
                     )));
                 }
-                Err(err) if err.requires_secret_share_confirm() && !confirm_share_secret => {
-                    ask_about_secret(
+                Err(err) if err.requires_sensitive_share_confirm() && !confirm_share_sensitive => {
+                    ask_about_sensitive(
                         epoch,
                         same_selection,
                         PendingConfirm {
                             spec: ConfirmDialogSpec {
-                                title: format!("Share secrets with {typed_member}?"),
+                                title: format!("Share sensitive records with {typed_member}?"),
                                 body: format!(
-                                    "\"{typed_circle}\" contains a secret. {typed_member} will be able to reveal it."
+                                    "\"{typed_circle}\" contains sensitive records. {typed_member} will be able to read them."
                                 ),
-                                confirm_label: "Invite & share secrets".to_string(),
+                                confirm_label: "Invite & share".to_string(),
                                 danger: true,
                             },
-                            action: PendingCircleAction::InviteWithSecret {
+                            action: PendingCircleAction::InviteWithSensitive {
                                 circle: typed_circle,
                                 member: typed_member,
                                 role: typed_role,
@@ -515,7 +515,7 @@ pub fn CirclesView(
         };
 
     let execute_archive_toggle =
-        move |typed_circle: CircleName, archive: bool, confirm_share_secret: bool| {
+        move |typed_circle: CircleName, archive: bool, confirm_share_sensitive: bool| {
             let Some(client) = api_store.try_get_value() else {
                 return;
             };
@@ -534,7 +534,7 @@ pub fn CirclesView(
                     client.archive_circle(&typed_circle, None).await
                 } else {
                     let req = RestoreCircleRequest {
-                        confirm_share_secret: confirm_share_secret.then_some(true),
+                        confirm_share_sensitive: confirm_share_sensitive.then_some(true),
                         reason: None,
                     };
                     client.restore_circle(&typed_circle, &req).await
@@ -568,18 +568,18 @@ pub fn CirclesView(
                             format!("Restored circle \"{typed_circle}\".")
                         }));
                     }
-                    Err(err) if err.requires_secret_share_confirm() && !confirm_share_secret => {
-                        ask_about_secret(
+                    Err(err) if err.requires_sensitive_share_confirm() && !confirm_share_sensitive => {
+                        ask_about_sensitive(
                         epoch,
                         same_selection,
                         PendingConfirm {
                             spec: ConfirmDialogSpec {
-                                title: format!("Restore \"{typed_circle}\" and its secrets?"),
-                                body: "This circle contains a secret. Members will be able to reveal it again.".to_string(),
-                                confirm_label: "Restore & share secrets".to_string(),
+                                title: format!("Restore \"{typed_circle}\" and its sensitive records?"),
+                                body: "This circle contains sensitive records. Members will be able to read them again.".to_string(),
+                                confirm_label: "Restore & share".to_string(),
                                 danger: true,
                             },
-                            action: PendingCircleAction::RestoreWithSecret {
+                            action: PendingCircleAction::RestoreWithSensitive {
                                 circle: typed_circle,
                             },
                         },
@@ -634,14 +634,14 @@ pub fn CirclesView(
             PendingCircleAction::ArchiveCircle { circle } => {
                 execute_archive_toggle(circle, true, false);
             }
-            PendingCircleAction::InviteWithSecret {
+            PendingCircleAction::InviteWithSensitive {
                 circle,
                 member,
                 role,
             } => {
                 execute_invite(circle, member, role, true);
             }
-            PendingCircleAction::RestoreWithSecret { circle } => {
+            PendingCircleAction::RestoreWithSensitive { circle } => {
                 execute_archive_toggle(circle, false, true);
             }
         }

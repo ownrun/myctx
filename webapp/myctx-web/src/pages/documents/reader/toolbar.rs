@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{DocumentUuid, SpaceName};
+use myctx_types::{RecordUuid, SpaceName};
 use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
 
 use super::model::DocPanel;
@@ -15,7 +15,7 @@ use crate::ui::{AliveGuard, CopyButton, CopyFeedback, GenCounter, Icon, IconName
 
 #[component]
 pub(super) fn ReaderTopbarAndConfirm(
-    id: DocumentUuid,
+    id: RecordUuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     edit_load_gen: GenCounter,
@@ -27,9 +27,8 @@ pub(super) fn ReaderTopbarAndConfirm(
     history_ver_state: ReadSignal<Option<i32>>,
     history_cmp_state: ReadSignal<Option<i32>>,
     inspector_open: ReadSignal<bool>,
-    inspector_links: ReadSignal<Vec<(DocumentUuid, String, String)>>,
+    inspector_links: ReadSignal<Vec<(RecordUuid, String, String)>>,
     is_editing: Memo<bool>,
-    secret_dirty: ReadSignal<bool>,
     upload_busy: ReadSignal<bool>,
     confirming_archive: ReadSignal<bool>,
     set_confirming_archive: WriteSignal<bool>,
@@ -89,7 +88,6 @@ pub(super) fn ReaderTopbarAndConfirm(
 
     let execute_archive_toggle = move |reason: Option<myctx_types::AuditReason>| {
         if is_editing.get_untracked()
-            || secret_dirty.get_untracked()
             || upload_busy.get_untracked()
             || lifecycle_busy.get_untracked()
         {
@@ -114,7 +112,8 @@ pub(super) fn ReaderTopbarAndConfirm(
         };
         let is_archived = doc.archived_at.is_some();
         let req = ContentDocumentMutationRequest {
-            expected_version: doc.version,
+            expected_revision: doc.revision,
+            also: Vec::new(),
             reason,
         };
         set_lifecycle_busy.set(true);
@@ -230,38 +229,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                                     (count > 0).then(|| view! { <span>{count}</span> })
                                 }}
                             </button>
-
-                            <Show when=move || {
-                                doc_state
-                                    .get()
-                                    .and_then(Result::ok)
-                                    .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
-                            }>
-                                <button
-                                    type="button"
-                                    class="topbar-view-btn"
-                                    class:topbar-view-btn-active=move || active_panel.get() == DocPanel::Secret
-                                    aria-label=move || {
-                                        if active_panel.get() == DocPanel::Secret {
-                                            "Back to document"
-                                        } else {
-                                            "Vault secret"
-                                        }
-                                    }
-                                    aria-pressed=move || if active_panel.get() == DocPanel::Secret { "true" } else { "false" }
-                                    title="Vault secret"
-                                    on:click=move |_| {
-                                        let next = if active_panel.get_untracked() == DocPanel::Secret {
-                                            DocPanel::Reader
-                                        } else {
-                                            DocPanel::Secret
-                                        };
-                                        let _ = on_open_panel.try_run(next);
-                                    }
-                                >
-                                    <Icon name=IconName::Lock size=IconSize::Sm />
-                                </button>
-                            </Show>
 
                             <button
                                 type="button"
@@ -390,7 +357,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                                 disabled=move || {
                                     lifecycle_busy.get()
                                         || is_editing.get()
-                                        || secret_dirty.get()
                                         || upload_busy.get()
                                 }
                                 on:click=move |_| set_confirming_archive.update(|v| *v = !*v)
@@ -461,24 +427,6 @@ pub(super) fn ReaderTopbarAndConfirm(
                         })
                     }}
                 </button>
-                <Show when=move || {
-                    doc_state
-                        .get()
-                        .and_then(Result::ok)
-                        .is_some_and(|d| d.can_manage_secret || d.can_reveal_secret)
-                }>
-                    <button
-                        type="button"
-                        class="reader-mobile-tab"
-                        class:reader-mobile-tab-active=move || active_panel.get() == DocPanel::Secret
-                        on:click=move |_| {
-                            let _ = on_open_panel.try_run(DocPanel::Secret);
-                        }
-                    >
-                        <Icon name=IconName::Lock size=IconSize::Sm />
-                        <span>"Secret"</span>
-                    </button>
-                </Show>
                 <button
                     type="button"
                     class="reader-mobile-tab tabular"

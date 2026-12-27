@@ -4,12 +4,10 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::email::ParsedEmailBody;
-use myctx_types::{DocumentUuid, SecretFieldId, SpaceName, Username};
+use myctx_types::{RecordUuid, SpaceName, Username};
 use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::edit::EditorController;
-use super::model::DocPanel;
-use super::secret_bar::{InlineSecretController, InlineSecretSection};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::editor::SaveBanner;
 use crate::routes::{ConsoleRoute, FlashMessage};
@@ -25,7 +23,7 @@ pub(super) fn ReaderDocActionBar(
     username_store: StoredValue<Username>,
     display_body: Signal<String>,
     body_copy: CopyFeedback,
-    previous_doc: Option<Signal<Option<(DocumentUuid, String)>>>,
+    previous_doc: Option<Signal<Option<(RecordUuid, String)>>>,
     on_pop_previous_doc: Option<Callback<()>>,
     on_back: Callback<Option<SpaceName>>,
     on_copy_body: Callback<()>,
@@ -159,7 +157,7 @@ pub(super) fn ReaderDocActionBar(
 
 #[component]
 pub(super) fn ReaderReadContent(
-    id: DocumentUuid,
+    id: RecordUuid,
     api_store: StoredValue<ConsoleApi>,
     alive: AliveGuard,
     load_gen: GenCounter,
@@ -172,11 +170,7 @@ pub(super) fn ReaderReadContent(
     set_collapsed_sections: WriteSignal<BTreeSet<String>>,
     loading_full: ReadSignal<bool>,
     set_loading_full: WriteSignal<bool>,
-    inline_secret: InlineSecretController,
-    inspector_shared_agents: ReadSignal<Vec<(SecretFieldId, String, String)>>,
-    on_open_panel: Callback<DocPanel>,
     on_navigate_href: Callback<String>,
-    on_navigate: Callback<ConsoleRoute>,
     on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
@@ -233,15 +227,6 @@ pub(super) fn ReaderReadContent(
                 })
             })}
         </header>
-
-        <InlineSecretSection
-            secret=inline_secret
-            doc_state=doc_state
-            inspector_shared_agents=inspector_shared_agents
-            on_open_panel=on_open_panel
-            on_navigate=on_navigate
-            on_flash=on_flash
-        />
 
         <article class="reader-prose">
             {move || if display_body.get().trim().is_empty() {

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::Timestamp;
 use myctx_wire::sources::{
     EmailFeedHitView, EmailImportStatusWire, GetEmailOutcomeView, PaperlessPreviewOutcomeView,
@@ -176,7 +176,7 @@ pub(super) fn FeedCustomizeForm(state: FeedState, hit: EmailFeedHitView) -> impl
                                     state.run_doc_search(next_q);
                                 });
                             })
-                            on_select=Callback::new(move |id: DocumentUuid| {
+                            on_select=Callback::new(move |id: RecordUuid| {
                                 let label = state
                                     .doc_search_results
                                     .with_untracked(|docs| {
@@ -318,7 +318,7 @@ pub(super) fn PaperlessPreviewBody(
                         disabled=state.mutating
                         on_select=Callback::new(move |()| state.set_paperless_save_pdf.set(true))
                     >
-                        "Also save PDF copy to vault"
+                        "Also save the PDF as a file"
                     </FlushRadioRow>
                 </div>
             </section>

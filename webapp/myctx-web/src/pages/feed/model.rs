@@ -3,8 +3,8 @@ use std::error::Error;
 use std::fmt;
 
 use myctx_types::{
-    DocumentTitle, DocumentTitleError, DocumentUuid, ExternalKey, ImapFolder, ImapUid,
-    ImapUidValidity, LinkRelation, LinkRelationError, PaperlessDocId, ShortDescription,
+    DocumentTitle, DocumentTitleError, ExternalKey, ImapFolder, ImapUid, ImapUidValidity, LinkRelation,
+    LinkRelationError, PaperlessDocId, RecordUuid, ShortDescription,
     ShortDescriptionError, SourceUuid, SpaceName,
 };
 use myctx_wire::Timestamp;
@@ -229,7 +229,7 @@ pub enum FeedUndoEntry {
 pub(super) struct FeedToast {
     pub(super) text: String,
     pub(super) undo_items: Vec<FeedUndoEntry>,
-    pub(super) open_document_id: Option<DocumentUuid>,
+    pub(super) open_document_id: Option<RecordUuid>,
 }
 
 pub fn hit_doc_id(hit: &EmailFeedHitView) -> Option<PaperlessDocId> {
@@ -419,7 +419,7 @@ pub fn apply_thread_import_result(
     msg: &mut EmailFeedHitView,
     covered_keys: &HashSet<FeedItemKey>,
     next_status: EmailImportStatusWire,
-    doc_id: DocumentUuid,
+    doc_id: RecordUuid,
     space: &SpaceName,
 ) {
     let src_id = msg.source_id;
@@ -485,7 +485,7 @@ pub struct FeedRouteParams {
     pub source: Option<SourceUuid>,
     pub status: FeedStatusFilter,
     pub query: Option<String>,
-    pub link: Option<DocumentUuid>,
+    pub link: Option<RecordUuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -495,7 +495,7 @@ pub(super) struct CustomImportInput<'a> {
     pub(super) use_custom: bool,
     pub(super) custom_title_raw: &'a str,
     pub(super) custom_tags_csv: &'a str,
-    pub(super) link_to_id: Option<DocumentUuid>,
+    pub(super) link_to_id: Option<RecordUuid>,
     pub(super) link_relation: LinkRelationPreset,
     pub(super) link_note_raw: &'a str,
 }
@@ -505,7 +505,7 @@ pub(super) struct CustomImportFields {
     pub(super) space: Option<SpaceName>,
     pub(super) title: Option<DocumentTitle>,
     pub(super) tags: Vec<String>,
-    pub(super) link_to_id: Option<DocumentUuid>,
+    pub(super) link_to_id: Option<RecordUuid>,
     pub(super) link_relation: Option<LinkRelation>,
     pub(super) link_note: Option<ShortDescription>,
 }

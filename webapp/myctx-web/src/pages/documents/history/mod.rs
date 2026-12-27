@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_changes};
-use myctx_types::DocumentUuid;
+use myctx_types::RecordUuid;
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
@@ -24,7 +24,7 @@ use crate::ui::{
 #[component]
 pub fn HistoryPanel(
     api: ConsoleApi,
-    document_id: DocumentUuid,
+    document_id: RecordUuid,
     current_version: i32,
     initial_mode: HistoryMode,
     initial_version: Option<i32>,
@@ -506,26 +506,20 @@ pub fn HistoryPanel(
                                                 let meta_changes = prev.as_ref().map(|p| {
                                                     let p_starts = p.starts_on.map(format_ts_iso);
                                                     let p_ends = p.ends_on.map(format_ts_iso);
-                                                    let p_archived = p.archived_at.map(format_ts_iso);
                                                     let d_starts = detail.starts_on.map(format_ts_iso);
                                                     let d_ends = detail.ends_on.map(format_ts_iso);
-                                                    let d_archived = detail.archived_at.map(format_ts_iso);
                                                     compute_metadata_changes(
                                                         &VersionMetaSnapshot {
                                                             title: &p.title,
-                                                            space: &p.space,
                                                             tags: &p.tags,
                                                             starts_on: p_starts.as_deref(),
                                                             ends_on: p_ends.as_deref(),
-                                                            archived_at: p_archived.as_deref(),
                                                         },
                                                         &VersionMetaSnapshot {
                                                             title: &detail.title,
-                                                            space: &detail.space,
                                                             tags: &detail.tags,
                                                             starts_on: d_starts.as_deref(),
                                                             ends_on: d_ends.as_deref(),
-                                                            archived_at: d_archived.as_deref(),
                                                         },
                                                     )
                                                 }).unwrap_or_default();

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use myctx_text::markdown::HeadingEntry;
-use myctx_types::{DocumentUuid, SourcePrefix, UserId};
+use myctx_types::{RecordUuid, SourcePrefix, UserId};
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
@@ -20,11 +20,11 @@ pub struct DocSubviewRoute {
     pub compare_from: Option<i32>,
 }
 
-pub(super) fn draft_storage_key(user_id: UserId, id: DocumentUuid) -> String {
+pub(super) fn draft_storage_key(user_id: UserId, id: RecordUuid) -> String {
     format!("{LOCAL_DRAFT_PREFIX}{user_id}:{id}")
 }
 
-pub(super) fn load_local_draft(user_id: UserId, id: DocumentUuid) -> Option<LocalDraftBackup> {
+pub(super) fn load_local_draft(user_id: UserId, id: RecordUuid) -> Option<LocalDraftBackup> {
     let storage = web_sys::window()?.session_storage().ok()??;
     let raw = storage.get_item(&draft_storage_key(user_id, id)).ok()??;
     LocalDraftBackup::from_json_str(&raw)
@@ -32,7 +32,7 @@ pub(super) fn load_local_draft(user_id: UserId, id: DocumentUuid) -> Option<Loca
 
 pub(super) fn save_local_draft(
     user_id: UserId,
-    id: DocumentUuid,
+    id: RecordUuid,
     backup: &LocalDraftBackup,
 ) -> bool {
     let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) else {
@@ -45,7 +45,7 @@ pub(super) fn save_local_draft(
     })
 }
 
-pub(super) fn clear_local_draft(user_id: UserId, id: DocumentUuid) {
+pub(super) fn clear_local_draft(user_id: UserId, id: RecordUuid) {
     if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
         crate::ui::report_browser_error(
             storage.remove_item(&draft_storage_key(user_id, id)),
@@ -107,8 +107,6 @@ pub(super) fn save_inspector_open_pref(open: bool) {
     }
 }
 
-pub(super) const SECRET_VISIBLE_CAP: usize = 6;
-
 /// Extract the 8..=32 lowercase hex source prefix from an `email:<hex>:<rest>` external key
 /// (matching server-side `/api/content/documents?source_prefix=`).
 pub fn source_prefix_from_external_key(key: &str) -> Option<SourcePrefix> {
@@ -124,11 +122,9 @@ pub fn format_save_conflict_message(err: &ApiClientError) -> String {
             .details
             .as_deref()
             .and_then(serde_json::Value::as_object)
-            && let Some(cur_ver) = details
-                .get("current_version")
-                .and_then(serde_json::Value::as_i64)
+            && details.contains_key("current_revision")
         {
-            let mut parts = vec![format!("This document was updated to v{cur_ver}")];
+            let mut parts = vec!["This document was changed".to_string()];
             if let Some(by) = details
                 .get("updated_by")
                 .and_then(serde_json::Value::as_str)

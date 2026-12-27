@@ -15,14 +15,6 @@
 
 /* Inline Attachment Previews & Lightbox */
 
-.vault-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
 .text-preview-pre {
   margin: 0;
   padding: 12px;
@@ -42,7 +34,6 @@
 .preview-status-err { color: var(--danger); }
 
 .preview-truncated-note,
-.vault-bar-sub,
 .feed-pl-tag {
   font-size: 12px; color: var(--muted);
 }
@@ -377,7 +368,7 @@
   min-width: 0;
 }
 
-.files-row-secret-pill {
+.files-row-sensitive-pill {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -392,7 +383,7 @@
   flex-shrink: 0;
 }
 
-.files-row-secret-pill .icon-sm {
+.files-row-sensitive-pill .icon-sm {
   width: 11px;
   height: 11px;
 }
@@ -445,10 +436,6 @@
 .files-subaction-btn .icon-sm {
   width: 12px;
   height: 12px;
-}
-
-.files-row-shared {
-  padding-left: 38px;
 }
 
 .files-row-added {
@@ -652,7 +639,7 @@
   max-width: 100%;
 }
 .files-name-btn:hover, .files-parent-btn:hover { text-decoration: underline; color: var(--fg); }
-.files-secret-pill {
+.files-sensitive-pill {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -666,7 +653,7 @@
   font-weight: 500;
   flex-shrink: 0;
 }
-.files-secret-pill .icon-sm { width: 11px; height: 11px; }
+.files-sensitive-pill .icon-sm { width: 11px; height: 11px; }
 .files-page-excerpt { font-size: 12px; color: var(--subtle); overflow-wrap: anywhere; }
 .files-col-type { display: flex; align-items: center; min-width: 0; }
 .files-type-token { cursor: default; pointer-events: none; }
@@ -690,3 +677,5 @@
   .files-collection-table .doc-table-head { display: none; }
   .files-collection-table .doc-col-space, .files-col-size { display: none; }
 }
+
+.sensitive-file-opt { display: flex; align-items: center; gap: 7px; font-size: 0.88rem; }

@@ -85,16 +85,16 @@ pub fn ToggleSwitch(
     }
 }
 
-/// Checkbox + inline explanation for marking an uploaded file as secret.
+/// Checkbox + inline explanation for marking an uploaded file as sensitive.
 #[component]
-pub fn SecretFileOption(
+pub fn SensitiveFileOption(
     #[prop(into)] checked: Signal<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
     on_change: Callback<bool>,
 ) -> impl IntoView {
     view! {
         <>
-            <label class="secret-file-opt">
+            <label class="sensitive-file-opt">
                 <input
                     type="checkbox"
                     prop:checked=move || checked.get()
@@ -103,11 +103,11 @@ pub fn SecretFileOption(
                         let _ = on_change.try_run(event_target_checked(&ev));
                     }
                 />
-                <span>"Secret file"</span>
+                <span>"Sensitive"</span>
             </label>
             <Show when=move || checked.get()>
                 <small>
-                    "Agents see the filename and need your approval to download. Document readers can still open it."
+                    "Assistants see its name and have to ask you before they read it. People it is shared with can open it."
                 </small>
             </Show>
         </>

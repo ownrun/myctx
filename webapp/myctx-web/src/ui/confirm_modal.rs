@@ -131,8 +131,8 @@ fn busy_label_for(confirm_label: &str) -> &'static str {
         "Forgetting..."
     } else if lower.starts_with("restore") {
         "Restoring..."
-    } else if lower.starts_with("make secret") || lower.starts_with("protect") {
-        "Protecting..."
+    } else if lower.starts_with("mark as sensitive") {
+        "Saving..."
     } else if lower.starts_with("unprotect") {
         "Unprotecting..."
     } else if lower.starts_with("share") {
@@ -164,9 +164,9 @@ mod tests {
         assert_eq!(busy_label_for("Leave Circle"), "Leaving...");
         assert_eq!(busy_label_for("Forget"), "Forgetting...");
         assert_eq!(busy_label_for("Restore v2"), "Restoring...");
-        assert_eq!(busy_label_for("Make secret"), "Protecting...");
+        assert_eq!(busy_label_for("Mark as sensitive"), "Saving...");
         assert_eq!(busy_label_for("Unprotect file"), "Unprotecting...");
-        assert_eq!(busy_label_for("Share secret"), "Sharing...");
+        assert_eq!(busy_label_for("Share sensitive record"), "Sharing...");
         assert_eq!(busy_label_for("Reload latest"), "Reloading...");
         assert_eq!(busy_label_for("Step down"), "Updating...");
         assert_eq!(busy_label_for("Make owner"), "Updating...");

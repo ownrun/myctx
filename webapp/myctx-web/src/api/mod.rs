@@ -10,12 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use myctx_types::{
-    AgentId, AgentName, ApprovalUuid, AuditReason, CircleName, DocumentUuid, FileUuid,
-    OidcProviderId, SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
+    AgentId, AgentName, AuditReason, CircleName, OidcProviderId, QuestionUuid, RecordKind,
+    RecordPrefix, RecordUuid, SessionUuid, SourceUuid, SpaceName, UploadUuid, Username,
 };
 use myctx_wire::agents::{
-    AgentDocumentsQuery, AgentDocumentsView, AgentLimitsRequest, AgentView, InactiveAgentView,
-    NewAgentDefaults, SecretApprovalView,
+    AgentApprovalsQuery, AgentApprovalsResponse, AgentLimitsRequest, AgentRecordsQuery,
+    AgentRecordsView, AgentView, AnswerQuestionRequest, AnswerQuestionResponse,
+    EndedApprovalsResponse, InactiveAgentView, NewAgentDefaults, OpenQuestionView, QuestionView,
 };
 use myctx_wire::auth::{
     AuthInfoResponse, AuthProvidersResponse, LinkIdentityPayload, LinkIdentityResponse,
@@ -29,17 +30,19 @@ use myctx_wire::circles::{
     UpdateCircleRequest,
 };
 use myctx_wire::content::{
-    AgentNameRequest, ApprovalDecisionRequest, ContentBulkArchiveRequest,
-    ContentBulkArchiveResponse, ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
+    AgentNameRequest, ContentBulkArchiveRequest, ContentBulkArchiveResponse,
+    ContentDocumentDetailResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse,
     ContentDocumentRelationsResponse, ContentDocumentVersionsResponse, ContentDocumentsResponse,
     ContentFileTextResponse, ContentOverviewResponse, ContentVersionDetailResponse,
     CreateDocumentLinkRequest, DeleteDocumentLinkRequest, DeleteDocumentLinkResponse,
-    DocumentDetailQuery, DocumentsQuery, FileProtectionRequest, FileVersionsResponse, FilesQuery,
+    DeleteRecordRequest, DeleteRecordResponse, DocumentDetailQuery, DocumentsQuery, FilesQuery,
     FilesResponse, MultipartInitRequest, MultipartInitResponse, MultipartPartResponse,
-    MultipartStatusResponse, PutSecretRequest, PutSecretResponse, RestoreFileVersionResponse,
-    SecretReadView, SecretRevealRequest, SecretRevealResponse, SecretVersionView,
-    UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
+    MultipartStatusResponse, PrefixesResponse, RecordAgentView, RecordReadView,
+    SetSensitiveRequest, ShareRecordsRequest, SharedRecordsQuery, SharedRecordsResponse,
+    TrashItemRequest, TrashResponse, UnshareRecordsRequest, UnsharedFilesQuery,
+    UnsharedFilesResponse, UpdateContentDocumentRequest, UploadedFileView, VersionDetailQuery,
+    VersionMutationRequest,
 };
 use myctx_wire::sources::{
     DraftEnvelope, EmailFeedPayload, EmailFeedResponse, EmailImportPayload, EmailPreviewPayload,
@@ -56,6 +59,7 @@ pub(crate) use crate::api::error::{ApiClientError, Effect};
 #[cfg(test)]
 use crate::api::request::HttpMethod;
 use crate::api::request::{ApiRequest, RouteGroup, TimeoutPolicy};
+use crate::api::upload::UploadTarget;
 
 const MAX_BODY_CHUNKS: usize = 32;
 const MAX_VERSION_RESTARTS: usize = 3;
@@ -116,52 +120,18 @@ impl<T: 'static> IntoFuture for ApiCall<T> {
     }
 }
 
-/// Target metadata for a document attachment upload (supports replacing an existing file).
-pub struct DocumentUpload {
-    document_id: DocumentUuid,
-    replace_file_id: Option<FileUuid>,
-}
-
-/// Target marker for a private file upload (replacement is not supported by the server).
-pub struct PrivateUpload;
-
-#[doc(hidden)]
-pub trait UploadTarget {
-    fn upload_target(&self) -> (Option<DocumentUuid>, Option<FileUuid>);
-}
-
-impl UploadTarget for DocumentUpload {
-    fn upload_target(&self) -> (Option<DocumentUuid>, Option<FileUuid>) {
-        (Some(self.document_id), self.replace_file_id)
-    }
-}
-
-impl UploadTarget for PrivateUpload {
-    fn upload_target(&self) -> (Option<DocumentUuid>, Option<FileUuid>) {
-        (None, None)
-    }
-}
-
-/// Owned fluent builder for single-shot multipart file uploads (document attachment or private file).
+/// Owned fluent builder for a file upload in one request.
 #[must_use = "upload calls do nothing unless awaited"]
-pub struct UploadCall<K = DocumentUpload> {
+pub struct UploadCall {
     client: ConsoleApi,
-    target: K,
+    target: UploadTarget,
     file: web_sys::File,
     filename: Option<String>,
     description: Option<String>,
-    is_secret: bool,
     signal: Option<AbortSignal>,
 }
 
-impl UploadCall<DocumentUpload> {
-    pub fn replace(mut self, replace_file_id: Option<FileUuid>) -> Self {
-        self.target.replace_file_id = replace_file_id;
-        self
-    }
-}
-
-impl<K: UploadTarget> UploadCall<K> {
+impl UploadCall {
     pub fn filename(mut self, filename: Option<&str>) -> Self {
         self.filename = filename
             .map(str::trim)
@@ -178,27 +148,20 @@ impl<K: UploadTarget> UploadCall<K> {
         self
     }
 
-    pub fn secret(mut self, is_secret: bool) -> Self {
-        self.is_secret = is_secret;
-        self
-    }
-
     pub fn signal(mut self, signal: &AbortSignal) -> Self {
         self.signal = Some(signal.clone());
         self
     }
 
     pub fn into_call(self) -> ApiCall<UploadedFileView> {
-        let (document_id, replace_file_id) = self.target.upload_target();
-        let path = build_single_shot_upload_path(document_id, self.is_secret, replace_file_id);
-        let req = ApiRequest::post(path)
+        let req = ApiRequest::post(build_single_shot_upload_path(&self.target))
             .multipart_file(
                 &self.file,
                 self.filename.as_deref(),
                 self.description.as_deref(),
             )
             .route_group(RouteGroup::File)
-            .expect_uploaded_file(&[201], document_id);
+            .expect_uploaded_file(&[201], self.target.attach_to());
         ApiCall {
             client: self.client,
             request: req,
@@ -207,7 +170,7 @@ impl<K: UploadTarget> UploadCall<K> {
     }
 }
 
-impl<K: UploadTarget> IntoFuture for UploadCall<K> {
+impl IntoFuture for UploadCall {
     type Output = Result<UploadedFileView, ApiClientError>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output>>>;
 
@@ -231,6 +194,10 @@ impl Default for ConsoleApi {
     }
 }
 
+#[allow(
+    dead_code,
+    reason = "shortcut: some calls wait for their pages, remove this when all pages are built"
+)]
 impl ConsoleApi {
     pub fn new(csrf_token: impl Into<String>) -> Self {
         Self {
@@ -276,9 +243,146 @@ impl ConsoleApi {
         self.call(ApiRequest::get(build_documents_path(query)))
     }
 
+    /// Documents and files by words and meaning. Needs `q`. `kind` leaves out the other kind.
+    pub fn search(&self, query: &DocumentsQuery) -> ApiCall<ContentDocumentsResponse> {
+        self.call(ApiRequest::get(build_search_path(query)))
+    }
+
+    pub fn prefixes(&self, space: Option<&SpaceName>) -> ApiCall<PrefixesResponse> {
+        let mut path = "/api/content/prefixes".to_string();
+        if let Some(space) = space {
+            path.push_str(&format!("?space={}", encode_path_segment(space.as_str())));
+        }
+        self.call(ApiRequest::get(path))
+    }
+
+    /// Everything that one person or circle can see.
+    pub fn shared_records(&self, query: &SharedRecordsQuery) -> ApiCall<SharedRecordsResponse> {
+        self.call(ApiRequest::get(build_shared_records_path(query)))
+    }
+
+    /// Share several records with one person or circle, all or none.
+    pub fn share_records(&self, req: &ShareRecordsRequest) -> ApiCall<OkResponse> {
+        self.call(ApiRequest::post("/api/content/records/access").json(req))
+    }
+
+    pub fn unshare_records(&self, req: &UnshareRecordsRequest) -> ApiCall<OkResponse> {
+        self.call(ApiRequest::delete("/api/content/records/access").json(req))
+    }
+
+    /// The attached files that the person may share, and whether the member or circle sees them already.
+    pub fn unshared_files(
+        &self,
+        id: RecordUuid,
+        query: &UnsharedFilesQuery,
+    ) -> ApiCall<UnsharedFilesResponse> {
+        let mut ser = form_urlencoded::Serializer::new(String::new());
+        append_non_empty(
+            &mut ser,
+            &[
+                ("member", query.member.as_ref().map(Username::as_str)),
+                ("circle", query.circle.as_ref().map(CircleName::as_str)),
+            ],
+        );
+        self.call(ApiRequest::get(format!(
+            "/api/content/records/{id}/unshared-files?{}",
+            ser.finish()
+        )))
+    }
+
+    /// Who opened a sensitive record, for its owners.
+    pub fn record_reads(&self, id: RecordUuid) -> ApiCall<Vec<RecordReadView>> {
+        self.call(ApiRequest::get(format!("/api/content/records/{id}/reads")))
+    }
+
+    /// Which assistants of the person can open a record, and how.
+    pub fn record_agents(&self, id: RecordUuid) -> ApiCall<Vec<RecordAgentView>> {
+        self.call(ApiRequest::get(format!("/api/content/records/{id}/agents")))
+    }
+
+    pub fn set_sensitive(
+        &self,
+        id: RecordUuid,
+        req: &SetSensitiveRequest,
+    ) -> ApiCall<ContentDocumentMutationResponse> {
+        self.call(ApiRequest::put(format!("/api/content/records/{id}/sensitive")).json(req))
+    }
+
+    /// Move a record to the trash.
+    pub fn delete_record(
+        &self,
+        id: RecordUuid,
+        req: &DeleteRecordRequest,
+    ) -> ApiCall<DeleteRecordResponse> {
+        self.call(ApiRequest::post(format!("/api/content/records/{id}/delete")).json(req))
+    }
+
+    pub fn restore_version(
+        &self,
+        id: RecordUuid,
+        version: i32,
+        req: &VersionMutationRequest,
+    ) -> ApiCall<ContentDocumentMutationResponse> {
+        self.call(
+            ApiRequest::post(format!(
+                "/api/content/records/{id}/versions/{version}/restore"
+            ))
+            .json(req),
+        )
+    }
+
+    /// Move an earlier version to the trash.
+    pub fn delete_version(
+        &self,
+        id: RecordUuid,
+        version: i32,
+        req: &VersionMutationRequest,
+    ) -> ApiCall<DeleteRecordResponse> {
+        self.call(
+            ApiRequest::post(format!(
+                "/api/content/records/{id}/versions/{version}/delete"
+            ))
+            .json(req),
+        )
+    }
+
+    pub fn trash(&self) -> ApiCall<TrashResponse> {
+        self.call(ApiRequest::get("/api/trash"))
+    }
+
+    pub fn restore_from_trash(
+        &self,
+        id: RecordUuid,
+        req: &TrashItemRequest,
+    ) -> ApiCall<OkResponse> {
+        self.call(ApiRequest::post(format!("/api/trash/{id}/restore")).json(req))
+    }
+
+    /// Delete for good what is in the trash.
+    pub fn delete_now(&self, id: RecordUuid, req: &TrashItemRequest) -> ApiCall<OkResponse> {
+        self.call(ApiRequest::post(format!("/api/trash/{id}/delete-now")).json(req))
+    }
+
+    /// Questions of assistants that wait for an answer.
+    pub fn open_questions(&self) -> ApiCall<Vec<OpenQuestionView>> {
+        self.call(ApiRequest::get("/api/questions"))
+    }
+
+    pub fn question(&self, id: QuestionUuid) -> ApiCall<QuestionView> {
+        self.call(ApiRequest::get(format!("/api/questions/{id}")))
+    }
+
+    pub fn answer_question(
+        &self,
+        id: QuestionUuid,
+        req: &AnswerQuestionRequest,
+    ) -> ApiCall<AnswerQuestionResponse> {
+        self.call(ApiRequest::post(format!("/api/questions/{id}")).json(req))
+    }
+
     pub fn document(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         query: &DocumentDetailQuery,
     ) -> ApiCall<ContentDocumentDetailResponse> {
         self.call(ApiRequest::get(build_document_detail_path(id, query)))
@@ -289,7 +393,7 @@ impl ConsoleApi {
     /// if the server does not advance `next_body_offset`.
     pub async fn document_full(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         initial: Option<ContentDocumentDetailResponse>,
         include_archived: bool,
     ) -> Result<ContentDocumentDetailResponse, ApiClientError> {
@@ -318,7 +422,7 @@ impl ConsoleApi {
                 return Ok(full);
             }
 
-            let expected_version = full.version;
+            let expected_revision = full.revision;
             let mut stitched = full.body.clone();
             let mut next_offset = full.next_body_offset;
             let mut chunks = 1usize;
@@ -340,7 +444,7 @@ impl ConsoleApi {
                         },
                     )
                     .await?;
-                if page.version != expected_version {
+                if page.revision != expected_revision {
                     restarts += 1;
                     if restarts > MAX_VERSION_RESTARTS {
                         return Err(ApiClientError::version_conflict(
@@ -384,44 +488,44 @@ impl ConsoleApi {
 
     pub fn patch_document(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &UpdateContentDocumentRequest,
     ) -> ApiCall<ContentDocumentDetailResponse> {
-        self.call(ApiRequest::patch(format!("/api/content/documents/{id}")).json(req))
+        self.call(ApiRequest::patch(format!("/api/content/records/{id}")).json(req))
     }
 
     pub fn archive_document(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &ContentDocumentMutationRequest,
     ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/documents/{id}/archive")).json(req))
+        self.call(ApiRequest::post(format!("/api/content/records/{id}/archive")).json(req))
     }
 
     pub fn restore_document(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &ContentDocumentMutationRequest,
     ) -> ApiCall<ContentDocumentMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/documents/{id}/restore")).json(req))
+        self.call(ApiRequest::post(format!("/api/content/records/{id}/restore")).json(req))
     }
 
     pub fn bulk_archive_documents(
         &self,
         req: &ContentBulkArchiveRequest,
     ) -> ApiCall<ContentBulkArchiveResponse> {
-        self.call(ApiRequest::post("/api/content/documents/bulk-archive").json(req))
+        self.call(ApiRequest::post("/api/content/records/bulk-archive").json(req))
     }
 
-    pub fn document_versions(&self, id: DocumentUuid) -> ApiCall<ContentDocumentVersionsResponse> {
+    pub fn document_versions(&self, id: RecordUuid) -> ApiCall<ContentDocumentVersionsResponse> {
         self.call(ApiRequest::get(format!(
-            "/api/content/documents/{id}/versions"
+            "/api/content/records/{id}/versions"
         )))
     }
 
     pub fn document_version(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         version: i32,
         query: &VersionDetailQuery,
     ) -> ApiCall<ContentVersionDetailResponse> {
@@ -433,7 +537,7 @@ impl ConsoleApi {
     /// Load a complete historical version body across paginated chunks.
     pub async fn document_version_full(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         version: i32,
     ) -> Result<ContentVersionDetailResponse, ApiClientError> {
         let mut full = self
@@ -489,123 +593,95 @@ impl ConsoleApi {
 
     pub fn document_relations(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
     ) -> ApiCall<ContentDocumentRelationsResponse> {
         self.call(ApiRequest::get(format!(
-            "/api/content/documents/{id}/relations"
+            "/api/content/records/{id}/relations"
         )))
     }
 
     pub fn create_document_link(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &CreateDocumentLinkRequest,
     ) -> ApiCall<ContentDocumentLinkMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/documents/{id}/links")).json(req))
+        self.call(ApiRequest::post(format!("/api/content/records/{id}/links")).json(req))
     }
 
     pub fn delete_document_link(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &DeleteDocumentLinkRequest,
     ) -> ApiCall<DeleteDocumentLinkResponse> {
-        self.call(ApiRequest::delete(format!("/api/content/documents/{id}/links")).json(req))
+        self.call(ApiRequest::delete(format!("/api/content/records/{id}/links")).json(req))
     }
 
     pub fn move_document_space(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &MoveDocumentSpaceRequest,
     ) -> ApiCall<MoveDocumentSpaceResponse> {
-        self.call(ApiRequest::put(format!("/api/content/documents/{id}/space")).json(req))
+        self.call(ApiRequest::put(format!("/api/content/records/{id}/space")).json(req))
     }
 
     pub fn add_document_member(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &AddDocumentMemberRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/documents/{id}/members")).json(req))
+        self.call(ApiRequest::post(format!("/api/content/records/{id}/members")).json(req))
     }
 
     pub fn set_document_member_role(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         member: &Username,
         req: &SetRoleRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(member.as_str());
-        self.call(ApiRequest::put(format!("/api/content/documents/{id}/members/{seg}")).json(req))
+        self.call(ApiRequest::put(format!("/api/content/records/{id}/members/{seg}")).json(req))
     }
 
     pub fn remove_document_member(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         member: &Username,
         req: &OptionalReasonRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(member.as_str());
         self.call(
-            ApiRequest::delete(format!("/api/content/documents/{id}/members/{seg}")).json(req),
+            ApiRequest::delete(format!("/api/content/records/{id}/members/{seg}")).json(req),
         )
     }
 
     pub fn link_document_circle(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         req: &LinkDocumentCircleRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
-        self.call(ApiRequest::post(format!("/api/content/documents/{id}/circles")).json(req))
+        self.call(ApiRequest::post(format!("/api/content/records/{id}/circles")).json(req))
     }
 
     pub fn set_document_circle_access(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         circle: &CircleName,
         req: &SetCircleAccessRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(circle.as_str());
-        self.call(ApiRequest::put(format!("/api/content/documents/{id}/circles/{seg}")).json(req))
+        self.call(ApiRequest::put(format!("/api/content/records/{id}/circles/{seg}")).json(req))
     }
 
     pub fn unlink_document_circle(
         &self,
-        id: DocumentUuid,
+        id: RecordUuid,
         circle: &CircleName,
         req: &OptionalReasonRequest,
     ) -> ApiCall<DocumentAclMutationResponse> {
         let seg = encode_path_segment(circle.as_str());
         self.call(
-            ApiRequest::delete(format!("/api/content/documents/{id}/circles/{seg}")).json(req),
+            ApiRequest::delete(format!("/api/content/records/{id}/circles/{seg}")).json(req),
         )
-    }
-
-    pub fn put_document_secret(
-        &self,
-        id: DocumentUuid,
-        req: &PutSecretRequest,
-    ) -> ApiCall<PutSecretResponse> {
-        self.call(ApiRequest::put(format!("/api/content/documents/{id}/secret")).json(req))
-    }
-
-    pub fn reveal_document_secret(
-        &self,
-        id: DocumentUuid,
-        req: &SecretRevealRequest,
-    ) -> ApiCall<SecretRevealResponse> {
-        self.call(ApiRequest::post(format!("/api/content/documents/{id}/secret/reveal")).json(req))
-    }
-
-    pub fn document_secret_versions(&self, id: DocumentUuid) -> ApiCall<Vec<SecretVersionView>> {
-        self.call(ApiRequest::get(format!(
-            "/api/content/documents/{id}/secret/versions"
-        )))
-    }
-
-    pub fn document_secret_reads(&self, id: DocumentUuid) -> ApiCall<Vec<SecretReadView>> {
-        self.call(ApiRequest::get(format!(
-            "/api/content/documents/{id}/secret/reads"
-        )))
     }
 
     pub fn files(&self, query: &FilesQuery) -> ApiCall<FilesResponse> {
@@ -614,111 +690,49 @@ impl ConsoleApi {
 
     pub fn file_text_preview(
         &self,
-        file_id: FileUuid,
-        history_of: Option<FileUuid>,
+        file_id: RecordUuid,
+        version: Option<i32>,
     ) -> ApiCall<ContentFileTextResponse> {
         self.call(
-            ApiRequest::get(build_file_text_url(file_id, history_of)).route_group(RouteGroup::File),
+            ApiRequest::get(build_file_text_url(file_id, version)).route_group(RouteGroup::File),
         )
     }
 
-    pub fn file_versions(
-        &self,
-        file_id: FileUuid,
-        before: Option<i32>,
-    ) -> ApiCall<FileVersionsResponse> {
-        let path = match before {
-            Some(rev) => format!("/api/content/files/{file_id}/versions?before={rev}"),
-            None => format!("/api/content/files/{file_id}/versions"),
-        };
-        self.call(ApiRequest::get(path))
-    }
-
-    pub fn restore_file_version(
-        &self,
-        file_id: FileUuid,
-        source_file_id: FileUuid,
-    ) -> ApiCall<RestoreFileVersionResponse> {
-        self.call(ApiRequest::post(format!(
-            "/api/content/files/{file_id}/versions/{source_file_id}/restore"
-        )))
-    }
-
-    pub fn set_file_protection(&self, file_id: FileUuid, is_secret: bool) -> ApiCall<OkResponse> {
-        self.call(
-            ApiRequest::put(format!("/api/content/files/{file_id}/protection"))
-                .json(&FileProtectionRequest { is_secret }),
-        )
-    }
-
-    pub fn upload_document_file(
-        &self,
-        document_id: DocumentUuid,
-        file: &web_sys::File,
-    ) -> UploadCall<DocumentUpload> {
+    pub fn upload_file(&self, target: UploadTarget, file: &web_sys::File) -> UploadCall {
         UploadCall {
             client: self.clone(),
-            target: DocumentUpload {
-                document_id,
-                replace_file_id: None,
-            },
+            target,
             file: file.clone(),
             filename: None,
             description: None,
-            is_secret: false,
             signal: None,
         }
     }
 
-    pub fn upload_private_file(&self, file: &web_sys::File) -> UploadCall<PrivateUpload> {
-        UploadCall {
-            client: self.clone(),
-            target: PrivateUpload,
-            file: file.clone(),
-            filename: None,
-            description: None,
-            is_secret: false,
-            signal: None,
-        }
-    }
-
-    pub fn multipart_init(
-        &self,
-        document_id: DocumentUuid,
-        req: &MultipartInitRequest,
-    ) -> ApiCall<MultipartInitResponse> {
+    pub fn multipart_init(&self, req: &MultipartInitRequest) -> ApiCall<MultipartInitResponse> {
         self.call(
-            ApiRequest::post(format!(
-                "/api/content/documents/{document_id}/files/multipart/init"
-            ))
-            .json(req)
-            .route_group(RouteGroup::File),
+            ApiRequest::post("/api/content/files/multipart/init")
+                .json(req)
+                .route_group(RouteGroup::File),
         )
     }
 
-    pub fn multipart_status(
-        &self,
-        document_id: DocumentUuid,
-        upload_id: UploadUuid,
-    ) -> ApiCall<MultipartStatusResponse> {
+    pub fn multipart_status(&self, upload_id: UploadUuid) -> ApiCall<MultipartStatusResponse> {
         self.call(
-            ApiRequest::get(format!(
-                "/api/content/documents/{document_id}/files/multipart/{upload_id}/status"
-            ))
-            .route_group(RouteGroup::File),
+            ApiRequest::get(format!("/api/content/files/multipart/{upload_id}/status"))
+                .route_group(RouteGroup::File),
         )
     }
 
     pub fn multipart_part(
         &self,
-        document_id: DocumentUuid,
         upload_id: UploadUuid,
         part_number: u32,
         chunk: &Blob,
     ) -> ApiCall<MultipartPartResponse> {
         self.call(
             ApiRequest::put(format!(
-                "/api/content/documents/{document_id}/files/multipart/{upload_id}/parts/{part_number}"
+                "/api/content/files/multipart/{upload_id}/parts/{part_number}"
             ))
             .blob(chunk)
             .route_group(RouteGroup::File),
@@ -727,24 +741,20 @@ impl ConsoleApi {
 
     pub fn multipart_complete(
         &self,
-        document_id: DocumentUuid,
         upload_id: UploadUuid,
+        attach_to: Option<RecordUuid>,
     ) -> ApiCall<UploadedFileView> {
         self.call(
-            ApiRequest::post(format!(
-                "/api/content/documents/{document_id}/files/multipart/{upload_id}/complete"
-            ))
-            .route_group(RouteGroup::File)
-            .expect_uploaded_file(&[200, 201], Some(document_id)),
+            ApiRequest::post(format!("/api/content/files/multipart/{upload_id}/complete"))
+                .route_group(RouteGroup::File)
+                .expect_uploaded_file(&[200, 201], attach_to),
         )
     }
 
-    pub fn multipart_abort(&self, document_id: DocumentUuid, upload_id: UploadUuid) -> ApiCall<()> {
+    pub fn multipart_abort(&self, upload_id: UploadUuid) -> ApiCall<()> {
         self.call(
-            ApiRequest::delete_empty(format!(
-                "/api/content/documents/{document_id}/files/multipart/{upload_id}"
-            ))
-            .route_group(RouteGroup::File),
+            ApiRequest::delete_empty(format!("/api/content/files/multipart/{upload_id}"))
+                .route_group(RouteGroup::File),
         )
     }
 
@@ -879,12 +889,12 @@ impl ConsoleApi {
         self.call(ApiRequest::put("/api/agent-defaults").json(req))
     }
 
-    pub fn agent_documents(
+    pub fn agent_records(
         &self,
         agent_id: &AgentId,
-        query: &AgentDocumentsQuery,
-    ) -> ApiCall<AgentDocumentsView> {
-        self.call(ApiRequest::get(build_agent_documents_path(agent_id, query)))
+        query: &AgentRecordsQuery,
+    ) -> ApiCall<AgentRecordsView> {
+        self.call(ApiRequest::get(build_agent_records_path(agent_id, query)))
     }
 
     pub fn update_agent_access(
@@ -905,29 +915,56 @@ impl ConsoleApi {
     }
 
     pub fn inactive_agents(&self) -> ApiCall<Vec<InactiveAgentView>> {
-        self.call(ApiRequest::get("/api/secret-agents/inactive"))
+        self.call(ApiRequest::get("/api/agents/inactive"))
     }
 
     pub fn forget_agent(&self, agent_id: &AgentId) -> ApiCall<OkResponse> {
         let encoded = encode_path_segment(agent_id.as_str());
-        self.call(ApiRequest::post(format!(
-            "/api/secret-agents/{encoded}/forget"
+        self.call(ApiRequest::post(format!("/api/agents/{encoded}/forget")))
+    }
+
+    /// What the person allowed and denied an assistant.
+    pub fn agent_approvals(
+        &self,
+        agent_id: &AgentId,
+        query: AgentApprovalsQuery,
+    ) -> ApiCall<AgentApprovalsResponse> {
+        let encoded = encode_path_segment(agent_id.as_str());
+        let limit = query.limit.map(|n| format!("?limit={n}"));
+        self.call(ApiRequest::get(format!(
+            "/api/agents/{encoded}/approvals{}",
+            limit.unwrap_or_default()
         )))
     }
 
-    pub fn secret_approvals(
-        &self,
-        document_id: Option<DocumentUuid>,
-    ) -> ApiCall<Vec<SecretApprovalView>> {
-        self.call(ApiRequest::get(build_secret_approvals_path(document_id)))
+    pub fn end_all_approvals(&self, agent_id: &AgentId) -> ApiCall<EndedApprovalsResponse> {
+        let encoded = encode_path_segment(agent_id.as_str());
+        self.call(ApiRequest::delete(format!(
+            "/api/agents/{encoded}/approvals"
+        )))
     }
 
-    pub fn decide_secret_approval(
+    pub fn end_approval(
         &self,
-        id: ApprovalUuid,
-        req: &ApprovalDecisionRequest,
-    ) -> ApiCall<OkResponse> {
-        self.call(ApiRequest::post(format!("/api/secret-approvals/{id}")).json(req))
+        agent_id: &AgentId,
+        record: RecordUuid,
+    ) -> ApiCall<EndedApprovalsResponse> {
+        let encoded = encode_path_segment(agent_id.as_str());
+        self.call(ApiRequest::delete(format!(
+            "/api/agents/{encoded}/approvals/{record}"
+        )))
+    }
+
+    /// Remove a denial, so that the assistant may ask for the record again.
+    pub fn let_ask_again(
+        &self,
+        agent_id: &AgentId,
+        record: RecordUuid,
+    ) -> ApiCall<EndedApprovalsResponse> {
+        let encoded = encode_path_segment(agent_id.as_str());
+        self.call(ApiRequest::delete(format!(
+            "/api/agents/{encoded}/denials/{record}"
+        )))
     }
 
     // ========================================================================
@@ -1103,17 +1140,14 @@ pub fn encode_path_segment(segment: &str) -> String {
         .collect()
 }
 
-pub fn build_file_download_url(
-    file_id: FileUuid,
-    inline: bool,
-    history_of: Option<FileUuid>,
-) -> String {
+/// `version` names an earlier one. Without it, the current contents.
+pub fn build_file_download_url(file_id: RecordUuid, inline: bool, version: Option<i32>) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
     if inline {
         ser.append_pair("inline", "1");
     }
-    if let Some(root) = history_of {
-        ser.append_pair("history_of", &root.to_string());
+    if let Some(version) = version {
+        ser.append_pair("version", &version.to_string());
     }
     let qs = ser.finish();
     if qs.is_empty() {
@@ -1123,51 +1157,67 @@ pub fn build_file_download_url(
     }
 }
 
-pub fn build_file_text_url(file_id: FileUuid, history_of: Option<FileUuid>) -> String {
-    let mut ser = form_urlencoded::Serializer::new(String::new());
-    if let Some(root) = history_of {
-        ser.append_pair("history_of", &root.to_string());
-    }
-    let qs = ser.finish();
-    if qs.is_empty() {
-        format!("/api/content/files/{file_id}/text")
-    } else {
-        format!("/api/content/files/{file_id}/text?{qs}")
+pub fn build_file_text_url(file_id: RecordUuid, version: Option<i32>) -> String {
+    match version {
+        Some(version) => format!("/api/content/files/{file_id}/text?version={version}"),
+        None => format!("/api/content/files/{file_id}/text"),
     }
 }
 
-pub fn build_single_shot_upload_path(
-    document_id: Option<DocumentUuid>,
-    is_secret: bool,
-    replace_file_id: Option<FileUuid>,
-) -> String {
+pub fn build_single_shot_upload_path(target: &UploadTarget) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    if is_secret {
-        ser.append_pair("is_secret", "true");
-    }
-    if let Some(replace_id) = replace_file_id {
-        ser.append_pair("replace_file_id", &replace_id.to_string());
+    match target {
+        UploadTarget::New {
+            space,
+            prefix,
+            attach_to,
+            sensitive,
+        } => {
+            append_non_empty(
+                &mut ser,
+                &[
+                    ("space", space.as_ref().map(SpaceName::as_str)),
+                    ("prefix", prefix.as_ref().map(RecordPrefix::as_str)),
+                ],
+            );
+            if let Some(document) = attach_to {
+                ser.append_pair("attach_to", &document.to_string());
+            }
+            if *sensitive {
+                ser.append_pair("sensitive", "true");
+            }
+        }
+        UploadTarget::Replace { file_id, revision } => {
+            ser.append_pair("replace_file_id", &file_id.to_string());
+            ser.append_pair("expected_revision", &revision.to_string());
+        }
     }
     let qs = ser.finish();
-    let base = match document_id {
-        Some(id) => format!("/api/content/documents/{id}/files"),
-        None => "/api/content/files".to_string(),
-    };
     if qs.is_empty() {
-        base
+        "/api/content/files".to_string()
     } else {
-        format!("{base}?{qs}")
+        format!("/api/content/files?{qs}")
     }
 }
 
 pub fn build_documents_path(query: &DocumentsQuery) -> String {
+    append_listing_query("/api/content/documents", query)
+}
+
+pub fn build_search_path(query: &DocumentsQuery) -> String {
+    append_listing_query("/api/content/search", query)
+}
+
+fn append_listing_query(path: &str, query: &DocumentsQuery) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    let pairs: [(&str, Option<&str>); 7] = [
+    let pairs: [(&str, Option<&str>); 9] = [
         ("q", query.q.as_deref()),
+        ("kind", query.kind.map(RecordKind::as_str)),
         (
             "space",
             query.space.as_ref().map(myctx_types::SpaceName::as_str),
         ),
+        ("prefix", query.prefix.as_ref().map(RecordPrefix::as_str)),
         ("tag", query.tag.as_deref()),
         ("tags", query.tags.as_deref()),
         ("origin", query.origin.map(|o| o.as_str())),
@@ -1195,17 +1245,28 @@ pub fn build_documents_path(query: &DocumentsQuery) -> String {
     }
     let qs = ser.finish();
     if qs.is_empty() {
-        "/api/content/documents".to_string()
+        path.to_string()
     } else {
-        format!("/api/content/documents?{qs}")
+        format!("{path}?{qs}")
     }
 }
 
-pub fn build_document_detail_path(id: DocumentUuid, query: &DocumentDetailQuery) -> String {
+pub fn build_shared_records_path(query: &SharedRecordsQuery) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    if let Some(focus) = query.focus_file {
-        ser.append_pair("focus_file", &focus.to_string());
+    if let Some(with) = &query.with {
+        ser.append_pair("with", with.as_str());
     }
+    if let Some(limit) = query.limit {
+        ser.append_pair("limit", &limit.to_string());
+    }
+    if let Some(offset) = query.offset {
+        ser.append_pair("offset", &offset.to_string());
+    }
+    format!("/api/content/records?{}", ser.finish())
+}
+
+pub fn build_document_detail_path(id: RecordUuid, query: &DocumentDetailQuery) -> String {
+    let mut ser = form_urlencoded::Serializer::new(String::new());
     if let Some(offset) = query.body_offset {
         ser.append_pair("body_offset", &offset.to_string());
     }
@@ -1217,14 +1278,14 @@ pub fn build_document_detail_path(id: DocumentUuid, query: &DocumentDetailQuery)
     }
     let qs = ser.finish();
     if qs.is_empty() {
-        format!("/api/content/documents/{id}")
+        format!("/api/content/records/{id}")
     } else {
-        format!("/api/content/documents/{id}?{qs}")
+        format!("/api/content/records/{id}?{qs}")
     }
 }
 
 pub fn build_version_detail_path(
-    id: DocumentUuid,
+    id: RecordUuid,
     version: i32,
     query: &VersionDetailQuery,
 ) -> String {
@@ -1237,9 +1298,9 @@ pub fn build_version_detail_path(
     }
     let qs = ser.finish();
     if qs.is_empty() {
-        format!("/api/content/documents/{id}/versions/{version}")
+        format!("/api/content/records/{id}/versions/{version}")
     } else {
-        format!("/api/content/documents/{id}/versions/{version}?{qs}")
+        format!("/api/content/records/{id}/versions/{version}?{qs}")
     }
 }
 
@@ -1251,7 +1312,7 @@ pub fn build_circles_path(include_archived: bool) -> String {
     }
 }
 
-pub fn build_agent_documents_path(agent_id: &AgentId, query: &AgentDocumentsQuery) -> String {
+pub fn build_agent_records_path(agent_id: &AgentId, query: &AgentRecordsQuery) -> String {
     let encoded = encode_path_segment(agent_id.as_str());
     let mut ser = form_urlencoded::Serializer::new(String::new());
     ser.append_pair("q", &query.q);
@@ -1260,25 +1321,25 @@ pub fn build_agent_documents_path(agent_id: &AgentId, query: &AgentDocumentsQuer
     format!("/api/agents/{encoded}?{}", ser.finish())
 }
 
-pub fn build_secret_approvals_path(document_id: Option<DocumentUuid>) -> String {
-    match document_id {
-        Some(id) => format!("/api/secret-approvals?document_id={id}"),
-        None => "/api/secret-approvals".to_string(),
-    }
-}
-
 pub fn build_files_path(query: &FilesQuery) -> String {
     let mut ser = form_urlencoded::Serializer::new(String::new());
-    let pairs: [(&str, Option<&str>); 4] = [
+    let pairs: [(&str, Option<&str>); 5] = [
         ("q", query.q.as_deref()),
         ("kind", query.kind.map(|k| k.as_str())),
         (
             "space",
             query.space.as_ref().map(myctx_types::SpaceName::as_str),
         ),
+        ("prefix", query.prefix.as_ref().map(RecordPrefix::as_str)),
         ("before", query.before.as_deref()),
     ];
     append_non_empty(&mut ser, &pairs);
+    if let Some(attached) = query.attached {
+        ser.append_pair("attached", if attached { "1" } else { "0" });
+    }
+    if let Some(document) = query.document {
+        ser.append_pair("document", &document.to_string());
+    }
     if let Some(limit) = query.limit {
         ser.append_pair("limit", &limit.to_string());
     }
@@ -1302,6 +1363,8 @@ mod tests {
     fn query_builders_serialize_all_fields() -> anyhow::Result<()> {
         let docs = DocumentsQuery {
             q: Some("tax".to_string()),
+            kind: Some(RecordKind::File),
+            prefix: Some(RecordPrefix::try_new("taxes/2026")?),
             space: Some(SpaceName::try_new("family")?),
             tag: Some("2026".to_string()),
             tags: Some("a,b".to_string()),
@@ -1316,6 +1379,8 @@ mod tests {
         let path = build_documents_path(&docs);
         [
             "q=tax",
+            "kind=file",
+            "prefix=taxes%2F2026",
             "space=family",
             "tag=2026",
             "tags=a%2Cb",
@@ -1336,6 +1401,9 @@ mod tests {
             q: Some("invoice".to_string()),
             kind: Some(FileKind::Pdf),
             space: Some(SpaceName::try_new("home")?),
+            prefix: Some(RecordPrefix::try_new("house")?),
+            attached: Some(false),
+            document: None,
             before: Some("cursor-1".to_string()),
             limit: Some(25),
         };
@@ -1344,6 +1412,8 @@ mod tests {
             "q=invoice",
             "kind=pdf",
             "space=home",
+            "prefix=house",
+            "attached=0",
             "before=cursor-1",
             "limit=25",
         ]
@@ -1352,12 +1422,10 @@ mod tests {
             assert!(files_path.contains(key), "missing {key} in {files_path}");
         });
 
-        let doc_id = DocumentUuid::now_v7();
-        let file_id = FileUuid::now_v7();
+        let doc_id = RecordUuid::now_v7();
         let detail_path = build_document_detail_path(
             doc_id,
             &DocumentDetailQuery {
-                focus_file: Some(file_id),
                 body_offset: Some(50000),
                 max_body_chars: Some(50000),
                 include_archived: Some(true),
@@ -1366,36 +1434,47 @@ mod tests {
         assert!(detail_path.contains("body_offset=50000"));
         assert!(detail_path.contains("max_body_chars=50000"));
         assert!(detail_path.contains("include_archived=1"));
-        assert!(detail_path.contains(&format!("focus_file={file_id}")));
         Ok(())
     }
 
     #[test]
-    fn encodes_path_segments_and_file_urls() {
+    fn encodes_path_segments_and_file_urls() -> anyhow::Result<()> {
         assert_eq!(encode_path_segment("alice"), "alice");
         assert_eq!(encode_path_segment("a/b c?d"), "a%2Fb%20c%3Fd");
 
-        let file_id = FileUuid::now_v7();
-        let root_id = FileUuid::now_v7();
-        let doc_id = DocumentUuid::now_v7();
+        let file_id = RecordUuid::now_v7();
+        let doc_id = RecordUuid::now_v7();
         assert_eq!(
-            build_file_download_url(file_id, true, Some(root_id)),
-            format!("/api/content/files/{file_id}?inline=1&history_of={root_id}")
+            build_file_download_url(file_id, true, Some(2)),
+            format!("/api/content/files/{file_id}?inline=1&version=2")
         );
         assert_eq!(
-            build_single_shot_upload_path(Some(doc_id), true, Some(file_id)),
+            build_single_shot_upload_path(&UploadTarget::New {
+                space: Some(SpaceName::try_new("family")?),
+                prefix: Some(RecordPrefix::try_new("house/boiler")?),
+                attach_to: Some(doc_id),
+                sensitive: true,
+            }),
             format!(
-                "/api/content/documents/{doc_id}/files?is_secret=true&replace_file_id={file_id}"
+                "/api/content/files?space=family&prefix=house%2Fboiler&attach_to={doc_id}&sensitive=true"
             )
+        );
+        assert_eq!(
+            build_single_shot_upload_path(&UploadTarget::Replace {
+                file_id,
+                revision: 4,
+            }),
+            format!("/api/content/files?replace_file_id={file_id}&expected_revision=4")
         );
         assert_eq!(build_circles_path(false), "/api/circles");
         assert_eq!(build_circles_path(true), "/api/circles?include_archived=1");
+        Ok(())
     }
 
     #[test]
     fn console_api_builds_typed_calls_with_route_groups_and_effects() -> anyhow::Result<()> {
         let api = ConsoleApi::new("csrf-123");
-        let doc_id = DocumentUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
+        let doc_id = RecordUuid::from_non_nil(uuid::Uuid::from_u128(1))?;
         let upload_id = UploadUuid::from_non_nil(uuid::Uuid::from_u128(2))?;
 
         let circles_call = api.circles(true);
@@ -1419,23 +1498,23 @@ mod tests {
         assert_eq!(archive_call.request().group(), RouteGroup::Api);
         assert!(archive_call.request().requires_csrf());
 
-        let status_call = api.multipart_status(doc_id, upload_id);
+        let status_call = api.multipart_status(upload_id);
         assert_eq!(status_call.request().group(), RouteGroup::File);
         assert_eq!(status_call.request().effect_kind(), Effect::Read);
 
-        let complete_call = api.multipart_complete(doc_id, upload_id);
+        let complete_call = api.multipart_complete(upload_id, Some(doc_id));
         assert_eq!(complete_call.request().group(), RouteGroup::File);
         assert_eq!(complete_call.request().effect_kind(), Effect::Mutation);
 
-        let abort_call = api.multipart_abort(doc_id, upload_id);
+        let abort_call = api.multipart_abort(upload_id);
         assert_eq!(abort_call.request().method(), HttpMethod::Delete);
         assert_eq!(abort_call.request().group(), RouteGroup::File);
         assert!(abort_call.request().json_body().is_none());
 
         let agent_id = AgentId::try_new("0123456789abcdef".repeat(4))?;
-        let agent_docs_call = api.agent_documents(
+        let agent_docs_call = api.agent_records(
             &agent_id,
-            &AgentDocumentsQuery {
+            &AgentRecordsQuery {
                 q: "tax 2026".to_string(),
                 offset: 50,
                 edit: true,
@@ -1447,10 +1526,11 @@ mod tests {
         );
         assert_eq!(agent_docs_call.request().effect_kind(), Effect::Read);
 
-        let approval_call = api.secret_approvals(Some(doc_id));
+        let approval_call = api.end_approval(&agent_id, doc_id);
+        assert_eq!(approval_call.request().method(), HttpMethod::Delete);
         assert_eq!(
             approval_call.request().path(),
-            format!("/api/secret-approvals?document_id={doc_id}")
+            format!("/api/agents/{agent_id}/approvals/{doc_id}")
         );
 
         let unlink_call = api.unlink_auth_identity("id/abc");
@@ -1551,6 +1631,7 @@ mod tests {
                 uid: myctx_types::ImapUid::try_new(1)?,
                 uidvalidity: myctx_types::ImapUidValidity::try_new(2)?,
                 space: None,
+                prefix: None,
                 title: None,
                 tags: Vec::new(),
                 save_attachments: None,
@@ -1573,6 +1654,7 @@ mod tests {
             &EmailThreadImportPayload {
                 messages: Vec::new(),
                 space: None,
+                prefix: None,
                 title: None,
                 tags: Vec::new(),
                 save_attachments: None,
@@ -1632,6 +1714,7 @@ mod tests {
             &PaperlessImportPayload {
                 doc_id: pl_doc_id,
                 space: None,
+                prefix: None,
                 title: None,
                 tags: Vec::new(),
                 save_pdf: None,
@@ -1690,10 +1773,8 @@ mod tests {
         let mutation = api.archive_circle(&family, None);
         assert_eq!(mutation.effective_timeout(), Some(Duration::from_secs(50)));
 
-        let file_call = api.multipart_abort(
-            DocumentUuid::from_non_nil(uuid::Uuid::from_u128(1))?,
-            UploadUuid::from_non_nil(uuid::Uuid::from_u128(2))?,
-        );
+        let file_call =
+            api.multipart_abort(UploadUuid::from_non_nil(uuid::Uuid::from_u128(2))?);
         assert_eq!(
             file_call.effective_timeout(),
             Some(Duration::from_secs(300))

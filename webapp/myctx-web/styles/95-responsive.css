@@ -157,13 +157,6 @@
   .reader-edit-autogrow > textarea.reader-edit-textarea {
     min-height: 300px;
   }
-  .vault-v2-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 4px 8px;
-  }
-  .vault-v2-key { grid-column: 1 / -1; }
-  .vault-v2-val-cell { grid-column: 1; }
-  .vault-v2-row-actions { grid-column: 2; }
   .reader-inspector-drawer {
     width: 100%;
     max-width: 100%;

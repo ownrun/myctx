@@ -43,11 +43,9 @@ pub struct MetadataChange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionMetaSnapshot<'a> {
     pub title: &'a str,
-    pub space: &'a str,
     pub tags: &'a [String],
     pub starts_on: Option<&'a str>,
     pub ends_on: Option<&'a str>,
-    pub archived_at: Option<&'a str>,
 }
 
 fn split_lines(text: &str) -> Vec<&str> {
@@ -365,13 +363,6 @@ pub fn compute_metadata_changes(
             after: after.title.to_string(),
         });
     }
-    if before.space != after.space {
-        changes.push(MetadataChange {
-            field: "Space",
-            before: before.space.to_string(),
-            after: after.space.to_string(),
-        });
-    }
     let mut before_sorted: Vec<&str> = before.tags.iter().map(String::as_str).collect();
     let mut after_sorted: Vec<&str> = after.tags.iter().map(String::as_str).collect();
     before_sorted.sort_unstable();
@@ -405,23 +396,6 @@ pub fn compute_metadata_changes(
             field: "Ends",
             before: before.ends_on.unwrap_or("\u{2014}").to_string(),
             after: after.ends_on.unwrap_or("\u{2014}").to_string(),
-        });
-    }
-    if before.archived_at.is_some() != after.archived_at.is_some() {
-        changes.push(MetadataChange {
-            field: "Status",
-            before: if before.archived_at.is_some() {
-                "Archived"
-            } else {
-                "Active"
-            }
-            .to_string(),
-            after: if after.archived_at.is_some() {
-                "Archived"
-            } else {
-                "Active"
-            }
-            .to_string(),
         });
     }
     changes
@@ -461,27 +435,22 @@ mod tests {
         let changes = compute_metadata_changes(
             &VersionMetaSnapshot {
                 title: "Old",
-                space: "personal",
                 tags: &old_tags,
                 starts_on: None,
                 ends_on: None,
-                archived_at: None,
             },
             &VersionMetaSnapshot {
                 title: "New",
-                space: "family",
                 tags: &new_tags,
                 starts_on: None,
                 ends_on: None,
-                archived_at: None,
             },
         );
-        assert_eq!(changes.len(), 3);
+        assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].field, "Title");
-        assert_eq!(changes[1].field, "Space");
-        assert_eq!(changes[2].field, "Tags");
-        assert_eq!(changes[2].before, "#draft");
-        assert_eq!(changes[2].after, "#final");
+        assert_eq!(changes[1].field, "Tags");
+        assert_eq!(changes[1].before, "#draft");
+        assert_eq!(changes[1].after, "#final");
 
         // Reordered tags are not reported as a change.
         let reordered_a = vec!["b".to_string(), "a".to_string()];
@@ -489,19 +458,15 @@ mod tests {
         let no_change = compute_metadata_changes(
             &VersionMetaSnapshot {
                 title: "Same",
-                space: "personal",
                 tags: &reordered_a,
                 starts_on: None,
                 ends_on: None,
-                archived_at: None,
             },
             &VersionMetaSnapshot {
                 title: "Same",
-                space: "personal",
                 tags: &reordered_b,
                 starts_on: None,
                 ends_on: None,
-                archived_at: None,
             },
         );
         assert!(no_change.is_empty());
@@ -521,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn guards_per_document_max_lines_and_normalizes_status_and_dates() {
+    fn guards_per_document_max_lines_and_normalizes_dates() {
         let huge = (0..1501)
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
@@ -533,22 +498,18 @@ mod tests {
         let changes = compute_metadata_changes(
             &VersionMetaSnapshot {
                 title: "Doc",
-                space: "alice",
                 tags: &[],
                 starts_on: None,
                 ends_on: Some("2026-01-01"),
-                archived_at: None,
             },
             &VersionMetaSnapshot {
                 title: "Doc",
-                space: "alice",
                 tags: &["travel".to_string(), "id".to_string()],
                 starts_on: Some("2026-02-01"),
                 ends_on: None,
-                archived_at: Some("2026-03-01T00:00:00Z"),
             },
         );
-        assert_eq!(changes.len(), 4);
+        assert_eq!(changes.len(), 3);
         assert_eq!(changes[0].field, "Tags");
         assert_eq!(changes[0].before, "\u{2014}");
         assert_eq!(changes[0].after, "#travel #id");
@@ -558,9 +519,6 @@ mod tests {
         assert_eq!(changes[2].field, "Ends");
         assert_eq!(changes[2].before, "2026-01-01");
         assert_eq!(changes[2].after, "\u{2014}");
-        assert_eq!(changes[3].field, "Status");
-        assert_eq!(changes[3].before, "Active");
-        assert_eq!(changes[3].after, "Archived");
     }
 
     #[test]

@@ -15,6 +15,7 @@ fn sample_circle_named(
         description: "Shared household docs".to_string(),
         auto_co_own,
         my_role: AclRole::Owner,
+        file_count: 0,
         document_count: 3,
         members: members
             .iter()

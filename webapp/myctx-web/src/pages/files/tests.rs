@@ -16,22 +16,18 @@ fn caps(single_shot: bool, multipart: bool, max_blob_bytes: u64) -> UploadCapabi
 #[test]
 fn upload_capabilities_and_initial_target_mode_gate_correctly() {
     let both = caps(true, true, 10_000);
-    assert!(can_upload_any(true, &both));
-    assert!(!can_upload_any(false, &both));
-    assert_eq!(
-        initial_upload_target_mode(&both),
-        UploadTargetMode::PrivateDoc
-    );
+    assert!(can_upload_any(&both));
+    assert_eq!(initial_upload_target_mode(&both), UploadTargetMode::Alone);
 
     let multipart_only = caps(false, true, 10_000);
-    assert!(can_upload_any(true, &multipart_only));
+    assert!(can_upload_any(&multipart_only));
     assert_eq!(
         initial_upload_target_mode(&multipart_only),
-        UploadTargetMode::AttachToDoc
+        UploadTargetMode::Attach
     );
 
     let none = caps(false, false, 10_000);
-    assert!(!can_upload_any(true, &none));
+    assert!(!can_upload_any(&none));
 }
 
 #[test]
