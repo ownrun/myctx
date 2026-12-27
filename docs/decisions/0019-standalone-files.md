@@ -939,8 +939,8 @@ flowchart LR
 - The link is needed because the console does not know who runs the server.
 - Until this is done, everything else works. Someone who wants to make a record sensitive reads what is missing.
 - The same page tests the key again later, and replaces it.
-- `age` already runs in the browser: a small test made a key of this type there, and the `age` program opened
-  what was sealed for it.
+- `age` can be built for the browser. In a small test under Node, WebAssembly made a key of this type, and the
+  `age` program opened what was sealed for it. It was not tried in a browser yet.
 - A server that is taken over at that moment could send a page that steals the key. Whoever wants to exclude
   this makes the key with `age-keygen -pq` and gives the command only the public half.
 
