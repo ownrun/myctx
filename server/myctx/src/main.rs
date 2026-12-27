@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{ArgAction, ArgGroup, Args, Parser, Subcommand};
 use myctx::admin_cli::database::{
-    self, DatabaseUrlArg, RevertArgs, SearchLanguagesArgs, connect, connect_same_version,
-    resolve_owner_database_url,
+    self, DatabaseUrlArg, MigrateArgs, RevertArgs, SearchLanguagesArgs, connect,
+    connect_same_version, resolve_owner_database_url,
 };
 use myctx::admin_cli::embeddings::{EmbeddingsArgs, cmd_embeddings};
 use myctx::admin_cli::provision::{BootstrapArgs, cmd_bootstrap};
@@ -143,7 +143,10 @@ enum DbCommand {
     /// Never give the server the administrator or owner credentials.
     Bootstrap(BootstrapArgs),
     /// Apply all pending sqlx migrations (must run as DB owner `context`)
-    Migrate(DatabaseUrlArg),
+    ///
+    /// Take a backup first. The upgrade from a version with secret fields turns them into sensitive
+    /// documents and needs their key. Without it, nothing changes.
+    Migrate(MigrateArgs),
     /// Revert applied sqlx migrations (must run as DB owner `context`; requires --yes)
     Revert(RevertArgs),
     /// Print the SQL that an administrator runs to prepare an empty database
@@ -163,8 +166,11 @@ impl DbCommand {
                 print!("{}", myctx_database::SETUP_SQL);
                 Ok(())
             }
-            Self::Migrate(arg) => {
-                with_owner_pool(arg.database_url.as_deref(), database::cmd_migrate).await
+            Self::Migrate(args) => {
+                with_owner_pool(args.database.database_url.as_deref(), async |pool| {
+                    database::cmd_migrate(pool, &args.old_key).await
+                })
+                .await
             }
             Self::Status(arg) => {
                 with_owner_pool(arg.database_url.as_deref(), database::cmd_status).await

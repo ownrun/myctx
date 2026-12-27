@@ -132,7 +132,7 @@ async fn setup_sql_checks_before_it_changes_anything() -> Result<()> {
 async fn migrator_and_revert() -> Result<()> {
     exclusive(async |db| {
         let ctx_pool = connect(&db.owner_url).await?;
-        let error = cmd_migrate(&ctx_pool)
+        let error = cmd_migrate(&ctx_pool, &Default::default())
             .await
             .err()
             .context("loaded the rules without the roles")?;
@@ -146,7 +146,7 @@ async fn migrator_and_revert() -> Result<()> {
                 db.name
             )))
             .await?;
-        cmd_migrate(&ctx_pool).await?;
+        cmd_migrate(&ctx_pool, &Default::default()).await?;
         let languages: Vec<String> =
             sqlx::query_scalar("SELECT unnest(languages)::text FROM context.search_settings")
                 .fetch_all(&ctx_pool)
@@ -169,7 +169,7 @@ async fn migrator_and_revert() -> Result<()> {
                  COMMENT ON SCHEMA context IS 'other rules'",
             )
             .await?;
-        cmd_migrate(&ctx_pool).await?;
+        cmd_migrate(&ctx_pool, &Default::default()).await?;
         db.admin.execute("DROP ROLE myctx_vault").await?;
 
         // Search languages are an owner-set deployment setting; `--set` reindexes.
@@ -270,7 +270,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         owner
             .execute("CREATE VIEW public.report AS SELECT * FROM context.catalog")
             .await?;
-        let error = cmd_migrate(&owner)
+        let error = cmd_migrate(&owner, &Default::default())
             .await
             .err()
             .context("removed a view that something else uses")?;
@@ -281,7 +281,7 @@ async fn an_upgrade_replaces_all_rules_or_none() -> Result<()> {
         assert_eq!(policies(&owner).await?, expected + 1);
         owner.execute("DROP VIEW public.report").await?;
 
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         check_version(&owner).await?;
         assert_eq!(policies(&owner).await?, expected);
         let left: bool = sqlx::query_scalar(
@@ -348,7 +348,7 @@ async fn files_with_the_same_contents_share_them_after_an_upgrade() -> Result<()
                  FROM old JOIN context.documents d USING (title)",
             )
             .await?;
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
 
         type File = (String, String, Option<String>, Option<i64>, Option<String>, Option<Vec<u8>>);
         let files: Vec<File> = sqlx::query_as(
@@ -433,7 +433,7 @@ async fn missing_emails_and_mail_positions_have_no_value_after_an_upgrade() -> R
                              (SELECT string_agg(coalesce(uidvalidity::text, 'none') || '/'
                                 || coalesce(last_uid::text, 'none'), ',' ORDER BY folder)
                               FROM ingest.imap_cursors)";
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         let after: String = sqlx::query_scalar(values).fetch_one(&owner).await?;
         assert_eq!(after, "none,Alice@example.com 5/12,none/none");
         cmd_revert(&owner, &to_text).await?;
@@ -661,7 +661,7 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
         let before = "SELECT string_agg(to_jsonb(f)::text, E'\\n' ORDER BY f.id) FROM vault.files f";
         let old: String = sqlx::query_scalar(before).fetch_one(&owner).await?;
 
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         let files: Vec<String> = sqlx::query_scalar(
             "SELECT concat_ws(' ', right(v.id::text,1), right(r.id::text,1), v.version, v.title,
                       CASE WHEN r.sensitive THEN 'sensitive' END, coalesce(v.external_uri, v.size_bytes::text),
@@ -728,11 +728,11 @@ async fn embeddings_move_to_pgvector() -> Result<()> {
         };
         check("real[]").await?;
         db.admin.execute("CREATE EXTENSION vector").await?;
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         check("public.vector").await?;
         // The next version loads its rules on the converted tables.
         owner.execute(OTHER_RULES).await?;
-        cmd_migrate(&owner).await?;
+        cmd_migrate(&owner, &Default::default()).await?;
         check("public.vector").await?;
         owner.close().await;
         Ok(())
@@ -768,7 +768,7 @@ async fn an_installation_from_before_the_baseline_keeps_its_data() -> Result<()>
                 .bind(version)
                 .execute(&owner)
                 .await?;
-            let upgraded = cmd_migrate(&owner).await;
+            let upgraded = cmd_migrate(&owner, &Default::default()).await;
             if supported {
                 upgraded?;
                 check_version(&owner).await?;

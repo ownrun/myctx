@@ -206,11 +206,15 @@ impl RuntimeSecrets {
 }
 
 /// The key of former secret fields. Only `myctx db migrate` needs it, to keep the fields as documents.
-pub fn load_old_secrets_key() -> Result<Option<Zeroizing<[u8; 32]>>> {
+/// A file named on the command line counts before the environment.
+pub fn load_old_secrets_key(file: Option<&str>) -> Result<Option<Zeroizing<[u8; 32]>>> {
     let (key, _path) = load_optional_var_or_file_with(
         "MYCTX_SECRETS_KEY",
         "MYCTX_SECRETS_KEY_FILE",
-        &|name: &str| std::env::var(name).ok(),
+        &|name: &str| match (name, file) {
+            ("MYCTX_SECRETS_KEY_FILE", Some(file)) => Some(file.to_owned()),
+            _ => std::env::var(name).ok(),
+        },
         &|path: &str| fs::read_to_string(path),
     )?;
     key.map(|key| parse_32_byte_key(key.expose_secret()))

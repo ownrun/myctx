@@ -1277,7 +1277,7 @@ async fn administrator_never_runs_owner_code() -> Result<()> {
     exclusive(async |db| {
         db.admin.execute(myctx_database::SETUP_SQL).await?;
         let owner = myctx::admin_cli::database::connect(&db.owner_url).await?;
-        myctx::admin_cli::database::cmd_migrate(&owner).await?;
+        myctx::admin_cli::database::cmd_migrate(&owner, &Default::default()).await?;
         owner
             .execute(sqlx::AssertSqlSafe(format!(
                 "CREATE FUNCTION public.planted() RETURNS text LANGUAGE plpgsql

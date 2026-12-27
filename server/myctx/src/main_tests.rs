@@ -15,7 +15,10 @@ fn unified_cli_parses_all_server_users_and_ownership_subcommands() -> anyhow::Re
             "migrate",
             "--database-url",
             "postgres://context@localhost/context",
+            "--secrets-key-file",
+            "/run/secrets/secrets_key",
         ],
+        vec!["myctx", "db", "bootstrap", "--host", "db", "--secrets-key-file", "/run/secrets/secrets_key"],
         vec![
             "myctx",
             "status",

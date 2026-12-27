@@ -5,9 +5,36 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use myctx_blobs::test_helpers::TestTempDir;
 use myctx_blobs::{BlobStore as _, LocalPlaintextBlobStore};
-use myctx_database_tests::isolated;
+use myctx_database_tests::{begin_role_tx, isolated};
+use myctx_types::blob::BlobPutResult;
 use sqlx::{Executor as _, PgPool};
 use tokio::process::Command;
+use uuid::Uuid;
+
+/// Add a file on its own to the space of its owner, as the server does after an upload.
+pub async fn add_file(
+    admin: &PgPool,
+    owner: Uuid,
+    name: &str,
+    stored: &BlobPutResult,
+) -> Result<Uuid> {
+    let mut tx = begin_role_tx(admin, "myctx_user", owner).await?;
+    sqlx::query("SELECT context.add_blob($1, $2, $3)")
+        .bind(stored.sha256_hex.as_str())
+        .bind(stored.size_bytes as i64)
+        .bind(stored.blob_ref.to_uri())
+        .execute(&mut *tx)
+        .await?;
+    let id = sqlx::query_scalar(
+        "SELECT context.add_record('file', context.acting_user(), $1, p_mime => 'text/plain', p_checksum => $2)",
+    )
+    .bind(name)
+    .bind(stored.sha256_hex.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
 
 async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -20,16 +47,9 @@ async fn wait_for(what: &str, mut done: impl AsyncFnMut() -> Result<bool>) -> Re
     .with_context(|| format!("timed out waiting for {what}"))?
 }
 
-/// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
-async fn while_running(
-    dir: &Path,
-    database: &str,
-    args: &[&str],
-    ready: &str,
-    check: impl AsyncFnOnce(&Path) -> Result<()>,
-) -> Result<()> {
-    let log = dir.join("log");
-    let config = format!(
+/// The configuration of a server that keeps its files in the folder `blobs`.
+pub fn config(dir: &Path) -> String {
+    format!(
         r#"
 [server]
 bind_addr = "127.0.0.1:0"
@@ -42,10 +62,21 @@ client_id = "myctx-console"
 blob_dir = "{}"
 "#,
         dir.join("blobs").display()
-    );
+    )
+}
+
+/// Run a command until its log contains `ready`, check something, and stop it as a service manager would.
+pub async fn while_running(
+    dir: &Path,
+    database: &str,
+    args: &[&str],
+    ready: &str,
+    check: impl AsyncFnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let log = dir.join("log");
     let mut process = Command::new(env!("CARGO_BIN_EXE_myctx"))
         .env_clear()
-        .env("MYCTX_CONFIG_TOML", config)
+        .env("MYCTX_CONFIG_TOML", config(dir))
         .env("MYCTX_DB_URL", database)
         .current_dir(dir)
         .args(args)
@@ -199,29 +230,13 @@ async fn the_server_waits_for_the_migrated_database_only_if_asked() -> Result<()
 async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()> {
     isolated(async |db| {
         let url = db.prepare().await?;
-        db.create_user("alice").await?;
+        let alice = db.create_user("alice").await?;
         let dir = TestTempDir::new("cli-worker")?;
         let contents = "Spare poles";
         let stored = LocalPlaintextBlobStore::open(dir.join("blobs"))?
             .put(Box::pin(contents.as_bytes()), 1024)
             .await?;
-        sqlx::query(
-            "WITH document AS (
-               INSERT INTO context.records (space, title) VALUES ('alice', 'Packing list') RETURNING id
-             ), blob AS (
-               INSERT INTO context.blobs (sha256, size_bytes, uri)
-               VALUES ($1, octet_length($2), $3) RETURNING sha256
-             ), entry AS (
-               INSERT INTO vault.entries (document_id, kind) SELECT id, 'file' FROM document RETURNING id
-             )
-             INSERT INTO context.record_versions (entry_id, revision, filename, mime_type, checksum)
-             SELECT id, 1, 'poles.txt', 'text/plain', sha256 FROM entry, blob",
-        )
-        .bind(stored.sha256_hex.as_str())
-        .bind(contents)
-        .bind(stored.blob_ref.to_uri())
-        .execute(&db.admin)
-        .await?;
+        let file = add_file(&db.admin, alice, "poles.txt", &stored).await?;
 
         while_running(
             dir.path(),
@@ -243,8 +258,9 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
         // Someone removes the file while the worker reads it. Its text must not stay.
         db.admin.execute("DELETE FROM context.record_pages").await?;
         let mut removing = db.admin.begin().await?;
-        removing
-            .execute("UPDATE vault.entries SET archived_at = now()")
+        sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
+            .bind(file)
+            .execute(&mut *removing)
             .await?;
         while_running(
             dir.path(),
