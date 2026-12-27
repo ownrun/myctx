@@ -23,6 +23,7 @@ INSERT INTO allowed VALUES
   ('context.file_embedding_access(text)'),
   ('context.is_console()'),
   ('context.may_change(uuid)'),
+  ('context.may_open_circles()'),
   ('context.may_read(uuid)'),
   ('context.may_search_chunks(uuid)'),
   ('context.may_share(uuid)'),

@@ -37,6 +37,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 
+-- Who joins a circle can open all its documents and files, so an assistant needs the level Edit for both.
+CREATE FUNCTION context.may_open_circles() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant() OR EXISTS (
+    SELECT FROM context.agents g
+    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id', true)
+      AND g.documents_level = 'edit' AND g.files_level = 'edit'))
+$$;
+GRANT EXECUTE ON FUNCTION context.may_open_circles() TO myctx_user;
+
 -- context.circles
 GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
 CREATE POLICY rls_circles_insert ON context.circles FOR INSERT
@@ -46,10 +56,10 @@ WITH CHECK (context.has_scope('context:write'));
 CREATE POLICY rls_circles_scope_select ON context.circles AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('context:read'));
 -- Archiving, restoring and auto_co_own change who can open the records of the circle,
--- so updating a circle needs sharing:write. A limited agent never has that scope.
+-- so updating a circle needs the same right as an invitation. A limited agent never has sharing:write.
 CREATE POLICY rls_circles_scope_update ON context.circles AS RESTRICTIVE FOR UPDATE
-USING (context.has_scope('sharing:write'))
-WITH CHECK (context.has_scope('sharing:write'));
+USING (context.may_open_circles())
+WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circles_select ON context.circles FOR SELECT
 USING (context.my_circle_member_exists(name) OR NOT acl_ready AND created_by = context.acting_user_id());
 CREATE POLICY rls_circles_update ON context.circles FOR UPDATE
@@ -70,12 +80,12 @@ WITH CHECK (context.my_circle_access(circle) = 3);
 CREATE POLICY rls_circle_members_scope_delete ON context.circle_members AS RESTRICTIVE FOR DELETE
 USING (context.has_scope('sharing:write'));
 CREATE POLICY rls_circle_members_scope_insert ON context.circle_members AS RESTRICTIVE FOR INSERT
-WITH CHECK (context.has_scope('sharing:write'));
+WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circle_members_scope_select ON context.circle_members AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('context:read'));
 CREATE POLICY rls_circle_members_scope_update ON context.circle_members AS RESTRICTIVE FOR UPDATE
-USING (context.has_scope('sharing:write'))
-WITH CHECK (context.has_scope('sharing:write'));
+USING (context.may_open_circles())
+WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circle_members_select ON context.circle_members FOR SELECT
 USING (context.my_circle_member_exists(circle));
 CREATE POLICY rls_circle_members_update ON context.circle_members FOR UPDATE
