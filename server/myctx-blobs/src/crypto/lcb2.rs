@@ -663,7 +663,7 @@ pub fn decrypt_lcb2_bytes(
         && !footer.matches_sha256_hex(exp_sha)
     {
         anyhow::bail!(
-            "LCB2 footer plaintext_sha256 does not match expected vault.file_versions checksum"
+            "LCB2 footer plaintext_sha256 does not match expected context.record_versions checksum"
         );
     }
 

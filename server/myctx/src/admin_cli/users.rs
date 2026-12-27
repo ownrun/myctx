@@ -489,7 +489,7 @@ pub async fn add_user(pool: &PgPool, args: &UsersAddArgs) -> Result<UserId> {
 
         sqlx::query(
             "INSERT INTO context.audit_log (
-               table_name, action, document_id, document_version, space,
+               table_name, action, record_id, revision, space,
                actor_app, change_reason, changed_fields, old_data, new_data
              )
              VALUES (
@@ -542,7 +542,7 @@ pub async fn update_user(pool: &PgPool, args: &UsersUpdateArgs) -> Result<()> {
     let final_username = new_username.as_deref().unwrap_or(&target.username);
     let new_display = display_name.unwrap_or(target.display_name);
 
-    // Updating `username` fires `trg_users_after_rename_space_sync` to sync personal `context.documents.space`.
+    // Updating `username` fires `trg_users_after_rename_space_sync` to sync personal `context.records.space`.
     sqlx::query(
         "UPDATE context.users
          SET username = $2, display_name = $3
@@ -601,7 +601,7 @@ pub async fn disable_user(pool: &PgPool, raw_user: &str) -> Result<u64> {
         let expires_at: Timestamp = inv.timestamp("expires_at");
         sqlx::query(
             "INSERT INTO context.audit_log (
-               table_name, action, document_id, document_version, space,
+               table_name, action, record_id, revision, space,
                actor_app, change_reason, changed_fields, old_data, new_data
              )
              VALUES (
@@ -665,7 +665,6 @@ struct SrcCircleMembership {
 struct SrcDocumentMembership {
     document_id: Uuid,
     role: String,
-    from_version: i32,
     added_at: Timestamp,
 }
 
@@ -675,7 +674,7 @@ struct MergeMembershipPlan {
     dst_circle_roles: HashMap<String, (String, Timestamp)>,
     circle_role_upgrades: Vec<RoleUpgrade>,
     src_documents: Vec<SrcDocumentMembership>,
-    dst_document_roles: HashMap<Uuid, (String, i32, Timestamp)>,
+    dst_document_roles: HashMap<Uuid, (String, Timestamp)>,
     document_role_upgrades: Vec<RoleUpgrade>,
     identities_count: i64,
     active_web_sessions_count: i64,
@@ -771,8 +770,8 @@ async fn preflight_merge_collisions(
     if personal_documents_policy == MergePersonalDocumentsPolicy::Move {
         let collisions: Vec<String> = sqlx::query_scalar(
             "SELECT s.external_key
-             FROM context.documents s
-             JOIN context.documents d
+             FROM context.records s
+             JOIN context.records d
                ON d.space = $2
               AND d.external_key = s.external_key
               AND d.archived_at IS NULL
@@ -854,13 +853,13 @@ async fn load_merge_membership_plan(
     let personal_documents_affected: i64 = if personal_documents_policy
         == MergePersonalDocumentsPolicy::Move
     {
-        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.documents WHERE space = $1")
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM context.records WHERE space = $1")
             .bind(&src.username)
             .fetch_one(&mut **tx)
             .await?
     } else {
         sqlx::query_scalar(
-            "SELECT COUNT(*)::bigint FROM context.documents WHERE space = $1 AND archived_at IS NULL",
+            "SELECT COUNT(*)::bigint FROM context.records WHERE space = $1 AND archived_at IS NULL",
         )
         .bind(&src.username)
         .fetch_one(&mut **tx)
@@ -916,26 +915,25 @@ async fn load_merge_membership_plan(
         });
 
     let src_documents: Vec<SrcDocumentMembership> = sqlx::query(
-        "SELECT document_id, role, from_version, added_at
-         FROM context.document_members
+        "SELECT record_id, role, added_at
+         FROM context.record_members
          WHERE user_id = $1
-         ORDER BY document_id ASC",
+         ORDER BY record_id ASC",
     )
     .bind(src.id.as_uuid())
     .fetch_all(&mut **tx)
     .await?
     .into_iter()
     .map(|r| SrcDocumentMembership {
-        document_id: r.get("document_id"),
+        document_id: r.get("record_id"),
         role: r.get("role"),
-        from_version: r.get("from_version"),
         added_at: r.timestamp("added_at"),
     })
     .collect();
 
-    let dst_document_roles: HashMap<Uuid, (String, i32, Timestamp)> = sqlx::query(
-        "SELECT document_id, role, from_version, added_at
-         FROM context.document_members
+    let dst_document_roles: HashMap<Uuid, (String, Timestamp)> = sqlx::query(
+        "SELECT record_id, role, added_at
+         FROM context.record_members
          WHERE user_id = $1",
     )
     .bind(dst.id.as_uuid())
@@ -944,12 +942,8 @@ async fn load_merge_membership_plan(
     .into_iter()
     .map(|r| {
         (
-            r.get("document_id"),
-            (
-                r.get("role"),
-                r.get("from_version"),
-                r.timestamp("added_at"),
-            ),
+            r.get("record_id"),
+            (r.get("role"), r.timestamp("added_at")),
         )
     })
     .collect();
@@ -958,7 +952,7 @@ async fn load_merge_membership_plan(
     src_documents
         .iter()
         .for_each(|m| match dst_document_roles.get(&m.document_id) {
-            Some((d_role, _, _)) if role_rank(&m.role) > role_rank(d_role) => {
+            Some((d_role, _)) if role_rank(&m.role) > role_rank(d_role) => {
                 document_role_upgrades.push(RoleUpgrade {
                     target: m.document_id.to_string(),
                     previous_role: Some(d_role.clone()),
@@ -1025,13 +1019,13 @@ async fn reconcile_merge_memberships(
     dst: &ResolvedUser,
     plan: &MergeMembershipPlan,
 ) -> Result<()> {
-    // Temporarily disable only the runtime before-write ACL guards on document_members and
+    // Temporarily disable only the runtime before-write ACL guards on record_members and
     // circle_members inside this atomic owner transaction (keeping audit triggers and
     // `trg_circle_members_after_delete_detach` active) so owner merge works for disabled
     // source accounts. `version_history_start` would replace the copied `added_at` / `joined_at`
     // with the current time and hide older versions.
     sqlx::query(
-        "ALTER TABLE context.document_members DISABLE TRIGGER trg_document_members_before_write,
+        "ALTER TABLE context.record_members DISABLE TRIGGER trg_record_members_before_write,
                                              DISABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
@@ -1043,44 +1037,42 @@ async fn reconcile_merge_memberships(
     .execute(&mut **tx)
     .await?;
 
-    // Reconcile `context.document_members` FIRST (ensuring dst already owns all src-owned documents
+    // Reconcile `context.record_members` FIRST (ensuring dst already owns all src-owned documents
     // before we touch `circle_members`, preventing `trg_circle_members_after_delete_detach`!).
     for m in &plan.src_documents {
-        if let Some((d_role, d_fv, d_added)) = plan.dst_document_roles.get(&m.document_id) {
+        if let Some((d_role, d_added)) = plan.dst_document_roles.get(&m.document_id) {
             let best_role = if role_rank(&m.role) > role_rank(d_role) {
                 m.role.as_str()
             } else {
                 d_role.as_str()
             };
             sqlx::query(
-                "UPDATE context.document_members
-                 SET role = $3, from_version = $4, added_at = $5
-                 WHERE document_id = $1 AND user_id = $2",
+                "UPDATE context.record_members
+                 SET role = $3, added_at = $4
+                 WHERE record_id = $1 AND user_id = $2",
             )
             .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(best_role)
-            .bind(m.from_version.min(*d_fv))
             .bind(m.added_at.min(*d_added).to_sqlx())
             .execute(&mut **tx)
             .await?;
         } else {
             sqlx::query(
-                "INSERT INTO context.document_members
-                   (document_id, user_id, role, from_version, added_at)
-                 VALUES ($1, $2, $3, $4, $5)",
+                "INSERT INTO context.record_members
+                   (record_id, user_id, role, added_at)
+                 VALUES ($1, $2, $3, $4)",
             )
             .bind(m.document_id)
             .bind(dst.id.as_uuid())
             .bind(&m.role)
-            .bind(m.from_version)
             .bind(m.added_at.to_sqlx())
             .execute(&mut **tx)
             .await?;
         }
     }
 
-    // Reconcile `context.circle_members`, then remove `src` from circle_members & document_members.
+    // Reconcile `context.circle_members`, then remove `src` from circle_members & record_members.
     for m in &plan.src_circles {
         if let Some((d_role, d_joined)) = plan.dst_circle_roles.get(&m.circle) {
             let best_role = if role_rank(&m.role) > role_rank(d_role) {
@@ -1117,7 +1109,7 @@ async fn reconcile_merge_memberships(
         .bind(src.id.as_uuid())
         .execute(&mut **tx)
         .await?;
-    sqlx::query("DELETE FROM context.document_members WHERE user_id = $1")
+    sqlx::query("DELETE FROM context.record_members WHERE user_id = $1")
         .bind(src.id.as_uuid())
         .execute(&mut **tx)
         .await?;
@@ -1129,7 +1121,7 @@ async fn reconcile_merge_memberships(
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "ALTER TABLE context.document_members ENABLE TRIGGER trg_document_members_before_write,
+        "ALTER TABLE context.record_members ENABLE TRIGGER trg_record_members_before_write,
                                              ENABLE TRIGGER version_history_start",
     )
     .execute(&mut **tx)
@@ -1152,8 +1144,8 @@ async fn hand_over_document_keys(
     // One person has one key per document. Drop a key of `dst` that has ended, or that ends when the
     // document moves, if `src` has a working one.
     sqlx::query(
-        "DELETE FROM context.document_keys k USING context.document_keys s
-         WHERE k.user_id = $2 AND s.user_id = $1 AND s.document_id = k.document_id AND s.current
+        "DELETE FROM context.record_keys k USING context.record_keys s
+         WHERE k.user_id = $2 AND s.user_id = $1 AND s.record_id = k.record_id AND s.current
            AND (NOT k.current OR (k.space = $3 AND k.space <> $4))",
     )
     .bind(src.id.as_uuid())
@@ -1164,12 +1156,12 @@ async fn hand_over_document_keys(
     .await?;
     // An archived document of `dst` gives the key up, as it would on the next save.
     sqlx::query(
-        "UPDATE context.document_keys k SET current = false
-         FROM context.documents d
-         WHERE d.id = k.document_id AND d.archived_at IS NOT NULL AND k.user_id = $2 AND k.current
+        "UPDATE context.record_keys k SET current = false
+         FROM context.records d
+         WHERE d.id = k.record_id AND d.archived_at IS NOT NULL AND k.user_id = $2 AND k.current
            AND EXISTS (
-             SELECT FROM context.document_keys s
-             JOIN context.documents sd ON sd.id = s.document_id AND sd.archived_at IS NULL
+             SELECT FROM context.record_keys s
+             JOIN context.records sd ON sd.id = s.record_id AND sd.archived_at IS NULL
              WHERE s.user_id = $1 AND s.current AND s.key = k.key
                AND CASE WHEN s.space = $3 THEN $4 ELSE s.space END = k.space)",
     )
@@ -1180,9 +1172,9 @@ async fn hand_over_document_keys(
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "INSERT INTO context.document_keys (document_id, user_id, space, key, current)
-         SELECT k.document_id, $2, CASE WHEN k.space = $3 THEN $4 ELSE k.space END, k.key, k.current
-         FROM context.document_keys k JOIN context.documents d ON d.id = k.document_id
+        "INSERT INTO context.record_keys (record_id, user_id, space, key, current)
+         SELECT k.record_id, $2, CASE WHEN k.space = $3 THEN $4 ELSE k.space END, k.key, k.current
+         FROM context.record_keys k JOIN context.records d ON d.id = k.record_id
          WHERE k.user_id = $1
          -- The first row wins if `src` used a key in both personal spaces.
          ORDER BY d.archived_at IS NOT NULL
@@ -1194,7 +1186,7 @@ async fn hand_over_document_keys(
     .bind(personal_space)
     .execute(&mut **tx)
     .await?;
-    sqlx::query("DELETE FROM context.document_keys WHERE user_id = $1")
+    sqlx::query("DELETE FROM context.record_keys WHERE user_id = $1")
         .bind(src.id.as_uuid())
         .execute(&mut **tx)
         .await?;
@@ -1214,7 +1206,7 @@ async fn apply_merge_documents_sources_and_identities(
     // Move or archive `src`'s personal-space documents.
     match personal_documents_policy {
         MergePersonalDocumentsPolicy::Move => {
-            sqlx::query("UPDATE context.documents SET space = $2 WHERE space = $1")
+            sqlx::query("UPDATE context.records SET space = $2 WHERE space = $1")
                 .bind(&src.username)
                 .bind(&dst.username)
                 .execute(&mut **tx)
@@ -1222,7 +1214,7 @@ async fn apply_merge_documents_sources_and_identities(
         }
         MergePersonalDocumentsPolicy::Archive => {
             sqlx::query(
-                "UPDATE context.documents
+                "UPDATE context.records
                  SET archived_at = COALESCE(archived_at, now())
                  WHERE space = $1 AND archived_at IS NULL",
             )
@@ -1325,7 +1317,7 @@ async fn retire_merged_source_user_and_audit(
     // Record explicit merge audit event (preserving all historical audit_log rows intact).
     sqlx::query(
         "INSERT INTO context.audit_log (
-           table_name, action, document_id, document_version, space,
+           table_name, action, record_id, revision, space,
            actor_app, change_reason, changed_fields, old_data, new_data
          )
          VALUES (
@@ -1509,8 +1501,8 @@ pub async fn ownership_orphans(pool: &PgPool) -> Result<OrphansReport> {
                AND u.enabled = TRUE
                AND EXISTS (SELECT 1 FROM mcp.user_identities ui WHERE ui.user_id = u.id)
            )::bigint AS reachable_owners
-         FROM context.documents i
-         LEFT JOIN context.document_members im ON im.document_id = i.id
+         FROM context.records i
+         LEFT JOIN context.record_members im ON im.record_id = i.id
          LEFT JOIN context.users u ON u.id = im.user_id
          WHERE i.archived_at IS NULL
          GROUP BY i.id, i.space, i.title
@@ -1555,7 +1547,7 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
 
     let personal_documents = sqlx::query(
         "SELECT id, space, title, archived_at IS NOT NULL AS archived
-         FROM context.documents
+         FROM context.records
          WHERE space = $1
          ORDER BY updated_at DESC, id ASC",
     )
@@ -1584,8 +1576,8 @@ pub async fn ownership_inspect(pool: &PgPool, raw_user: &str) -> Result<Ownershi
 
     let owned_shared_documents = sqlx::query(
         "SELECT i.id, i.space, i.title, i.archived_at IS NOT NULL AS archived
-         FROM context.document_members im
-         JOIN context.documents i ON i.id = im.document_id
+         FROM context.record_members im
+         JOIN context.records i ON i.id = im.record_id
          WHERE im.user_id = $1 AND im.role = 'owner' AND i.space <> $2
          ORDER BY i.space ASC, i.id ASC",
     )
@@ -1705,7 +1697,7 @@ pub async fn ownership_transfer_document(
 
     let document_row = sqlx::query(
         "SELECT archived_at IS NULL AS active
-         FROM context.documents
+         FROM context.records
          WHERE id = $1
          FOR UPDATE",
     )
@@ -1735,7 +1727,7 @@ pub async fn ownership_transfer_document(
     }
 
     let previous_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM context.document_members WHERE document_id = $1 AND user_id = $2",
+        "SELECT role FROM context.record_members WHERE record_id = $1 AND user_id = $2",
     )
     .bind(args.document_id)
     .bind(target.id.as_uuid())
@@ -1756,13 +1748,12 @@ pub async fn ownership_transfer_document(
     }
 
     if previous_role.as_deref() != Some("owner") {
-        // `trg_document_members_before_write` preserves original version bounds on updates,
-        // and `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
+        // `trg_audit_acl()` automatically records the exact INSERT or UPDATE in `context.audit_log`.
         sqlx::query(
-            "INSERT INTO context.document_members
-               (document_id, user_id, role, from_version)
-             VALUES ($1, $2, 'owner', 1)
-             ON CONFLICT (document_id, user_id)
+            "INSERT INTO context.record_members
+               (record_id, user_id, role)
+             VALUES ($1, $2, 'owner')
+             ON CONFLICT (record_id, user_id)
              DO UPDATE SET role = 'owner'",
         )
         .bind(args.document_id)

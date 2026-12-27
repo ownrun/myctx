@@ -69,9 +69,9 @@ async fn cli_lifecycle() -> Result<()> {
 
         // The rules are still the ones of this version, but someone changed a right by hand.
         db.admin
-            .execute("GRANT DELETE ON context.documents TO myctx_user")
+            .execute("GRANT DELETE ON context.records TO myctx_user")
             .await?;
-        check_failure("on context.documents instead of")?;
+        check_failure("on context.records instead of")?;
         run(&["db", "migrate"])?;
         run(&["db", "check"])?;
 

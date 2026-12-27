@@ -27,8 +27,8 @@ use myctx_files::{
     run_keys_rotate_gen_reencrypt_encrypted, run_migrate_blobs,
 };
 use myctx_test_support::fixtures::{
-    TEST_OIDC_ISSUER, TestServer, VaultBlob, default_test_runtime_secrets, encryption_toml_block,
-    insert_vault_file_owner, sha256_hex,
+    StoredBlob, TEST_OIDC_ISSUER, TestServer, attach_stored_file, default_test_runtime_secrets,
+    encryption_toml_block, sha256_hex,
 };
 use myctx_types::{BlobRef, StoreId, StoreName};
 use secrecy::SecretString;
@@ -346,7 +346,7 @@ async fn setup_local_encrypted_e2e(env: &TestServer) -> Result<Box<LocalEncrypte
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT INTO context.documents (id, space, title, body, tags)
+            "INSERT INTO context.records (id, space, title, body, tags)
              VALUES ($1, 'alice', 'Local Enc E2E Document', 'body', ARRAY['test'])",
         )
         .bind(document_id)
@@ -393,30 +393,30 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         .put_with_gen(Box::pin(Cursor::new(pt2)), 1024 * 1024, 1)
         .await?;
     // The second one is from a version that did not record the size.
-    sqlx::query("INSERT INTO vault.blobs (sha256, uri) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO context.blobs (sha256, uri) VALUES ($1, $2)")
         .bind(put2.sha256_hex.as_str())
         .bind(put2.blob_ref.to_uri())
         .execute(&ctx.context_pool)
         .await?;
     let f_g1_active = Uuid::now_v7();
     let f_g1_arch = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         f_g1_active,
         ctx.document_id,
         "g1-active.pdf",
         "application/pdf",
-        VaultBlob::from(&put1),
+        StoredBlob::from(&put1),
         false,
     )
     .await?;
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         f_g1_arch,
         ctx.document_id,
         "g1-archived.pdf",
         "application/pdf",
-        VaultBlob::from(&put2),
+        StoredBlob::from(&put2),
         true,
     )
     .await?;
@@ -443,7 +443,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
         .await?;
     let moved_uri = moved.blob_ref.to_uri();
     let mut tx = ctx.context_pool.begin().await?;
-    sqlx::query("UPDATE vault.blobs SET uri = $1 WHERE sha256 = $2")
+    sqlx::query("UPDATE context.blobs SET uri = $1 WHERE sha256 = $2")
         .bind(&moved_uri)
         .bind(moved.sha256_hex.as_str())
         .execute(&mut *tx)
@@ -471,7 +471,7 @@ async fn phase_seed_rotate_and_verify_gen2(ctx: &LocalEncryptedE2eCtx) -> Result
     assert_eq!(rot.reencrypted, 1);
     assert_eq!(rot.failed, 0);
     let uri_after: String =
-        sqlx::query_scalar("SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
+        sqlx::query_scalar("SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1")
             .bind(f_g1_active)
             .fetch_one(&ctx.context_pool)
             .await?;
@@ -518,13 +518,13 @@ async fn phase_migrate_local_to_enc_and_recover(
         .put(Box::pin(Cursor::new(pt_cas.clone())), 1024 * 1024)
         .await?;
     let f_cas = Uuid::now_v7();
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         f_cas,
         ctx.document_id,
         "legacy-local.pdf",
         "application/pdf",
-        VaultBlob::from(&cas_put),
+        StoredBlob::from(&cas_put),
         false,
     )
     .await?;
@@ -547,8 +547,8 @@ async fn phase_migrate_local_to_enc_and_recover(
     assert!(mig_l2e.verified);
 
     let (migrated_uri, kept_sha): (String, String) = sqlx::query_as(
-        "SELECT b.uri, f.checksum FROM vault.file_versions f
-             JOIN vault.blobs b ON b.sha256 = f.checksum WHERE f.id = $1",
+        "SELECT b.uri, f.checksum FROM context.record_versions f
+             JOIN context.blobs b ON b.sha256 = f.checksum WHERE f.id = $1",
     )
     .bind(f_cas)
     .fetch_one(&ctx.context_pool)
@@ -758,7 +758,7 @@ async fn check_attachment(
     expected: &[u8],
 ) -> Result<()> {
     let uri: String = sqlx::query_scalar(
-        "SELECT b.uri FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
+        "SELECT b.uri FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
          JOIN vault.entries e ON e.id = f.entry_id WHERE f.id = $1 AND e.document_id = $2",
     )
     .bind(file)
@@ -840,23 +840,23 @@ async fn phase_identity_free_gc_local_enc(
         .local_enc_store
         .put(Box::pin(Cursor::new(pt_keep_arch)), 1024 * 1024)
         .await?;
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         Uuid::now_v7(),
         ctx.document_id,
         "keep-active.pdf",
         "application/pdf",
-        VaultBlob::from(&put_keep_active),
+        StoredBlob::from(&put_keep_active),
         false,
     )
     .await?;
-    insert_vault_file_owner(
+    attach_stored_file(
         &ctx.context_pool,
         Uuid::now_v7(),
         ctx.document_id,
         "keep-archived.pdf",
         "application/pdf",
-        VaultBlob::from(&put_keep_arch),
+        StoredBlob::from(&put_keep_arch),
         true,
     )
     .await?;

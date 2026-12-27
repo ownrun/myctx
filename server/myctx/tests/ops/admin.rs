@@ -146,21 +146,21 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
 
     let src_document_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents (space, title, body, external_key)
+        "INSERT INTO context.records (space, title, body, external_key)
          VALUES ('dave_old', 'Src Note', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     let shared_document_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents (space, title, body)
+        "INSERT INTO context.records (space, title, body)
          VALUES ('shared_circle', 'Circle Doc', 'body')
          RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO context.document_members (document_id, user_id, role, from_version, added_by)
+        "INSERT INTO context.record_members (record_id, user_id, role, from_version, added_by)
          VALUES ($1, $2, 'read', 2, context.resolve_user_id('dave_old'))",
     )
     .bind(shared_document_id)
@@ -169,7 +169,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
 
     let dst_dup_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.documents (space, title, body, external_key)
+        "INSERT INTO context.records (space, title, body, external_key)
          VALUES ('dave', 'Dst Dup', 'body', 'email:' || repeat('0123456789abcdef', 2) || ':1')
          RETURNING id",
     )
@@ -178,7 +178,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     // Both use the key `plan` in their own space, and only `dave_old` uses `taxes`.
     let seed_keys = |document: Uuid, user: UserId, space: &'static str, key: &'static str| {
         sqlx::query(
-            "INSERT INTO context.document_keys (document_id, user_id, space, key)
+            "INSERT INTO context.record_keys (record_id, user_id, space, key)
              VALUES ($1, $2, $3, $4)",
         )
         .bind(document)
@@ -189,7 +189,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let mut src_keyed = Vec::new();
     for key in ["plan", "taxes"] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title)
+            "INSERT INTO context.records (space, title)
              VALUES ('dave_old', $1) RETURNING id",
         )
         .bind(key)
@@ -204,7 +204,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     let mut dst_keyed = Vec::new();
     for (key, archived) in [("plan", false), ("taxes", true)] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title, archived_at)
+            "INSERT INTO context.records (space, title, archived_at)
              VALUES ('dave', $1, CASE WHEN $2 THEN now() END) RETURNING id",
         )
         .bind(key)
@@ -225,7 +225,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
         ("dave_old", "both", false),
     ] {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO context.documents (space, title, archived_at)
+            "INSERT INTO context.records (space, title, archived_at)
              VALUES ($1, $2, CASE WHEN $3 THEN now() END) RETURNING id",
         )
         .bind(space)
@@ -380,7 +380,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     );
 
     let document_audit_before: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.document_members' AND document_id = $1",
+        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.record_members' AND document_id = $1",
     )
     .bind(shared_document_id)
     .fetch_one(&ctx_pool)
@@ -396,7 +396,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
     assert_eq!(ti.new_role, "owner");
     let document_audit_after_1: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.document_members' AND document_id = $1",
+        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.record_members' AND document_id = $1",
     )
     .bind(shared_document_id)
     .fetch_one(&ctx_pool)
@@ -417,7 +417,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     .await?;
     assert_eq!(ti_noop.previous_role.as_deref(), Some("owner"));
     let document_audit_after_2: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.document_members' AND document_id = $1",
+        "SELECT COUNT(*)::bigint FROM context.audit_log WHERE table_name = 'context.record_members' AND document_id = $1",
     )
     .bind(shared_document_id)
     .fetch_one(&ctx_pool)
@@ -478,7 +478,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     );
 
     // Archive colliding dst document so merge can proceed.
-    sqlx::query("UPDATE context.documents SET archived_at = now() WHERE id = $1")
+    sqlx::query("UPDATE context.records SET archived_at = now() WHERE id = $1")
         .bind(dst_dup_id)
         .execute(&ctx_pool)
         .await?;
@@ -535,7 +535,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
 
     let started = async |user: UserId| -> Result<(jiff_sqlx::Timestamp, jiff_sqlx::Timestamp)> {
         Ok(sqlx::query_as(
-            "SELECT added_at, joined_at FROM context.document_members d
+            "SELECT added_at, joined_at FROM context.record_members d
              JOIN context.circle_members c ON c.user_id = d.user_id AND c.circle = 'old_circle'
              WHERE d.document_id = $1 AND d.user_id = $2",
         )
@@ -571,13 +571,13 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     );
 
     let moved_space: String =
-        sqlx::query_scalar("SELECT space FROM context.documents WHERE id = $1")
+        sqlx::query_scalar("SELECT space FROM context.records WHERE id = $1")
             .bind(src_document_id)
             .fetch_one(&ctx_pool)
             .await?;
     assert_eq!(moved_space, "dave");
     let keys: Vec<(String, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT space || ' ' || key, document_id, user_id FROM context.document_keys
+        "SELECT space || ' ' || key, document_id, user_id FROM context.record_keys
          WHERE current ORDER BY 1",
     )
     .fetch_all(&ctx_pool)
@@ -594,7 +594,7 @@ pub async fn users_and_ownership(env: &TestServer) -> Result<()> {
     );
 
     let circle_still_linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM context.document_circles WHERE document_id = $1 AND circle = 'shared_circle')",
+        "SELECT EXISTS (SELECT 1 FROM context.record_circles WHERE record_id = $1 AND circle = 'shared_circle')",
     )
     .bind(shared_document_id)
     .fetch_one(&ctx_pool)

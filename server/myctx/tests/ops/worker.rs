@@ -207,14 +207,14 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
             .await?;
         sqlx::query(
             "WITH document AS (
-               INSERT INTO context.documents (space, title) VALUES ('alice', 'Packing list') RETURNING id
+               INSERT INTO context.records (space, title) VALUES ('alice', 'Packing list') RETURNING id
              ), blob AS (
-               INSERT INTO vault.blobs (sha256, size_bytes, uri)
+               INSERT INTO context.blobs (sha256, size_bytes, uri)
                VALUES ($1, octet_length($2), $3) RETURNING sha256
              ), entry AS (
                INSERT INTO vault.entries (document_id, kind) SELECT id, 'file' FROM document RETURNING id
              )
-             INSERT INTO vault.file_versions (entry_id, revision, filename, mime_type, checksum)
+             INSERT INTO context.record_versions (entry_id, revision, filename, mime_type, checksum)
              SELECT id, 1, 'poles.txt', 'text/plain', sha256 FROM entry, blob",
         )
         .bind(stored.sha256_hex.as_str())
@@ -231,7 +231,7 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
             async |_log| {
                 wait_for("the text of the file", async || {
                     let saved = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT FROM vault.file_pages WHERE body = $1)",
+                        "SELECT EXISTS (SELECT FROM context.record_pages WHERE body = $1)",
                     );
                     Ok(saved.bind(contents).fetch_one(&db.admin).await?)
                 })
@@ -241,7 +241,7 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
         .await?;
 
         // Someone removes the file while the worker reads it. Its text must not stay.
-        db.admin.execute("DELETE FROM vault.file_pages").await?;
+        db.admin.execute("DELETE FROM context.record_pages").await?;
         let mut removing = db.admin.begin().await?;
         removing
             .execute("UPDATE vault.entries SET archived_at = now()")
@@ -265,7 +265,7 @@ async fn the_worker_saves_the_text_of_files_in_the_storage_folder() -> Result<()
         )
         .await?;
         // The worker has stopped, so its last write is done.
-        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM vault.file_pages")
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM context.record_pages")
             .fetch_one(&db.admin)
             .await?;
         assert_eq!(left, 0, "the text of a removed file stayed");

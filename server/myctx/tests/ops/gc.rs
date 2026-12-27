@@ -82,12 +82,12 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 
     // A record of contents that no file uses goes too.
     let owner = PgPool::connect(&env.context_url).await?;
-    sqlx::query("INSERT INTO vault.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)")
+    sqlx::query("INSERT INTO context.blobs(sha256,size_bytes,uri) VALUES ($1,14,'blob:sha256/'||$1)")
         .bind(&orphan_hex)
         .execute(&owner)
         .await?;
     let records = || {
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM vault.blobs WHERE sha256 = $1")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.blobs WHERE sha256 = $1")
             .bind(&orphan_hex)
             .fetch_one(&owner)
     };
@@ -143,7 +143,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
     // Move contents that an older version kept in the database into the store. The size of the
     // file was not known.
     let old = store_blob(&env.ephemeral_admin_pool, "kept in the database").await?;
-    sqlx::query("UPDATE vault.blobs SET size_bytes = NULL WHERE sha256 = $1")
+    sqlx::query("UPDATE context.blobs SET size_bytes = NULL WHERE sha256 = $1")
         .bind(&old)
         .execute(&owner)
         .await?;
@@ -170,7 +170,7 @@ pub async fn local_gc(env: &TestServer) -> Result<()> {
 /// The size recorded on the file with these contents.
 pub async fn file_size(owner: &PgPool, sha256: &str) -> Result<Option<i64>> {
     Ok(
-        sqlx::query_scalar("SELECT size_bytes FROM vault.file_versions WHERE checksum = $1")
+        sqlx::query_scalar("SELECT size_bytes FROM context.record_versions WHERE checksum = $1")
             .bind(sha256)
             .fetch_one(owner)
             .await?,

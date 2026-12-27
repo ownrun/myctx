@@ -3,12 +3,16 @@ use std::fs;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use myctx_config::{Config, normalize_database_url};
+use myctx_config::{load_old_secrets_key, normalize_database_url};
 use myctx_core::owner::assert_owner;
-use myctx_database::{MIGRATOR, applied_migrations, check_access, check_version, up_migrations};
-use myctx_store::secrets::{self, SecretCipher};
+use myctx_database::{
+    MIGRATOR, OpenField, SecretField, applied_migrations, check_access, check_version,
+    up_migrations,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+
+use super::secret_fields::SecretCipher;
 
 #[derive(Debug, Clone, Args)]
 pub struct DatabaseUrlArg {
@@ -108,7 +112,20 @@ pub(super) fn owner_pool_options() -> PgPoolOptions {
 }
 
 pub async fn cmd_migrate(pool: &PgPool) -> Result<()> {
-    myctx_database::migrate(pool.acquire().await?.detach(), None).await?;
+    let cipher = load_old_secrets_key()?.map(|key| SecretCipher::new(&key));
+    let open_field = |field: &SecretField| {
+        let cipher = cipher.as_ref().context("missing MYCTX_SECRETS_KEY")?;
+        // A text stays as it is, without the quotes of JSON.
+        match cipher.open(field.document, &field.name, &field.value)? {
+            serde_json::Value::String(text) => Ok(text),
+            value => Ok(value.to_string()),
+        }
+    };
+    myctx_database::migrate(
+        pool.acquire().await?.detach(),
+        cipher.is_some().then_some(&open_field as &OpenField<'_>),
+    )
+    .await?;
     println!("Migrations and access rules are up to date.");
     cmd_status(pool).await
 }
@@ -186,12 +203,6 @@ pub async fn cmd_status(pool: &PgPool) -> Result<()> {
         println!("{:<8} {}  {}", state, m.version, m.description);
     });
     Ok(())
-}
-
-/// Refuse to run with another secrets key than before.
-pub async fn check_secret_key(config: &Config, pool: &PgPool) -> Result<()> {
-    let key = config.secrets.parse_secrets_key()?;
-    secrets::check_encryption(pool, key.map(|key| SecretCipher::new(&key)).as_ref()).await
 }
 
 /// Compute `(target_version, versions_to_revert_desc)` from ascending applied versions.

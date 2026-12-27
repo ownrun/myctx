@@ -83,10 +83,12 @@ async fn report(conn: &mut PgConnection, detailed: bool) -> Result<()> {
         if detailed {
             let key = row.get::<String, _>("model");
             let (total, pending) = coverage(conn, &key, trusted).await?;
-            let bytes: i64 = sqlx::query_scalar("SELECT
-                coalesce((SELECT sum(pg_column_size(embedding)) FROM context.document_embeddings WHERE model=$1),0)
-                + coalesce((SELECT sum(pg_column_size(embedding)) FROM context.target_embeddings WHERE model=$1),0)")
-                .bind(&key).fetch_one(&mut *conn).await?;
+            let bytes: i64 = sqlx::query_scalar(
+                "SELECT coalesce(sum(pg_column_size(embedding)),0)::bigint FROM context.record_chunks WHERE model=$1",
+            )
+            .bind(&key)
+            .fetch_one(&mut *conn)
+            .await?;
             println!(
                 "  covered={}/{} pending={} vector_bytes={} failed_passes={} last_failure={}",
                 total - pending,
@@ -198,11 +200,7 @@ pub async fn run_models(pool: &PgPool, action: &ModelAction, profiles: &Profiles
             .fetch_optional(&mut *tx)
             .await?
             .context("expected an unpurged retired model")?;
-            sqlx::query("DELETE FROM context.target_embeddings WHERE model=$1")
-                .bind(&key)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM context.document_embeddings WHERE model=$1")
+            sqlx::query("DELETE FROM context.record_chunks WHERE model=$1")
                 .bind(&key)
                 .execute(&mut *tx)
                 .await?;

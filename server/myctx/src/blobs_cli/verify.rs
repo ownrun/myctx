@@ -35,7 +35,7 @@ pub struct VerifyBlobsReport {
     pub failures: Vec<VerifyBlobFailure>,
 }
 
-/// Validate that every `store:*` reference in `vault.blobs` is a
+/// Validate that every `store:*` reference in `context.blobs` is a
 /// well-formed `StoreV1` URI pointing to an encrypted store configured in `[files.stores]`.
 ///
 /// Prevents `verify-blobs --all-stores` from returning success with unchecked rows after a store
@@ -49,10 +49,10 @@ pub async fn validate_all_referenced_encrypted_stores(
         .context("verify-blobs --all-stores MUST connect as PostgreSQL owner role `context`")?;
 
     let all_store_uris: Vec<String> =
-        sqlx::query_scalar("SELECT uri FROM vault.blobs WHERE starts_with(uri, 'store:')")
+        sqlx::query_scalar("SELECT uri FROM context.blobs WHERE starts_with(uri, 'store:')")
             .fetch_all(pool)
             .await
-            .context("verify-blobs --all-stores failed querying store:* uri rows in vault.blobs")?;
+            .context("verify-blobs --all-stores failed querying store:* uri rows in context.blobs")?;
 
     validate_referenced_store_uris(files, &all_store_uris)
 }
@@ -75,7 +75,7 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
     if !malformed.is_empty() {
         let samples: Vec<&str> = malformed.iter().take(5).map(String::as_str).collect();
         anyhow::bail!(
-            "verify-blobs --all-stores refused: vault.blobs contains {} malformed store:* uri(s) (e.g. {:?})",
+            "verify-blobs --all-stores refused: context.blobs contains {} malformed store:* uri(s) (e.g. {:?})",
             malformed.len(),
             samples
         );
@@ -83,14 +83,14 @@ pub fn validate_referenced_store_uris(files: &FilesConfig, uris: &[String]) -> R
     if !unconfigured.is_empty() {
         let names: Vec<&str> = unconfigured.iter().map(String::as_str).collect();
         anyhow::bail!(
-            "verify-blobs --all-stores refused: vault.blobs references encrypted store(s) not configured in [files.stores]: {} (restore or configure all referenced stores before verifying)",
+            "verify-blobs --all-stores refused: context.blobs references encrypted store(s) not configured in [files.stores]: {} (restore or configure all referenced stores before verifying)",
             names.join(", ")
         );
     }
     Ok(())
 }
 
-/// Verify blobs referenced in `vault.blobs` for any encrypted store
+/// Verify blobs referenced in `context.blobs` for any encrypted store
 /// (`LocalEncrypted` or `S3Encrypted`).
 ///
 /// Enforces `current_user == 'context'` so Row-Level Security can never hide files.
@@ -114,7 +114,7 @@ pub async fn run_verify_blobs_encrypted(
     let rows = if let Some(limit) = opts.sample {
         let limit_i64 = i64::try_from(limit).context("--sample exceeds i64::MAX")?;
         sqlx::query(
-            "SELECT sha256, uri, size_bytes FROM vault.blobs WHERE starts_with(uri, $1)
+            "SELECT sha256, uri, size_bytes FROM context.blobs WHERE starts_with(uri, $1)
              ORDER BY random()
              LIMIT $2",
         )
@@ -122,16 +122,16 @@ pub async fn run_verify_blobs_encrypted(
         .bind(limit_i64)
         .fetch_all(pool)
         .await
-        .context("failed querying vault.blobs for verify-blobs sample")?
+        .context("failed querying context.blobs for verify-blobs sample")?
     } else {
         sqlx::query(
-            "SELECT sha256, uri, size_bytes FROM vault.blobs WHERE starts_with(uri, $1)
+            "SELECT sha256, uri, size_bytes FROM context.blobs WHERE starts_with(uri, $1)
              ORDER BY created_at, sha256",
         )
         .bind(&uri_prefix)
         .fetch_all(pool)
         .await
-        .context("failed querying vault.blobs for verify-blobs")?
+        .context("failed querying context.blobs for verify-blobs")?
     };
 
     let mut checked = 0u64;

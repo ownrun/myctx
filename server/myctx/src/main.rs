@@ -492,7 +492,7 @@ struct UpsertSourceArgs {
     /// Sync mode: `manual` (default - on-demand search/read/import only) or `auto`
     #[arg(long, default_value = "manual")]
     sync_mode: String,
-    /// Whether to save safe PDF & image attachments into `vault.file_versions`
+    /// Whether to save safe PDF & image attachments into `context.record_versions`
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
     save_attachments: bool,
     /// Skip the pre-save live IMAP connectivity & login test
@@ -670,19 +670,11 @@ struct Runtime {
 }
 
 impl Runtime {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the check for unencrypted values belongs to no person"
-    )]
     async fn start(startup: &StartupArgs) -> Result<Self> {
         let mut config = Config::load_from_env()?;
         config.verify_runtime_prereqs()?;
         let (pools, enabled_users) = startup
-            .wait_for_database(|| async {
-                let (pools, enabled_users) = connect_database(&config).await?;
-                database::check_secret_key(&config, pools.main_pool()).await?;
-                Ok((pools, enabled_users))
-            })
+            .wait_for_database(|| connect_database(&config))
             .await?;
 
         let store_registry = Arc::new(StoreRegistry::open_from_config(&config).await?);

@@ -337,7 +337,7 @@ where
 
 /// Validate an authenticated `LCB2` EOF footer against observed ciphertext object length,
 /// expected plaintext length (as the caller recorded it), and expected plaintext SHA-256
-/// (`vault.file_versions.checksum`) in constant time.
+/// (`context.record_versions.checksum`) in constant time.
 pub fn validate_authenticated_footer(
     footer: &AuthenticatedLcb2Footer,
     total_ct_len: u64,
