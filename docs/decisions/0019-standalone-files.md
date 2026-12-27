@@ -1,6 +1,6 @@
 # Keep documents and files in one table
 
-**Proposed.** Nothing is built. It changes parts of
+**Accepted.** Nothing is built yet. It changes parts of
 [decision 0016](0016-vault-entries-and-versions.md) and replaces the approvals per version and key of
 [decision 0005](0005-secret-read-approvals.md).
 
@@ -700,5 +700,3 @@ What else follows:
   after the upgrade.
 - MCP tools that ask for a field by name stop working after the upgrade.
 - The trash replaces Erase, proposed in [#322](https://github.com/ownrun/myctx/pull/322).
-- When this decision is accepted, decision 0016 gets a note: the name of a file no longer belongs to
-  the version, and fields and `vault.entries` go away.
