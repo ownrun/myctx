@@ -47,7 +47,7 @@ use myctx_sources::{
     SourceSyncEngine, SourcesHandle, SyncMode,
 };
 use myctx_types::{BlobId, EffectiveScopes, S3Prefix, SourceName, StoreId, StoreName, UserId};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
@@ -783,6 +783,18 @@ impl Runtime {
     }
 }
 
+/// Wait for the signal to stop. The jobs only return after a shutdown. If one stops before, that is an error, so
+/// that the service restarts.
+async fn until_stopped(stop: impl Future<Output = ()>, jobs: &mut JoinSet<()>) -> Result<()> {
+    tokio::select! {
+        () = stop => Ok(()),
+        Some(result) = jobs.join_next() => Err(match result {
+            Err(error) => anyhow::Error::new(error).context("a background job failed"),
+            Ok(()) => anyhow::anyhow!("a background job stopped"),
+        }),
+    }
+}
+
 /// Let the jobs finish what they are doing.
 async fn finish_jobs(mut jobs: JoinSet<()>) {
     while let Some(result) = jobs.join_next().await {
@@ -798,14 +810,7 @@ async fn cmd_worker(startup: StartupArgs) -> Result<()> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut jobs = runtime.spawn_jobs(&shutdown_rx)?;
     tracing::info!(jobs = jobs.len(), "myctx worker started");
-    // The jobs only return after a shutdown. If one stops, exit so that the service restarts.
-    let outcome = tokio::select! {
-        () = shutdown_signal() => Ok(()),
-        result = jobs.join_next() => Err(match result {
-            Some(Err(error)) => anyhow::Error::new(error).context("a background job failed"),
-            _ => anyhow::anyhow!("a background job stopped"),
-        }),
-    };
+    let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
     runtime.pools.close().await;
@@ -831,7 +836,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
             }
         });
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let jobs = if args.with_worker {
+    let mut jobs = if args.with_worker {
         runtime.spawn_jobs(&shutdown_rx)?
     } else {
         tracing::info!(
@@ -876,17 +881,22 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         "myctx listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("HTTP server exited with error")?;
+    let drain = Arc::new(Notify::new());
+    let server =
+        axum::serve(listener, app).with_graceful_shutdown(drain.clone().notified_owned());
+    let (served, outcome) = tokio::join!(server.into_future(), async {
+        let outcome = until_stopped(shutdown_signal(), &mut jobs).await;
+        drain.notify_one();
+        outcome
+    });
 
     shutdown_tx.send_replace(true);
     finish_jobs(jobs).await;
 
     tracing::info!("draining database pools");
     pools.close().await;
-    Ok(())
+    served.context("HTTP server exited with error")?;
+    outcome
 }
 
 fn gc_blobs_report_has_failures(report: &GcBlobsReport) -> bool {
@@ -945,21 +955,27 @@ async fn cmd_gc(args: &GcArgs) -> Result<()> {
     if !args.daily {
         return collect_garbage(args).await;
     }
-    let mut stop = std::pin::pin!(shutdown_signal());
+    repeat_daily(async || collect_garbage(args).await, shutdown_signal()).await
+}
+
+/// A pass always ends before the program does. In the middle of one, a file can be away from its place.
+async fn repeat_daily(
+    pass: impl AsyncFn() -> Result<()>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    // It listens during a pass too, or the signal would end the program at once.
+    let mut stop = tokio::spawn(stop);
     loop {
-        let pass = async {
-            let hours = match collect_garbage(args).await {
-                Ok(()) => 24,
-                Err(error) => {
-                    tracing::error!(error = %format_args!("{error:#}"), "gc failed, trying again in an hour");
-                    1
-                }
-            };
-            tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
+        let hours = match pass().await {
+            Ok(()) => 24,
+            Err(error) => {
+                tracing::error!(error = %format_args!("{error:#}"), "gc failed, trying again in an hour");
+                1
+            }
         };
         tokio::select! {
-            () = &mut stop => return Ok(()),
-            () = pass => {}
+            stopped = &mut stop => return stopped.context("cannot wait for the signal to stop"),
+            () = tokio::time::sleep(Duration::from_secs(hours * 3600)) => {}
         }
     }
 }
