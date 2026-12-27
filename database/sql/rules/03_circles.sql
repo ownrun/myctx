@@ -11,18 +11,19 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, context AS $$
     c.auto_co_own,
     c.description,
     (SELECT COUNT(*)::BIGINT FROM context.circle_members m WHERE m.circle = c.name) AS member_count,
-    (SELECT COUNT(*)::BIGINT
-     FROM context.record_circles ic
-     JOIN context.records i ON i.id = ic.record_id
-     WHERE ic.circle = c.name AND i.kind = 'document' AND i.archived_at IS NULL AND i.deleted_at IS NULL) AS document_count,
-    (SELECT COUNT(*)::BIGINT
-     FROM context.record_circles ic
-     JOIN context.records i ON i.id = ic.record_id
-     WHERE ic.circle = c.name AND i.kind = 'file' AND i.archived_at IS NULL AND i.deleted_at IS NULL) AS file_count
+    COALESCE(n.documents, 0) AS document_count,
+    COALESCE(n.files, 0) AS file_count
   FROM context.circles c
   JOIN context.circle_members cm
     ON cm.circle = c.name
    AND cm.user_id = context.acting_user_id()
+  LEFT JOIN (
+    SELECT ic.circle, COUNT(*) FILTER (WHERE i.kind = 'document') AS documents, COUNT(*) FILTER (WHERE i.kind = 'file') AS files
+    FROM context.record_circles ic
+    JOIN context.records i ON i.id = ic.record_id
+    WHERE i.archived_at IS NULL AND i.deleted_at IS NULL
+    GROUP BY ic.circle
+  ) n ON n.circle = c.name
   WHERE c.archived_at IS NULL
     AND context.my_is_enabled()
   ORDER BY c.name;
@@ -36,20 +37,22 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT context.has_scope('sharing:write') AND context.my_circle_access_any(p_circle) = 3 AND EXISTS (
     SELECT FROM context.circles c JOIN context.record_circles dc ON dc.circle = c.name
     JOIN context.records r ON r.id = dc.record_id
-    -- Restoring the circle also opens files that were archived while the circle was.
+    -- Who joins cannot open a file that is archived already. Restoring the circle opens it again for the members
+    -- who had it before that.
     WHERE c.name = p_circle AND r.sensitive AND r.deleted_at IS NULL
-      AND (r.archived_at IS NULL OR r.kind = 'document' OR r.archived_at >= c.archived_at));
+      AND (r.archived_at IS NULL OR r.kind = 'document' OR c.archived_at IS NOT NULL AND EXISTS (
+        SELECT FROM context.circle_members m
+        WHERE m.circle = c.name AND r.archived_at >= greatest(dc.added_at, m.joined_at))));
 $$;
 GRANT EXECUTE ON FUNCTION context.circle_has_sensitive(text) TO myctx_user;
 
--- Who joins a circle can open all its documents and files, so an assistant needs the level Edit for both.
--- The triggers below also refuse an assistant that invites to a circle with a sensitive record, or restores it.
+-- Who joins a circle can open all its documents and files, so an assistant needs the level Edit for both, and
+-- the scopes for it. The triggers below also refuse an assistant that invites to a circle with a sensitive record,
+-- gives a member more rights in it, or restores it.
 CREATE FUNCTION context.may_open_circles() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant() OR EXISTS (
-    SELECT FROM context.agents g
-    WHERE g.user_id = context.acting_user_id() AND g.agent_id = current_setting('myctx.agent_id', true)
-      AND g.documents_level = 'edit' AND g.files_level = 'edit'))
+  SELECT context.has_scope('sharing:write') AND (NOT context.is_assistant()
+    OR context.my_level('document') >= 3 AND context.my_level('file') >= 3)
 $$;
 GRANT EXECUTE ON FUNCTION context.may_open_circles() TO myctx_user;
 
@@ -58,7 +61,7 @@ GRANT SELECT, INSERT, UPDATE ON context.circles TO myctx_user;
 CREATE POLICY rls_circles_insert ON context.circles FOR INSERT
 WITH CHECK (created_by = context.acting_user_id());
 CREATE POLICY rls_circles_scope_insert ON context.circles AS RESTRICTIVE FOR INSERT
-WITH CHECK (context.has_scope('context:write'));
+WITH CHECK (context.has_scope('context:write') AND (NOT context.is_assistant() OR context.my_level('document') >= 3));
 CREATE POLICY rls_circles_scope_select ON context.circles AS RESTRICTIVE FOR SELECT
 USING (context.has_scope('context:read'));
 -- Archiving, restoring and auto_co_own change who can open the records of the circle,
@@ -83,8 +86,9 @@ USING (
 );
 CREATE POLICY rls_circle_members_insert ON context.circle_members FOR INSERT
 WITH CHECK (context.my_circle_access(circle) = 3);
+-- Leaving opens nothing, so it does not need the level Edit.
 CREATE POLICY rls_circle_members_scope_delete ON context.circle_members AS RESTRICTIVE FOR DELETE
-USING (context.has_scope('sharing:write'));
+USING (context.may_open_circles() OR user_id = context.acting_user_id() AND context.has_scope('sharing:write'));
 CREATE POLICY rls_circle_members_scope_insert ON context.circle_members AS RESTRICTIVE FOR INSERT
 WITH CHECK (context.may_open_circles());
 CREATE POLICY rls_circle_members_scope_select ON context.circle_members AS RESTRICTIVE FOR SELECT
@@ -185,6 +189,13 @@ BEGIN
     NEW.user_id    := OLD.user_id;
     NEW.joined_at  := OLD.joined_at;
     NEW.invited_by := OLD.invited_by;
+
+    -- Whoever becomes an owner can invite others.
+    IF context.role_rank(NEW.role) > context.role_rank(OLD.role)
+      AND context.is_assistant() AND context.circle_has_sensitive(OLD.circle) THEN
+      RAISE EXCEPTION 'Only a person can raise a role in circle %, because it holds a sensitive record', OLD.circle
+        USING ERRCODE = '42501', DETAIL = 'person_required';
+    END IF;
 
     IF OLD.role = 'owner' AND NEW.role <> 'owner' THEN
       IF OLD.user_id IS DISTINCT FROM v_caller_id AND pg_trigger_depth() = 1 THEN

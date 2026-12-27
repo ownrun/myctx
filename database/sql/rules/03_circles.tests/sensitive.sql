@@ -58,6 +58,14 @@ BEGIN
     IF context.circle_has_sensitive('s_home') IS DISTINCT FROM (v_kind = 'document') THEN
       RAISE EXCEPTION 'FAIL: wrong answer for an archived %', v_kind;
     END IF;
+    -- Archiving the circle after the record hides both, and restoring it opens the record for the others again.
+    UPDATE context.circles SET archived_at = clock_timestamp() WHERE name = 's_home';
+    IF NOT context.circle_has_sensitive('s_home') THEN
+      RAISE EXCEPTION 'FAIL: missed a % that was archived before the circle', v_kind;
+    END IF;
+    UPDATE context.circles SET archived_at = NULL WHERE name = 's_home';
+    PERFORM set_config('myctx.user_id', v_lee::text, true);
+    IF context.my_record_access(v_id) <> 1 THEN RAISE EXCEPTION 'FAIL: restoring the circle did not open the %', v_kind; END IF;
     RESET ROLE;
     -- What is in the trash opens for nobody.
     UPDATE context.records SET archived_at = NULL, deleted_at = now(), purge_at = now() + interval '1 day' WHERE id = v_id;

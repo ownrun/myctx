@@ -285,7 +285,7 @@ The **Assistant needs** column is about ordinary records. **Edit** there means t
 | Change the text, title, tags, dates or prefix, or a file's description | `write` | Edit, or an approval to edit | Function |
 | Replace a file | `write` | Edit, or an approval to edit | Function |
 | Open an earlier version | `read`, [from the start of your access](#48-history) | Read, or an approval | Row rule. Function with an approval |
-| Restore an earlier version | `write` | Only in the console | Function. Console-only by server |
+| Restore an earlier version | `write` | Only in the console | Function |
 | Archive or restore | `owner` | Edit. An approval does not count | Row rule and trigger |
 | Move to another space | `owner`, plus `write` in the target circle | Edit and `sharing:write`. An approval does not count | Row rule and trigger |
 | Make it sensitive or ordinary | `owner` | Only in the console | Function |
@@ -352,7 +352,7 @@ Nothing is shared together with something else. When you share, move or archive 
 
 Only the server asks. For a circle, the owner is told that there is a sensitive record, even if they cannot open it, but not which one.
 
-An assistant is not asked. PostgreSQL refuses it: sharing or moving a sensitive record by row rule and trigger, and inviting to or restoring a circle that holds one by trigger. The answer tells the assistant that a person has to do it.
+An assistant is not asked. PostgreSQL refuses it: sharing or moving a sensitive record by row rule and trigger, and inviting to a circle that holds one, raising a role in it or restoring it by trigger. The answer tells the assistant that a person has to do it.
 
 <a name="45-circles"></a>
 
@@ -361,17 +361,17 @@ An assistant is not asked. PostgreSQL refuses it: sharing or moving a sensitive 
 | Action | Role needed | Assistant needs | Enforced by |
 | --- | --- | --- | --- |
 | See a circle and its members | Any member, also when archived. The console lists archived circles only to owners | `context:read` | Row rule. Console list by server |
-| Create | Any enabled person | `context:write` | Row rule |
-| Archive or restore | Circle `owner` | `sharing:write`, and Edit for documents and files | Row rule |
+| Create | Any enabled person | Edit for documents | Row rule |
+| Archive or restore | Circle `owner` | `sharing:write`, and [Edit](#levels) for documents and files | Row rule |
 | Change settings | Circle `owner`, active circle | The same | Row rule. Active circle by server |
 | Invite or change a role | Circle `owner`, active circle | The same | Row rule and trigger. For a new role in an archived circle, server |
-| Remove a member | Circle `owner`, active circle | The same | Row rule and trigger. Only the server asks for the level Edit |
+| Remove a member | Circle `owner`, active circle | The same | Row rule and trigger |
 | Change or remove another owner | Nobody | - | Row rule and trigger |
 | Step down as owner | Yourself, if another owner remains, active circle | `sharing:write`, and Edit for documents and files | Row rule and trigger |
 | Leave, also when archived | Any member, except the last owner | `sharing:write` | Row rule and trigger |
 | Rename or delete | Nobody | - | Trigger and grant |
 
-An assistant needs the level Edit for both kinds because someone who joins a circle can open all its documents and files.
+An assistant needs Edit for both kinds, from the person and from its sign-in, because someone who joins a circle can open all its documents and files.
 
 Archiving a circle suspends the access it gives. Restoring brings it back.
 
@@ -503,7 +503,7 @@ sequenceDiagram
 | An app that [cannot be identified](#limits-set-by-the-person) gets 10 minutes at most, and only for the token that asked. | Function |
 | After a denial the same assistant cannot ask for that record again for one day, unless the person allows it. | Function |
 | A question stays open for one day. The number of new ones per assistant is limited. | Function |
-| Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow an archived record, or editing to somebody who may only read. | Function |
+| Access, limits and approval are checked again at the answer and at each read or save. An answer cannot allow an archived record, or editing if the person or the assistant's sign-in may only read. | Function |
 | Each read is recorded. A file is recorded once in 10 minutes, because a program loads it with many requests. | Function |
 
 `read` is enough to approve reading. The record's owner is not asked, and cannot see or end another person's approvals. The owner can see [who opened it](#audit-logs) afterwards.
@@ -598,7 +598,8 @@ Every tool also needs the person's role from the tables above. A record that is 
 | `manage_document_links` | `context:write`. To attach or detach a file also `vault:write` |
 | `manage_circle`: list | `context:read` |
 | `manage_circle`: create | `context:write` |
-| `manage_circle`: everything else | `sharing:write` |
+| `manage_circle`: leave | `sharing:write` |
+| `manage_circle`: everything else | `sharing:write`, `context:write` and `vault:write` |
 | `manage_document_access` | `sharing:write`, plus `context:write` for a document or `vault:write` for a file |
 | `create_upload_link`, `upload_file` | `vault:write`. For a file on a document also `context:write` |
 | `search_sources`, `get_source_document` | `sources:read` |
@@ -723,7 +724,7 @@ Row rules decide this.
 | Links between records | Who may read both records | Since access to both started |
 | Who opened a record | Owners, and each person their own, only in the console | Since access started |
 | That a record was removed for good | The people who were its owners then, only in the console | All |
-| Circles and their members | Members, with `context:read` | All |
+| Circles and their members | Members, with `context:read`. A limited assistant only for its selected circles | All |
 | Accounts, invites and sign-ins | The person, only in the console | All |
 
 <a name="checked-only-by-the-server"></a>
@@ -735,12 +736,12 @@ If the server code gets one of these wrong, PostgreSQL does not stop it.
 | Area | Checked only by the server |
 | --- | --- |
 | Identity | Token, session, CSRF and recent sign-in checks. `required_scopes`, `default_scopes` and `public_tool_list`. Registration mode and groups. That the person, scopes and assistant set for a transaction are true |
-| Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work. The level Edit for removing a circle member |
+| Assistants | That the assistant's ID is the right one, and that a request is not labelled as background work |
 | Sources | Who may read a mail thread that an import adds to. That the password is entered again when a source's address changes |
 | Sign-ins and sessions | That the person sees and changes only their own, and sees only their own log entries |
 | Records and circles | The numbers for size limits and for the days in the trash. The version check on archiving, restoring and moving. Moving or sharing [an archived record](#archived-documents). Settings and roles of an archived circle |
 | Sharing | The question before a person shares something sensitive. That the other account is enabled. Which usernames are listed |
-| Files and sensitive records | That restoring an earlier version is for the console only. Recording that a sensitive record was opened in the console |
+| Files and sensitive records | Recording that a sensitive record was opened in the console |
 | Background work | Which files the worker reads for search. That a mail sync saves only to the owner's own space |
 | Links and uploads | How long a download token lasts, and that it comes in a header. That a file record points to a file the person uploaded, except for uploads in several parts. Who may continue an upload in several parts, until it is published |
 

@@ -68,8 +68,20 @@ pub async fn manage_circle(
         | ManageCircleAction::Restore
         | ManageCircleAction::Invite
         | ManageCircleAction::SetRole
-        | ManageCircleAction::Remove
-        | ManageCircleAction::Leave => {
+        | ManageCircleAction::Remove => {
+            // A circle gives access to documents and files.
+            require_scopes(
+                auth,
+                &[
+                    AuthScope::ContextRead,
+                    AuthScope::ContextWrite,
+                    AuthScope::VaultRead,
+                    AuthScope::VaultWrite,
+                    AuthScope::SharingWrite,
+                ],
+            )?;
+        }
+        ManageCircleAction::Leave => {
             require_scopes(auth, &[AuthScope::ContextRead, AuthScope::SharingWrite])?;
         }
     }

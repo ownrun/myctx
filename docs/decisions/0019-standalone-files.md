@@ -731,8 +731,8 @@ The tables, the two layers and the upgrade work with made-up data. These details
 - An approval does not work while the record is archived, and works again after it is restored.
 - An assistant below **Edit** cannot create, upload or import. There is no record yet that it could ask for.
 - To attach, it needs Edit for the document and Find for the file.
-- It cannot invite people to a circle that holds sensitive records, because they could then open them. A
-  person does that in the console.
+- It cannot invite people to a circle that holds sensitive records, because they could then open them, or
+  raise a role there, because an owner can invite. A person does that in the console.
 - An assistant limited to selected documents can add a file to one of them. The file joins the selection.
 - One question holds at most 20 records, and an assistant can ask 20 questions in 10 minutes. The page of
   the assistant also shows what was denied, and can let it ask again.

@@ -43,7 +43,7 @@ PostgreSQL checks both the person's role on the document or file and the permiss
 | Upload, replace or describe files | `write` | `vault:read` + `vault:write` (plus `context:read` + `context:write` to attach them to a document) |
 | Archive or restore | `owner` | The write scope of a document or a file |
 | Share, move to another space | `owner` | The same, plus `sharing:write` |
-| Manage circles | Circle `owner` | `context:read` + `sharing:write` |
+| Manage circles | Circle `owner` | The write scopes of documents and files, plus `sharing:write` |
 | Open or change something [sensitive](#vault-access-and-attachments) | `read` or `write` | The same as for ordinary records, plus your approval |
 
 The web console uses the full permissions of the signed-in person. For example, Alex can open a sensitive note in the console at once. An assistant finds its title and has to ask.
@@ -182,7 +182,7 @@ If you own a sensitive record, **Access and sharing** shows under **Who opened i
 
 ### 4.4 When you share something sensitive
 
-The console asks before you share a sensitive record, move it to a circle, invite someone to a circle that holds one or restore such a circle. An assistant cannot do any of these. It tells you to do it in the console.
+The console asks before you share a sensitive record, move it to a circle, invite someone to a circle that holds one or restore such a circle. An assistant cannot do any of these, and cannot raise a member's role in such a circle. It tells you to do it in the console.
 
 <a name="7-links-and-visibility"></a>
 <a name="links-and-visibility"></a>

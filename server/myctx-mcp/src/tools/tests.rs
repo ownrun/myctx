@@ -351,7 +351,16 @@ async fn tool_handlers_enforce_exact_scope_matrix_before_db_access() -> anyhow::
         .await
         .err()
         .with_context(|| format!("{} must require sharing:write", action.as_str()))?;
-        assert_insufficient_scope(err, &["context:read", "sharing:write"])?;
+        assert_insufficient_scope(
+            err,
+            &[
+                "context:read",
+                "context:write",
+                "vault:read",
+                "vault:write",
+                "sharing:write",
+            ],
+        )?;
     }
 
     let err = manage_document_access(

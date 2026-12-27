@@ -27,7 +27,7 @@ Documents and files are now managed the same way. A file has its own readers and
 - **One question can cover all records of a task.** You choose for each one whether the assistant may only read or also edit, and whether for 10 minutes, one day or until you end it. After a denial it cannot ask for that record again for one day.
 - An approval covers the whole record, also after it changes. Before, each change ended it.
 - For each assistant you choose what it may do with ordinary documents and files without asking: find, read or edit. This replaces **Allow ordinary files**. An assistant that could not use files before can now find them by name and ask for them, but not read them.
-- An assistant can never share, move, archive or delete something sensitive, or make it ordinary.
+- An assistant can never share, move, archive or delete something sensitive, or make it ordinary. In a circle that holds something sensitive it cannot invite anyone or raise a role.
 - **Assistants** (before: **Agents**) shows everything an assistant is allowed to open, what you denied, and what it opened last.
 
 <a name="secrets"></a>
@@ -61,6 +61,7 @@ Assistants load the new tools when they reconnect. Prompts, scripts and skills t
 - `save_document` with an ID also changes the name, description, tags and dates of a file. `manage_document_links` with the relation `attachment` attaches a file, also one that is on another document.
 - Without a `document_id`, `upload_file` and `create_upload_link` make a file of its own. Before, they made a private document for it.
 - `search_documents` finds documents and files. `kind` says which. With only a space, or without any filter, it lists documents. `expiring_soon` and the tags in `orient` include files too.
+- `manage_circle` needs `context:write`, `vault:write` and `sharing:write` to change, archive or restore a circle and its members, because a circle opens documents and files. Leaving still needs only `sharing:write`.
 - If the sign-in misses a scope, `create_approval_link` answers `INSUFFICIENT_SCOPE` and asks the person nothing.
 - `move_space` no longer returns `audit_redaction`, because the log holds no texts.
 - An import says in `attachments_not_allowed` what the assistant may not save.

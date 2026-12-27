@@ -158,8 +158,13 @@ pub async fn circles_and_acls(
         "CANNOT_MODIFY_CO_OWNER",
     )
     .await?;
+    // Her usual token has no rights for files, which is refused before the role counts.
+    let kid_with_files = env.mint_jwt_with_scopes(
+        "rauthy-sub-kid",
+        "context:read context:write vault:read vault:write sharing:write",
+    )?;
     env.tool_err(
-        kid_jwt,
+        &kid_with_files,
         "manage_circle",
         json!({
             "action": "set_role",
@@ -235,15 +240,26 @@ pub async fn circles_and_acls(
             .any(|m| m["member"] == env.bob_role && m["role"] == "owner")
     );
 
-    // Managing a circle needs only the documented scopes.
-    let sharing_jwt =
-        &env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read sharing:write")?;
-    let parents_arch = env
-        .tool_ok(
-            sharing_jwt,
+    // Managing a circle needs only the documented scopes, which include those for what it shares.
+    let archive =
+        json!({ "action": "archive", "circle": "parents", "reason": "archive parents circle" });
+    for missing in ["context:write", "vault:write"] {
+        let scopes = "context:read context:write vault:read vault:write sharing:write";
+        let jwt = env.mint_jwt_with_scopes("rauthy-sub-alice", &scopes.replace(missing, ""))?;
+        env.tool_err(
+            &jwt,
             "manage_circle",
-            json!({ "action": "archive", "circle": "parents", "reason": "archive parents circle" }),
+            archive.clone(),
+            "INSUFFICIENT_SCOPE",
         )
+        .await?;
+    }
+    let sharing_jwt = &env.mint_jwt_with_scopes(
+        "rauthy-sub-alice",
+        "context:read context:write vault:read vault:write sharing:write",
+    )?;
+    let parents_arch = env
+        .tool_ok(sharing_jwt, "manage_circle", archive)
         .await?;
     assert!(parents_arch["archived_at"].is_string());
 
