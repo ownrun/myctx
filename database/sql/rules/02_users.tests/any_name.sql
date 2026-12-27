@@ -7,7 +7,7 @@ VALUES ('postgres'), ('context'), ('public'), ('myctx_mcp'), ('pgadmin'), ('spac
 -- Made by the administrator, who is logged in as a role with such a name.
 INSERT INTO context.circles (name) VALUES ('pg_circle');
 INSERT INTO context.circles (name, created_by) VALUES ('myctx_user', context.resolve_user_id('n_alice'));
-SELECT context.add_record('document', 'pg_circle', 'Plan');
+INSERT INTO context.records (kind, space, title) VALUES ('document', 'pg_circle', 'Plan');
 INSERT INTO mcp.user_invites (token_hash, user_id, expires_at)
 VALUES (sha256('n'), context.resolve_user_id('n_alice'), now() + interval '1 hour');
 
@@ -57,8 +57,8 @@ BEGIN
   PERFORM set_config('myctx.user_id', '', true);
   UPDATE context.users SET username = 'n_alicia' WHERE id = first;
   INSERT INTO context.users (username) VALUES ('n_alice') RETURNING id INTO second;
-  IF NOT EXISTS (SELECT FROM context.record_versions v JOIN context.records d ON d.id = v.record_id
-                 WHERE d.created_by = first AND v.changed_by = 'n_alicia') THEN
+  IF NOT EXISTS (SELECT FROM context.record_history h JOIN context.records d ON d.id = h.record_id
+                 WHERE d.created_by = first AND h.changed_by = 'n_alicia') THEN
     RAISE EXCEPTION 'a renamed person lost their history';
   END IF;
   IF EXISTS (SELECT FROM context.audit_log WHERE changed_by = second)

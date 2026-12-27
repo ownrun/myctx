@@ -1,5 +1,5 @@
 -- SQL-Managed Circles, Direct Document Ownership, Iron Ownership Rules,
--- Read/Write/Owner Vault Enforcement, History Privacy, Auto-Detach & Oracle Prevention (RFC 0002)
+-- Read/Write/Owner Enforcement for Documents and Files, History Privacy, Auto-Detach & Oracle Prevention (RFC 0002)
 
 BEGIN;
 \ir ../../helpers/records.sql
@@ -14,9 +14,7 @@ DECLARE
   v_carol_uid     UUID := context.resolve_user_id('c_carol');
   v_guest_uid     UUID := context.resolve_user_id('c_guest');
   v_home_doc      UUID;
-  v_old_secret UUID;
-  v_secret UUID;
-  v_new_secret UUID;
+  v_scan          UUID;
   v_priv_doc      UUID;
   v_carol_doc     UUID;
   v_carol_dup_doc UUID;
@@ -174,12 +172,8 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_ghost_doc;
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: self-deassigned creator retained ghost SELECT access!'; END IF;
 
-  -- Bob is now sole owner: acl_ready is TRUE & cannot be forged to FALSE, and he CANNOT self-remove!
+  -- Bob is now sole owner, and he CANNOT self-remove!
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
-
-  UPDATE context.records SET acl_ready = FALSE WHERE id = v_ghost_doc;
-  SELECT count(*) INTO v_cnt FROM context.records WHERE id = v_ghost_doc AND acl_ready = TRUE;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: user was able to forge acl_ready = FALSE'; END IF;
   v_blocked := FALSE;
   BEGIN
     DELETE FROM context.record_members WHERE record_id = v_ghost_doc AND user_id = v_bob_uid;
@@ -189,29 +183,32 @@ BEGIN
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: last owner bob was allowed to leave doc'; END IF;
 
   -- ==========================================================================
-  -- 4. Read-Only Enforcement Across Documents, Vault Secrets, Vault Files & Read-Capped Circle Link
+  -- 4. Read-Only Enforcement Across Documents, Files & Read-Capped Circle Link
   -- ==========================================================================
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
 
-  -- Draft v1..v2 privately + secret v1..v2 privately BEFORE sharing
+  -- Draft v1..v2 privately + a scan v1..v2 privately BEFORE sharing
   PERFORM pg_catalog.set_config('myctx.reason', 'private draft v1', true);
   v_priv_doc := context.add_record('document', 'c_alice', 'Private Passport', 'SECRET-PRE-SHARE-DRAFT-V1', p_tags => ARRAY['passport']);
 
   PERFORM pg_catalog.set_config('myctx.reason', 'clean v2 before share', true);
   PERFORM pg_temp.save(v_priv_doc, p_body => 'Clean public metadata Last 4: 9999');
 
-  PERFORM pg_catalog.set_config('myctx.reason', 'secret v1', true);
-  v_old_secret := pg_temp.field(v_priv_doc, 'passport', 'OLD-V1-NUM');
+  v_scan := pg_temp.file(v_priv_doc, 'scan.pdf', 'application/pdf', pg_temp.blob('OLD-V1-NUM'), true);
+  PERFORM pg_temp.replace_file(v_scan, 'application/pdf', pg_temp.blob('CURR-V2-NUM'));
 
-  PERFORM pg_catalog.set_config('myctx.reason', 'secret v2', true);
-  v_secret := pg_temp.field(v_priv_doc, 'passport', 'CURR-V2-NUM');
-
-  PERFORM pg_temp.file(v_priv_doc, 'scan.pdf', 'application/pdf', pg_temp.blob(decode('255044462d312e34', 'hex')));
-
-  -- Direct read-only share to c_guest + direct write share to c_bob
+  -- Direct read-only share to c_guest + direct write share to c_bob. The scan does not follow the document.
   INSERT INTO context.record_members (record_id, user_id, role) VALUES
     (v_priv_doc, v_guest_uid, 'read'),
     (v_priv_doc, v_bob_uid,   'write');
+  PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
+  IF context.my_record_access(v_scan) <> 0 OR EXISTS (SELECT FROM context.record_links) THEN
+    RAISE EXCEPTION 'FAIL: sharing a document shared its file or told that there is one';
+  END IF;
+  PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES
+    (v_scan, v_guest_uid, 'read'),
+    (v_scan, v_bob_uid,   'write');
 
   -- Also create a read-capped circle link in c_family (even c_carol 'write' and c_bob 'owner' of c_family are capped to 'read'!)
   v_read_cap_doc := context.add_record('document', 'c_alice', 'Read-Only Announcement', 'House rules');
@@ -228,8 +225,8 @@ BEGIN
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: search(p_space => c_family) missed linked personal doc'; END IF;
 
   -- Switch to c_guest (direct 'read' on v_priv_doc):
-  --   CAN read document, the current entries, and call context.log_secret_read for them
-  --   CANNOT update document, INSERT/UPDATE context.entries, or see pre-share history!
+  --   CAN read the document and the current scan
+  --   CANNOT change either of them, or see pre-share history!
   PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
   PERFORM pg_catalog.set_config('myctx.reason', 'guest read check', true);
 
@@ -237,45 +234,23 @@ BEGIN
     RAISE EXCEPTION 'FAIL: expected read access for c_guest, got %', context.my_record_access_name(v_priv_doc);
   END IF;
 
-  -- Guest CAN read current secret & log valid READ audit
-  IF (SELECT array_agg(id) FROM pg_temp.fields WHERE record_id = v_priv_doc)
-    IS DISTINCT FROM ARRAY[v_secret] THEN
-    RAISE EXCEPTION 'FAIL: c_guest must see the current secret and no earlier one';
+  IF ARRAY(SELECT version FROM context.record_versions WHERE record_id = v_scan) <> '{2}' THEN
+    RAISE EXCEPTION 'FAIL: c_guest must see the current scan and no earlier one';
   END IF;
-
-  PERFORM context.log_secret_read(ARRAY[v_secret]);
-
-  -- Guest CANNOT record a read of a value from before the share, alone or with another.
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM context.log_secret_read(ARRAY[v_old_secret]);
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: forged context.log_secret_read for pre-share v1 succeeded'; END IF;
-
-  v_blocked := FALSE;
-  BEGIN
-    PERFORM context.log_secret_read(ARRAY[v_secret, v_old_secret]);
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := TRUE;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: a hidden value was logged together with a visible one'; END IF;
 
   -- History privacy: c_guest sees ZERO pre-share v1/v2 document audit rows (closes v2.old_data leak!)!
   SELECT count(*) INTO v_cnt FROM context.audit_log
   WHERE record_id = v_priv_doc AND table_name = 'context.records';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: guest saw pre-share document audit_log (v2.old_data leak!), count=%', v_cnt; END IF;
 
-  -- Guest CANNOT change the document or its entries
-  PERFORM pg_temp.save(v_priv_doc, p_body => 'Hacked');
-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user updated context.records'; END IF;
-
-  UPDATE context.entries SET archived_at = now()
-    WHERE id = (SELECT record_id FROM context.field_versions WHERE id = v_secret);
-  GET DIAGNOSTICS v_cnt = ROW_COUNT;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user removed a secret field'; END IF;
+  -- Guest CANNOT change the document or the scan
+  v_blocked := FALSE;
+  BEGIN
+    PERFORM pg_temp.save(v_priv_doc, p_body => 'Hacked');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: read-only user saved a document'; END IF;
 
   v_blocked := FALSE;
   BEGIN
@@ -283,11 +258,11 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := TRUE;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: read-only user inserted into context.record_versions'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: read-only user attached a file'; END IF;
 
-  UPDATE context.entries SET archived_at = now() WHERE record_id = v_priv_doc AND kind = 'file';
+  UPDATE context.records SET archived_at = now() WHERE id = v_scan;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
-  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user removed a file'; END IF;
+  IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: read-only user archived a file'; END IF;
 
   -- Switch to c_bob (direct 'write' on v_priv_doc; 'read'-capped on v_read_cap_doc):
   PERFORM pg_catalog.set_config('myctx.user_id', v_bob_uid::text, true);
@@ -297,17 +272,24 @@ BEGIN
     RAISE EXCEPTION 'FAIL: read-capped circle link did not cap bob to read (got %)', context.my_record_access_name(v_read_cap_doc);
   END IF;
 
-  -- Direct 'write' member CAN edit body on alice's personal doc (space stays 'c_alice') and update secret (v3)
+  -- Direct 'write' member CAN edit body on alice's personal doc (space stays 'c_alice') and replace the scan (v3)
   PERFORM pg_catalog.set_config('myctx.reason', 'post-share edit v3', true);
   v_ver := pg_temp.save(v_priv_doc, p_body => 'Post-share collaborative edit');
   IF v_ver <> 3 THEN RAISE EXCEPTION 'FAIL: direct write member could not edit shared personal doc'; END IF;
 
-  v_new_secret := pg_temp.field(v_priv_doc, 'passport', 'POST-SHARE-V3');
-  IF NOT EXISTS (SELECT FROM pg_temp.fields WHERE id = v_new_secret AND revision = 3) THEN
-    RAISE EXCEPTION 'FAIL: direct write member could not replace a secret field';
+  IF pg_temp.replace_file(v_scan, 'application/pdf', pg_temp.blob('POST-SHARE-V3')) <> 3 THEN
+    RAISE EXCEPTION 'FAIL: direct write member could not replace a file';
   END IF;
 
-  -- Direct 'write' non-owner CANNOT archive document or change document space!
+  -- Direct 'write' non-owner CANNOT archive a record or change its space!
+  v_blocked := FALSE;
+  BEGIN
+    UPDATE context.records SET archived_at = now() WHERE id = v_scan;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := TRUE;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-owner write member archived a file'; END IF;
+
   v_blocked := FALSE;
   BEGIN
     UPDATE context.records SET archived_at = now() WHERE id = v_priv_doc;
@@ -324,13 +306,13 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'FAIL: non-owner write member changed document space'; END IF;
 
-  -- Now c_guest sees ONLY post-share v3 in record_versions. The value from the time of the share stays visible.
+  -- Now c_guest sees what was current when he got access, and what came after that.
   PERFORM pg_catalog.set_config('myctx.user_id', v_guest_uid::text, true);
-  SELECT count(*) INTO v_cnt FROM context.record_versions WHERE record_id = v_priv_doc;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: guest expected exactly 1 post-share revision (v3), got %', v_cnt; END IF;
-  IF (SELECT array_agg(id ORDER BY revision) FROM pg_temp.fields WHERE record_id = v_priv_doc)
-    IS DISTINCT FROM ARRAY[v_secret, v_new_secret] THEN
-    RAISE EXCEPTION 'FAIL: guest must see the value from the share and the new one';
+  IF EXISTS (
+    SELECT FROM unnest(ARRAY[v_priv_doc, v_scan]) r (id)
+    WHERE ARRAY(SELECT v.version FROM context.record_versions v WHERE v.record_id = r.id ORDER BY 1) <> '{2,3}'
+  ) THEN
+    RAISE EXCEPTION 'FAIL: guest must see version 2 from the share and version 3';
   END IF;
 
   -- ==========================================================================

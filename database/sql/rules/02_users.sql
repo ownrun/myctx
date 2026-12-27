@@ -880,7 +880,7 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Lock affected personal documents in canonical ORDER BY id ASC before renaming space.
+  -- Lock the records of this space by ID before they move.
   -- Runs at pg_trigger_depth() = 2 inside context.records triggers, so the owner checks
   -- of trg_records_before_write are cleanly bypassed for legitimate username renames.
   PERFORM 1
@@ -889,8 +889,8 @@ BEGIN
   ORDER BY i.id ASC
   FOR UPDATE;
 
-  -- Move the keys before the documents, or trg_records_after_space_change would end them. Rows already under
-  -- the new name are leftovers: no document can be in that space yet.
+  -- Move the keys before the records, or trg_records_after_space_change would end them. Rows already under
+  -- the new name are leftovers: no record can be in that space yet.
   DELETE FROM context.record_keys WHERE space = NEW.username;
   UPDATE context.record_keys SET space = NEW.username WHERE space = OLD.username;
 
