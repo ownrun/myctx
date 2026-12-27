@@ -94,13 +94,13 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             overview["expiring_soon_count"].clone(),
             overview["tags"].clone(),
         ];
-        for key in ["spaces", "prefixes", "circles"] {
-            seen.extend(
-                json_arr(&overview, key)?
-                    .iter()
-                    .map(|row| row["document_count"].clone()),
-            );
-        }
+        ["spaces", "prefixes", "circles"]
+            .into_iter()
+            .try_for_each(|key| -> Result<()> {
+                let rows = json_arr(&overview, key)?.iter();
+                seen.extend(rows.map(|row| row["document_count"].clone()));
+                Ok(())
+            })?;
         for query in [
             "",
             "tags=car",
@@ -123,9 +123,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
             .await?;
         seen.push(relations["related"].clone());
         let orient = env.tool_ok(&jwt, "orient", json!({})).await?;
-        for key in ["catalog", "recent_documents", "expiring_soon"] {
-            seen.push(orient[key].clone());
-        }
+        seen.extend(["catalog", "recent_documents", "expiring_soon"].map(|key| orient[key].clone()));
         for args in [
             json!({}),
             json!({ "tags": ["car"] }),
@@ -146,9 +144,7 @@ pub async fn files_stay_out_of_document_lists(env: &TestServer) -> Result<()> {
         };
         add(env, env.alice_id, file).await?;
     }
-    for (before, after) in before.iter().zip(lists().await?) {
-        assert_eq!(*before, after);
-    }
+    assert_eq!(before, lists().await?);
 
     let overview = alice
         .get_json(&format!("/api/content/overview?space={}", env.alice_space))
@@ -408,9 +404,9 @@ pub async fn sign_in_rights_for_files(env: &TestServer) -> Result<()> {
     assert_eq!(opened["filename"], "payslip.pdf");
     assert_eq!(opened["attached_to"][0]["title"], "Tax return");
     assert_eq!(opened["needs_approval"], true);
-    for key in ["description", "mime_type", "size_bytes", "external_uri"] {
-        assert!(opened.get(key).is_none(), "{key} in {opened}");
-    }
+    ["description", "mime_type", "size_bytes", "external_uri"]
+        .into_iter()
+        .for_each(|key| assert!(opened.get(key).is_none(), "{key} in {opened}"));
     let args = json!({ "query": "bilby" });
     let found = env.tool_ok(&documents_only, "search_files", args).await?;
     assert_eq!(found["files"], json!([]));
@@ -592,12 +588,17 @@ pub async fn pages_of_files(env: &TestServer) -> Result<()> {
         // Not the first word of a long page.
         ("longproof sectionproof", 3, "sectionproof of the longproof"),
     ] {
-        for (found, key) in search(query).await?.iter().zip(["id", "file_id"]) {
-            let hit = &found["files"][0];
-            assert_eq!((&hit[key], &hit["page"]), (&json!(file), &json!(page)));
-            assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
-            assert!(hit.get("external_uri").is_none_or(Value::is_null), "{hit}");
-        }
+        search(query)
+            .await?
+            .iter()
+            .zip(["id", "file_id"])
+            .try_for_each(|(found, key)| -> Result<()> {
+                let hit = &found["files"][0];
+                assert_eq!((&hit[key], &hit["page"]), (&json!(file), &json!(page)));
+                assert!(json_str(hit, "excerpt")?.ends_with(excerpt), "{hit}");
+                assert!(hit.get("external_uri").is_none_or(Value::is_null), "{hit}");
+                Ok(())
+            })?;
         let hidden = bob
             .get_json(&format!("/api/content/files?q={query}"))
             .await?;
@@ -742,16 +743,16 @@ pub async fn archived_and_deleted(env: &TestServer) -> Result<()> {
         .await?;
     assert_eq!(documents["documents"], json!([]));
     let overview = alice.get_json("/api/content/overview").await?;
-    for count in [
+    [
         "total_documents",
         "total_files",
         "archived_count",
         "archived_file_count",
-    ] {
-        assert_eq!(overview[count], 0, "{count}");
-    }
-    for list in ["tags", "prefixes"] {
-        assert_eq!(overview[list], json!([]), "{list}");
-    }
+    ]
+    .into_iter()
+    .for_each(|count| assert_eq!(overview[count], 0, "{count}"));
+    ["tags", "prefixes"]
+        .into_iter()
+        .for_each(|list| assert_eq!(overview[list], json!([]), "{list}"));
     Ok(())
 }

@@ -630,14 +630,14 @@ pub async fn approved_records_open(env: &TestServer) -> Result<()> {
     let withheld = env.tool_ok(&jwt, "get_document", document.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
     assert_eq!(withheld["title"], "Bank login");
-    for key in ["body", "body_total_chars", "version"] {
+    ["body", "body_total_chars", "version"].into_iter().for_each(|key| {
         assert!(withheld.get(key).is_none(), "{key} in {withheld}");
-    }
+    });
     let withheld = env.tool_ok(&jwt, "get_file", file.clone()).await?;
     assert_eq!(withheld["needs_approval"], true);
-    for key in ["description", "size_bytes", "checksum", "download_url"] {
+    ["description", "size_bytes", "checksum", "download_url"].into_iter().for_each(|key| {
         assert!(withheld.get(key).is_none(), "{key} in {withheld}");
-    }
+    });
     let ask = json!({ "read_ids": [records.document, records.alone], "reason": "test" });
     let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
     alice.answer(&asked, Some(ApprovalTime::OneDay)).await?;
