@@ -32,6 +32,8 @@ The fixes for the high and medium findings were designed against the code and ch
 
 ### 3.1 Approval card shows the live title
 
+> **Closed with [decision 0019](../decisions/0019-standalone-files.md).** An assistant can rename a sensitive record only with an approval to edit it. The rest of this section describes the code before that.
+
 The approval card names the record by its current title (`crates/myctx-store/src/secrets.rs:746`). An agent with `context:write` can rename "Bank login" to "Guest Wi-Fi", ask for the password and rename it back.
 
 - **Built.** The request shows the title from when the field or file was last saved, or from when the viewer got access if that was later. It comes from the first matching row in the viewer's own history, so many renames can neither hide it nor slow the page down. The history hides the saved title when the same update moved the record from a personal space into a circle, and the request then shows no earlier title.

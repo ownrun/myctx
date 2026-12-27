@@ -59,7 +59,7 @@ After an interrupted `init` or a lost snippet:
 
 ## 4. Maintenance
 
-Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection. People can keep uploading files during garbage collection.
+Never overlap maintenance with [backups](backup-and-restore.md#back-up-the-instance) or garbage collection. The daily `myctx gc` collects garbage too, so stop [its service or timer](../operations.md#background-jobs) first. People can keep uploading files during garbage collection.
 
 <a name="change-recipients"></a>
 
@@ -120,8 +120,9 @@ Lost, with no evidence of disclosure:
 
 As the [database owner](../operations.md#run-administration-commands), outside backup and key-maintenance windows:
 
-- `myctx migrate-blobs` copies stored contents to another store, and the files then use the new copy. `--verify` reads it back. The old copies stay until you run `gc-blobs`. Until then, keep both stores configured. You can still migrate back.
+- `myctx migrate-blobs` copies stored contents to another store, and the files then use the new copy. `--verify` reads it back. The old copies stay until the next `gc-blobs` or daily `gc`. Until then, you can still migrate back. Stop the daily one first if you want to keep that choice for longer. Keep both stores configured as long as files or copies are in them.
 - `myctx migrate-blobs --from database` moves small files that older versions kept in PostgreSQL. You cannot move them back.
 - `myctx verify-blobs --all-stores` reads the contents in all encrypted stores and checks them. It does not check unencrypted stores.
 - `myctx recover-blob --help`: decrypt one blob without PostgreSQL.
-- `myctx gc-blobs` deletes stored contents that no file uses. Archived files and earlier versions still use theirs. Run `verify-blobs` first: an unused copy may be the only good one left, because files with the same contents [share one](../decisions/0015-shared-contents.md). Keep the grace period while uploads may be active.
+- `myctx gc-blobs` deletes stored contents that no file uses. Archived files, earlier versions and files in the trash still use theirs. Keep the grace period while uploads may be active.
+- `myctx gc` does the same after it has removed what is overdue in the trash. It runs [once a day](../operations.md#background-jobs) and does not check the contents first. After a migration to another store, or an upgrade that names it, run `verify-blobs` before the next `gc`: an unused copy may be the only good one left, because files with the same contents [share one](../decisions/0015-shared-contents.md).

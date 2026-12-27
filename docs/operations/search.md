@@ -13,7 +13,7 @@ myctx search-languages
 myctx search-languages --set english,german
 ```
 
-`--set` reindexes every document in one transaction.
+`--set` reindexes everything in one transaction.
 
 If `SELECT context.search_norm('滤芯');` returns empty, the database locale (e.g. plain `C`) strips non-ASCII letters; restore into a Unicode-aware database.
 
@@ -23,9 +23,9 @@ If `SELECT context.search_norm('滤芯');` returns empty, the database locale (e
 
 Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-source), [research](../research/search-quality.md)). Aliases are unstemmed, so any language works.
 
-- Never include vault secrets or private chat context; every reader can search aliases.
+- Never include passwords or private chat context; every reader can search aliases. A [sensitive](../sharing.md#sensitive) document has none, and loses them when it is marked.
 - A list replaces aliases; `[]` clears. Omitting keeps them on metadata-only edits and drops them on title or body changes.
-- Sending only ID, `expected_version`, `reason`, and `search_aliases` leaves version and timestamp unchanged.
+- Sending only ID, `expected_revision`, `reason`, and `search_aliases` leaves revision and timestamp unchanged.
 
 <a name="index-pdf-text-and-scans"></a>
 
@@ -33,15 +33,15 @@ Agents pass `search_aliases` to `save_document` ([workflow](../using.md#find-a-s
 
 | File | Found by its contents |
 | --- | --- |
-| Text and JSON, stored unencrypted and not marked as secret | Always |
-| Text and JSON in an encrypted store, or marked as secret | Only with [embeddings](#optional-semantic-search) for files |
+| Text and JSON, stored unencrypted and not [sensitive](../sharing.md#sensitive) | Always |
+| Text and JSON in an encrypted store, or sensitive | Only with [embeddings](#optional-semantic-search) for files |
 | PDFs and scans | Only if [Paperless-ngx](../using.md#import) supplies their text |
 
-Every file can be found by its name and description. Embeddings do not read PDFs. They work with the text that is already saved.
+Every file is a search result of its own and can be found by its name and description. A document is not found by the text of its files. An assistant does not find sensitive files, or files it may not read, by their contents or description. Embeddings do not read PDFs. They work with the text that is already saved.
 
-The worker reads files of up to 2 MiB and saves their text in `vault.file_pages`. It is plaintext there, even for encrypted or secret files. Text that was saved before you encrypt a file or mark it as secret stays there ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
+The worker reads files of up to 2 MiB and saves their text in `context.record_pages`. It is plaintext there, even for encrypted or sensitive files. Text that was saved before you encrypt a file or mark it as sensitive stays there ([trust boundary](../architecture.md#trust-boundaries)). Review [provider settings](../setup.md#embeddings-and-semantic-search) before enabling file embeddings.
 
-**Purge.** Stop the workers and run `TRUNCATE vault.file_pages;` as the database owner. This also clears page vectors and imported OCR. The worker saves the text of the files above again when it starts. Paperless references without a stored file cannot rebuild their text automatically.
+**Purge.** Stop the workers and run `TRUNCATE context.record_pages;` as the database owner. This also clears page vectors and imported OCR. The worker saves the text of the files above again when it starts. Paperless references without a stored file cannot rebuild their text automatically.
 
 <a name="optional-semantic-search"></a>
 
@@ -51,7 +51,7 @@ For a new installation, follow [embeddings and semantic search](../setup.md#embe
 
 **What happens to your text**
 
-1. **Saving.** A save queues the document in PostgreSQL. The [worker](../operations.md#background-jobs) cuts it into overlapping passages, sends them to the encoder and stores one vector per passage. Attachments and their pages follow the same path.
+1. **Saving.** A save queues the document in PostgreSQL. The [worker](../operations.md#background-jobs) cuts it into overlapping passages, sends them to the encoder and stores one vector per passage. Files and their pages follow the same path.
 2. **Searching.** The encoder turns the query into one vector. PostgreSQL compares it with the stored vectors the caller may read and merges the result with keyword matches. A search makes at most one encoder request.
 3. **When the encoder fails.** The search returns keyword results, and the server [logs the reason](#follow-the-logs). Indexing retries a failed document after a minute.
 
@@ -87,7 +87,7 @@ myctx embeddings models add green
 myctx embeddings models status
 ```
 
-The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. Protected sources count only for trusted local profiles when secrets are enabled. Moving to an ordinary encoder therefore removes protected semantic matches. Verify the intended coverage before switching.
+The first command adopts the existing model as active. The second starts indexing. A deployment using only named profiles starts with an indexing model and keyword search until activation. Check pending sources, failed worker passes and vector bytes. Bytes exclude indexes and table overhead. Coverage counts each eligible source once, regardless of passage count. Sensitive records count only for trusted local profiles. Moving to an ordinary encoder therefore removes their semantic matches. Verify the intended coverage before switching.
 
 ```sh
 myctx embeddings models activate green
@@ -162,33 +162,26 @@ Indexing circle passages needs an enrolled writer of both circle and document; r
 Disabling keeps stored vectors. Purge with `psql -v space=<personal-space-or-circle-name>`:
 
 ```sql
-DELETE FROM context.target_embeddings e
-USING context.documents i
-WHERE e.document_id = i.id AND i.space = :'space';
-DELETE FROM context.document_embeddings e
-USING context.documents i
-WHERE e.document_id = i.id AND i.space = :'space';
+DELETE FROM context.record_chunks c
+USING context.records r
+WHERE c.record_id = r.id AND r.space = :'space';
 ```
 
 <a name="check-indexing"></a>
 
 ### 4.5 Check indexing
 
-A separate worker checks for changes every 15 seconds and for new files every 30 seconds. With `serve --with-worker`, changes to document text, filenames and secret field names wake it at once. Updating a secret value alone does not. When extraction saves new pages, it wakes the embedding job.
+A separate worker checks for changes every 15 seconds and for new files every 30 seconds. With `serve --with-worker`, saving a document wakes it at once. When extraction saves new pages, it wakes the embedding job.
 
-PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker can retry. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
+PostgreSQL queues changes in the same transaction as the write. Repeated edits to one document or file share a job per model profile. Workers poll the queue to catch changes from other instances and direct SQL writes. If a worker stops, its claim expires and another worker can retry. Membership changes revisit affected spaces and linked documents. A new profile can trigger a backfill across enrolled spaces.
 
-Keep the extractor and protected input settings consistent across instances. When you change these settings with several servers, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
+Keep the provider settings, also whether an encoder is local, consistent across instances. When you change these settings with several servers, finish draining workers with the old settings so the new configuration can take over. A quota refusal delays the job and pauses that profile's worker. Check the document account and server budgets if indexing falls behind. A title match alone does not confirm that the encoder ran.
 
 Vector counts per model:
 
 ```sql
-SELECT model, count(DISTINCT document_id) AS documents, count(*) AS passages
-FROM (
-  SELECT model, document_id FROM context.document_embeddings
-  UNION ALL
-  SELECT model, document_id FROM context.target_embeddings
-) indexed
+SELECT model, count(DISTINCT record_id) AS records, count(*) AS passages
+FROM context.record_chunks
 GROUP BY model
 ORDER BY model;
 ```
@@ -225,7 +218,7 @@ query text, document IDs, results and encoder responses.
 | Field | What it measures |
 | --- | --- |
 | `total_us` | Time inside document search, including fusion and previews. Client transport and response serialization are outside this interval. |
-| `keyword_us` | Keyword transaction, including grants, ranking and reading matching files. |
+| `keyword_us` | Keyword transaction, including grants and ranking of documents and files. |
 | `access_us` | Initial document grant lookup inside keyword time. Returned only with keyword hits. |
 | `readiness_us` | Checking the active model and whether the caller can search any indexed content. |
 | `budget_us` | Reserving the query's encoding budget. |

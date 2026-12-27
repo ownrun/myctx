@@ -198,11 +198,11 @@ docker compose config -q
 docker compose up -d --wait postgres
 docker compose run --rm admin db migrate
 docker compose run --rm admin db check
-docker compose up -d --wait myctx worker
+docker compose up -d --wait myctx worker gc
 curl -fsS http://127.0.0.1:8090/readyz
 ```
 
-Only the one-off `admin` container mounts `secrets/owner_url`. The services run as unprivileged `myctx_mcp`. `worker` runs the [background jobs](operations.md#background-jobs).
+The server never gets `secrets/owner_url`. Only the one-off `admin` container and `gc` mount it. `myctx` and `worker` use the login `myctx_mcp`, which has few rights. `worker` and `gc` run the [background jobs](operations.md#background-jobs).
 
 <a name="enable-https"></a>
 
@@ -216,7 +216,7 @@ Use any HTTPS reverse proxy that supports streaming, such as nginx, Traefik, HAP
 - Let only the proxy reach the myctx port. myctx serves HTTP/1.1 and has no connection-level header, keep-alive or write timeout and no connection limit of its own, so make sure the proxy has header-read and idle timeouts. Caddy has both by default.
 - Block `/readyz` and `/readyz/*` at the public edge. Forward the rest, including `/.well-known/`, `/oauth/` and `/mcp`, preserving the host, method, path and query string.
 - Pass through `Authorization`, `Origin`, cookies, MCP headers and response headers including `Set-Cookie` and `WWW-Authenticate`. Let clients receive the original 401 challenge. Disable shared caching.
-- For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. The [example proxy rules](../examples/integrations/caddy/Caddyfile) show which routes need larger limits.
+- For `/mcp`, allow GET, POST and DELETE. Disable response buffering and allow long-lived event streams. For uploads, allow the configured file size plus multipart overhead. If your proxy limits the size of requests, copy the routes and limits from the [example proxy rules](../examples/integrations/caddy/Caddyfile).
 - Limit the request rate per client address, at least for `/login` and `/oauth/`. On these routes myctx limits concurrent requests, not their rate. The Caddy template does not do this: stock Caddy needs a rate-limit plugin or a limiter in front of it.
 - Omit or redact sensitive URLs in all proxy and load balancer logs. Protected file, upload, invite and draft links (`/f/`, `/u/`, `/invite/`, `/api/draft/`) can contain tokens. The `/oauth/callback` query can contain a sign-in code.
 
@@ -278,7 +278,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://ctx.example.com/readyz
 
 With `registration = "group"` or `"anyone"`, signing in at `https://ctx.example.com` creates your account. With `"invite_only"`, the database owner first runs `myctx users add` and `myctx users invite` (see `myctx users --help`); open the `/invite/` link.
 
-Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and run `orient`. Check that the username matches and review the granted permissions. The template starts with read access and secret tools disabled. To try a read-only search, [upload a fictional file](using.md#first-document) first.
+Confirm your identity in **Settings > Account**. [Connect an agent](agent-setup.md) and run `orient`. Check that the username matches and review the granted permissions. The template starts with read access. To try a read-only search, [upload a fictional file](using.md#first-document) first.
 
 If you configured embeddings, [enroll your account](#enroll-and-verify). Before storing real data, [check the service](operations.md#check-the-service) and [test backup and restore](operations/backup-and-restore.md#back-up-the-instance).
 
@@ -355,6 +355,17 @@ sudo systemctl enable --now myctx-worker.service
 ```
 
 Stopping or restarting `myctx` also stops or restarts the worker. After a stop, start both.
+
+<a name="systemd-gc"></a>
+
+A timer empties the trash and deletes files that nothing uses, once a day. The [service](../examples/integrations/systemd/myctx-gc.service) runs as the database owner `context`. If your files are not under `/var/lib/myctx`, add their directory to `ReadWritePaths`.
+
+```sh
+sudo install -m 0644 examples/integrations/systemd/myctx-gc.service \
+  examples/integrations/systemd/myctx-gc.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now myctx-gc.timer
+```
 
 Then [enable HTTPS](#enable-https) and [sign in](#first-sign-in).
 
@@ -438,11 +449,13 @@ On a fresh installation, continue with [database migrations](#prepare-postgresql
 
 ### 7.4 Enroll and verify
 
-After [sign-in](#first-sign-in), choose who can use embeddings. Nobody is enrolled automatically. The encoder receives eligible queries, record titles and passages, including archived and imported content. Before enrolling, tag sensitive records `no-embed` and consider an [embedding budget](operations/quotas.md#set-limits).
+After [sign-in](#first-sign-in), choose who can use embeddings. Nobody is enrolled automatically. The encoder receives eligible queries, record titles and passages, including archived documents and imported content. [Sensitive](sharing.md#sensitive) records are left out, unless the encoder runs [on the same server](#local-encoder). Before enrolling, tag everything else that the provider should not get `no-embed`, and consider an [embedding budget](operations/quotas.md#set-limits).
 
-New enrollments include ordinary filenames and [indexed file text](operations/search.md#index-pdf-text-and-scans). Existing notes-only enrollments keep their coverage until the operator [upgrades them](operations/search.md#manage-enrollment). Never put secret values in queries or titles. A standalone upload uses the filename as the document title.
+New enrollments include ordinary filenames and [indexed file text](operations/search.md#index-pdf-text-and-scans). Existing notes-only enrollments keep their coverage until the operator [upgrades them](operations/search.md#manage-enrollment). Never put passwords or codes in queries, titles or filenames.
 
-For protected files and secret field names, use a trusted local encoder. Set `MYCTX_LOCAL_EMBEDDING_URL` in place of `MYCTX_EMBEDDING_URL` in the provider configuration. In Compose, replace the variable name on both sides of the mapping in the overlay and in your environment file. The server requires a loopback address and bypasses proxies and redirects. Verify the encoder keeps inputs on the host before designating it local. A loopback address can point at a forwarding service. Ordinary endpoints receive no protected indexing inputs, even on loopback. Secret field values are never indexed.
+<a name="local-encoder"></a>
+
+To include sensitive notes and files, use a trusted local encoder. Set `MYCTX_LOCAL_EMBEDDING_URL` in place of `MYCTX_EMBEDDING_URL` in the provider configuration. In Compose, replace the variable name on both sides of the mapping in the overlay and in your environment file. The server requires a loopback address and bypasses proxies and redirects. Verify the encoder keeps inputs on the host before designating it local. A loopback address can point at a forwarding service. An encoder set with `MYCTX_EMBEDDING_URL` gets nothing sensitive, even on loopback.
 
 Replace `alice` with your username. For shared content, also enroll the circle and its participating users. Skip the circle command for personal use.
 
@@ -467,6 +480,6 @@ Save a fictional record such as "The bicycle is locked beside the station." Wait
 
 ### 7.5 Storage and other features
 
-- Set [server and per-user quotas](operations/quotas.md) for records, attachments, and embedding requests.
+- Set [server and per-user quotas](operations/quotas.md) for documents, files and embedding requests.
 - Enable [storage encryption](operations/storage.md).
 - Connect [IMAP and Paperless-ngx](operations.md#enable-imap-or-paperless-ngx).
