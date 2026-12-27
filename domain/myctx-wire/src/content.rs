@@ -62,8 +62,6 @@ pub struct DocumentsQuery {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentDetailQuery {
-    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
-    pub focus_file: Option<RecordUuid>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
     pub body_offset: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
@@ -102,6 +100,9 @@ pub struct FilesQuery {
     /// Only files that are attached to a document that the person can see, or only the others.
     #[serde(default, deserialize_with = "deserialize_opt_query_bool")]
     pub attached: Option<bool>,
+    /// Only files on this document.
+    #[serde(default, deserialize_with = "deserialize_opt_blank_as_none")]
+    pub document: Option<RecordUuid>,
     #[serde(default)]
     pub before: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_query_i64")]
@@ -149,7 +150,7 @@ pub struct ContentOverviewResponse {
     /// Archived documents.
     pub archived_count: i64,
     pub archived_file_count: i64,
-    /// Documents and files that end soon.
+    /// Documents that end soon.
     pub expiring_soon_count: i64,
     pub circles: Vec<CircleSummary>,
     pub spaces: Vec<SpaceSummary>,

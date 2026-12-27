@@ -283,7 +283,7 @@ CREATE FUNCTION context.search_records(
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     started timestamptz := clock_timestamp();
-    window_size integer := greatest(1,least(p_limit,100));
+    window_size integer := greatest(1,least(p_limit,1000));
     below text := lower(btrim(p_prefix,'/'));
     in_circle boolean := context.agent_allows_circle(p_space);
     needle text := context.search_norm(q);

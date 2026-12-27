@@ -453,7 +453,6 @@ pub async fn get_document(
             requested_version,
             member_order: MemberOrder::UsernameAsc,
             include_links: true,
-            files_newest_first: true,
         },
     )
     .await?;

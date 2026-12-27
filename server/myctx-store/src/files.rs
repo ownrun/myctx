@@ -12,9 +12,9 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::access_role;
 use crate::approvals::ApprovedRecord;
 use crate::documents::shown_page;
+use crate::{access_role, check_access_once};
 
 /// A document or file by name, where the rest does not matter.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -187,40 +187,28 @@ async fn may_read(tx: &mut Transaction<'_, Postgres>, id: RecordUuid) -> Result<
         .map_err(AppError::from_sqlx)
 }
 
-/// Load the active files attached to a document.
+/// Load the active files attached to a document, those attached last first.
 pub async fn load_document_files(
     tx: &mut Transaction<'_, Postgres>,
     document_id: RecordUuid,
-    newest_first: bool,
 ) -> Result<Vec<FileRow>, AppError> {
     const MAX_DETAIL_FILES: i64 = 50;
-    macro_rules! attached_sql {
-        ($order:literal) => {
-            concat!(
-                "SELECT ",
-                file_columns!(),
-                " FROM context.record_links a JOIN context.records r ON r.id = a.to_id
-                  LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-                  WHERE a.from_id = $1 AND a.relation = 'attachment' AND r.archived_at IS NULL ORDER BY ",
-                $order,
-                " LIMIT $2"
-            )
-        };
-    }
-    let sql = if newest_first {
-        attached_sql!("a.created_at DESC, r.id DESC")
-    } else {
-        attached_sql!("a.created_at, r.id")
-    };
-    sqlx::query(sql)
-        .bind(document_id.as_uuid())
-        .bind(MAX_DETAIL_FILES)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?
-        .iter()
-        .map(map_file)
-        .collect()
+    sqlx::query(concat!(
+        "SELECT ",
+        file_columns!(),
+        " FROM context.record_links a JOIN context.records r ON r.id = a.to_id
+          LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
+          WHERE a.from_id = $1 AND a.relation = 'attachment' AND r.archived_at IS NULL
+          ORDER BY a.created_at DESC, a.to_id DESC LIMIT $2"
+    ))
+    .bind(document_id.as_uuid())
+    .bind(MAX_DETAIL_FILES)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::from_sqlx)?
+    .iter()
+    .map(map_file)
+    .collect()
 }
 
 pub struct FileMatch {
@@ -253,6 +241,8 @@ pub struct FileFilter {
     pub prefix: Option<RecordPrefix>,
     /// Only files on a document, or only files on none.
     pub attached: Option<bool>,
+    /// Only files on this document.
+    pub document: Option<RecordUuid>,
 }
 
 pub struct FileSearch {
@@ -309,24 +299,23 @@ pub async fn browse_files(
     tx: &mut Transaction<'_, Postgres>,
     search: FileSearch,
 ) -> Result<FilePage, AppError> {
-    // Resolve the access to all records once, instead of for each row.
-    sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
-        .execute(&mut **tx)
-        .await
-        .map_err(AppError::from_sqlx)?;
+    check_access_once(tx).await?;
     let (updated_at, id) = search.before.unzip();
     let mut rows = sqlx::query(concat!(
         "WITH hits AS MATERIALIZED (
+            -- shortcut: the 1000 matches changed last, page them in the function when somebody has more.
             SELECT h.* FROM context.search_records(
-              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_limit => 100, p_extractor => $9) h
+              q => $1, p_space => $3, p_prefix => $4, p_kind => 'file', p_limit => 1000, p_sort => 'updated',
+              p_extractor => $9) h
             WHERE $1::text IS NOT NULL
          )
-         SELECT h.page, h.extractor, context.page_match(r.id, h.extractor, h.page, $1) AS excerpt, ",
+         SELECT h.page, h.extractor, 
+                CASE WHEN NOT r.sensitive THEN context.page_match(r.id, h.extractor, h.page, $1) END AS excerpt, ",
         file_columns!(),
         " FROM context.records r
           LEFT JOIN hits h ON h.record_id = r.id
           LEFT JOIN context.record_versions v ON v.record_id = r.id AND v.replaced_at IS NULL
-          WHERE r.kind = 'file' AND r.archived_at IS NULL AND ($1::text IS NULL OR h.record_id IS NOT NULL)
+          WHERE r.kind = 'file' AND r.archived_at IS NULL AND r.deleted_at IS NULL AND ($1::text IS NULL OR h.record_id IS NOT NULL)
             AND ($2::text IS NULL OR v.id IS NOT NULL AND $2 = CASE
                  WHEN lower(v.mime_type) = 'application/pdf' THEN 'pdf'
                  WHEN lower(v.mime_type) LIKE 'image/%' THEN 'image'
@@ -337,6 +326,8 @@ pub async fn browse_files(
             AND ($4::text IS NULL OR lower(r.prefix) = lower($4) OR starts_with(lower(r.prefix), lower($4) || '/'))
             AND ($5::boolean IS NULL OR $5 = EXISTS (
                  SELECT FROM context.record_links a WHERE a.to_id = r.id AND a.relation = 'attachment'))
+            AND ($10::uuid IS NULL OR EXISTS (
+                 SELECT FROM context.record_links a WHERE a.from_id = $10 AND a.to_id = r.id AND a.relation = 'attachment'))
             AND ($6::timestamptz IS NULL OR (r.updated_at, r.id) < ($6, $7::uuid))
           ORDER BY r.updated_at DESC, r.id DESC LIMIT $8"
     ))
@@ -349,6 +340,7 @@ pub async fn browse_files(
     .bind(id.map(RecordUuid::into_uuid))
     .bind(search.limit + 1)
     .bind(FILE_EXTRACTOR_VERSION)
+    .bind(search.filter.document.map(RecordUuid::into_uuid))
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;

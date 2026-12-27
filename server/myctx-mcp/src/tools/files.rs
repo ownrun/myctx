@@ -2,7 +2,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_store::approvals::read_approved;
 use myctx_store::files::{FileFilter, FileRow, FileSearch, RecordName, browse_files, load_file};
-use myctx_types::{AuthScope, RecordOrVersionUuid, RecordPrefix};
+use myctx_types::{AuthScope, RecordOrVersionUuid, RecordPrefix, SpaceName};
 use rmcp::model::{CallToolResult, ContentBlock};
 
 use super::downloads::download;
@@ -40,9 +40,10 @@ pub async fn search_files(
         input.query,
         FileFilter {
             kind: input.kind,
-            space: input.space,
+            space: SpaceName::try_optional(input.space.as_deref())?.map(SpaceName::into_inner),
             prefix: input.prefix.map(RecordPrefix::try_new).transpose()?,
             attached: None,
+            document: None,
         },
         input.cursor,
         input.limit.unwrap_or(10),

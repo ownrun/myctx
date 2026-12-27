@@ -4,6 +4,7 @@ mod console_circles_api;
 mod core_flows;
 mod email_and_archive;
 mod protocol;
+mod reading;
 mod sources_and_preview;
 
 use anyhow::Result;
@@ -224,4 +225,34 @@ async fn console_and_mcp_sharing() -> Result<()> {
         .await
     })
     .await
+}
+
+#[tokio::test]
+async fn files_stay_out_of_document_lists() -> Result<()> {
+    with_server(async |env| reading::files_stay_out_of_document_lists(env).await).await
+}
+
+#[tokio::test]
+async fn prefixes_filter_lists() -> Result<()> {
+    with_server(async |env| reading::prefixes_filter_lists(env).await).await
+}
+
+#[tokio::test]
+async fn finding_and_reading() -> Result<()> {
+    with_server(async |env| reading::finding_and_reading(env).await).await
+}
+
+#[tokio::test]
+async fn sign_in_rights_for_files() -> Result<()> {
+    with_server(async |env| reading::sign_in_rights_for_files(env).await).await
+}
+
+#[tokio::test]
+async fn many_files() -> Result<()> {
+    with_server(async |env| reading::many_files(env).await).await
+}
+
+#[tokio::test]
+async fn lists_read_one_page() -> Result<()> {
+    with_server(async |env| reading::lists_read_one_page(env).await).await
 }

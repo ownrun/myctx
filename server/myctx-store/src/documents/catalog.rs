@@ -14,7 +14,7 @@ use super::{
     BrowseDocumentsQuery, DocumentListRow, DocumentSortOrder as SortOrder, ExpiringDocumentsQuery,
     ExpiringSearchFilter, SearchDocumentsQuery, load_file_counts,
 };
-use crate::{MyCircleRow, load_my_circles, load_whoami};
+use crate::{MyCircleRow, check_access_once, load_my_circles, load_whoami};
 
 const RELATED_TAGS_SLICE_LIMIT: i64 = 500;
 const RELATED_TAGS_LIMIT: i64 = 20;
@@ -77,8 +77,10 @@ pub struct ListingParams {
 pub async fn overview(
     tx: &mut Transaction<'_, Postgres>,
     space_filter: Option<String>,
+    prefix_filter: Option<RecordPrefix>,
     tags_filter: Vec<String>,
 ) -> Result<DocumentOverview, AppError> {
+    check_access_once(tx).await?;
     let who = load_whoami(tx).await?;
     let allowed_spaces = who.allowed_spaces;
 
@@ -192,6 +194,7 @@ pub async fn overview(
                  WHERE ic.record_id = i.id AND ic.circle = $1
                ))
            AND ($2::text[] IS NULL OR i.tags @> $2::text[])
+           AND ($4::text IS NULL OR lower(i.prefix) = lower($4) OR starts_with(lower(i.prefix), lower($4) || '/'))
            AND t.tag <> '(untagged)'
          GROUP BY t.tag
          ORDER BY document_count DESC, t.tag ASC
@@ -200,6 +203,7 @@ pub async fn overview(
     .bind(space_filter.as_deref())
     .bind(tags_arr.as_deref())
     .bind(OVERVIEW_TAGS_LIMIT)
+    .bind(prefix_filter.as_ref().map(RecordPrefix::as_str))
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -214,17 +218,19 @@ pub async fn overview(
 
     let expiring_soon_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::bigint
-         FROM context.expiring_soon e
+         FROM context.expiring_soon e JOIN context.records i ON i.id = e.id
          WHERE e.days_left <= $1
            AND ($2::text IS NULL OR e.space = $2 OR EXISTS (
                  SELECT 1 FROM context.record_circles ic
                  WHERE ic.record_id = e.id AND ic.circle = $2
                ))
-           AND ($3::text[] IS NULL OR e.tags @> $3::text[])",
+           AND ($3::text[] IS NULL OR e.tags @> $3::text[])
+           AND ($4::text IS NULL OR lower(i.prefix) = lower($4) OR starts_with(lower(i.prefix), lower($4) || '/'))",
     )
     .bind(super::DEFAULT_EXPIRING_DAYS)
     .bind(space_filter.as_deref())
     .bind(tags_arr.as_deref())
+    .bind(prefix_filter.as_ref().map(RecordPrefix::as_str))
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
@@ -254,6 +260,7 @@ pub async fn load_prefixes(
     tx: &mut Transaction<'_, Postgres>,
     space: Option<&str>,
 ) -> Result<Vec<PrefixSummary>, AppError> {
+    check_access_once(tx).await?;
     // shortcut: 500 prefixes, page them when somebody has more.
     sqlx::query(
         "SELECT space, prefix,
@@ -602,6 +609,7 @@ pub async fn load_catalog(
     space: Option<&str>,
     limit: u32,
 ) -> Result<(Vec<CatalogRow>, bool), AppError> {
+    check_access_once(tx).await?;
     let rows = sqlx::query(
         "SELECT space, tag, document_count, latest_update, next_expiry
          FROM context.catalog

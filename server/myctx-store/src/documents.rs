@@ -26,7 +26,10 @@ use self::history::VersionContents;
 use self::links::{DocumentLinkDetailRow, load_document_links_by_dir};
 use crate::approvals::{ApprovedRecord, log_opened};
 use crate::files::{FileRow, load_document_files, load_file};
-use crate::{DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, load_document_acl_rows};
+use crate::{
+    DocumentCircleRow, DocumentMemberRow, MemberOrder, access_role, check_access_once,
+    load_document_acl_rows,
+};
 
 /// An instruction for the final, version-checked read. Never includes body text.
 #[derive(Debug, Clone, Serialize)]
@@ -164,7 +167,6 @@ pub struct GetDocumentParams {
     pub requested_version: Option<i32>,
     pub member_order: MemberOrder,
     pub include_links: bool,
-    pub files_newest_first: bool,
 }
 
 /// An earlier version, or the current one, of a document or file.
@@ -548,7 +550,8 @@ async fn lexical_with_timing(
             let mut row = map_document_list_row(r, true)?;
             row.page = shown_page(page, extractor)?;
             row.preview = match (terms, page.zip(extractor), row.match_type.as_deref()) {
-                _ if !row.can_read => None,
+                // Nobody reads a sensitive text without an entry in its log.
+                _ if !row.can_read || row.sensitive => None,
                 (_, Some((page, extractor)), _) => Some(SearchPreview::Page { extractor, page }),
                 (Some(terms), ..) => Some(SearchPreview::Headline { terms }),
                 (None, _, Some("title+fts")) => Some(SearchPreview::Title),
@@ -566,6 +569,7 @@ pub async fn query_expiring_documents(
     tx: &mut Transaction<'_, Postgres>,
     q: &ExpiringDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
+    check_access_once(tx).await?;
     macro_rules! expiring_sql {
         ($snippet:literal, $order:literal) => {
             concat!(
@@ -625,7 +629,7 @@ pub async fn query_expiring_documents(
     let sql: &'static str = if q.include_snippet {
         select_expiring_order!(
             "(SELECT left(regexp_replace(t.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240)
-              FROM context.record_texts t WHERE t.record_id = i.id)"
+              FROM context.record_texts t WHERE t.record_id = i.id AND NOT i.sensitive)"
         )
     } else {
         select_expiring_order!("NULL::text")
@@ -655,13 +659,14 @@ pub async fn query_browse_documents(
     tx: &mut Transaction<'_, Postgres>,
     q: &BrowseDocumentsQuery<'_>,
 ) -> Result<Vec<DocumentListRow>, AppError> {
+    check_access_once(tx).await?;
     macro_rules! browse_sql {
         ($order:literal) => {
             concat!(
                 "SELECT
                    i.id, i.kind, i.space, i.prefix, i.title,
                    (SELECT left(regexp_replace(t.body, E'[\\r\\n\\t ]+', ' ', 'g'), 240)
-                    FROM context.record_texts t WHERE t.record_id = i.id) AS snippet,
+                    FROM context.record_texts t WHERE t.record_id = i.id AND NOT i.sensitive) AS snippet,
                    i.tags, context.record_key(i.id, i.space, i.external_key) AS external_key, i.starts_on, i.ends_on,
                    CASE WHEN i.ends_on IS NOT NULL
                      THEN FLOOR(EXTRACT(EPOCH FROM (i.ends_on - now())) / 86400)::integer
@@ -670,7 +675,7 @@ pub async fn query_browse_documents(
                    i.revision, i.sensitive, i.updated_at, context.person_name(i.updated_by) AS updated_by, i.archived_at,
                    context.my_record_access(i.id) AS my_access_level, context.may_read(i.id) AS can_read
                  FROM context.records i
-                 WHERE i.kind = 'document' AND ($1::boolean OR i.archived_at IS NULL)
+                 WHERE i.kind = 'document' AND i.deleted_at IS NULL AND ($1::boolean OR i.archived_at IS NULL)
                    AND ($2::text IS NULL OR i.space = $2 OR EXISTS (
                          SELECT 1 FROM context.record_circles ic
                          WHERE ic.record_id = i.id AND ic.circle = $2
@@ -909,7 +914,7 @@ pub async fn get_document_detail_in_tx(
     let kind: RecordKind = row.validated("kind")?;
     let (files, file) = match kind {
         RecordKind::Document => (
-            load_document_files(tx, document_id, params.files_newest_first).await?,
+            load_document_files(tx, document_id).await?,
             None,
         ),
         RecordKind::File => (Vec::new(), load_file(tx, document_id.into(), None).await?),

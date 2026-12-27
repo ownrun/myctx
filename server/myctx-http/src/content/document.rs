@@ -56,7 +56,6 @@ fn detail_params(
         requested_version: None,
         member_order: MemberOrder::RoleThenUsername,
         include_links: false,
-        files_newest_first: false,
     }
 }
 

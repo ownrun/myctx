@@ -279,7 +279,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert!(!defaults.include_archived);
 
     let clamped = parse_detail_params(&DocumentDetailQuery {
-        focus_file: None,
         body_offset: Some(-50),
         max_body_chars: Some(500),
         include_archived: Some(true),
@@ -289,7 +288,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert!(clamped.include_archived);
 
     let clamped_hi = parse_detail_params(&DocumentDetailQuery {
-        focus_file: None,
         body_offset: Some(1000),
         max_body_chars: Some(999_999),
         include_archived: None,
@@ -298,7 +296,6 @@ fn detail_query_clamping_and_pagination() -> anyhow::Result<()> {
     assert_eq!(clamped_hi.max_body_chars, 100_000);
 
     let max_offset = parse_detail_params(&DocumentDetailQuery {
-        focus_file: None,
         body_offset: Some(i64::from(i32::MAX)),
         max_body_chars: None,
         include_archived: None,
@@ -426,9 +423,8 @@ fn axum_query_extractors_preserve_empty_string_and_truthy_bool_semantics() -> an
 
     // DocumentDetailQuery, VersionDetailQuery, FileDownloadQuery, CirclesListQuery.
     let Query(det) = Query::<DocumentDetailQuery>::try_from_uri(&uri(
-        "/api/content/documents/x?focus_file=&body_offset=-50&max_body_chars=500&include_archived=yes",
+        "/api/content/documents/x?body_offset=-50&max_body_chars=500&include_archived=yes",
     )?)?;
-    assert_eq!(det.focus_file, None);
     assert_eq!(det.body_offset, Some(-50));
     assert_eq!(det.max_body_chars, Some(500));
     assert_eq!(det.include_archived, Some(true));

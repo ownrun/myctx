@@ -1662,12 +1662,10 @@ fn tightened_wire_payloads_views_and_query_structs_roundtrip() -> TestResult {
     assert_eq!(overview_q.space, None);
 
     let detail_q: DocumentDetailQuery = serde_json::from_value(serde_json::json!({
-        "focus_file": "",
         "body_offset": "-5",
         "max_body_chars": 50000,
         "include_archived": "yes"
     }))?;
-    assert_eq!(detail_q.focus_file, None);
     assert_eq!(detail_q.body_offset, Some(-5));
     assert_eq!(detail_q.max_body_chars, Some(50000));
     assert_eq!(detail_q.include_archived, Some(true));

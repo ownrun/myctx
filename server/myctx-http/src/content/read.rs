@@ -59,6 +59,7 @@ async fn get_api_content_overview(
 ) -> ApiResult {
     let query = parse_query(query)?;
     let space_filter = query.space.map(SpaceName::into_inner);
+    let prefix_filter = query.prefix;
     let tags_filter = parse_tags_filter(query.tags.as_deref(), None).map_err(bad_request)?;
 
     let tx_ctx = state.read_tx(session.user_id);
@@ -66,7 +67,12 @@ async fn get_api_content_overview(
     let overview = state
         .pools
         .with_user_tx(&tx_ctx, move |tx| {
-            Box::pin(catalog::overview(tx, space_filter, tags_filter))
+            Box::pin(catalog::overview(
+                tx,
+                space_filter,
+                prefix_filter,
+                tags_filter,
+            ))
         })
         .await?;
     Ok(api_json(StatusCode::OK, &overview_view(overview)))
@@ -178,6 +184,7 @@ async fn get_api_content_files(
             space: query.space.map(SpaceName::into_inner),
             prefix: query.prefix,
             attached: query.attached,
+            document: query.document,
         },
         query.before,
         limit,

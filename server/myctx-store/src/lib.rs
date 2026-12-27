@@ -165,6 +165,16 @@ pub async fn has_scope(
         .map_err(AppError::from_sqlx)
 }
 
+/// Check the access to all records once for the rest of the transaction, instead of for each row. The answers are
+/// the same. For lists and counts, not for one record.
+pub(crate) async fn check_access_once(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
+    sqlx::query("SELECT set_config('myctx.keyword_search','on',true)")
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?;
+    Ok(())
+}
+
 /// Whether sharing the record needs a confirmation.
 pub async fn is_sensitive(
     tx: &mut Transaction<'_, Postgres>,

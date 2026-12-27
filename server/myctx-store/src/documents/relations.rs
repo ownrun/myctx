@@ -285,7 +285,7 @@ pub async fn load(
                      ORDER BY t
                    ) AS shared_tags
                  FROM context.records i
-                 WHERE i.id <> $1::uuid
+                 WHERE i.id <> $1::uuid AND i.kind = 'document'
                    AND i.archived_at IS NULL
                    AND i.tags && $2::text[]
                  ORDER BY
