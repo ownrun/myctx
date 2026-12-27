@@ -116,7 +116,8 @@ CREATE VIEW context.catalog WITH (security_invoker = true) AS
 SELECT
   r.space,
   t.tag,
-  count(*) AS document_count,
+  count(*) FILTER (WHERE r.kind = 'document') AS document_count,
+  count(*) FILTER (WHERE r.kind = 'file') AS file_count,
   max(r.updated_at) AS latest_update,
   min(r.ends_on) FILTER (WHERE r.ends_on IS NOT null) AS next_expiry
 FROM context.records r
@@ -126,7 +127,7 @@ LEFT JOIN LATERAL unnest(
     ELSE ARRAY['(untagged)']
   END
 ) t (tag) ON true
-WHERE r.kind = 'document' AND r.archived_at IS null
+WHERE r.archived_at IS null
 GROUP BY r.space, t.tag
 ORDER BY r.space, (count(*)) DESC, t.tag;
 GRANT SELECT ON context.catalog TO myctx_user;
@@ -134,6 +135,7 @@ GRANT SELECT ON context.catalog TO myctx_user;
 CREATE VIEW context.expiring_soon WITH (security_invoker = true) AS
 SELECT
   id,
+  kind,
   space,
   title,
   tags,
@@ -143,7 +145,7 @@ SELECT
   updated_at
 FROM context.records
 WHERE
-  kind = 'document' AND archived_at IS null AND ends_on IS NOT null
+  archived_at IS null AND ends_on IS NOT null
   AND NOT (('travel' = any(tags)) AND ends_on < now())
 ORDER BY ends_on;
 GRANT SELECT ON context.expiring_soon TO myctx_user;
@@ -511,25 +513,34 @@ BEGIN
 END;
 $$;
 
--- Make a record sensitive or ordinary.
-CREATE FUNCTION context.set_sensitive(p_id uuid, p_revision integer, p_sensitive boolean) RETURNS integer
+-- Make a record sensitive or ordinary, and others with it. p_revision is the one of p_id. Returns its new revision.
+CREATE FUNCTION context.set_sensitive(
+  p_id uuid, p_revision integer, p_sensitive boolean, p_also uuid[] DEFAULT '{}'
+) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE r context.records;
+DECLARE
+  ids uuid[] := p_also || p_id;
+  now_at integer;
 BEGIN
-  SELECT * INTO r FROM context.records WHERE id = p_id FOR NO KEY UPDATE;
-  IF NOT FOUND OR NOT context.is_console() OR context.my_record_access(p_id) < 3 THEN
+  PERFORM FROM context.records WHERE id = ANY(ids) ORDER BY id FOR NO KEY UPDATE;
+  IF NOT context.is_console() OR EXISTS (SELECT FROM unnest(ids) x (id) WHERE context.my_record_access(x.id) < 3) THEN
     RAISE EXCEPTION 'Only an owner in the console can make a record sensitive or ordinary' USING ERRCODE = '42501';
-  ELSIF r.revision IS DISTINCT FROM p_revision THEN
+  END IF;
+  SELECT revision INTO now_at FROM context.records WHERE id = p_id;
+  IF now_at IS DISTINCT FROM p_revision THEN
     RAISE EXCEPTION 'Someone else changed the record first' USING ERRCODE = '23514', DETAIL = 'version_replaced';
   END IF;
-  UPDATE context.records SET sensitive = p_sensitive WHERE id = p_id RETURNING * INTO r;
-  IF r.sensitive THEN
-    UPDATE context.record_texts SET search_aliases = '{}' WHERE record_id = p_id AND search_aliases <> '{}';
+  UPDATE context.records SET sensitive = p_sensitive WHERE id = ANY(ids) AND sensitive <> p_sensitive;
+  -- Once for all of them, because it reads the words of all texts.
+  IF FOUND THEN PERFORM context.rebuild_vocabulary(); END IF;
+  IF p_sensitive THEN
+    UPDATE context.record_texts SET search_aliases = '{}' WHERE record_id = ANY(ids) AND search_aliases <> '{}';
   END IF;
-  RETURN r.revision;
+  SELECT revision INTO now_at FROM context.records WHERE id = p_id;
+  RETURN now_at;
 END;
 $$;
 GRANT EXECUTE ON FUNCTION context.add_record(
   text, text, text, text, text[], text, boolean, timestamptz, timestamptz, text, text[], text, text, text, uuid, uuid
 ), context.save_record(uuid, integer, timestamptz, timestamptz, text, text, text[], text, text[]),
-context.set_sensitive(uuid, integer, boolean) TO myctx_user;
+context.set_sensitive(uuid, integer, boolean, uuid[]) TO myctx_user;

@@ -127,7 +127,8 @@ $$;
 -- The person answers a question once. The lists name each record to allow, its level read or edit, and for
 -- how long: ten_minutes, one_day or until_ended. Every other record of the question is denied for one day.
 -- Returns the records that were allowed, or NULL if there is no such open question. A record that the
--- person or the assistant lost in the meantime is not among them.
+-- person or the assistant lost in the meantime, that is archived now, or that the person can no longer
+-- edit when they allow that, is not among them.
 CREATE FUNCTION context.answer_question(
   p_question uuid, p_records uuid[] DEFAULT '{}', p_levels text[] DEFAULT '{}', p_times text[] DEFAULT '{}'
 ) RETURNS uuid[]
@@ -164,8 +165,9 @@ BEGIN
     SELECT l.circle FROM context.record_circles l JOIN context.circle_members m ON m.circle = l.circle AND m.user_id = uid
     WHERE l.record_id = ANY(ids)) ORDER BY c.name FOR SHARE;
   PERFORM FROM context.records r WHERE r.id = ANY(ids) ORDER BY r.id FOR SHARE;
-  ids := ARRAY(SELECT r.id FROM unnest(ids) r (id) WHERE r.id = ANY(p_records)
-    AND context.my_record_access(r.id) >= 1 AND context.agent_allows_record(uid, aid, r.id));
+  ids := ARRAY(SELECT r.id FROM unnest(p_records, p_levels) a (id, level) JOIN context.records r ON r.id = a.id
+    WHERE r.id = ANY(ids) AND r.archived_at IS NULL AND context.agent_allows_record(uid, aid, r.id)
+      AND context.my_record_access(r.id) >= CASE a.level WHEN 'edit' THEN 2 ELSE 1 END);
   -- The new answer replaces an approval that the assistant has already.
   DELETE FROM context.record_grants old USING context.record_grants g
     WHERE g.question_id = p_question AND g.user_id = uid AND g.level IS NULL AND g.record_id = ANY(ids)

@@ -23,7 +23,7 @@ DECLARE
 BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_catalog.set_config('myctx.user_id', v_alice_uid::text, true);
-  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write', true);
+  PERFORM pg_catalog.set_config('myctx.scopes', 'context:read,context:write,vault:read,vault:write', true);
 
   -- Dedicated short doc whose title matches "Widget Benchmarking"
   PERFORM context.add_record('document', 's_family', 'Widget Benchmarking Platform', 'Internal on-device benchmarking harness for latency and throughput testing.', p_tags => ARRAY['widget', 'benchmark', 'perf']);
@@ -86,16 +86,20 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM context.search(p_space => 's_family', p_tags => ARRAY['passport']);
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: browse mode with tag filter expected 1, got %', v_cnt; END IF;
 
+  -- A file counts on its own and expires like a document
+  PERFORM context.add_record('file', 's_family', 'visa.pdf', p_mime => 'application/pdf', p_uri => 'https://files.example.com/visa',
+    p_tags => ARRAY['passport'], p_ends => now() + interval '30 days');
+
   -- 6. Catalog includes tag counts AND (untagged) bucket
-  SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = 'passport' AND document_count = 1;
-  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing passport tag or wrong document count'; END IF;
+  SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = 'passport' AND document_count = 1 AND file_count = 1;
+  IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing passport tag or wrong counts'; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.catalog WHERE space = 's_family' AND tag = '(untagged)';
   IF v_cnt <> 1 THEN RAISE EXCEPTION 'FAIL: catalog missing (untagged) bucket'; END IF;
 
-  -- 7. expiring_soon includes upcoming passport + overdue insurance, excludes completed travel trip
+  -- 7. expiring_soon includes upcoming passport and visa + overdue insurance, excludes completed travel trip
   SELECT count(*) INTO v_cnt FROM context.expiring_soon WHERE space = 's_family';
-  IF v_cnt <> 2 THEN RAISE EXCEPTION 'FAIL: expiring_soon expected 2 documents (passport + overdue insurance), got %', v_cnt; END IF;
+  IF v_cnt <> 3 THEN RAISE EXCEPTION 'FAIL: expiring_soon expected 3 records (passport + visa + overdue insurance), got %', v_cnt; END IF;
 
   SELECT count(*) INTO v_cnt FROM context.expiring_soon WHERE space = 's_family' AND title = 'Summer Trip 2025';
   IF v_cnt <> 0 THEN RAISE EXCEPTION 'FAIL: completed travel trip appeared in expiring_soon'; END IF;

@@ -650,6 +650,9 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
              ) f(n,name,contents,secret,link,first,revision,old,ended);
              INSERT INTO vault.file_pages(file_id,checksum,extractor,page_no,body)
                SELECT id,checksum,1,1,'page' FROM vault.files WHERE filename = 'plain.txt';
+             INSERT INTO mcp.file_links(digest,owner_id,kind,target_id,payload,issued_at,expires_at)
+               SELECT sha256(k::bytea),u.id,k,d.id,'{}',now(),now()+interval '5 minutes'
+               FROM context.users u, context.documents d, unnest(ARRAY['download','upload']) k;
              INSERT INTO vault.agents(user_id,agent_id,default_name)
                SELECT id,repeat('a',64),'Helper' FROM context.users;
              INSERT INTO vault.secret_approvals(user_id,document_id,agent_id,binding,file_id,decision,reported_name)
@@ -690,6 +693,10 @@ async fn files_keep_their_ids_and_versions_after_an_upgrade() -> Result<()> {
         .fetch_one(&owner)
         .await?;
         assert!(linked, "an approval or page text lost its file");
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp.file_links")
+            .fetch_one(&owner)
+            .await?;
+        assert_eq!(links, 0, "the new program cannot read the links of the old one");
 
         cmd_revert(&owner, &to_one_table).await?;
         let back: String = sqlx::query_scalar(before).fetch_one(&owner).await?;

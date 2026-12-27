@@ -182,5 +182,16 @@ BEGIN
   SET LOCAL ROLE myctx_user;
   PERFORM pg_temp.console(mom);
   PERFORM pg_temp.same('after a new name', (SELECT string_agg(DISTINCT person, ', ') FROM context.record_reads(bank)), 'r_father, r_mom');
+
+  -- Two tokens of an app that cannot be identified have their own approvals. Reading uses one of them.
+  PERFORM pg_temp.assistant(dad, 'external-as', p_token => 'first');
+  PERFORM pg_temp.approve(other, 'read', 'ten_minutes');
+  PERFORM pg_temp.assistant(dad, 'external-as', p_token => 'second');
+  PERFORM pg_temp.approve(other, 'read', 'ten_minutes');
+  PERFORM pg_temp.same('with the second token', pg_temp.read(other), '1|Other|pin 9');
+  RESET ROLE;
+  PERFORM pg_temp.same('the approval that was used', (
+    SELECT string_agg(g.binding || CASE WHEN g.last_read_at IS NULL THEN ' new' ELSE ' used' END, ', ' ORDER BY g.binding)
+    FROM context.record_grants g WHERE g.record_id = other), 'first new, second used');
 END $$;
 ROLLBACK;

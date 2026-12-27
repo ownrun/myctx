@@ -126,7 +126,6 @@ BEGIN
   SELECT count(*) INTO v_cnt
   FROM unnest(ARRAY[
     'context.search_norm(text)', 'context.search_vector(text, text[], text)',
-    'context.trg_records_search_vocab()',
     'context.search_set_languages(regconfig[])'
   ]) AS f(sig)
   CROSS JOIN unnest(ARRAY['public', 'myctx_mcp']) AS r(rolname)

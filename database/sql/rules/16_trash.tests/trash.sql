@@ -90,6 +90,7 @@ BEGIN
   PERFORM pg_temp.act('t_dad');
   ASSERT NOT EXISTS (SELECT FROM context.my_trash()), 'the trash of Mom';
   ASSERT (SELECT count(*) FROM context.record_versions WHERE record_id = doc) = 1, 'Dad reads a deleted version';
+  ASSERT pg_temp.refused(format('SELECT context.log_opened(%L)', first)), 'Dad opens a deleted version';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L, %L)', doc, first)), 'Dad restores a version';
   ASSERT pg_temp.refused(format('SELECT context.delete_now(%L, %L)', doc, first)), 'Dad deletes a version now';
   PERFORM pg_temp.act('t_mom');
@@ -100,6 +101,7 @@ BEGIN
   ASSERT pg_temp.refused(format('SELECT context.delete_now(%L)', doc)), 'delete now only from the trash';
   PERFORM context.move_to_trash(doc, rev, 30, first), context.delete_now(doc, first);
   ASSERT NOT EXISTS (SELECT FROM context.record_versions WHERE id = first), 'the owner reads a version that is due';
+  ASSERT pg_temp.refused(format('SELECT context.log_opened(%L)', first)), 'the owner opens a version that is due';
   ASSERT pg_temp.refused(format('SELECT context.restore_from_trash(%L, %L)', doc, first)), 'restored a version that is due';
   ASSERT pg_temp.refused(format('SELECT context.restore_version(%L, %s, %L)', doc, rev, first)), 'went back to a deleted version';
   ASSERT (SELECT (records, versions) = (0, 1) AND since <= clock_timestamp() FROM context.my_overdue_trash()), 'overdue version';

@@ -122,7 +122,7 @@ BEGIN
       format('SELECT context.replace_file(%L, 1, ''text/plain'', %L)', file, sha)),
     ('context.restore_version(uuid,integer,uuid,text)',
       format('SELECT context.restore_version(%L, 2, %L)', secret, (SELECT id FROM context.record_versions WHERE record_id = secret AND version = 1))),
-    ('context.set_sensitive(uuid,integer,boolean)', format('SELECT context.set_sensitive(%L, 2, false)', secret)),
+    ('context.set_sensitive(uuid,integer,boolean,uuid[])', format('SELECT context.set_sensitive(%L, 2, false)', secret)),
     ('context.may_add(text,text,boolean)', 'SELECT context.may_add(''file'', ''n_mom'', false)'),
     ('context.check_may_add(text,text,boolean)', 'SELECT ''may add'' FROM context.check_may_add(''file'', ''n_mom'', false)'),
     ('context.may_read(uuid)', format('SELECT context.may_read(%L)', file)),

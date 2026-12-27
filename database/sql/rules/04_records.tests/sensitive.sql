@@ -95,6 +95,23 @@ BEGIN
     problems := problems || E'\nan old revision was accepted';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
+
+  -- A document changes together with its files, or nothing changes. Only its own revision counts.
+  UPDATE context.records SET archived_at = NULL WHERE id = file;
+  PERFORM pg_temp.sensitive(doc, false), pg_temp.sensitive(file, false);
+  SELECT revision INTO n FROM context.records WHERE id = doc;
+  n := context.set_sensitive(doc, n, true, ARRAY[file]);
+  IF n IS DISTINCT FROM (SELECT revision FROM context.records WHERE id = doc)
+     OR EXISTS (SELECT FROM context.records WHERE id IN (doc, file) AND NOT sensitive) THEN
+    problems := problems || E'\na document and its file did not become sensitive together';
+  END IF;
+  PERFORM set_config('myctx.user_id', context.resolve_user_id('fp_writer')::text, true);
+  n := context.set_sensitive(context.add_record('document', 'fp_writer', 'Mine'), 1, true);
+  BEGIN
+    PERFORM context.set_sensitive(r.id, r.revision, false, ARRAY[file]) FROM context.records r WHERE r.space = 'fp_writer';
+    problems := problems || E'\na writer changed a file together with his own document';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
   IF problems <> '' THEN RAISE EXCEPTION 'FAIL:%', problems; END IF;
 END $$;
 ROLLBACK;

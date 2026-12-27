@@ -56,7 +56,7 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'Only a file can be attached, and only to a document'
         USING ERRCODE = '23514', DETAIL = 'attachment_kind';
-    ELSIF (SELECT archived_at IS NOT NULL FROM context.records WHERE id = NEW.from_id) THEN
+    ELSIF EXISTS (SELECT FROM context.records WHERE id IN (NEW.from_id, NEW.to_id) AND archived_at IS NOT NULL) THEN
       RAISE EXCEPTION 'The record is archived' USING ERRCODE = '23514', DETAIL = 'record_archived';
     END IF;
   END IF;

@@ -58,6 +58,22 @@ BEGIN
   IF ARRAY(SELECT to_id FROM context.record_links WHERE from_id = doc) <> ARRAY[scan] THEN
     RAISE EXCEPTION 'FAIL: attaching gave access to a file';
   END IF;
+  -- Neither an archived file nor an archived document takes part. A file already on the document stays there.
+  FOR attempt IN SELECT * FROM (VALUES (doc, scan), (scan, doc)) x (archived, active) LOOP
+    UPDATE context.records SET archived_at = now() WHERE id = attempt.archived;
+    BEGIN
+      DELETE FROM context.record_links WHERE from_id = doc AND to_id = scan;
+      INSERT INTO context.record_links (from_id, to_id, relation) VALUES (doc, scan, 'attachment');
+      problems := problems || format(E'\nattached with %s archived', attempt.archived);
+      RAISE EXCEPTION USING ERRCODE = 'UNDO0';
+    EXCEPTION
+      WHEN SQLSTATE 'UNDO0' THEN NULL;
+      WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS got = PG_EXCEPTION_DETAIL;
+        IF got <> 'record_archived' THEN problems := problems || format(E'\nwrong reason: %s', got); END IF;
+    END;
+    UPDATE context.records SET archived_at = NULL WHERE id = attempt.archived;
+  END LOOP;
   -- Checking all records at once gives the same links and shares as checking each row.
   FOR attempt IN SELECT * FROM unnest(ARRAY[mom, dad, lee]) p (person), unnest(ARRAY['console:full', 'context:read', 'vault:read']) s (scopes) LOOP
     PERFORM set_config('myctx.user_id', attempt.person::text, true), set_config('myctx.scopes', attempt.scopes, true),

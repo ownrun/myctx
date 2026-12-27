@@ -34,6 +34,7 @@ DECLARE
   hidden uuid;
   scan uuid;
   foreign_doc uuid;
+  gone uuid;
   aid text;
   question uuid;
   detail text;
@@ -71,6 +72,10 @@ BEGIN
   PERFORM pg_temp.console(uid);
   PERFORM pg_temp.same('a record of another person',
     context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[foreign_doc], '{}')::text, 'false');
+  gone := context.add_record('document', 'limit_owner', 'Deleted');
+  PERFORM context.move_to_trash(gone, 1, 30);
+  PERFORM pg_temp.same('a record in the trash',
+    context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[gone], '{}')::text, 'false');
   PERFORM pg_temp.same('a selection',
     context.set_agent_access(aid, 0, true, 'edit', 'find', ARRAY[direct, scan], ARRAY['agent_selected'])::text, 'true');
   PERFORM pg_temp.same('old settings', context.set_agent_access(aid, 0, false, 'edit', 'edit', '{}', '{}')::text, 'false');

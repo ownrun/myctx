@@ -120,7 +120,6 @@ INSERT INTO allowed VALUES
   ('context.track_storage_quota()'),
   ('context.trg_circles_before_write()'),
   ('context.trg_record_texts_search_vocab()'),
-  ('context.trg_records_search_vocab()'),
   ('context.trg_records_source_key_guard()'),
   ('context.update_record_titles()'),
   ('context.upload_budget(boolean,uuid)'),
@@ -155,7 +154,7 @@ INSERT INTO allowed VALUES
   (
     'context.save_record(uuid,integer,timestamp with time zone,timestamp with time zone,text,text,text[],text,text[])' -- noqa: LT05
   ),
-  ('context.set_sensitive(uuid,integer,boolean)');
+  ('context.set_sensitive(uuid,integer,boolean,uuid[])');
 
 -- No reason found. Drop the owner rights or the function when its feature changes.
 INSERT INTO allowed VALUES

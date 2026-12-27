@@ -52,6 +52,16 @@ BEGIN
     RAISE EXCEPTION 'Alice lost her own record of the file';
   END IF;
 
+  -- Carol can change the document. She learns about the file on it only once she can see it.
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (alice_doc, carol, 'write');
+  PERFORM set_config('myctx.user_id', carol::text, true);
+  IF context.has_contents(alice_doc, sha) THEN RAISE EXCEPTION 'Carol learned about a hidden file'; END IF;
+  PERFORM set_config('myctx.user_id', alice::text, true);
+  INSERT INTO context.record_members (record_id, user_id, role) VALUES (alice_file, carol, 'read');
+  PERFORM set_config('myctx.user_id', carol::text, true);
+  IF NOT context.has_contents(alice_doc, sha) THEN RAISE EXCEPTION 'Carol cannot tell that a file is attached'; END IF;
+  PERFORM set_config('myctx.user_id', alice::text, true);
+
   -- An assistant cannot read the sensitive file, but an import must know that it exists.
   RESET ROLE;
   INSERT INTO context.agents (user_id, agent_id, default_name) VALUES (alice, repeat('a', 64), 'Helper');

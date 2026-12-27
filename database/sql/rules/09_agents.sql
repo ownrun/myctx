@@ -168,7 +168,7 @@ BEGIN
      OR p_records IS NULL OR groups IS NULL OR (NOT limited AND cardinality(p_records)+cardinality(groups)>0)
      THEN RETURN false; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(uid::text,507));
-  IF EXISTS (SELECT FROM unnest(p_records) d WHERE context._account_record_access(d,uid) < 1)
+  IF EXISTS (SELECT FROM unnest(p_records) d WHERE context._record_access_for_user(d,uid) < 1)
      OR EXISTS (SELECT FROM unnest(groups) c WHERE context._circle_access_for_user(c,uid) < 1)
      THEN RETURN false; END IF;
   UPDATE context.agents SET selected_only = limited, documents_level = p_documents, files_level = p_files,

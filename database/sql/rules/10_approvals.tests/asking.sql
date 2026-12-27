@@ -170,6 +170,18 @@ BEGIN
   PERFORM pg_temp.assistant(mom, 'calm');
   PERFORM pg_temp.same('another assistant is not limited', (pg_temp.ask(many[:20]) LIKE '%rate%')::text, 'false');
 
+  -- An answer allows no more than what is still possible then.
+  PERFORM pg_temp.console(dad);
+  UPDATE context.record_members SET role = 'write' WHERE record_id = shared AND user_id = mom;
+  PERFORM pg_temp.assistant(mom, 'late');
+  SELECT DISTINCT a.question_id INTO STRICT question FROM context.ask_access(ARRAY[scan], ARRAY[passport, shared]) a;
+  PERFORM pg_temp.console(dad);
+  UPDATE context.record_members SET role = 'read' WHERE record_id = shared AND user_id = mom;
+  PERFORM pg_temp.console(mom);
+  UPDATE context.records SET archived_at = now() WHERE id = scan;
+  PERFORM pg_temp.same('an answer after the rights changed', context.answer_question(question, ARRAY[scan, passport, shared],
+    '{read,edit,edit}', '{one_day,one_day,one_day}')::text, ARRAY[passport]::text);
+
   -- The log says what happened, and holds no titles, words of the assistant or tokens.
   RESET ROLE;
   IF (SELECT array_agg(DISTINCT action::text) FROM mcp.auth_audit_log WHERE user_id = mom AND action LIKE 'approval.%')

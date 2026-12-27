@@ -306,10 +306,9 @@ ADD COLUMN space context.space_name,
 ADD COLUMN prefix context.record_prefix DEFAULT '' NOT NULL;
 UPDATE mcp.blob_uploads u SET space = d.space FROM context.documents d
 WHERE d.id = u.document_id;
--- Open links to upload name the document, also to replace a file. People make a new one. Links to secret files
--- are gone, because an approval is now for the record.
-DELETE FROM mcp.file_links
-WHERE kind <> 'download';
+-- The new program cannot read the open links of the old one, and an approval is now for the record. They last
+-- minutes, so people make new ones.
+DELETE FROM mcp.file_links;
 ALTER DOMAIN context.file_link_kind DROP CONSTRAINT file_link_kind_check;
 ALTER DOMAIN context.file_link_kind ADD CONSTRAINT file_link_kind_check CHECK (value IN ('download', 'upload'));
 ALTER TABLE mcp.file_links
