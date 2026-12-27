@@ -55,6 +55,10 @@ BEGIN
     PERFORM pg_temp.save(doc, p_body => (SELECT body FROM context.record_texts WHERE record_id = doc) || '!');
     RAISE EXCEPTION 'Exceeded UTF-8 content cap';
   EXCEPTION WHEN SQLSTATE 'LC429' THEN NULL; END;
+  -- It is full with one letter and six. More of one and less of the other fits in any order.
+  PERFORM pg_temp.save(doc, 'abcd', 'xyz');
+  PERFORM pg_temp.save(doc, 'a', '滤芯');
+  ASSERT (SELECT content_bytes FROM context.upload_budget(false, doc)) = 7, 'what a full document may use';
   BEGIN
     PERFORM context.add_record('document', 'quota_alice', 'b');
     RAISE EXCEPTION 'Exceeded document cap';

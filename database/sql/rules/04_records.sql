@@ -480,6 +480,10 @@ DECLARE
 BEGIN
   SELECT * INTO STRICT old_text FROM context.record_texts WHERE record_id = p_id;
   new_body := coalesce(p_body, old_text.body);
+  -- The quota counts the title and the text one after the other. The one that gets shorter must be first.
+  IF octet_length(p_title) > octet_length(old.title) AND octet_length(new_body) < octet_length(old_text.body) THEN
+    UPDATE context.record_texts SET body = new_body WHERE record_id = p_id;
+  END IF;
   UPDATE context.records SET
     title = coalesce(p_title, title), tags = coalesce(p_tags, tags), starts_on = p_starts, ends_on = p_ends,
     prefix = CASE WHEN p_prefix IS NULL THEN prefix ELSE context._known_prefix(space, p_prefix, p_id) END,
