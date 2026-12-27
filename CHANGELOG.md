@@ -4,6 +4,7 @@
 
 - **Search in the console no longer highlights bold text that does not match.** A match in a document with bold text is now always highlighted, also in a second search language.
 - **Docker Compose:** the first start of a new installation no longer fails now and then with `failed to mkdir ... file exists`. `worker` and `gc` now start after `myctx`.
+- **New replies to an imported email thread no longer get lost.** If someone removed the `Message-Keys` line from the text of the document, the feed showed new replies as imported, and an import did nothing without saying so. Now the feed shows them as new, and the import explains what to do.
 
 ## v0.2.0
 

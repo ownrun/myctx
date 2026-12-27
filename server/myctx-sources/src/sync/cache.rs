@@ -37,7 +37,8 @@ pub struct ExistingDocumentInfo {
     pub id: RecordUuid,
     pub space: SpaceName,
     pub archived: bool,
-    pub covered_keys: HashSet<String>,
+    /// The messages that a saved thread lists in its text. `None` for other records, and if the caller may not read it.
+    pub covered_keys: Option<HashSet<String>>,
 }
 
 #[derive(Debug, Clone)]

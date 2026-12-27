@@ -158,8 +158,7 @@ pub async fn resolve_email_statuses(
                             let thread_header = keys.text(row.entity_uuid("id")?, &row)?;
                             let covered_keys = thread_header
                                 .as_deref()
-                                .map(parse_thread_message_keys_from_header)
-                                .unwrap_or_default();
+                                .map(parse_thread_message_keys_from_header);
                             e.insert(ExistingDocumentInfo {
                                 id: row.entity_uuid("id")?,
                                 space: row.validated("space")?,
@@ -1164,10 +1163,14 @@ fn annotate_thread_members(
             EmailImportStatus::New | EmailImportStatus::Dismissed
         ) && let Some(t_info) = thread_info
         {
-            let covered = t_info.covered_keys.is_empty()
-                || m.external_key
-                    .as_ref()
-                    .is_some_and(|k| t_info.covered_keys.contains(k.as_str()));
+            // Someone may have removed the list from the text. Then no message counts as saved, or a new reply
+            // would never show up.
+            let covered = t_info.covered_keys.as_ref().is_none_or(|keys| {
+                (t_info.archived && keys.is_empty())
+                    || m.external_key
+                        .as_ref()
+                        .is_some_and(|k| keys.contains(k.as_str()))
+            });
             if covered {
                 m_status = if t_info.archived {
                     EmailImportStatus::Archived
