@@ -173,20 +173,24 @@ async fn init_upload_rejects_local_default_store_with_400_coded_error() -> Resul
         username: Username::parse("alice")?,
         actor: "console-ui".to_string(),
         scopes: EffectiveScopes::console_full(),
+        client: None,
         capability_token_hash: None,
     };
     let err = svc
         .init_upload(
             &caller,
             MultipartInitInput {
-                is_secret: false,
-                document_id: myctx_types::DocumentUuid::now_v7(),
+                place: crate::UploadPlace::New {
+                    space: myctx_types::SpaceName::try_new("alice")?,
+                    prefix: myctx_types::RecordPrefix::default(),
+                    sensitive: false,
+                    attach_to: None,
+                },
                 filename: "video.mp4".to_string(),
                 description: String::new(),
                 declared_mime_type: None,
                 total_size_bytes: 20 * 1_048_576,
                 expected_sha256: None,
-                replace_file_id: None,
                 reason: String::new(),
             },
         )

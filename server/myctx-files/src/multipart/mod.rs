@@ -9,7 +9,10 @@ macro_rules! session_select_sql {
                user_id,
                actor,
                document_id,
-               replace_file_id, is_secret,
+               replace_file_id,
+               space,
+               prefix,
+               sensitive,
                capability_token_hash,
                store_name,
                store_id,
@@ -66,6 +69,7 @@ use tokio::sync::OwnedMutexGuard;
 use zeroize::Zeroizing;
 
 pub use self::drain::{DrainUploadsReport, run_keys_drain_uploads};
+pub(crate) use self::types::acquire_upload_advisory_lock;
 pub use self::types::{
     MultipartCaller, MultipartFraming, MultipartInitInput, MultipartInitResponse,
     MultipartPartResponse, MultipartStatusResponse, MultipartSweepStats, compute_multipart_framing,

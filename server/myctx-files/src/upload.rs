@@ -8,66 +8,140 @@ use myctx_core::error::{AppError, ErrorCode, UploadErrorCode};
 use myctx_core::types::AuthUser;
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
-    AuditReason, BlobPutResult, DocumentTitle, DocumentUuid, FileStorageKind, FileUuid, Sha256Hex,
-    ShortDescription, SpaceName, UploadFilename,
+    AuditReason, BlobPutResult, RecordKind, RecordLevel, RecordPrefix, RecordUuid, Sha256Hex,
+    ShortDescription, SpaceName, UploadFilename, VersionUuid,
 };
-use sqlx::Row;
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::multipart::acquire_upload_advisory_lock;
 use crate::security::{extract_and_validate_filename, format_bytes, resolve_upload_mime};
 
-/// Input parameters for a direct in-memory MCP file upload (`upload_file` tool).
-#[derive(Debug, Clone)]
-pub struct DirectUploadRequest {
-    pub document_id: DocumentUuid,
-    pub filename: String,
-    pub bytes: Vec<u8>,
-    pub mime_type: Option<String>,
-    pub is_text: bool,
-    pub description: String,
-    pub replace_file_id: Option<FileUuid>,
-    pub reason: String,
+/// Where an upload goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UploadPlace {
+    /// A new file, on a document if there is one.
+    New {
+        space: SpaceName,
+        prefix: RecordPrefix,
+        sensitive: bool,
+        attach_to: Option<RecordUuid>,
+    },
+    /// New contents for the file that has this version now. They are refused if the file got others meanwhile.
+    Replace { version: VersionUuid },
 }
 
-/// Metadata returned after a file has been stored and committed to `vault.file_versions`.
-#[derive(Debug, Clone)]
-pub struct UploadedFileResult {
-    pub file_id: FileUuid,
-    pub document_id: DocumentUuid,
-    pub space: SpaceName,
-    pub filename: String,
-    pub description: String,
-    pub mime_type: String,
-    pub size_bytes: u64,
-    pub checksum: Sha256Hex,
-    pub storage: FileStorageKind,
-    pub replaced_file_id: Option<FileUuid>,
-    pub created_by: String,
-    pub created_at: Timestamp,
+/// What a caller says about the place of an upload.
+#[derive(Debug, Clone, Default)]
+pub struct PlaceRequest {
+    pub space: Option<SpaceName>,
+    pub prefix: Option<RecordPrefix>,
+    pub sensitive: bool,
+    pub attach_to: Option<RecordUuid>,
+    pub replace_file_id: Option<RecordUuid>,
+    pub expected_revision: Option<i32>,
 }
 
-/// Controls how `verify_upload_preflight` reports a missing or already-archived `replace_file_id`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplaceMissingBehavior {
-    /// HTTP upload links (`/u/{tok}`): the file existed at mint time, so disappearance is a `409 Conflict`.
-    Conflict,
-    /// Direct MCP `upload_file`: caller supplied `replace_file_id` directly, so missing target is `NOT_FOUND`.
-    NotFound,
+impl PlaceRequest {
+    /// Check that the caller may upload there, before any bytes are read. A new file goes to the space and prefix
+    /// that were given, or to those of its document, or to the personal space.
+    pub async fn resolve(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<UploadPlace, AppError> {
+        require_file_scope(tx).await?;
+        if let Some(file) = self.replace_file_id {
+            if self.attach_to.is_some() || self.space.is_some() || self.prefix.is_some() {
+                return Err(AppError::BadRequest(
+                    "A new version stays where the file is. Leave out the document, space and prefix."
+                        .into(),
+                ));
+            }
+            let target = require_edit(tx, file, RecordKind::File).await?;
+            if self
+                .expected_revision
+                .is_some_and(|expected| expected != target.revision)
+            {
+                return Err(file_replaced());
+            }
+            let current = file_to_replace(tx, file.into_uuid()).await?;
+            return Ok(UploadPlace::Replace {
+                version: current.version,
+            });
+        }
+        let document = match self.attach_to {
+            Some(id) => Some(require_edit(tx, id, RecordKind::Document).await?),
+            None => None,
+        };
+        let (space, prefix) = match (self.space, document) {
+            (Some(space), _) => (space, self.prefix),
+            (None, Some(document)) => (document.space, self.prefix.or(Some(document.prefix))),
+            (None, None) => {
+                let personal: String = sqlx::query_scalar("SELECT context.acting_user()")
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+                (SpaceName::try_new(personal)?, self.prefix)
+            }
+        };
+        Ok(UploadPlace::New {
+            space,
+            prefix: prefix.unwrap_or_default(),
+            sensitive: self.sensitive,
+            attach_to: self.attach_to,
+        })
+    }
 }
 
-/// Verify active parent document visibility, document-level write access (`access_level >= 2`),
-/// `vault` schema `USAGE`, `vault:write` scope, `vault.file_versions` `INSERT` (plus `UPDATE` when replacing)
-/// privileges, and optional `replace_file_id` existence BEFORE rendering an upload page or writing
-/// bytes to `BlobStore::put` (prevents orphan blobs on unauthorized/demoted/conflicting uploads).
-///
-/// Uses `context.vault_parent_document_meta(document_id, true)` so `vault:read` + `vault:write` tokens work
-/// without holding `context:read`.
-pub async fn verify_upload_preflight(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: DocumentUuid,
-    replace_file_id: Option<FileUuid>,
-    replace_missing: ReplaceMissingBehavior,
-) -> Result<(), AppError> {
+impl UploadPlace {
+    pub fn attach_to(&self) -> Option<RecordUuid> {
+        match self {
+            Self::New { attach_to, .. } => *attach_to,
+            Self::Replace { .. } => None,
+        }
+    }
+
+    pub fn replaced_version(&self) -> Option<VersionUuid> {
+        match self {
+            Self::New { .. } => None,
+            Self::Replace { version } => Some(*version),
+        }
+    }
+
+    /// Check again that the caller may still upload there. Publishing it checks too, but then all bytes are stored.
+    pub async fn preflight(&self, pools: &DbPools, ctx: &TxContext) -> Result<(), AppError> {
+        let place = self.clone();
+        pools
+            .with_user_tx(ctx, move |tx| {
+                Box::pin(async move {
+                    require_file_scope(tx).await?;
+                    match place {
+                        Self::New {
+                            attach_to: Some(document),
+                            ..
+                        } => require_edit(tx, document, RecordKind::Document).await?,
+                        Self::New { .. } => return Ok(()),
+                        Self::Replace { version } => {
+                            let file = file_to_replace(tx, version.into_uuid()).await?;
+                            require_edit(tx, file.id, RecordKind::File).await?
+                        }
+                    };
+                    Ok(())
+                })
+            })
+            .await
+    }
+}
+
+fn file_replaced() -> AppError {
+    AppError::tool(
+        ErrorCode::VersionConflict,
+        "Someone else changed the file first. Load it again.",
+    )
+}
+
+async fn require_file_scope(tx: &mut Transaction<'_, Postgres>) -> Result<(), AppError> {
     let allowed: bool = sqlx::query_scalar("SELECT context.has_scope('vault:write')")
         .fetch_one(&mut **tx)
         .await
@@ -75,238 +149,142 @@ pub async fn verify_upload_preflight(
     if !allowed {
         return Err(AppError::tool(
             ErrorCode::VaultAccessDenied,
-            "Token lacks required vault write scope or permission to attach files.",
+            "This sign-in does not allow adding or changing files.",
         ));
     }
-
-    let archived = sqlx::query_scalar::<_, bool>(
-        "SELECT archived_at IS NOT NULL FROM context.vault_parent_document_meta($1, true)",
-    )
-    .bind(document_id.as_uuid())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
-
-    let Some(archived) = archived else {
-        // Distinguish read-only access (403) from missing/inaccessible document (404).
-        let readable = sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
-            .bind(document_id.as_uuid())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
-        if readable.is_some() {
-            return Err(AppError::tool(
-                ErrorCode::WriteAccessDenied,
-                "You have read-only access to this document and cannot attach files.",
-            ));
-        }
-        return Err(AppError::NotFound(
-            "Target document is archived or not accessible.".to_string(),
-        ));
-    };
-
-    if archived {
-        return Err(AppError::tool(
-            ErrorCode::DocumentArchived,
-            "Cannot attach files to an archived document.",
-        ));
-    }
-
-    if let Some(old_id) = replace_file_id {
-        let old_exists =
-            sqlx::query(
-                "SELECT 1 FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                 WHERE f.id = $1 AND e.document_id = $2 AND f.replaced_at IS NULL AND e.archived_at IS NULL",
-            )
-                .bind(old_id.as_uuid())
-                .bind(document_id.as_uuid())
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-        if old_exists.is_none() {
-            return Err(match replace_missing {
-                ReplaceMissingBehavior::Conflict => AppError::Conflict(
-                    "The file being replaced was already archived or not found.".to_string(),
-                ),
-                ReplaceMissingBehavior::NotFound => AppError::tool(
-                    ErrorCode::NotFound,
-                    "Replacement target `replace_file_id` was not found on this document.",
-                ),
-            });
-        }
-    }
-
     Ok(())
 }
 
-/// Confirm the target document is active and writable (`access_level >= 2`) via
-/// `context.vault_parent_document_meta(document_id, true)` before acquiring `FOR SHARE` (when
-/// `context:write` is also held, since PostgreSQL evaluates `FOR UPDATE` RLS policies on
-/// `FOR SHARE`), returning the document's current `space`.
-///
-/// Works for both full-context callers and `vault:read` + `vault:write` tokens without `context:write`.
-pub async fn lock_active_writable_document(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    document_id: DocumentUuid,
-) -> Result<SpaceName, AppError> {
-    let check_meta =
-        async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>| -> Result<(SpaceName, bool), AppError> {
-            let row = sqlx::query(
-                "SELECT
-               space,
-               archived_at IS NOT NULL AS is_archived,
-               context.has_scope('context:write') AS has_context_write
-             FROM context.vault_parent_document_meta($1, true)",
-            )
-            .bind(document_id.as_uuid())
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::from_sqlx)?;
+struct CurrentFile {
+    id: RecordUuid,
+    version: VersionUuid,
+    revision: i32,
+}
 
-            let Some(row) = row else {
-                let readable =
-                    sqlx::query("SELECT 1 FROM context.vault_parent_document_meta($1, false)")
-                        .bind(document_id.as_uuid())
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::from_sqlx)?;
-                if readable.is_some() {
-                    return Err(AppError::tool(
-                        ErrorCode::WriteAccessDenied,
-                        "You have read-only access to this document and cannot attach files.",
-                    ));
-                }
-                return Err(AppError::NotFound(
-                    "Target document was archived or moved before upload finished.".to_string(),
-                ));
-            };
-            if row.get::<bool, _>("is_archived") {
-                return Err(AppError::tool(
-                    ErrorCode::DocumentArchived,
-                    "Target document was archived before upload finished.",
-                ));
-            }
-            Ok((row.validated::<SpaceName>("space")?, row.get("has_context_write")))
-        };
+/// The file with this ID, or with this current version.
+async fn file_to_replace(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<CurrentFile, AppError> {
+    let row = sqlx::query("SELECT record_id, version_id, revision FROM context.file_to_replace($1)")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::from_sqlx)?
+        .ok_or_else(file_replaced)?;
+    Ok(CurrentFile {
+        id: row.entity_uuid("record_id")?,
+        version: row.entity_uuid("version_id")?,
+        revision: row.get("revision"),
+    })
+}
 
-    let (space, has_context_write) = check_meta(tx).await?;
-    if !has_context_write {
-        return Ok(space);
-    }
+struct EditTarget {
+    space: SpaceName,
+    prefix: RecordPrefix,
+    revision: i32,
+}
 
-    let locked = sqlx::query(
-        "SELECT space FROM context.documents WHERE id = $1 AND archived_at IS NULL FOR SHARE",
+/// Explain early why the caller cannot change a document or file. The change itself checks again.
+async fn require_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    id: RecordUuid,
+    kind: RecordKind,
+) -> Result<EditTarget, AppError> {
+    let row = sqlx::query(
+        "SELECT r.space, r.prefix, r.revision, r.archived_at IS NOT NULL AS archived,
+                context.my_record_access(r.id) >= 2 AS can_write, context.may_edit(r.id) AS may_edit
+         FROM context.records r WHERE r.id = $1 AND r.kind = $2",
     )
-    .bind(document_id.as_uuid())
+    .bind(id.as_uuid())
+    .bind(kind.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
-
-    let Some(locked_row) = locked else {
-        // Re-check via vault_parent_document_meta in case access was concurrently demoted to `read`
-        // or the document was archived between the initial check and `FOR SHARE`.
-        let _ = check_meta(tx).await?;
-        return Err(AppError::NotFound(
-            "Target document was archived or moved before upload finished.".to_string(),
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::NotFound("The document or file is not available.".into()))?;
+    if !row.get::<bool, _>("can_write") {
+        return Err(AppError::tool(
+            ErrorCode::WriteAccessDenied,
+            "You only have read access and cannot change it.",
         ));
-    };
-
-    locked_row.validated("space")
-}
-
-/// A new personal document and its first attachment must commit together.
-#[derive(Clone, Copy)]
-pub enum UploadDestination {
-    Existing(DocumentUuid),
-    NewPrivate,
-}
-
-impl UploadDestination {
-    /// Check an existing attachment target before reading bytes. A new private
-    /// document is created together with its first file in the write transaction.
-    pub async fn preflight(
-        self,
-        pools: &DbPools,
-        ctx: &TxContext,
-        replace_file_id: Option<FileUuid>,
-        missing: ReplaceMissingBehavior,
-    ) -> Result<(), AppError> {
-        let Self::Existing(id) = self else {
-            return Ok(());
-        };
-        pools
-            .with_user_tx(ctx, move |tx| {
-                Box::pin(verify_upload_preflight(tx, id, replace_file_id, missing))
-            })
-            .await
     }
-
-    async fn resolve(
-        self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        filename: &str,
-    ) -> Result<(DocumentUuid, SpaceName), AppError> {
-        match self {
-            Self::Existing(id) => Ok((id, lock_active_writable_document(tx, id).await?)),
-            Self::NewPrivate => {
-                let row = sqlx::query(
-                    "INSERT INTO context.documents (space, title, body)
-                     VALUES (context.acting_user(), $1, '') RETURNING id, space",
-                )
-                .bind(DocumentTitle::try_truncated(filename)?.as_str())
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(AppError::from_sqlx)?;
-                Ok((row.entity_uuid("id")?, row.validated("space")?))
-            }
-        }
+    if row.get("archived") {
+        return Err(AppError::tool(
+            ErrorCode::DocumentArchived,
+            "It is archived and cannot be changed.",
+        ));
     }
+    if !row.get::<bool, _>("may_edit") {
+        return Err(AppError::approval_required(&[id], RecordLevel::Edit));
+    }
+    Ok(EditTarget {
+        space: row.validated("space")?,
+        prefix: row.validated("prefix")?,
+        revision: row.get("revision"),
+    })
 }
 
-/// Parameters for committing a staged upload into `vault.file_versions`.
-pub struct CommitUploadParams {
-    pub is_secret: bool,
-    pub destination: UploadDestination,
+/// A file for the MCP `upload_file` tool, with its contents in memory.
+#[derive(Debug, Clone)]
+pub struct DirectUploadRequest {
+    pub place: PlaceRequest,
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub mime_type: Option<String>,
+    pub is_text: bool,
+    /// Replacing a file keeps its description.
+    pub description: String,
+    pub reason: String,
+}
+
+/// A file after an upload.
+#[derive(Debug, Clone)]
+pub struct UploadedFileResult {
+    pub file_id: RecordUuid,
+    pub version_id: VersionUuid,
+    /// Missing if an assistant replaced a file that it may not read.
+    pub version: Option<i32>,
+    pub revision: i32,
+    /// The document that the upload attached it to.
+    pub document_id: Option<RecordUuid>,
+    pub space: SpaceName,
+    pub prefix: RecordPrefix,
     pub filename: String,
     pub description: String,
     pub mime_type: String,
-    pub replace_file_id: Option<FileUuid>,
+    pub size_bytes: u64,
+    pub checksum: Sha256Hex,
+    pub created_by: String,
+    pub created_at: Timestamp,
 }
 
-/// Atomically lock the parent document, soft-archive any replaced file, and insert the new
-/// `vault.file_versions` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
+/// Uploaded contents that are stored but not yet a file.
+pub struct CommitUploadParams {
+    pub place: UploadPlace,
+    pub filename: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
+/// Save stored contents as a file, in one transaction with the access checks.
+///
+/// An upload in parts has reserved the ID of the version (`reserved`). Its lock keeps the sweeper from deleting the
+/// contents while they are published.
 pub async fn commit_staged_upload(
     pools: &DbPools,
     write_ctx: &TxContext,
     params: CommitUploadParams,
     staged: BlobPutResult,
+    reserved: Option<VersionUuid>,
 ) -> Result<UploadedFileResult, AppError> {
-    commit_staged_upload_with_file_id(pools, write_ctx, params, staged, None).await
-}
-
-/// Atomically lock the parent document, soft-archive any replaced file, and insert the new
-/// `vault.file_versions` row inside a `ReadWrite` user transaction (`SET LOCAL ROLE` + audit context).
-///
-/// When `preallocated_file_id` is `Some(file_id)` (Phase 2 resumable multipart uploads),
-/// acquires `pg_advisory_xact_lock(hashtextextended('myctx:blob_upload:' || file_id, 0))`
-/// and verifies `context.assert_upload_publishable(file_id, uri)` inside the same
-/// transaction BEFORE inserting `vault.file_versions` with explicit `id = file_id`, holding the lock
-/// through `COMMIT` so sweeper abort/delete and publication are mutually exclusive.
-pub async fn commit_staged_upload_with_file_id(
-    pools: &DbPools,
-    write_ctx: &TxContext,
-    params: CommitUploadParams,
-    staged: BlobPutResult,
-    preallocated_file_id: Option<FileUuid>,
-) -> Result<UploadedFileResult, AppError> {
-    let origin = preallocated_file_id.map_or(UploadOrigin::Direct, UploadOrigin::Multipart);
+    let origin = reserved.map_or(UploadOrigin::Direct, UploadOrigin::Multipart);
     commit_upload(pools, write_ctx, params, staged, origin).await
 }
 
 pub(crate) enum UploadOrigin {
     Direct,
-    Multipart(FileUuid),
-    Link(Uuid),
+    Multipart(VersionUuid),
+    Link { attempt: Uuid, target: Option<Uuid> },
 }
 
 pub(crate) async fn commit_upload(
@@ -316,14 +294,6 @@ pub(crate) async fn commit_upload(
     staged: BlobPutResult,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, AppError> {
-    if matches!(params.destination, UploadDestination::NewPrivate)
-        && (params.replace_file_id.is_some() || !matches!(origin, UploadOrigin::Direct))
-    {
-        return Err(AppError::Conflict(
-            "New documents cannot replace a file or resume an upload.".into(),
-        ));
-    }
-
     let published = pools
         .with_user_tx(write_ctx, move |tx| {
             Box::pin(publish_upload(tx, params, staged, origin))
@@ -334,98 +304,116 @@ pub(crate) async fn commit_upload(
 }
 
 async fn publish_upload(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut Transaction<'_, Postgres>,
     params: CommitUploadParams,
     staged: BlobPutResult,
     origin: UploadOrigin,
 ) -> Result<UploadedFileResult, AppError> {
-    let preallocated_file_id = match origin {
-        UploadOrigin::Direct => None,
-        UploadOrigin::Multipart(id) => Some(id),
-        UploadOrigin::Link(attempt) => {
-            let UploadDestination::Existing(doc) = &params.destination else {
-                return Err(AppError::Conflict(
-                    "Upload links require an existing document.".into(),
-                ));
-            };
-            crate::capability::spend(tx, doc.as_uuid(), Some(attempt), None).await?;
-            None
-        }
-    };
     let CommitUploadParams {
-        destination,
+        place,
         filename,
         description,
         mime_type,
-        replace_file_id,
-        is_secret,
     } = params;
-
-    if let Some(file_id) = preallocated_file_id {
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(
-               hashtextextended('myctx:blob_upload:' || $1::text, 0)
-             )",
+    let version = match origin {
+        UploadOrigin::Direct => VersionUuid::now_v7(),
+        UploadOrigin::Link { attempt, target } => {
+            crate::capability::spend(tx, target, attempt).await?;
+            VersionUuid::now_v7()
+        }
+        UploadOrigin::Multipart(version) => {
+            acquire_upload_advisory_lock(tx, version).await?;
+            let publishable: bool =
+                sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
+                    .bind(version.as_uuid())
+                    .bind(staged.blob_ref.to_uri())
+                    .fetch_one(&mut **tx)
+                    .await
+                    .map_err(AppError::from_sqlx)?;
+            if !publishable {
+                return Err(AppError::upload(
+                    UploadErrorCode::UploadAborted,
+                    "Upload session is no longer publishable.",
+                ));
+            }
+            version
+        }
+    };
+    // shortcut: imports lock a document before its contents. The same contents for the same document at the same
+    // moment can deadlock, and then PostgreSQL refuses one of the two. Lock the document here if that happens.
+    add_blob(tx, &staged).await?;
+    let document_id = place.attach_to();
+    let file: Uuid = match place {
+        UploadPlace::New {
+            space,
+            prefix,
+            sensitive,
+            attach_to,
+        } => sqlx::query_scalar(
+            "SELECT context.add_record('file', $1, $2, $3, p_prefix => $4, p_sensitive => $5, p_mime => $6,
+                                       p_checksum => $7, p_version => $8, p_attach_to => $9)",
         )
-        .bind(file_id.to_string())
-        .execute(&mut **tx)
+        .bind(space.as_str())
+        .bind(filename)
+        .bind(&description)
+        .bind(prefix.as_str())
+        .bind(sensitive)
+        .bind(&mime_type)
+        .bind(staged.sha256_hex.as_str())
+        .bind(version.as_uuid())
+        .bind(attach_to.map(RecordUuid::into_uuid))
+        .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::from_sqlx)?;
-
-        let publishable: bool =
-            sqlx::query_scalar("SELECT context.assert_upload_publishable($1, $2)")
-                .bind(file_id.as_uuid())
-                .bind(staged.blob_ref.to_uri())
+        .map_err(AppError::from_sqlx)?,
+        UploadPlace::Replace { version: replaced } => {
+            let current = file_to_replace(tx, replaced.into_uuid()).await?;
+            let name: String = sqlx::query_scalar("SELECT title FROM context.records WHERE id = $1")
+                .bind(current.id.as_uuid())
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-        if !publishable {
-            return Err(AppError::upload(
-                UploadErrorCode::UploadAborted,
-                "Upload session is no longer publishable.",
-            ));
+            let name = UploadFilename::try_with_mime(&name, &mime_type)?;
+            sqlx::query("SELECT context.replace_file($1, $2, $3, $4, p_title => $5, p_version => $6)")
+                .bind(current.id.as_uuid())
+                .bind(current.revision)
+                .bind(&mime_type)
+                .bind(staged.sha256_hex.as_str())
+                .bind(name.as_str())
+                .bind(version.as_uuid())
+                .execute(&mut **tx)
+                .await
+                .map_err(AppError::from_sqlx)?;
+            current.id.into_uuid()
         }
-    }
-    // Lock the document first, then the contents. Imports use the same order.
-    let (document_id, space) = destination.resolve(tx, &filename).await?;
-    add_blob(tx, &staged).await?;
-    let file_id: Uuid = sqlx::query_scalar(
-        "SELECT vault.save_file($1, $2, $3, $4, $5, $6, p_id => coalesce($7, uuidv7()), p_replaces => $8)",
-    )
-    .bind(document_id.as_uuid())
-    .bind(filename)
-    .bind(mime_type)
-    .bind(staged.sha256_hex.as_str())
-    .bind(is_secret)
-    .bind(description)
-    .bind(preallocated_file_id.map(FileUuid::into_uuid))
-    .bind(replace_file_id.map(FileUuid::into_uuid))
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::from_sqlx)?;
+    };
+    // An assistant with an approval, or one that adds a sensitive file, may not read the result.
     let row = sqlx::query(
-        "SELECT id, filename, description, mime_type, checksum,
-                context.person_name(created_by) AS created_by, created_at
-         FROM vault.file_versions WHERE id = $1",
+        "SELECT r.id, r.space, r.prefix, r.title, r.revision, r.updated_at, v.version, t.body,
+                context.person_name(r.updated_by) AS saved_by
+         FROM context.records r LEFT JOIN context.record_versions v ON v.id = $2
+         LEFT JOIN context.record_texts t ON t.record_id = r.id
+         WHERE r.id = $1",
     )
-    .bind(file_id)
+    .bind(file)
+    .bind(version.as_uuid())
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::from_sqlx)?;
-
     Ok(UploadedFileResult {
         file_id: row.entity_uuid("id")?,
+        version_id: version,
+        version: row.get("version"),
+        revision: row.get("revision"),
         document_id,
-        space,
-        filename: row.get("filename"),
-        description: row.get("description"),
-        mime_type: row.get("mime_type"),
+        space: row.validated("space")?,
+        prefix: row.validated("prefix")?,
+        filename: row.get("title"),
+        description: row.get::<Option<String>, _>("body").unwrap_or_default(),
+        mime_type,
         size_bytes: staged.size_bytes,
-        checksum: row.validated("checksum")?,
-        storage: FileStorageKind::Blob,
-        replaced_file_id: replace_file_id,
-        created_by: row.get("created_by"),
-        created_at: row.timestamp("created_at"),
+        checksum: staged.sha256_hex,
+        created_by: row.get("saved_by"),
+        created_at: row.timestamp("updated_at"),
     })
 }
 
@@ -457,22 +445,17 @@ pub async fn store_direct_upload(
     let reason = AuditReason::parse_or_default(Some(&req.reason), "MCP file upload")?;
 
     // Pre-flight RLS & privilege check BEFORE writing to BlobStore (zero orphan blobs)
-    let preflight_ctx = TxContext::read_only(
+    let mut preflight_ctx = TxContext::read_only(
         auth.user_id,
         auth.scopes.clone(),
         auth.actor.clone(),
         pools.default_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone());
-    let document_id = req.document_id;
-    let replace_file_id = req.replace_file_id;
-    UploadDestination::Existing(document_id)
-        .preflight(
-            pools,
-            &preflight_ctx,
-            replace_file_id,
-            ReplaceMissingBehavior::NotFound,
-        )
+    preflight_ctx.secret_client.clone_from(&auth.secret_client);
+    let place = req.place;
+    let place = pools
+        .with_user_tx(&preflight_ctx, move |tx| Box::pin(place.resolve(tx)))
         .await?;
 
     pools.check_file_size(&preflight_ctx, size_bytes).await?;
@@ -480,7 +463,7 @@ pub async fn store_direct_upload(
         .put(Box::pin(std::io::Cursor::new(req.bytes)), effective_max)
         .await?;
 
-    let write_ctx = TxContext::read_write(
+    let mut write_ctx = TxContext::read_write(
         auth.user_id,
         auth.scopes.clone(),
         auth.actor.clone(),
@@ -488,28 +471,27 @@ pub async fn store_direct_upload(
         pools.file_statement_timeout(),
     )
     .with_credential_id(auth.credential_id.clone());
+    write_ctx.secret_client.clone_from(&auth.secret_client);
     let result = commit_staged_upload(
         pools,
         &write_ctx,
         CommitUploadParams {
-            is_secret: false,
-            destination: crate::upload::UploadDestination::Existing(document_id),
+            place,
             filename,
             description,
             mime_type,
-            replace_file_id,
         },
         staged,
+        None,
     )
     .await?;
 
     tracing::info!(
         file_id = %result.file_id,
-        document_id = %result.document_id,
+        document_id = ?result.document_id,
         db_role = %auth.db_role,
         mime_type = %result.mime_type,
         size_bytes = result.size_bytes,
-        storage = ?result.storage,
         "uploaded file via direct mcp helper"
     );
 
@@ -603,13 +585,12 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: DocumentUuid::now_v7(),
+                place: PlaceRequest::default(),
                 filename: "note.txt".to_string(),
                 bytes: Vec::new(),
                 mime_type: None,
                 is_text: true,
                 description: String::new(),
-                replace_file_id: None,
                 reason: "test".to_string(),
             },
         )
@@ -625,13 +606,12 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: DocumentUuid::now_v7(),
+                place: PlaceRequest::default(),
                 filename: "big.bin".to_string(),
                 bytes: vec![b'x'; 2048],
                 mime_type: None,
                 is_text: false,
                 description: String::new(),
-                replace_file_id: None,
                 reason: "test".to_string(),
             },
         )
@@ -647,13 +627,12 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: DocumentUuid::now_v7(),
+                place: PlaceRequest::default(),
                 filename: "../../..".to_string(),
                 bytes: b"hello".to_vec(),
                 mime_type: None,
                 is_text: true,
                 description: String::new(),
-                replace_file_id: None,
                 reason: "test".to_string(),
             },
         )
@@ -669,13 +648,12 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: DocumentUuid::now_v7(),
+                place: PlaceRequest::default(),
                 filename: "note.txt".to_string(),
                 bytes: b"hello".to_vec(),
                 mime_type: Some("bad mime".to_string()),
                 is_text: true,
                 description: String::new(),
-                replace_file_id: None,
                 reason: "test".to_string(),
             },
         )
@@ -690,13 +668,12 @@ max_direct_upload_bytes = 1024
             &cfg,
             &auth,
             DirectUploadRequest {
-                document_id: DocumentUuid::now_v7(),
+                place: PlaceRequest::default(),
                 filename: "note.txt".into(),
                 bytes: b"hello".to_vec(),
                 mime_type: None,
                 is_text: true,
                 description: String::new(),
-                replace_file_id: None,
                 reason: "two\nlines".into(),
             },
         )

@@ -3,16 +3,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use myctx_blobs::{BlobRangeStream, BlobStore};
-use myctx_config::DbRole;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
 use myctx_types::{
-    BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, FileUuid, Sha256Hex, TokenHash,
+    BlobError, BlobMeta, BlobPutResult, BlobRef, BoxFuture, Sha256Hex, VersionUuid,
 };
 use sqlx::Row;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-use crate::{FilesState, TransferSlot};
+use crate::FilesState;
 
 /// The contents of one file, wherever they are.
 pub struct StoredFile {
@@ -55,14 +54,14 @@ pub async fn find_contents(
     pools: &DbPools,
     blobs: &Arc<dyn BlobStore>,
     ctx: &TxContext,
-    file_id: FileUuid,
+    file_id: VersionUuid,
 ) -> Result<Option<StoredFile>, AppError> {
     let found: Option<(String, Option<i64>, Option<String>)> = pools
         .with_user_tx(ctx, move |tx| {
             Box::pin(async move {
                 sqlx::query_as(
                     "SELECT b.sha256, b.size_bytes, b.uri
-                     FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
+                     FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
                      WHERE f.id = $1",
                 )
                 .bind(file_id.as_uuid())
@@ -109,7 +108,7 @@ pub async fn find_contents(
 struct DatabaseContents {
     pools: DbPools,
     ctx: TxContext,
-    file_id: FileUuid,
+    file_id: VersionUuid,
 }
 
 fn read_only<'a, T>() -> BoxFuture<'a, Result<T, BlobError>> {
@@ -150,7 +149,7 @@ impl BlobStore for DatabaseContents {
                     Box::pin(async move {
                         sqlx::query_as(
                             "SELECT octet_length(b.data)::bigint, substring(b.data FROM $2 + 1 FOR $3)
-                             FROM vault.file_versions f JOIN vault.blobs b ON b.sha256 = f.checksum
+                             FROM context.record_versions f JOIN context.blobs b ON b.sha256 = f.checksum
                              WHERE f.id = $1 AND b.data IS NOT NULL",
                         )
                         .bind(file_id.as_uuid())
@@ -189,33 +188,21 @@ pub struct DownloadMetadata {
     pub mime_type: String,
 }
 
-pub struct RedeemedFile {
-    pub file_id: FileUuid,
-    pub db_role: DbRole,
-    pub filename: String,
-    pub mime_type: String,
-    pub data: Option<Vec<u8>>,
-    pub uri: Option<String>,
-    pub size_bytes: Option<i64>,
-    pub checksum: String,
-    pub slot: TransferSlot,
-}
-
 impl FilesState {
     pub async fn download_metadata(
         &self,
         tx_ctx: &TxContext,
-        file_id: FileUuid,
+        file_id: VersionUuid,
     ) -> Result<Option<DownloadMetadata>, AppError> {
         self.pools
             .with_user_tx(tx_ctx, move |tx| {
                 Box::pin(async move {
                     let row = sqlx::query(
                         "SELECT
-                       f.filename,
-                       f.mime_type
-                     FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                     WHERE f.id = $1 AND f.replaced_at IS NULL AND e.archived_at IS NULL",
+                       CASE WHEN v.replaced_at IS NULL THEN r.title ELSE v.title END AS filename,
+                       v.mime_type
+                     FROM context.record_versions v JOIN context.records r ON r.id = v.record_id
+                     WHERE v.id = $1 AND v.kind = 'file' AND v.purge_at IS NULL AND r.archived_at IS NULL",
                     )
                     .bind(file_id.as_uuid())
                     .fetch_optional(&mut **tx)
@@ -232,56 +219,5 @@ impl FilesState {
                 })
             })
             .await
-    }
-
-    pub async fn redeem_secret_download(&self, tok: &str) -> Result<RedeemedFile, AppError> {
-        let unavailable = || AppError::NotFound("Secret file unavailable.".into());
-        let cap = self
-            .links()
-            .secret_download(tok)
-            .await?
-            .ok_or_else(unavailable)?;
-        let approval = cap.approval.ok_or_else(unavailable)?;
-        let digest = TokenHash::of(tok);
-        let slot = self.transfers.acquire().await?;
-        let mut ctx = TxContext::read_write(
-            cap.user_id,
-            cap.scopes,
-            cap.actor,
-            Some("Approved file download".into()),
-            self.pools.file_statement_timeout(),
-        );
-        ctx.secret_client = Some(approval.client);
-        let file_id = cap.file_id;
-        let row = self
-            .pools
-            .with_file_user_tx(&ctx, move |tx| {
-                Box::pin(async move {
-                    crate::capability::spend(tx, file_id.as_uuid(), None, Some(digest)).await?;
-                    sqlx::query(
-                        "SELECT filename, mime_type, data, uri, size_bytes, checksum
-                         FROM vault.redeem_secret_file($1,$2)",
-                    )
-                    .bind(file_id.as_uuid())
-                    .bind(approval.grant.as_uuid())
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(AppError::from_sqlx)?
-                    .ok_or_else(unavailable)
-                })
-            })
-            .await?;
-
-        Ok(RedeemedFile {
-            file_id,
-            db_role: cap.db_role,
-            filename: row.try_get("filename")?,
-            mime_type: row.try_get("mime_type")?,
-            data: row.try_get("data")?,
-            uri: row.try_get("uri")?,
-            size_bytes: row.try_get("size_bytes")?,
-            checksum: row.try_get("checksum")?,
-            slot,
-        })
     }
 }

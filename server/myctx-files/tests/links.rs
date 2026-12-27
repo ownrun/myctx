@@ -3,10 +3,10 @@ use myctx_config::{DbRole, FilesConfig};
 use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_database_tests::isolated;
-use myctx_files::{FileLinks, MintUploadRequest, UploadLinkTarget};
+use myctx_files::{FileLinks, MintUploadRequest, UploadPlace};
 use myctx_types::{
-    AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileUuid, ShortDescription, SpaceName,
-    UserId,
+    AuditReason, AuthScope, EffectiveScopes, RecordPrefix, RecordUuid, ShortDescription, SpaceName,
+    UserId, VersionUuid,
 };
 use sqlx::PgPool;
 
@@ -38,7 +38,7 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
         let scopes = EffectiveScopes::from_scopes([AuthScope::VaultRead])?;
         let (alice, bob) = tokio::join!(
             a.mint_download(
-                FileUuid::now_v7(),
+                VersionUuid::now_v7(),
                 alice_id,
                 DbRole::parse("alice")?,
                 "test".into(),
@@ -46,7 +46,7 @@ async fn capacity_is_shared_across_replicas() -> Result<()> {
                 None
             ),
             b.mint_download(
-                FileUuid::now_v7(),
+                VersionUuid::now_v7(),
                 bob_id,
                 DbRole::parse("bob")?,
                 "test".into(),
@@ -74,15 +74,18 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
         let config = FilesConfig::try_default()?;
         let caps = FileLinks::new(&pools, &config);
         let request = MintUploadRequest {
-            document_id: DocumentUuid::now_v7(),
-            document_title: "Passport".to_string(),
-            space: SpaceName::try_new("alice")?,
+            place: UploadPlace::New {
+                space: SpaceName::try_new("alice")?,
+                prefix: RecordPrefix::default(),
+                sensitive: false,
+                attach_to: None,
+            },
             user_id: alice_id,
             db_role: DbRole::parse("alice")?,
             actor: "claude-mcp".to_string(),
             scopes: EffectiveScopes::from_scopes([AuthScope::VaultRead, AuthScope::VaultWrite])?,
             description: ShortDescription::try_new("Scan")?,
-            target: UploadLinkTarget::AttachNew,
+            client: None,
             reason: AuditReason::try_optional(Some("Upload"))?,
         };
         [
@@ -99,7 +102,22 @@ async fn upload_links_validate_metadata_and_limit_scopes() -> Result<()> {
             .await?
             .context("console link")?;
         assert_eq!(stored.scopes.to_strings(), ["vault:read", "vault:write"]);
-        assert_eq!(stored.space.as_str(), "alice");
+        assert_eq!(stored.place, request.place);
+        // Attaching changes a document too.
+        let mut attached = request.clone();
+        attached.scopes = EffectiveScopes::console_full();
+        attached.place = UploadPlace::New {
+            space: SpaceName::try_new("alice")?,
+            prefix: RecordPrefix::default(),
+            sensitive: false,
+            attach_to: Some(RecordUuid::now_v7()),
+        };
+        let (token, _) = caps.mint_upload(attached).await?;
+        let stored = caps.get_upload(&token).await?.context("attaching link")?;
+        assert_eq!(
+            stored.scopes.to_strings(),
+            ["context:read", "context:write", "vault:read", "vault:write"]
+        );
         assert!(AuditReason::try_optional(Some("bad\nreason")).is_err());
         for (reason, expected) in [(" \t ", "fallback"), ("  scanned  ", "scanned")] {
             let mut trimmed = request.clone();

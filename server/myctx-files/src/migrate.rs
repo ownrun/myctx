@@ -167,7 +167,7 @@ async fn write_and_verify(
         && put.size_bytes != exp_size
     {
         anyhow::bail!(
-            "migrated blob size {} does not match vault.blobs.size_bytes {exp_size}",
+            "migrated blob size {} does not match context.blobs.size_bytes {exp_size}",
             put.size_bytes
         );
     }
@@ -283,7 +283,7 @@ enum RowMigrateOutcome {
 /// **Safety invariants:**
 /// 1. Asserts PostgreSQL `current_user == "context"` (table owner) before querying or writing.
 /// 2. Rejects `from_store == to_store`, missing stores, and `legacy-read-only` S3 destinations.
-/// 3. Copies each `vault.blobs` row once, with bounded concurrency. The files that share these
+/// 3. Copies each `context.blobs` row once, with bounded concurrency. The files that share these
 ///    contents do not change.
 /// 4. Never deletes source blobs during migration (crash-resumable and reversible).
 pub async fn run_migrate_blobs(
@@ -377,14 +377,14 @@ pub async fn run_migrate_blobs(
         }
     });
     let candidates: Vec<Candidate> = sqlx::query_as(
-        "SELECT sha256, uri, size_bytes FROM vault.blobs
+        "SELECT sha256, uri, size_bytes FROM context.blobs
          WHERE CASE WHEN $1::text IS NULL THEN uri IS NULL ELSE starts_with(uri, $1) END
          ORDER BY created_at, sha256",
     )
     .bind(&uri_prefix)
     .fetch_all(pool)
     .await
-    .context("migrate-blobs failed querying vault.blobs")?;
+    .context("migrate-blobs failed querying context.blobs")?;
 
     let total_candidates = candidates.len() as u64;
     let verify = match from_cfg {
@@ -466,12 +466,12 @@ pub async fn run_migrate_blobs(
 /// Give files without a known size the size that a copy has just found. This also counts them
 /// against the quota.
 pub(crate) async fn record_file_sizes(pool: &PgPool) -> Result<()> {
-    let context = "failed recording file sizes in vault.file_versions";
+    let context = "failed recording file sizes in context.record_versions";
     let mut tx = begin_owner_tx(pool, "Recorded the size of the stored contents")
         .await
         .context(context)?;
     sqlx::query(
-        "UPDATE vault.file_versions f SET size_bytes = b.size_bytes FROM vault.blobs b
+        "UPDATE context.record_versions f SET size_bytes = b.size_bytes FROM context.blobs b
          WHERE b.sha256 = f.checksum AND f.size_bytes IS NULL AND b.size_bytes IS NOT NULL",
     )
     .execute(&mut *tx)
@@ -515,7 +515,7 @@ async fn migrate_one_row_inner(
             .await?
     } else {
         let data: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT data FROM vault.blobs WHERE sha256 = $1")
+            sqlx::query_scalar("SELECT data FROM context.blobs WHERE sha256 = $1")
                 .bind(&row.sha256)
                 .fetch_one(pool)
                 .await
@@ -536,7 +536,7 @@ async fn migrate_one_row_inner(
 
     // A newer upload of the same contents may have moved them already.
     let res = sqlx::query(
-        "UPDATE vault.blobs SET uri = $1, size_bytes = $2, data = NULL
+        "UPDATE context.blobs SET uri = $1, size_bytes = $2, data = NULL
          WHERE sha256 = $3 AND uri IS NOT DISTINCT FROM $4",
     )
     .bind(put.blob_ref.to_uri())
@@ -545,7 +545,7 @@ async fn migrate_one_row_inner(
     .bind(&row.uri)
     .execute(pool)
     .await
-    .context("failed updating vault.blobs")?;
+    .context("failed updating context.blobs")?;
 
     if res.rows_affected() == 0 {
         Ok(RowMigrateOutcome::SkippedAlreadyMigrated)

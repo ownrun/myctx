@@ -159,13 +159,13 @@ pub async fn run_keys_rotate_gen_reencrypt_encrypted(
 
     let uri_prefix = format!("store:{store_name}/v1/");
     let candidates: Vec<RotateGenCandidate> = sqlx::query_as(
-        "SELECT sha256, uri, size_bytes FROM vault.blobs WHERE starts_with(uri, $1)
+        "SELECT sha256, uri, size_bytes FROM context.blobs WHERE starts_with(uri, $1)
          ORDER BY created_at, sha256",
     )
     .bind(&uri_prefix)
     .fetch_all(pool)
     .await
-    .context("failed querying vault.blobs for rotate-gen")?;
+    .context("failed querying context.blobs for rotate-gen")?;
 
     let scanned = candidates.len() as u64;
     let from_gen = opts.from_gen;
@@ -311,13 +311,13 @@ async fn rotate_gen_one_row_inner(
         && put.size_bytes != exp_size
     {
         anyhow::bail!(
-            "re-encrypted blob size {} != vault.blobs.size_bytes {exp_size}",
+            "re-encrypted blob size {} != context.blobs.size_bytes {exp_size}",
             put.size_bytes
         );
     }
     if put.sha256_hex.as_str() != cand.sha256 {
         anyhow::bail!(
-            "re-encrypted blob SHA-256 ({}) != vault.blobs.sha256 ({})",
+            "re-encrypted blob SHA-256 ({}) != context.blobs.sha256 ({})",
             put.sha256_hex,
             cand.sha256
         );
@@ -328,7 +328,7 @@ async fn rotate_gen_one_row_inner(
         .context("re-encrypted blob plaintext size exceeds PostgreSQL BIGINT max")?;
 
     let res = sqlx::query(
-        "UPDATE vault.blobs SET uri = $1, size_bytes = $2 WHERE sha256 = $3 AND uri = $4",
+        "UPDATE context.blobs SET uri = $1, size_bytes = $2 WHERE sha256 = $3 AND uri = $4",
     )
     .bind(&new_uri)
     .bind(new_size_i64)
@@ -336,7 +336,7 @@ async fn rotate_gen_one_row_inner(
     .bind(&cand.uri)
     .execute(pool)
     .await
-    .context("failed updating vault.blobs during rotate-gen")?;
+    .context("failed updating context.blobs during rotate-gen")?;
 
     if res.rows_affected() == 0 {
         Ok(RotateGenRowOutcome::SkippedConcurrentChange)

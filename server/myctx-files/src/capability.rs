@@ -8,14 +8,16 @@ use myctx_core::db::DbPools;
 use myctx_core::error::AppError;
 use myctx_core::{RowEntityUuid, RowValidated};
 use myctx_types::{
-    AgentId, ApprovalUuid, AuditReason, AuthScope, DocumentUuid, EffectiveScopes, FileLinkKind,
-    FileUuid, ShortDescription, SpaceName, TokenHash, UploadOutcome, UserId,
+    AgentId, AuditReason, AuthScope, EffectiveScopes, FileLinkKind, RecordUuid, ShortDescription,
+    TokenHash, UploadOutcome, UserId, VersionUuid,
 };
 use rand::Rng;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow, types::Json};
 use uuid::Uuid;
+
+use crate::upload::UploadPlace;
 
 fn generate_token_256() -> String {
     let mut bytes = [0u8; 32];
@@ -23,23 +25,16 @@ fn generate_token_256() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Stored with the link. Never expose the grant or sign-in binding in a URL.
-#[derive(Debug, Clone)]
-pub struct ApprovedDownload {
-    pub grant: ApprovalUuid,
-    pub client: secrecy::SecretString,
-}
-
-/// Short-lived download capability bound to a specific file, user UUID, and scopes
-/// (`/f/raw` and `/f/<tok>/secret`).
+/// A short-lived link to one version of a file (`/f/raw`).
 #[derive(Debug, Clone)]
 pub struct DownloadCap {
-    pub approval: Option<ApprovedDownload>,
-    pub file_id: FileUuid,
+    pub file_id: VersionUuid,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub scopes: EffectiveScopes,
+    /// The app that asked. An approval can hold for this sign-in only.
+    pub client: Option<SecretString>,
     pub issued_at: Timestamp,
     pub expires_at: Timestamp,
 }
@@ -54,53 +49,41 @@ pub enum UploadState {
     Exhausted,
 }
 
-/// Whether an upload link attaches a new file or replaces an existing attachment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UploadLinkTarget {
-    AttachNew,
-    ReplaceExisting { file_id: FileUuid },
-}
-
-impl UploadLinkTarget {
-    pub fn replace_file_id(self) -> Option<FileUuid> {
-        match self {
-            Self::AttachNew => None,
-            Self::ReplaceExisting { file_id } => Some(file_id),
-        }
-    }
-}
-
-/// Parameters required to mint a new short-lived upload capability (`/u/<tok>`).
+/// What a new upload link (`/u/<tok>`) lets its holder do.
 #[derive(Debug, Clone)]
 pub struct MintUploadRequest {
-    pub document_id: DocumentUuid,
-    pub document_title: String,
-    pub space: SpaceName,
+    pub place: UploadPlace,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub scopes: EffectiveScopes,
+    pub client: Option<SecretString>,
     pub description: ShortDescription,
-    pub target: UploadLinkTarget,
     pub reason: Option<AuditReason>,
 }
 
 /// Active upload capability stored in PostgreSQL (`/u/<tok>`).
 #[derive(Debug, Clone)]
 pub struct UploadCap {
-    pub document_id: DocumentUuid,
-    pub document_title: String,
-    pub space: SpaceName,
+    pub place: UploadPlace,
     pub user_id: UserId,
     pub db_role: DbRole,
     pub actor: String,
     pub scopes: EffectiveScopes,
+    pub client: Option<SecretString>,
     pub issued_at: Timestamp,
     pub description: ShortDescription,
-    pub target: UploadLinkTarget,
     pub reason: Option<AuditReason>,
     pub state: UploadState,
     pub expires_at: Timestamp,
+}
+
+/// What the link is for, as PostgreSQL compares it: the replaced version, the document or nothing.
+pub(crate) fn link_target(place: &UploadPlace) -> Option<Uuid> {
+    match place {
+        UploadPlace::New { attach_to, .. } => attach_to.map(RecordUuid::into_uuid),
+        UploadPlace::Replace { version } => Some(version.into_uuid()),
+    }
 }
 
 impl UploadCap {
@@ -119,12 +102,20 @@ struct Identity {
     actor: String,
     scopes: String,
     agent: Option<AgentId>,
+    // Verified connection metadata, never the access token.
+    client: Option<String>,
 }
 
 impl Identity {
     // Persist only permissions the link can use. In particular, never put
     // the internal console scope in an externally redeemable link.
-    fn new(role: DbRole, actor: String, scopes: &EffectiveScopes, allowed: &[AuthScope]) -> Self {
+    fn new(
+        role: DbRole,
+        actor: String,
+        scopes: &EffectiveScopes,
+        client: Option<&SecretString>,
+        allowed: &[AuthScope],
+    ) -> Self {
         let granted = allowed
             .iter()
             .copied()
@@ -137,6 +128,7 @@ impl Identity {
             actor,
             scopes: granted,
             agent: scopes.agent_id().cloned(),
+            client: client.map(|c| c.expose_secret().to_owned()),
         }
     }
 
@@ -146,19 +138,10 @@ impl Identity {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Download {
-    identity: Identity,
-    // Verified connection metadata, never the access token or the secret itself.
-    approval: Option<(ApprovalUuid, String)>,
-}
-
-#[derive(Serialize, Deserialize)]
 struct Upload {
     identity: Identity,
-    document_title: String,
-    space: SpaceName,
+    place: UploadPlace,
     description: ShortDescription,
-    target: UploadLinkTarget,
     reason: Option<AuditReason>,
 }
 
@@ -184,7 +167,7 @@ impl<'a> FileLinks<'a> {
         &self,
         uid: UserId,
         kind: FileLinkKind,
-        target: Uuid,
+        target: Option<Uuid>,
         payload: T,
         lifetime: Duration,
     ) -> Result<(String, Timestamp), AppError> {
@@ -215,30 +198,18 @@ impl<'a> FileLinks<'a> {
 
     pub async fn mint_download(
         &self,
-        file_id: FileUuid,
+        file_id: VersionUuid,
         user_id: UserId,
         role: DbRole,
         actor: String,
         scopes: EffectiveScopes,
-        approval: Option<ApprovedDownload>,
+        client: Option<&SecretString>,
     ) -> Result<(String, Timestamp), AppError> {
-        let (kind, allowed): (_, &[AuthScope]) = if approval.is_some() {
-            (
-                FileLinkKind::Secret,
-                &[AuthScope::ContextRead, AuthScope::VaultRead],
-            )
-        } else {
-            (FileLinkKind::Download, &[AuthScope::VaultRead])
-        };
-        let payload = Download {
-            identity: Identity::new(role, actor, &scopes, allowed),
-            approval: approval.map(|a| (a.grant, a.client.expose_secret().to_owned())),
-        };
         self.issue(
             user_id,
-            kind,
-            file_id.as_uuid(),
-            payload,
+            FileLinkKind::Download,
+            Some(file_id.into_uuid()),
+            Identity::new(role, actor, &scopes, client, &[AuthScope::VaultRead]),
             self.config.download_ttl,
         )
         .await
@@ -248,23 +219,34 @@ impl<'a> FileLinks<'a> {
         &self,
         req: MintUploadRequest,
     ) -> Result<(String, Timestamp), AppError> {
+        // Attaching also changes the document.
+        let allowed: &[AuthScope] = if req.place.attach_to().is_some() {
+            &[
+                AuthScope::ContextRead,
+                AuthScope::ContextWrite,
+                AuthScope::VaultRead,
+                AuthScope::VaultWrite,
+            ]
+        } else {
+            &[AuthScope::VaultRead, AuthScope::VaultWrite]
+        };
+        let target = link_target(&req.place);
         let payload = Upload {
             identity: Identity::new(
                 req.db_role,
                 req.actor,
                 &req.scopes,
-                &[AuthScope::VaultRead, AuthScope::VaultWrite],
+                req.client.as_ref(),
+                allowed,
             ),
-            document_title: req.document_title,
-            space: req.space,
+            place: req.place,
             description: req.description,
-            target: req.target,
             reason: req.reason,
         };
         self.issue(
             req.user_id,
             FileLinkKind::Upload,
-            req.document_id.as_uuid(),
+            target,
             payload,
             self.config.upload_ttl,
         )
@@ -287,25 +269,10 @@ impl<'a> FileLinks<'a> {
     }
 
     pub async fn get_download(&self, token: &str) -> Result<Option<DownloadCap>, AppError> {
-        self.download(token, FileLinkKind::Download).await
-    }
-
-    pub(crate) async fn secret_download(
-        &self,
-        token: &str,
-    ) -> Result<Option<DownloadCap>, AppError> {
-        self.download(token, FileLinkKind::Secret).await
-    }
-
-    async fn download(
-        &self,
-        token: &str,
-        kind: FileLinkKind,
-    ) -> Result<Option<DownloadCap>, AppError> {
-        let Some(row) = self.lookup(token, kind).await? else {
+        let Some(row) = self.lookup(token, FileLinkKind::Download).await? else {
             return Ok(None);
         };
-        let Json(Download { identity, approval }) = row.try_get("payload")?;
+        let Json(identity): Json<Identity> = row.try_get("payload")?;
         Ok(Some(DownloadCap {
             scopes: identity.scopes()?,
             db_role: identity.role,
@@ -318,10 +285,7 @@ impl<'a> FileLinks<'a> {
             expires_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("expires_at")?
                 .to_jiff(),
-            approval: approval.map(|(grant, client)| ApprovedDownload {
-                grant,
-                client: client.into(),
-            }),
+            client: identity.client.map(Into::into),
         }))
     }
 
@@ -336,12 +300,10 @@ impl<'a> FileLinks<'a> {
             db_role: payload.identity.role,
             actor: payload.identity.actor,
             user_id: row.entity_uuid("owner_id")?,
-            document_id: row.entity_uuid("target_id")?,
-            document_title: payload.document_title,
-            space: payload.space,
+            client: payload.identity.client.map(Into::into),
+            place: payload.place,
             description: payload.description,
             reason: payload.reason,
-            target: payload.target,
             issued_at: row
                 .try_get::<jiff_sqlx::Timestamp, _>("issued_at")?
                 .to_jiff(),
@@ -359,16 +321,15 @@ impl<'a> FileLinks<'a> {
     }
 }
 
+/// Use up an upload link, in the transaction that saves the file.
 pub(crate) async fn spend(
     tx: &mut Transaction<'_, Postgres>,
-    target: Uuid,
-    attempt: Option<Uuid>,
-    secret: Option<TokenHash>,
+    target: Option<Uuid>,
+    attempt: Uuid,
 ) -> Result<(), AppError> {
-    let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1,$2,$3)")
+    let spent: Option<bool> = sqlx::query_scalar("SELECT context.spend_file_link($1, $2, NULL)")
         .bind(target)
         .bind(attempt)
-        .bind(secret.map(TokenHash::to_bytes))
         .fetch_one(&mut **tx)
         .await?;
     if spent != Some(true) {

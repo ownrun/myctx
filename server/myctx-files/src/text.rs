@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use myctx_blobs::BlobStore;
 use myctx_core::db::{DbPools, TxContext};
 use myctx_core::error::AppError;
-use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, FileUuid, UserId};
+use myctx_types::{EffectiveScopes, FILE_EXTRACTOR_VERSION, UserId, VersionUuid};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -20,17 +20,16 @@ const RETRY_UNREADABLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Files whose content could not be read, by ID and checksum.
 /// Not stored as an empty page, because that would delete text imported from Paperless.
-pub type UnreadableFiles = HashSet<(FileUuid, String)>;
+pub type UnreadableFiles = HashSet<(VersionUuid, String)>;
 
-type FileCandidate = (Uuid, String, String);
+type FileCandidate = (Uuid, Uuid, String, String);
 
-/// Whether the worker may read the text file `f` of entry `e`. The text is saved unencrypted, so the
-/// contents of an encrypted store and secret files are read only for semantic search ($1) with files.
+/// Whether the worker may read the version `f` of the file `r`. The text is saved unencrypted, so the
+/// contents of an encrypted store and sensitive files are read only for semantic search ($1) with files.
 macro_rules! may_read_text {
     () => {
-        "(($1 AND EXISTS (SELECT FROM context.documents i WHERE i.id=e.document_id
-            AND context.file_embedding_access(i.space)>=2 AND NOT ('no-embed'=ANY(i.tags))))
-          OR (NOT e.is_secret AND EXISTS (SELECT FROM vault.blobs b WHERE b.sha256=f.checksum
+        "(($1 AND context.file_embedding_access(r.space)>=2 AND NOT ('no-embed'=ANY(r.tags)))
+          OR (NOT r.sensitive AND EXISTS (SELECT FROM context.blobs b WHERE b.sha256=f.checksum
             AND (b.uri IS NULL OR b.uri LIKE 'blob:%'))))"
     };
 }
@@ -55,7 +54,7 @@ impl Extractor {
         pools: &DbPools,
         blobs: &Arc<dyn BlobStore>,
         user: UserId,
-        cursor: &mut Option<FileUuid>,
+        cursor: &mut Option<VersionUuid>,
         unreadable: &mut UnreadableFiles,
     ) -> Result<bool> {
         let scopes = EffectiveScopes::console_full().for_background();
@@ -66,7 +65,7 @@ impl Extractor {
             "file-worker".into(),
             pools.file_statement_timeout(),
         );
-        let after = cursor.map(FileUuid::into_uuid);
+        let after = cursor.map(VersionUuid::into_uuid);
         let (skip_ids, skip_checksums): (Vec<Uuid>, Vec<String>) = unreadable
             .iter()
             .map(|(id, checksum)| (id.into_uuid(), checksum.clone()))
@@ -76,18 +75,18 @@ impl Extractor {
                 Box::pin(async move {
                     sqlx::query_as::<_, FileCandidate>(
                         concat!(
-                            "SELECT f.id, f.checksum, f.mime_type
-                     FROM vault.entries e JOIN vault.file_versions f ON f.entry_id = e.id
-                     CROSS JOIN LATERAL context.vault_parent_document_meta(e.document_id, true) m
-                     WHERE f.replaced_at IS NULL AND e.archived_at IS NULL AND m.archived_at IS NULL
+                            "SELECT f.id, r.id, f.checksum, f.mime_type
+                     FROM context.records r JOIN context.record_versions f ON f.record_id = r.id
+                     WHERE r.kind = 'file' AND r.archived_at IS NULL AND f.replaced_at IS NULL
+                       AND context.my_record_access(r.id) >= 2
                        AND (f.mime_type LIKE 'text/%' OR f.mime_type='application/json')
                        AND COALESCE(f.size_bytes,0)<=$2 AND f.checksum IS NOT NULL
                        AND ",
                             may_read_text!(),
                             "
                        AND ($3::uuid IS NULL OR f.id > $3)
-                       AND NOT EXISTS (SELECT FROM vault.file_pages p WHERE p.file_id = f.id
-                           AND p.checksum = f.checksum AND p.extractor = $4)
+                       AND NOT EXISTS (SELECT FROM context.record_pages p WHERE p.version_id = f.id
+                           AND p.extractor = $4)
                        AND NOT EXISTS (SELECT FROM unnest($5::uuid[], $6::text[]) AS skip(id, checksum)
                            WHERE skip.id = f.id AND skip.checksum = f.checksum)
                      ORDER BY f.id LIMIT 1",
@@ -105,11 +104,11 @@ impl Extractor {
                 })
             })
             .await?;
-        let Some((raw_id, checksum, mime)) = candidate else {
+        let Some((raw_id, record, checksum, mime)) = candidate else {
             *cursor = None;
             return Ok(false);
         };
-        let id = FileUuid::from_non_nil(raw_id)?;
+        let id = VersionUuid::from_non_nil(raw_id)?;
         *cursor = Some(id);
         let bytes = find_contents(pools, blobs, &ctx, id)
             .await?
@@ -132,25 +131,25 @@ impl Extractor {
         let inserted = pools
             .with_user_tx(&write, move |tx| {
                 Box::pin(async move {
-                    // Lock and recheck the same file, version, active parent and current write grant.
-                    // The insert policy independently enforces the live checks.
+                    // Lock the file, then the version, and check again that it is current and may be read.
+                    // The policy for new pages checks the access.
                     let result = sqlx::query(concat!(
                         "WITH source AS (
-                    SELECT f.id, f.checksum FROM vault.file_versions f JOIN vault.entries e ON e.id = f.entry_id
-                    CROSS JOIN LATERAL context.vault_parent_document_meta(e.document_id, true) m
-                    WHERE f.id = $2 AND f.checksum = $3 AND f.replaced_at IS NULL AND e.archived_at IS NULL
-                      AND m.archived_at IS NULL AND f.mime_type = $4 AND ",
+                    SELECT f.id, r.id AS record_id FROM context.records r
+                    JOIN context.record_versions f ON f.record_id = r.id
+                    WHERE r.id = $3 AND f.id = $2 AND f.replaced_at IS NULL AND r.archived_at IS NULL
+                      AND f.mime_type = $4 AND ",
                         may_read_text!(),
                         "
-                    FOR SHARE OF f, e
+                    FOR SHARE OF r
                  )
-                 INSERT INTO vault.file_pages(file_id, checksum, extractor, page_no, body)
-                 SELECT s.id, s.checksum, $5, 1, $6 FROM source s
+                 INSERT INTO context.record_pages(version_id, record_id, extractor, page_no, body)
+                 SELECT s.id, s.record_id, $5, 1, $6 FROM source s
                  ON CONFLICT DO NOTHING",
                     ))
                     .bind(embeddings)
                     .bind(id.as_uuid())
-                    .bind(checksum)
+                    .bind(record)
                     .bind(mime)
                     .bind(FILE_EXTRACTOR_VERSION)
                     .bind(text)
