@@ -501,7 +501,7 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         "INSUFFICIENT_SCOPE"
     );
 
-    // 5. A notes-only assistant can ask for one field without attachment access.
+    // 5. A notes-only assistant finds files by name, but does not get their contents.
     let jit_rw = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
@@ -522,15 +522,12 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
         .context("saved document id")?
         .to_string();
 
-    let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
-    assert_eq!(denied["payload"]["error"]["code"], "INSUFFICIENT_SCOPE");
-
-    // 6. `context:read vault:read vault:write` uploads a file via capability URL.
+    // 6. Uploads a file via capability URL. Attaching it also changes the document, so it needs `context:write`.
     let jit_vault = srv.idp.sign_access_token(
         &srv.mcp_url(),
         jit_sub,
         "jit@example.com",
-        "context:read vault:read vault:write",
+        "context:read context:write vault:read vault:write",
         &["myctx"],
     )?;
     // Upload a PDF via `/u/{tok}/raw` and download via `/f/raw`.
@@ -557,13 +554,17 @@ pub async fn external_as(env: &TestServer) -> Result<()> {
     let uploaded: Value = put_resp.json().await?;
     let file_id = uploaded["file_id"].as_str().context("file_id")?.to_string();
 
-    let denied = srv.call_tool(&jit_read, "search_files", json!({})).await?;
-    assert_eq!(denied["is_error"], true);
+    let found = srv.call_tool(&jit_read, "search_files", json!({})).await?;
+    let found = &found["payload"]["files"][0];
+    assert_eq!(found["file_id"], file_id);
+    assert_eq!(found["filename"], "passport.pdf");
+    assert_eq!(found["needs_approval"], true);
+    assert!(found.get("mime_type").is_none() && found.get("size_bytes").is_none());
     let visible = srv
         .call_tool(
             &jit_vault,
             "search_files",
-            json!({"query":"Passport Record"}),
+            json!({"query":"passport"}),
         )
         .await?;
     assert_eq!(visible["payload"]["files"][0]["file_id"], file_id);
