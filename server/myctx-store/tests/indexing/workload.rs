@@ -27,7 +27,7 @@ pub async fn run(env: &StoreFixture) -> Result<()> {
     sqlx::query(
         "SELECT context.add_record('document',context.acting_user(),'Review '||n,'abcdefgh',
                 p_tags=>CASE WHEN n=2 THEN ARRAY['needle'] ELSE '{}'::text[] END),
-                context.add_record('file',context.acting_user(),'Scan '||n||'.pdf',
+                context.add_record('file',context.acting_user(),'Scan '||n,
                 p_mime=>'application/pdf',p_checksum=>$2)
          FROM generate_series(1,$1) n",
     )
@@ -121,9 +121,9 @@ async fn replacing_page(env: &StoreFixture) -> Result<()> {
     let db = &env.ephemeral_admin_pool;
     let (file, ticket): (Uuid, Uuid) = sqlx::query_as(
         "INSERT INTO context.embedding_work(profile,record_id,lease)
-         SELECT 'default',v.record_id,gen_random_uuid() FROM context.record_versions v WHERE v.title='Scan 1.pdf'
+         SELECT 'default',v.record_id,gen_random_uuid() FROM context.record_versions v WHERE v.title='Scan 1'
          ON CONFLICT (profile,record_id) DO UPDATE SET lease=excluded.lease
-         RETURNING (SELECT id FROM context.record_versions WHERE title='Scan 1.pdf'),lease",
+         RETURNING (SELECT id FROM context.record_versions WHERE title='Scan 1'),lease",
     )
     .fetch_one(db)
     .await?;
@@ -196,7 +196,7 @@ async fn queue_work(env: &StoreFixture) -> Result<()> {
     )
     .await?;
     let file: Uuid = sqlx::query_scalar(
-        "SELECT id FROM context.records WHERE title='Scan 1.pdf'
+        "SELECT id FROM context.records WHERE title='Scan 1'
            AND context.save_record(id,revision,NULL,NULL,p_body=>'edit')>1",
     )
     .fetch_one(&mut *tx)
@@ -441,7 +441,7 @@ async fn page_search(env: &StoreFixture) -> Result<()> {
         .map(|hit| (hit.title.as_str(), hit.page))
         .collect();
     let first = PageNumber::try_new(1).ok();
-    assert_eq!(pages, [("Scan 1.pdf", first), ("Scan 10.pdf", first)]);
+    assert_eq!(pages, [("Scan 1", first), ("Scan 10", first)]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(excerpts)
             .fetch_one(&mut *tx)
@@ -585,7 +585,7 @@ async fn rank(
         "INSERT INTO context.record_chunks
             (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
          SELECT v.id,v.record_id,$1,p,p,n,n,n+1,
-                CASE WHEN n=0 AND v.title='Scan 1.pdf' THEN ARRAY[1,0,0]
+                CASE WHEN n=0 AND v.title='Scan 1' THEN ARRAY[1,0,0]
                      WHEN n=$2-1 AND v.title='Review 2' THEN ARRAY[1,0,1] ELSE ARRAY[0,1,0] END::real[]
          FROM context.record_versions v CROSS JOIN LATERAL (VALUES (CASE v.kind WHEN 'file' THEN 1 ELSE 0 END)) x (p)
          CROSS JOIN generate_series(0,$2-1) n
@@ -638,7 +638,7 @@ async fn rank(
         assert_eq!(hits.as_array().map(Vec::len), Some(2));
         assert_eq!(
             (&hits[0]["title"], &hits[0]["page"]),
-            (&"Scan 1.pdf".into(), &1.into())
+            (&"Scan 1".into(), &1.into())
         );
         assert_eq!(
             (&hits[1]["title"], &hits[1]["page"]),
