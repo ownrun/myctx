@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 
 use myctx_text::markdown::HeadingEntry;
 use myctx_types::{RecordUuid, SourcePrefix, UserId};
+use myctx_wire::content::ContentDocumentDetailResponse;
 
 use crate::api::ApiClientError;
 use crate::editor::LocalDraftBackup;
+use crate::routes::ConsoleRoute;
 pub use crate::routes::{DocPanel, HistoryMode};
 use crate::ui::format_relative_past;
 
@@ -111,6 +113,21 @@ pub(super) fn save_inspector_open_pref(open: bool) {
 /// (matching server-side `/api/content/documents?source_prefix=`).
 pub fn source_prefix_from_external_key(key: &str) -> Option<SourcePrefix> {
     SourcePrefix::from_email_external_key(key)
+}
+
+/// The other documents with the space and prefix of this one.
+pub(super) fn documents_at(doc: &ContentDocumentDetailResponse) -> ConsoleRoute {
+    ConsoleRoute::Documents {
+        space: Some(doc.space.clone()),
+        prefix: Some(doc.prefix.clone()),
+        query: None,
+        tags: Vec::new(),
+        origin: None,
+        source_prefix: None,
+        sort: None,
+        expiring: false,
+        archived: false,
+    }
 }
 
 pub fn format_save_conflict_message(err: &ApiClientError) -> String {

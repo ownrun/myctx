@@ -20,6 +20,7 @@ pub struct PickedRecord {
     pub title: String,
     /// Such as `alice / Travel/2026`.
     pub place: String,
+    pub sensitive: bool,
 }
 
 /// Finds a document or a file by its words. It lists only records of `kind`.
@@ -100,7 +101,7 @@ pub fn RecordPicker(
                 id: r.id,
                 title: r.title,
                 meta: r.place,
-                badge: None,
+                badge: r.sensitive.then(|| "Sensitive".to_string()),
                 disabled: false,
             })
             .collect::<Vec<_>>()
@@ -161,6 +162,7 @@ async fn candidates(
                     id: entry.file.id,
                     place: format_place(&entry.space, &entry.prefix),
                     title: entry.file.filename,
+                    sensitive: entry.file.sensitive,
                 })
                 .collect());
         }
@@ -172,6 +174,7 @@ async fn candidates(
             id: record.id,
             place: format_place(&record.space, &record.prefix),
             title: record.title,
+            sensitive: record.sensitive,
         })
         .collect())
 }

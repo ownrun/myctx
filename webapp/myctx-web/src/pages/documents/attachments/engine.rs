@@ -64,6 +64,8 @@ pub(crate) struct UploadController {
     pub set_upload_state: WriteSignal<UploadUiState>,
     pub pending_choice: ReadSignal<Option<PendingChoiceMeta>>,
     pub set_pending_choice: WriteSignal<Option<PendingChoiceMeta>>,
+    /// What a new choice starts with. The files of a sensitive document are sensitive unless the person says no.
+    pub sensitive_by_default: RwSignal<bool>,
     pub choice_sensitive: ReadSignal<bool>,
     pub set_choice_sensitive: WriteSignal<bool>,
     pub choice_description: ReadSignal<String>,
@@ -143,6 +145,7 @@ impl UploadController {
             set_upload_state,
             pending_choice,
             set_pending_choice,
+            sensitive_by_default: RwSignal::new(false),
             choice_sensitive,
             set_choice_sensitive,
             choice_description,
@@ -261,7 +264,7 @@ impl UploadController {
         }
 
         self.pending_file_handle.set_value(Some(file));
-        self.set_choice_sensitive.set(false);
+        self.set_choice_sensitive.set(self.sensitive_by_default.get_untracked());
         self.set_choice_description.set(String::new());
         self.place.reset(
             self.document

@@ -1,8 +1,8 @@
+mod attach;
 mod engine;
 mod list;
 mod model;
 mod run_tracker;
-mod sensitive;
 #[cfg(test)]
 mod tests;
 mod upload_ui;
@@ -11,14 +11,15 @@ use leptos::ev;
 use leptos::prelude::*;
 use myctx_types::{RecordUuid, SpaceName, UserId};
 use myctx_wire::auth::UploadCapabilitiesView;
-use myctx_wire::content::ContentFileView;
+use myctx_wire::content::{ContentFileView, RecordRef};
 
 pub(crate) use self::engine::UploadController;
+use self::attach::{AttachExisting, DetachDialog};
 use self::list::{AttachmentFilterToolbar, AttachmentsTable};
 use self::model::AttachmentKind;
-use self::sensitive::{ConfirmSensitive, SensitiveToggle};
 use self::upload_ui::UploadHeaderSection;
 pub(crate) use self::upload_ui::UploadStagingAndProgress;
+use super::access::{SensitiveDialog, SharingOffer, SharingOfferDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::Place;
 use crate::routes::FlashMessage;
@@ -37,7 +38,9 @@ pub fn AttachmentsPanel(
     user_id: UserId,
     files: Signal<Vec<ContentFileView>>,
     #[prop(into)] can_write: Signal<bool>,
-    #[prop(into)] is_owner: Signal<bool>,
+    /// The document is sensitive.
+    #[prop(into)]
+    sensitive: Signal<bool>,
     uploads: UploadCapabilitiesView,
     on_upload_busy: Callback<bool>,
     on_preview: Callback<PreviewTarget>,
@@ -66,7 +69,22 @@ pub fn AttachmentsPanel(
         on_auth_err,
     );
 
-    let toggle = SensitiveToggle::new();
+    let change = RwSignal::new(None);
+    let detach = RwSignal::new(Option::<RecordRef>::None);
+    let offer = RwSignal::new(Option::<SharingOffer>::None);
+    Effect::new(move || upload.sensitive_by_default.set(sensitive.get()));
+    Effect::new(move || {
+        if let Some(done) = upload.uploaded.get()
+            && let Some(cannot_see) = done.cannot_see
+        {
+            let file = RecordRef {
+                id: done.file_id,
+                title: done.filename,
+                sensitive: upload.choice_sensitive.get_untracked(),
+            };
+            offer.set(SharingOffer::share_file(&file, cannot_see));
+        }
+    });
 
     let drop_tracker = FileDropTracker::new();
     let drag_over = drop_tracker.signal();
@@ -99,6 +117,18 @@ pub fn AttachmentsPanel(
                 spaces=spaces
             />
 
+            <Show when=move || can_write.get()>
+                <AttachExisting
+                    api_store=api_store
+                    document_id=document_id
+                    files=files
+                    offer=offer
+                    on_reload_doc=on_reload_doc
+                    on_flash=on_flash
+                    on_auth_err=on_auth_err
+                />
+            </Show>
+
             <AttachmentFilterToolbar
                 files=files
                 file_filter=file_filter
@@ -107,31 +137,41 @@ pub fn AttachmentsPanel(
                 set_file_kind_filter=set_file_kind_filter
             />
 
-            {move || {
-                let is_owner_now = is_owner.get();
-                view! {
-                    <AttachmentsTable
-                        files=files
-                        file_filter=file_filter
-                        set_file_filter=set_file_filter
-                        file_kind_filter=file_kind_filter
-                        set_file_kind_filter=set_file_kind_filter
-                        toggle=toggle
-                        upload=upload
-                        upload_input_ref=upload_input_ref
-                        is_owner=is_owner_now
-                        max_upload_label=max_upload_label.clone()
-                        on_preview=on_preview
-                        on_flash=on_flash
-                    />
-                }
-            }}
+            <AttachmentsTable
+                files=files
+                file_filter=file_filter
+                set_file_filter=set_file_filter
+                file_kind_filter=file_kind_filter
+                set_file_kind_filter=set_file_kind_filter
+                change=change
+                detach=detach
+                can_detach=can_write
+                upload=upload
+                upload_input_ref=upload_input_ref
+                max_upload_label=max_upload_label
+                on_preview=on_preview
+                on_flash=on_flash
+            />
 
-            <ConfirmSensitive
-                toggle=toggle
+            <SensitiveDialog
                 api_store=api_store
-                alive=alive
-                on_reload_doc=on_reload_doc
+                change=change
+                on_done=on_reload_doc
+                on_flash=on_flash
+                on_auth_err=on_auth_err
+            />
+            <DetachDialog
+                api_store=api_store
+                document_id=document_id
+                detach=detach
+                on_done=on_reload_doc
+                on_flash=on_flash
+                on_auth_err=on_auth_err
+            />
+            <SharingOfferDialog
+                api_store=api_store
+                offer=offer
+                on_done=on_reload_doc
                 on_flash=on_flash
                 on_auth_err=on_auth_err
             />

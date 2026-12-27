@@ -1,5 +1,54 @@
-use myctx_types::{AuditReason, DocumentBody, RecordTitle, Tag, ValidationError};
+use myctx_types::{AuditReason, DocumentBody, RecordPrefix, RecordTitle, Tag, ValidationError};
+use myctx_wire::Timestamp;
 use myctx_wire::content::{ContentDocumentDetailResponse, UpdateContentDocumentRequest};
+use serde::{Deserialize, Serialize};
+
+/// The prefix and dates as the fields show them. A date is `2026-12-31`, or empty if there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceAndDates {
+    pub prefix: String,
+    pub starts_on: String,
+    pub ends_on: String,
+}
+
+impl PlaceAndDates {
+    fn of(doc: &ContentDocumentDetailResponse) -> Self {
+        let day = |ts: Option<Timestamp>| {
+            ts.map_or_else(String::new, |ts| ts.strftime("%Y-%m-%d").to_string())
+        };
+        Self {
+            prefix: doc.prefix.to_string(),
+            starts_on: day(doc.starts_on),
+            ends_on: day(doc.ends_on),
+        }
+    }
+}
+
+/// The change of a date, if there is one. The day begins at midnight UTC, as everywhere else.
+fn date_change(
+    draft: &str,
+    acked: &str,
+) -> Result<Option<Option<Timestamp>>, EditorInputError> {
+    if draft == acked {
+        return Ok(None);
+    }
+    if draft.is_empty() {
+        return Ok(Some(None));
+    }
+    format!("{draft}T00:00:00Z")
+        .parse()
+        .map(|day| Some(Some(day)))
+        .map_err(|_| EditorInputError::Date)
+}
+
+/// Why the editor cannot send what was typed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditorInputError {
+    #[error(transparent)]
+    Invalid(#[from] ValidationError),
+    #[error("A date needs a day, a month and a year.")]
+    Date,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalDraftBackup {
@@ -9,6 +58,8 @@ pub struct LocalDraftBackup {
     pub tags: Vec<String>,
     pub tags_modified: bool,
     pub saved_at_ms: f64,
+    /// Missing in a draft of an earlier release.
+    pub place_and_dates: Option<PlaceAndDates>,
 }
 
 impl LocalDraftBackup {
@@ -20,6 +71,7 @@ impl LocalDraftBackup {
             "tags": self.tags,
             "tags_modified": self.tags_modified,
             "saved_at_ms": self.saved_at_ms,
+            "place_and_dates": self.place_and_dates,
         });
         serde_json::to_string(&obj).ok()
     }
@@ -38,6 +90,9 @@ impl LocalDraftBackup {
             .collect();
         let tags_modified = obj.get("tags_modified")?.as_bool()?;
         let saved_at_ms = obj.get("saved_at_ms")?.as_f64().unwrap_or(0.0);
+        let place_and_dates = obj
+            .get("place_and_dates")
+            .and_then(|found| PlaceAndDates::deserialize(found).ok());
         Some(Self {
             revision,
             title,
@@ -45,6 +100,7 @@ impl LocalDraftBackup {
             tags,
             tags_modified,
             saved_at_ms,
+            place_and_dates,
         })
     }
 }
@@ -67,7 +123,7 @@ impl SaveBanner {
             Self::Dirty => "Auto-saving...",
             Self::Saving => "Saving...",
             Self::Saved => "Saved",
-            Self::ValidationError(_) => "Title required",
+            Self::ValidationError(_) => "Check the fields",
             Self::Conflict { .. } | Self::Error { .. } => "Not saved",
         }
     }
@@ -91,9 +147,11 @@ pub struct EditorState {
     pub acked_title: String,
     pub acked_body: String,
     pub acked_tags: Vec<String>,
+    pub acked_place_and_dates: PlaceAndDates,
     pub draft_title: String,
     pub draft_body: String,
     pub draft_tags: Vec<String>,
+    pub draft_place_and_dates: PlaceAndDates,
     pub tags_modified: bool,
     pub draft_rev: u64,
     pub acked_rev: u64,
@@ -113,9 +171,11 @@ impl EditorState {
             acked_title: doc.title.clone(),
             acked_body: doc.body.clone(),
             acked_tags: doc.tags.clone(),
+            acked_place_and_dates: PlaceAndDates::of(doc),
             draft_title: doc.title.clone(),
             draft_body: doc.body.clone(),
             draft_tags: doc.tags.clone(),
+            draft_place_and_dates: PlaceAndDates::of(doc),
             tags_modified: false,
             draft_rev: 0,
             acked_rev: 0,
@@ -137,6 +197,8 @@ impl EditorState {
         self.draft_title = doc.title.clone();
         self.draft_body = doc.body.clone();
         self.draft_tags = doc.tags.clone();
+        self.acked_place_and_dates = PlaceAndDates::of(doc);
+        self.draft_place_and_dates = self.acked_place_and_dates.clone();
         self.tags_modified = false;
         self.draft_rev = 0;
         self.acked_rev = 0;
@@ -152,6 +214,7 @@ impl EditorState {
             || self.draft_title.trim() != self.acked_title
             || (self.body_editable && self.draft_body != self.acked_body)
             || (self.tags_modified && !same_tag_set(&self.draft_tags, &self.acked_tags))
+            || self.draft_place_and_dates != self.acked_place_and_dates
     }
 
     pub fn is_busy(&self) -> bool {
@@ -168,6 +231,11 @@ impl EditorState {
             return;
         }
         self.draft_body = value;
+        self.mark_dirty();
+    }
+
+    pub fn set_place_and_dates(&mut self, value: PlaceAndDates) {
+        self.draft_place_and_dates = value;
         self.mark_dirty();
     }
 
@@ -215,7 +283,7 @@ impl EditorState {
 
     /// Build a minimal `PATCH` payload for only the changed fields, validating inputs.
     /// Returns `Ok(None)` when nothing changed relative to the acknowledged server state.
-    pub fn build_patch(&self) -> Result<Option<UpdateContentDocumentRequest>, ValidationError> {
+    pub fn build_patch(&self) -> Result<Option<UpdateContentDocumentRequest>, EditorInputError> {
         let valid_title = RecordTitle::try_new(&self.draft_title)?;
         let title_change = (valid_title.as_str() != self.acked_title).then_some(valid_title);
 
@@ -244,10 +312,27 @@ impl EditorState {
             None
         };
 
-        if title_change.is_none() && body_change.is_none() && tags_change.is_none() {
+        let (draft, acked) = (&self.draft_place_and_dates, &self.acked_place_and_dates);
+        let prefix = RecordPrefix::try_new(&draft.prefix).map_err(ValidationError::from)?;
+        let prefix_change = (prefix.as_str() != acked.prefix).then_some(prefix);
+        let starts_on = date_change(&draft.starts_on, &acked.starts_on)?;
+        let ends_on = date_change(&draft.ends_on, &acked.ends_on)?;
+
+        if title_change.is_none()
+            && body_change.is_none()
+            && tags_change.is_none()
+            && prefix_change.is_none()
+            && starts_on.is_none()
+            && ends_on.is_none()
+        {
             return Ok(None);
         }
 
+        let dates_change = starts_on.is_some() || ends_on.is_some();
+        let others: Vec<_> = [(prefix_change.is_some(), "prefix"), (dates_change, "dates")]
+            .into_iter()
+            .filter_map(|(changed, part)| changed.then_some(part))
+            .collect();
         let reason_text = if self.sensitive {
             "Edited in the console".to_string()
         } else {
@@ -257,6 +342,7 @@ impl EditorState {
                 body_change.as_ref().map(DocumentBody::as_str),
                 &self.acked_tags,
                 tags_change.as_deref(),
+                &others,
             )
         };
 
@@ -265,9 +351,9 @@ impl EditorState {
             title: title_change,
             body: body_change,
             tags: tags_change,
-            prefix: None,
-            starts_on: None,
-            ends_on: None,
+            prefix: prefix_change,
+            starts_on,
+            ends_on,
             reason: AuditReason::try_new(reason_text).ok(),
         }))
     }
@@ -340,6 +426,7 @@ impl EditorState {
             self.body_editable = true;
         }
         self.acked_tags = updated.tags.clone();
+        self.acked_place_and_dates = PlaceAndDates::of(updated);
         self.acked_rev = self.acked_rev.max(sent_rev);
 
         if self.draft_rev > self.acked_rev {
@@ -349,6 +436,7 @@ impl EditorState {
 
         // Everything in the draft is now acknowledged.
         self.tags_modified = false;
+        self.draft_place_and_dates = self.acked_place_and_dates.clone();
         self.banner = SaveBanner::Saved;
         if self.pending_close {
             self.pending_close = false;
@@ -385,6 +473,7 @@ impl EditorState {
             tags: self.draft_tags.clone(),
             tags_modified: self.tags_modified,
             saved_at_ms: now_ms,
+            place_and_dates: Some(self.draft_place_and_dates.clone()),
         })
     }
 
@@ -396,6 +485,9 @@ impl EditorState {
         if backup.tags_modified {
             self.draft_tags = backup.tags.clone();
             self.tags_modified = true;
+        }
+        if let Some(typed) = &backup.place_and_dates {
+            self.draft_place_and_dates = typed.clone();
         }
         self.mark_dirty();
     }
@@ -503,8 +595,9 @@ fn build_auto_edit_reason(
     body_change: Option<&str>,
     old_tags: &[String],
     tags_change: Option<&[String]>,
+    others: &[&'static str],
 ) -> String {
-    let mut parts: Vec<&'static str> = Vec::with_capacity(3);
+    let mut parts: Vec<&'static str> = Vec::with_capacity(5);
     if title_change.is_some() {
         parts.push("title");
     }
@@ -514,6 +607,7 @@ fn build_auto_edit_reason(
     if tags_change.is_some() {
         parts.push("tags");
     }
+    parts.extend(others);
     if parts.is_empty() {
         return "Edited in web console".to_string();
     }
@@ -567,9 +661,10 @@ fn build_auto_edit_reason(
         return summary.chars().take(AuditReason::MAX_CHARS).collect();
     }
     let label = match parts.as_slice() {
+        [only] => format!("Updated {only}"),
         [a, b] => format!("Updated {a} and {b}"),
-        [a, b, c] => format!("Updated {a}, {b}, and {c}"),
-        _ => "Updated document".to_string(),
+        [first @ .., last] => format!("Updated {}, and {last}", first.join(", ")),
+        [] => "Updated document".to_string(),
     };
     label.chars().take(AuditReason::MAX_CHARS).collect()
 }
@@ -867,6 +962,7 @@ mod tests {
             tags: vec!["travel".to_string(), "family".to_string()],
             tags_modified: true,
             saved_at_ms: 1_760_000_000_000.5,
+            place_and_dates: None,
         };
         let raw = original
             .to_json_string()
@@ -910,6 +1006,7 @@ mod tests {
                 tags: vec!["ok".to_string()],
                 tags_modified: false,
                 saved_at_ms: 0.0,
+                place_and_dates: None,
             })
         );
         Ok(())
@@ -924,6 +1021,12 @@ mod tests {
         src.set_title("Draft title".to_string());
         src.set_body("Draft body".to_string());
         assert!(src.add_tag("urgent").is_ok());
+        let typed = PlaceAndDates {
+            prefix: "Travel".to_string(),
+            ends_on: "2027-03-01".to_string(),
+            ..PlaceAndDates::default()
+        };
+        src.set_place_and_dates(typed.clone());
 
         let backup = src.to_backup(123_456.0).context("expected a draft")?;
         assert_eq!(backup.revision, 5);
@@ -941,6 +1044,7 @@ mod tests {
         assert_eq!(restored.draft_body, "Draft body");
         assert_eq!(restored.draft_tags, vec!["review", "urgent"]);
         assert!(restored.tags_modified);
+        assert_eq!(restored.draft_place_and_dates, typed);
         assert!(restored.is_dirty());
         assert_eq!(restored.banner, SaveBanner::Dirty);
 
@@ -966,6 +1070,7 @@ mod tests {
             tags: vec!["different".to_string()],
             tags_modified: false,
             saved_at_ms: 999.0,
+            place_and_dates: None,
         };
         legacy_ed.restore_backup(&unmodified_tags_backup);
         assert_eq!(legacy_ed.draft_title, "Recovered title");
@@ -1082,11 +1187,11 @@ mod tests {
     fn build_auto_edit_reason_formats_multi_field_and_long_single_field_changes() {
         let no_tags: Vec<String> = Vec::new();
         assert_eq!(
-            build_auto_edit_reason(None, "a", None, &no_tags, None),
+            build_auto_edit_reason(None, "a", None, &no_tags, None, &[]),
             "Edited in web console"
         );
         assert_eq!(
-            build_auto_edit_reason(Some("New"), "a", Some("b"), &no_tags, None),
+            build_auto_edit_reason(Some("New"), "a", Some("b"), &no_tags, None, &[]),
             "Updated title and body"
         );
         assert_eq!(
@@ -1095,12 +1200,13 @@ mod tests {
                 "a",
                 None,
                 &no_tags,
-                Some(&["home".to_string()])
+                Some(&["home".to_string()]),
+                &[]
             ),
             "Updated title and tags"
         );
         assert_eq!(
-            build_auto_edit_reason(None, "a", Some("b"), &no_tags, Some(&["home".to_string()])),
+            build_auto_edit_reason(None, "a", Some("b"), &no_tags, Some(&["home".to_string()]), &[]),
             "Updated body and tags"
         );
         assert_eq!(
@@ -1109,7 +1215,8 @@ mod tests {
                 "a",
                 Some("b"),
                 &no_tags,
-                Some(&["home".to_string()])
+                Some(&["home".to_string()]),
+                &[]
             ),
             "Updated title, body, and tags"
         );
@@ -1117,15 +1224,53 @@ mod tests {
         // Title >60 chars clips cleanly at 57 chars + "...".
         let long_title = format!("{} tail", "T".repeat(58));
         assert_eq!(
-            build_auto_edit_reason(Some(&long_title), "a", None, &no_tags, None),
+            build_auto_edit_reason(Some(&long_title), "a", None, &no_tags, None, &[]),
             format!("Renamed to \"{}...\"", "T".repeat(57))
         );
 
         // More than 4 tag changes collapses to generic "Updated tags".
         let many_tags: Vec<String> = (0..5).map(|i| format!("t{i}")).collect();
         assert_eq!(
-            build_auto_edit_reason(None, "a", None, &no_tags, Some(&many_tags)),
+            build_auto_edit_reason(None, "a", None, &no_tags, Some(&many_tags), &[]),
             "Updated tags"
         );
+    }
+
+    #[test]
+    fn prefix_and_dates_are_sent_only_when_they_change() -> anyhow::Result<()> {
+        let mut doc = sample_doc(5, false)?;
+        // A time of day that the field does not show must survive.
+        doc.starts_on = Some("2026-12-01T10:30:00Z".parse()?);
+        doc.ends_on = Some("2026-12-31T00:00:00Z".parse()?);
+        let mut ed = EditorState::from_document(&doc);
+        ed.enter_edit(&doc);
+        assert_eq!(ed.draft_place_and_dates.starts_on, "2026-12-01");
+        assert_eq!(ed.build_patch(), Ok(None));
+
+        let mut typed = ed.draft_place_and_dates.clone();
+        typed.prefix = "Travel/2026".to_string();
+        typed.ends_on = String::new();
+        ed.set_place_and_dates(typed.clone());
+        let (rev, req) = ed.begin_save().context("expected save request")?;
+        assert_eq!(req.prefix, Some(RecordPrefix::try_new("Travel/2026")?));
+        assert_eq!(req.starts_on, None);
+        assert_eq!(req.ends_on, Some(None));
+        assert_eq!(
+            req.reason.as_deref(),
+            Some("Updated prefix and dates")
+        );
+
+        doc.prefix = RecordPrefix::try_new("Travel/2026")?;
+        doc.ends_on = None;
+        doc.revision = 6;
+        assert!(ed.on_save_ok(rev, &doc).is_none());
+        assert!(!ed.is_dirty());
+
+        typed.ends_on = "2027-01-15".to_string();
+        ed.set_place_and_dates(typed);
+        let (_, req) = ed.begin_save().context("expected save request")?;
+        assert_eq!(req.prefix, None);
+        assert_eq!(req.ends_on, Some(Some("2027-01-15T00:00:00Z".parse()?)));
+        Ok(())
     }
 }

@@ -1,3 +1,4 @@
+mod actions;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -11,10 +12,11 @@ use myctx_text::diff::{VersionMetaSnapshot, compute_line_diff, compute_metadata_
 use myctx_types::RecordUuid;
 use myctx_wire::content::{ContentDocumentVersionsResponse, ContentVersionDetailResponse};
 
+pub(crate) use self::actions::{VersionChange, VersionChangeDialog};
 use self::model::{BaseVersionState, resolve_compare_base, resolve_initial_version_selection};
 pub use self::model::{HistoryMode, HistoryStateUpdate};
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::routes::ConsoleRoute;
+use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{
     AliveGuard, DiffView, DropdownAlign, DropdownMenu, DropdownOption, DropdownSize,
     DropdownVariant, FlashError, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell,
@@ -26,6 +28,10 @@ pub fn HistoryPanel(
     api: ConsoleApi,
     document_id: RecordUuid,
     current_version: i32,
+    /// The person can make an earlier version the current one again.
+    can_restore: bool,
+    /// The person can move an earlier version to the trash.
+    can_delete: bool,
     initial_mode: HistoryMode,
     initial_version: Option<i32>,
     initial_compare_from: Option<i32>,
@@ -35,8 +41,14 @@ pub fn HistoryPanel(
     #[prop(optional)] on_history_state: Option<Callback<HistoryStateUpdate>>,
     on_navigate_href: Callback<String>,
     on_close: Callback<()>,
+    /// After a version was restored, so that the page shows it.
+    on_restored: Callback<()>,
+    /// The document was deleted, or the person lost it.
+    on_gone: Callback<ApiClientError>,
+    on_flash: Callback<FlashMessage>,
     on_auth_err: Callback<ApiClientError>,
 ) -> impl IntoView {
+    let change = RwSignal::new(Option::<VersionChange>::None);
     let alive = AliveGuard::new();
     let ver_gen = GenCounter::new();
     let api_store = StoredValue::new(api);
@@ -86,6 +98,8 @@ pub fn HistoryPanel(
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err.try_run(err);
+                    } else if err.status == 404 {
+                        let _ = on_gone.try_run(err);
                     } else {
                         let _ = set_versions_res.try_set(Some(Err(err)));
                     }
@@ -686,6 +700,7 @@ pub fn HistoryPanel(
                                 </div>
                             }.into_any(),
                             Some(Ok(resp)) => {
+                                let revision = resp.revision;
                                 let version_nums: Vec<i32> =
                                     resp.versions.iter().map(|v| v.version).collect();
                                 view! {
@@ -779,6 +794,40 @@ pub fn HistoryPanel(
                                                         </div>
                                                     </Show>
                                                 })}
+                                                {(!is_current && (can_restore || can_delete)).then(|| view! {
+                                                    <Show when=is_selected>
+                                                        <div class="history-rev-quick">
+                                                            {can_restore.then(|| view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="history-rev-diff-link"
+                                                                    aria-label=format!("Restore version {vnum}")
+                                                                    on:click=move |_| change.set(Some(VersionChange {
+                                                                        version: vnum,
+                                                                        revision,
+                                                                        delete: false,
+                                                                    }))
+                                                                >
+                                                                    "Restore"
+                                                                </button>
+                                                            })}
+                                                            {can_delete.then(|| view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="history-rev-diff-link"
+                                                                    aria-label=format!("Delete version {vnum}")
+                                                                    on:click=move |_| change.set(Some(VersionChange {
+                                                                        version: vnum,
+                                                                        revision,
+                                                                        delete: true,
+                                                                    }))
+                                                                >
+                                                                    "Delete"
+                                                                </button>
+                                                            })}
+                                                        </div>
+                                                    </Show>
+                                                })}
                                             </div>
                                         }
                                     }).collect_view()}
@@ -789,6 +838,28 @@ pub fn HistoryPanel(
                     </div>
                 </div>
             </InspectorDrawerShell>
+
+            <VersionChangeDialog
+                api_store=api_store
+                record_id=document_id
+                change=change
+                on_done=Callback::new(move |done: VersionChange| {
+                    if !done.delete {
+                        let _ = on_restored.try_run(());
+                        return;
+                    }
+                    // Nothing on the page may still show or compare with the deleted version.
+                    snapshot_cache.update_value(|kept| {
+                        kept.remove(&done.version);
+                    });
+                    set_compare_from.set(None);
+                    set_selected_ver.set(None);
+                    set_selected_detail.set(None);
+                    load_versions_list();
+                })
+                on_flash=on_flash
+                on_auth_err=on_auth_err
+            />
         </>
     }
 }

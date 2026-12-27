@@ -11,9 +11,10 @@ use myctx_wire::content::ContentDocumentDetailResponse;
 
 use super::model::{
     DocPanel, build_heading_ancestors, default_inspector_open, load_initial_inspector_open,
-    save_inspector_open_pref, source_prefix_from_external_key,
+    documents_at, save_inspector_open_pref, source_prefix_from_external_key,
 };
 use crate::api::{ApiClientError, ConsoleApi};
+use crate::components::RouteLink;
 use crate::routes::ConsoleRoute;
 use crate::ui::{
     AliveGuard, GenCounter, Icon, IconName, IconSize, InspectorDrawerShell, PreviewTarget,
@@ -257,6 +258,9 @@ pub(super) fn ReaderInspector(
                             let files_preview = doc.files.clone();
                             let space_str = doc.space.as_str().to_string();
                             let space_for_nav = Some(doc.space.clone());
+                            let prefix_nav = (!doc.prefix.as_str().is_empty()).then(|| {
+                                (doc.prefix.to_string(), documents_at(&doc))
+                            });
                             let ver_str = format!("v{}", doc.version);
                             let updated_rel = format_relative_past_ts(doc.updated_at);
                             let updated_iso = format_ts_iso(doc.updated_at);
@@ -421,6 +425,16 @@ pub(super) fn ReaderInspector(
                                                     </button>
                                                 </span>
                                             </div>
+                                            {prefix_nav.map(|(prefix, route)| view! {
+                                                <div class="insp-prop-row">
+                                                    <span class="insp-prop-key">"Prefix"</span>
+                                                    <span class="insp-prop-val">
+                                                        <RouteLink route=route on_navigate=on_navigate class="provenance-link">
+                                                            {prefix}
+                                                        </RouteLink>
+                                                    </span>
+                                                </div>
+                                            })}
                                             {(date_range.is_some() || exp_info.is_some()).then(|| view! {
                                                 <div class="insp-prop-row">
                                                     <span class="insp-prop-key">{exp_key}</span>

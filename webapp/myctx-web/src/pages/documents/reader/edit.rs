@@ -11,7 +11,8 @@ use super::model::{
     DocPanel, clear_local_draft, format_save_conflict_message, load_local_draft, save_local_draft,
 };
 use crate::api::{ApiClientError, ConsoleApi};
-use crate::editor::{EditorState, LocalDraftBackup, SaveBanner};
+use crate::components::{KnownPrefixes, PrefixField};
+use crate::editor::{EditorState, LocalDraftBackup, PlaceAndDates, SaveBanner};
 use crate::pages::documents::history::HistoryMode;
 use crate::routes::FlashMessage;
 use crate::ui::{
@@ -46,6 +47,7 @@ pub(super) struct EditorController {
     pub tag_error: ReadSignal<Option<String>>,
     pub set_tag_error: WriteSignal<Option<String>>,
     debounce_timer: TimerSlot,
+    known_prefixes: Option<KnownPrefixes>,
     backup_failed: StoredValue<bool>,
     pub active_panel: ReadSignal<DocPanel>,
     pub set_active_panel: WriteSignal<DocPanel>,
@@ -118,6 +120,7 @@ impl EditorController {
             tag_error,
             set_tag_error,
             debounce_timer,
+            known_prefixes: use_context(),
             backup_failed,
             active_panel,
             set_active_panel,
@@ -159,6 +162,16 @@ impl EditorController {
         });
 
         ctrl
+    }
+
+    /// The document was deleted, or the person lost it. Nothing of it may stay in this tab.
+    pub(super) fn forget(self, err: ApiClientError) {
+        self.cancel_timer();
+        self.load_gen.bump();
+        self.clear_draft();
+        let _ = self.set_recovered_draft.try_set(None);
+        let _ = self.set_editor.try_set(None);
+        let _ = self.set_doc_state.try_set(Some(Err(err)));
     }
 
     pub(super) fn cancel_timer(self) {
@@ -207,6 +220,9 @@ impl EditorController {
                 }
                 match res {
                     Ok(updated) => {
+                        if let (Some(known), Some(_)) = (self.known_prefixes, &req.prefix) {
+                            let _ = known.reload.try_run(());
+                        }
                         let _ = self.set_doc_state.try_set(Some(Ok(updated.clone())));
                         let mut follow_up = None;
                         let mut still_dirty = false;
@@ -225,6 +241,10 @@ impl EditorController {
                     Err(err) => {
                         if err.requires_auth_redirect() {
                             let _ = self.on_auth_err.try_run(err);
+                            break;
+                        }
+                        if err.status == 404 {
+                            self.forget(err);
                             break;
                         }
                         let is_conflict = err.status == 409 || err.is_version_conflict();
@@ -733,6 +753,7 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
                 />
             </div>
             {move || edit.tag_error.get().map(|e| view! { <div class="field-error">{e}</div> })}
+            <PlaceAndDatesFields edit=edit />
         </header>
 
         <div
@@ -760,6 +781,86 @@ pub(super) fn DocumentInlineEditor(edit: EditorController) -> impl IntoView {
                     edit.schedule_autosave();
                 }
             />
+        </div>
+    }
+}
+
+/// Saves when the person leaves the fields, so that no half-typed prefix or year is stored.
+#[component]
+fn PlaceAndDatesFields(edit: EditorController) -> impl IntoView {
+    let typed = Memo::new(move |_| {
+        edit.editor
+            .with(|slot| slot.as_ref().map(|ed| ed.draft_place_and_dates.clone()))
+            .unwrap_or_default()
+    });
+    let space = Signal::derive(move || {
+        edit.doc_state.with(|doc| match doc {
+            Some(Ok(doc)) => Some(doc.space.clone()),
+            _ => None,
+        })
+    });
+    let change = move |update: &dyn Fn(&mut PlaceAndDates)| {
+        let mut next = typed.get_untracked();
+        update(&mut next);
+        if next != typed.get_untracked() {
+            edit.load_gen.bump();
+            edit.set_editor.update(|slot| {
+                if let Some(ed) = slot.as_mut() {
+                    ed.set_place_and_dates(next);
+                }
+            });
+        }
+    };
+    let prefix = RwSignal::new(typed.get_untracked().prefix);
+    Effect::new(move || {
+        let value = prefix.get();
+        change(&|next| next.prefix.clone_from(&value));
+    });
+    // The server can answer with another spelling.
+    Effect::new(move || {
+        let value = typed.get().prefix;
+        if prefix.get_untracked() != value {
+            prefix.set(value);
+        }
+    });
+    // A half-typed date reads as empty, and must not remove the date that is there.
+    let complete_date = |ev: &ev::Event| {
+        event_target::<web_sys::HtmlInputElement>(ev)
+            .check_validity()
+            .then(|| event_target_value(ev))
+    };
+
+    view! {
+        <div
+            class="reader-edit-properties"
+            on:focusin=move |_| edit.cancel_timer()
+            on:focusout=move |_| {
+                if edit.editor.with_untracked(|slot| slot.as_ref().is_some_and(EditorState::is_dirty)) {
+                    edit.schedule_autosave();
+                }
+            }
+        >
+            <PrefixField space=space value=prefix />
+            <label class="field">
+                <span>"Starts on"</span>
+                <input
+                    type="date"
+                    prop:value=move || typed.get().starts_on
+                    on:change=move |ev| if let Some(day) = complete_date(&ev) {
+                        change(&|next| next.starts_on.clone_from(&day));
+                    }
+                />
+            </label>
+            <label class="field">
+                <span>"Ends on"</span>
+                <input
+                    type="date"
+                    prop:value=move || typed.get().ends_on
+                    on:change=move |ev| if let Some(day) = complete_date(&ev) {
+                        change(&|next| next.ends_on.clone_from(&day));
+                    }
+                />
+            </label>
         </div>
     }
 }

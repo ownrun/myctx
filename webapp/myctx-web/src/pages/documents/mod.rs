@@ -1,5 +1,6 @@
 pub mod access;
 pub mod attachments;
+pub(crate) mod delete;
 pub mod history;
 pub mod list;
 pub mod reader;

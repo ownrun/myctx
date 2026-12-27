@@ -3,9 +3,13 @@ use std::sync::atomic::Ordering;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use myctx_types::{RecordUuid, SpaceName};
-use myctx_wire::content::{ContentDocumentDetailResponse, ContentDocumentMutationRequest};
+use myctx_types::{RecordKind, RecordUuid, SpaceName};
+use myctx_wire::content::{
+    ContentDocumentDetailResponse, ContentDocumentMutationRequest, RecordRef,
+};
 
+use super::super::access::AlsoFiles;
+use super::super::delete::RecordToDelete;
 use super::model::DocPanel;
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::components::{ResolvedShellTopbar, SidebarExpandButton, TopbarSearchButton};
@@ -36,6 +40,7 @@ pub(super) fn ReaderTopbarAndConfirm(
     set_archive_reason: WriteSignal<String>,
     lifecycle_busy: ReadSignal<bool>,
     set_lifecycle_busy: WriteSignal<bool>,
+    deleting: RwSignal<Option<RecordToDelete>>,
     on_open_panel: Callback<DocPanel>,
     on_toggle_inspector: Callback<()>,
     on_back: Callback<Option<SpaceName>>,
@@ -51,6 +56,8 @@ pub(super) fn ReaderTopbarAndConfirm(
     let on_open_palette = shell.on_open_palette;
 
     let link_copy = CopyFeedback::new();
+    // The files that are archived or restored with the document.
+    let also = RwSignal::new(Vec::<RecordRef>::new());
 
     let copy_permalink = Callback::new(move |()| {
         let Some(window) = web_sys::window() else {
@@ -113,7 +120,7 @@ pub(super) fn ReaderTopbarAndConfirm(
         let is_archived = doc.archived_at.is_some();
         let req = ContentDocumentMutationRequest {
             expected_revision: doc.revision,
-            also: Vec::new(),
+            also: also.get_untracked().into_iter().map(|file| file.id).collect(),
             reason,
         };
         set_lifecycle_busy.set(true);
@@ -369,6 +376,29 @@ pub(super) fn ReaderTopbarAndConfirm(
                                     }
                                 }}
                             </button>
+                            <button
+                                type="button"
+                                class="rail-icon-btn"
+                                aria-label="Delete document"
+                                title="Delete document"
+                                disabled=move || {
+                                    lifecycle_busy.get()
+                                        || is_editing.get()
+                                        || upload_busy.get()
+                                }
+                                on:click=move |_| {
+                                    set_confirming_archive.set(false);
+                                    deleting.set(doc_state.get_untracked().and_then(Result::ok).map(|d| RecordToDelete {
+                                        id: d.id,
+                                        kind: RecordKind::Document,
+                                        title: d.title,
+                                        revision: d.revision,
+                                        on_documents: Vec::new(),
+                                    }));
+                                }
+                            >
+                                <Icon name=IconName::Trash size=IconSize::Sm />
+                            </button>
                         </Show>
                     </Show>
 
@@ -563,6 +593,22 @@ pub(super) fn ReaderTopbarAndConfirm(
                             </button>
                         </div>
                     </form>
+                    {move || {
+                        let archived = doc_state
+                            .get_untracked()
+                            .and_then(Result::ok)
+                            .is_some_and(|d| d.archived_at.is_some());
+                        view! {
+                            <AlsoFiles
+                                api_store=api_store
+                                document_id=id
+                                legend=if archived { "Restore its files too" } else { "Archive its files too" }
+                                keep=if archived { |found| found.archived } else { |found| !found.archived }
+                                also=also
+                                on_auth_err=on_auth_err
+                            />
+                        }
+                    }}
                 </div>
             </div>
         </Show>

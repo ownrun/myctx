@@ -19,8 +19,9 @@ use myctx_wire::content::{ContentDocumentDetailResponse, RecordRef, UnsharedFile
 
 use self::assistants::AssistantAccess;
 use self::model::{PendingAccessAction, merge_effective_people};
-pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog};
 use self::offer::ShareTarget;
+pub(crate) use self::offer::{AlsoFiles, SharingOffer, SharingOfferDialog};
+pub(crate) use self::sensitive::{SensitiveChange, SensitiveDialog};
 use crate::api::{ApiClientError, ConsoleApi};
 use crate::routes::{ConsoleRoute, FlashMessage};
 use crate::ui::{

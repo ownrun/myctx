@@ -97,7 +97,6 @@ impl SharingOffer {
         })
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "the upload form asks it next"))]
     /// After a file was put on a document, for those who see the document but not the file.
     pub(crate) fn share_file(file: &RecordRef, cannot_see: CannotSee) -> Option<Self> {
         let rows: Vec<_> = cannot_see

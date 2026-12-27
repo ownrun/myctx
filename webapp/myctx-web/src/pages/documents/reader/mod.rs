@@ -25,6 +25,7 @@ pub use self::model::*;
 use self::toolbar::ReaderTopbarAndConfirm;
 use super::access::AccessPanel;
 use super::attachments::AttachmentsPanel;
+use super::delete::{DeleteRecordDialog, RecordToDelete};
 use super::history::{HistoryMode, HistoryPanel};
 use super::relations::RelationsPanel;
 use crate::api::{ApiClientError, ConsoleApi};
@@ -79,6 +80,7 @@ pub fn DocumentReaderView(
     let (confirming_archive, set_confirming_archive) = signal(false);
     let (archive_reason, set_archive_reason) = signal(String::new());
     let (upload_busy, set_upload_busy) = signal(false);
+    let deleting = RwSignal::new(Option::<RecordToDelete>::None);
     let drop_tracker = FileDropTracker::new();
     let dragging_files = drop_tracker.signal();
     let body_copy = CopyFeedback::new();
@@ -235,6 +237,8 @@ pub fn DocumentReaderView(
                 Err(err) => {
                     if err.requires_auth_redirect() {
                         let _ = on_auth_err_cb.try_run(err);
+                    } else if err.status == 404 {
+                        edit.forget(err);
                     } else {
                         let _ = set_doc_state.try_set(Some(Err(err)));
                     }
@@ -510,6 +514,7 @@ pub fn DocumentReaderView(
                 set_archive_reason=set_archive_reason
                 lifecycle_busy=lifecycle_busy
                 set_lifecycle_busy=set_lifecycle_busy
+                deleting=deleting
                 on_open_panel=on_open_panel
                 on_toggle_inspector=Callback::new(move |()| inspector.toggle())
                 on_back=on_back_cb
@@ -584,16 +589,19 @@ pub fn DocumentReaderView(
                         </div>
                     }.into_any(),
                     (DocLoadPhase::Ready, true) => {
-                        let cur_v = doc_state
-                            .get_untracked()
-                            .and_then(Result::ok)
-                            .map(|d| d.version)
-                            .unwrap_or(1);
+                        let cur = doc_state.get_untracked().and_then(Result::ok);
+                        let cur_v = cur.as_ref().map(|d| d.version).unwrap_or(1);
+                        let can_restore = cur
+                            .as_ref()
+                            .is_some_and(|d| d.my_access.can_write() && d.archived_at.is_none());
+                        let can_delete = cur.is_some_and(|d| d.my_access.is_owner());
                         view! {
                             <HistoryPanel
                                 api=api_store.get_value()
                                 document_id=id
                                 current_version=cur_v
+                                can_restore=can_restore
+                                can_delete=can_delete
                                 initial_mode=history_mode_state.get_untracked()
                                 initial_version=history_ver_state.get_untracked()
                                 initial_compare_from=history_cmp_state.get_untracked()
@@ -612,6 +620,12 @@ pub fn DocumentReaderView(
                                 on_close=Callback::new(move |()| {
                                     let _ = open_panel(DocPanel::Reader);
                                 })
+                                on_restored=Callback::new(move |()| {
+                                    let _ = open_panel(DocPanel::Reader);
+                                    load_document();
+                                })
+                                on_gone=Callback::new(move |err| edit.forget(err))
+                                on_flash=on_flash_cb
                                 on_auth_err=on_auth_err_cb
                             />
                         }.into_any()
@@ -733,11 +747,8 @@ pub fn DocumentReaderView(
                                                                 && d.archived_at.is_none()
                                                         })
                                                 });
-                                                let is_owner_sig = Signal::derive(move || {
-                                                    doc_state
-                                                        .get()
-                                                        .and_then(Result::ok)
-                                                        .is_some_and(|d| d.my_access.is_owner() && d.archived_at.is_none())
+                                                let sensitive_sig = Signal::derive(move || {
+                                                    doc_state.get().and_then(Result::ok).is_some_and(|d| d.sensitive)
                                                 });
                                                 view! {
                                                     <AttachmentsPanel
@@ -754,7 +765,7 @@ pub fn DocumentReaderView(
                                                         user_id=user_id
                                                         files=files_sig
                                                         can_write=can_write_sig
-                                                        is_owner=is_owner_sig
+                                                        sensitive=sensitive_sig
                                                         uploads=uploads_store.get_value()
                                                         on_upload_busy=Callback::new(move |busy| set_upload_busy.set(busy))
                                                         on_preview=Callback::new(move |t| set_preview_target.set(Some(t)))
@@ -863,6 +874,17 @@ pub fn DocumentReaderView(
             </div>
 
             <DiscardConflictModal edit=edit />
+            <DeleteRecordDialog
+                api_store=api_store
+                deleting=deleting
+                on_deleted=Callback::new(move |()| {
+                    let space = doc_state.get_untracked().and_then(Result::ok).map(|d| d.space);
+                    edit.clear_draft();
+                    let _ = on_back_cb.try_run(space);
+                })
+                on_flash=on_flash_cb
+                on_auth_err=on_auth_err_cb
+            />
 
             {move || preview_target.get().map(|target| {
                 let gallery: Vec<PreviewTarget> = doc_state

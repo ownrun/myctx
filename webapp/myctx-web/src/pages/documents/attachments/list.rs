@@ -1,9 +1,10 @@
 use leptos::prelude::*;
-use myctx_wire::content::{ContentFileView, PreviewKind};
+use myctx_types::RecordKind;
+use myctx_wire::content::{ContentFileView, PreviewKind, RecordRef};
 
+use super::super::access::SensitiveChange;
 use super::engine::UploadController;
 use super::model::{AttachmentKind, ReplaceTarget, count_attachment_kinds, filter_attachments};
-use super::sensitive::SensitiveToggle;
 use crate::api::build_file_download_url;
 use crate::routes::{ConsoleRoute, DocPanel, FlashMessage};
 use crate::ui::{
@@ -101,10 +102,11 @@ pub(super) fn AttachmentsTable(
     set_file_filter: WriteSignal<String>,
     file_kind_filter: ReadSignal<Option<AttachmentKind>>,
     set_file_kind_filter: WriteSignal<Option<AttachmentKind>>,
-    toggle: SensitiveToggle,
+    change: RwSignal<Option<SensitiveChange>>,
+    detach: RwSignal<Option<RecordRef>>,
+    can_detach: Signal<bool>,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
-    is_owner: bool,
     max_upload_label: Option<String>,
     on_preview: Callback<PreviewTarget>,
     on_flash: Callback<FlashMessage>,
@@ -192,10 +194,11 @@ pub(super) fn AttachmentsTable(
                         children=move |file| view! {
                             <AttachmentRow
                                 file=file
-                                toggle=toggle
+                                change=change
+                                detach=detach
+                                can_detach=can_detach
                                 upload=upload
                                 upload_input_ref=upload_input_ref
-                                is_owner=is_owner
                                 on_preview=on_preview
                                 on_flash=on_flash
                             />
@@ -210,10 +213,11 @@ pub(super) fn AttachmentsTable(
 #[component]
 fn AttachmentRow(
     file: ContentFileView,
-    toggle: SensitiveToggle,
+    change: RwSignal<Option<SensitiveChange>>,
+    detach: RwSignal<Option<RecordRef>>,
+    can_detach: Signal<bool>,
     upload: UploadController,
     upload_input_ref: NodeRef<leptos::html::Input>,
-    is_owner: bool,
     on_preview: Callback<PreviewTarget>,
     on_flash: Callback<FlashMessage>,
 ) -> impl IntoView {
@@ -227,6 +231,13 @@ fn AttachmentRow(
         view: DocPanel::History,
     }
     .to_href();
+    // The page of the file has its place, who sees it and everything else.
+    let details_href = ConsoleRoute::file(fid).to_href();
+    let details_label = format!("Details of {}", file.filename);
+    let detach_label = format!("Detach {}", file.filename);
+    // The person can have other rights on the file than on the document.
+    let owns_file = file.my_access.is_owner();
+    let writes_file = file.my_access.can_write();
     let replaced = StoredValue::new(ReplaceTarget {
         id: fid,
         filename: file.filename.clone(),
@@ -254,8 +265,7 @@ fn AttachmentRow(
     let can_dl = file.downloadable;
     let is_image = file.mime_type.starts_with("image/");
 
-    let show_replace = move || upload.can_upload() && can_dl && !is_ref;
-    let show_subactions = move || version > 1 || show_replace() || is_owner;
+    let show_replace = move || upload.can_upload() && writes_file && can_dl && !is_ref;
 
     view! {
         <div id=row_id class="files-row">
@@ -336,8 +346,8 @@ fn AttachmentRow(
                     </span>
                 </button>
 
-                <Show when=show_subactions>
                     <div class="files-row-subactions">
+                        <a class="files-subaction-btn" href=details_href aria-label=details_label>"Details"</a>
                         {(version > 1).then(|| view! {
                             <a class="files-subaction-btn" href=versions_href.clone()>
                                 {format!("Versions (v{version})")}
@@ -364,19 +374,37 @@ fn AttachmentRow(
                                 }
                             }}
                         </Show>
-                        {is_owner.then(|| view! {
+                        {owns_file.then(|| view! {
                             <button
                                 type="button"
                                 class="files-subaction-btn"
-                                disabled=move || toggle.busy_file.get() == Some(fid)
-                                on:click=move |_| toggle.set_confirm.set(Some(file_store.get_value()))
+                                on:click=move |_| change.set(Some(file_store.with_value(|file| SensitiveChange {
+                                    id: file.id,
+                                    kind: RecordKind::File,
+                                    title: file.filename.clone(),
+                                    revision: file.revision,
+                                    sensitive: file.sensitive,
+                                })))
                             >
                                 <Icon name=IconName::Lock size=IconSize::Sm />
-                                <span>{if sensitive { "Not sensitive" } else { "Mark as sensitive" }}</span>
+                                <span>{if sensitive { "Mark as not sensitive" } else { "Mark as sensitive" }}</span>
                             </button>
                         })}
+                        <Show when=move || can_detach.get()>
+                            <button
+                                type="button"
+                                class="files-subaction-btn"
+                                aria-label=detach_label.clone()
+                                on:click=move |_| detach.set(Some(file_store.with_value(|file| RecordRef {
+                                    id: file.id,
+                                    title: file.filename.clone(),
+                                    sensitive: file.sensitive,
+                                })))
+                            >
+                                "Detach"
+                            </button>
+                        </Show>
                     </div>
-                </Show>
 
             </div>
 

@@ -180,6 +180,12 @@ pub(super) fn ReaderReadContent(
                 <h1>
                     {move || doc_state.get().and_then(Result::ok).map(|d| d.title).unwrap_or_default()}
                 </h1>
+                <Show when=move || doc_state.with(|doc| matches!(doc, Some(Ok(doc)) if doc.sensitive))>
+                    <span class="reader-status-pill reader-status-pill-sensitive" title="Assistants have to ask before they read it">
+                        <Icon name=IconName::Lock size=IconSize::Sm />
+                        "Sensitive"
+                    </span>
+                </Show>
                 {move || {
                     let d = doc_state.get().and_then(Result::ok)?.days_left?;
                     if d < 0 {
