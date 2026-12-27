@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use myctx_e2e_tests::agent::{ALICE, Agent, BOB, HARVEY, MCP_URL, Person, sign_in};
+use myctx_e2e_tests::agent::{ALICE, Agent, BOB, HARVEY, MCP_URL, Person, sign_in, text, upload};
 use myctx_e2e_tests::stack::Stack;
 use reqwest::{Client, StatusCode, header};
 use rstest::{fixture, rstest};
@@ -167,19 +167,6 @@ async fn search(agent: &Agent, query: &str) -> Result<Vec<Value>> {
     Ok(documents.iter().map(|found| found["id"].clone()).collect())
 }
 
-/// Upload a text file through a link and attach it to the document. Returns the ID of the file.
-async fn upload(agent: &Agent, document: &Value, name: &str, contents: &str) -> Result<Value> {
-    let link = json!({"document_id": document, "reason": "test"});
-    let link = agent.call("create_upload_link", link).await?;
-    let request = Client::new()
-        .put(text(&link, "raw_upload_url")?)
-        .header("x-filename", name)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(contents.to_owned());
-    let mut uploaded: Value = request.send().await?.error_for_status()?.json().await?;
-    Ok(uploaded["file_id"].take())
-}
-
 /// What the agent gets when it opens the download link of a file.
 async fn download(agent: &Agent, file: &Value) -> Result<String> {
     let file = agent.call("get_file", json!({"file_id": file})).await?;
@@ -190,8 +177,4 @@ async fn download(agent: &Agent, file: &Value) -> Result<String> {
         .get(text(&file, "raw_download_url")?)
         .header(name, value);
     Ok(request.send().await?.error_for_status()?.text().await?)
-}
-
-fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
-    value[name].as_str().with_context(|| format!("no {name}"))
 }

@@ -28,6 +28,11 @@ services:
       POSTGRES_PASSWORD: only-for-tests-postgres-password
       CONTEXT_OWNER_PASSWORD: only-for-tests-owner-password
       MYCTX_MCP_PASSWORD: only-for-tests-server-password
+      # For other commands of the database owner. The setup does not read it.
+      DATABASE_URL: postgresql://context:only-for-tests-owner-password@postgres:5432/context
+      # A name without a value takes it from the test. Without one, the variable is not set.
+      MYCTX_SERVER_KEY:
+      MYCTX_RECOVERY_RECIPIENT:
 
   rauthy:
     image: ghcr.io/sebadob/rauthy:0.38.5
@@ -61,9 +66,15 @@ services:
       retries: 60
     environment:
       MYCTX_DB_URL: postgresql://myctx_mcp:only-for-tests-server-password@postgres:5432/context
+      MYCTX_SERVER_KEY:
+      MYCTX_BLOBS_IDENTITIES:
+      # Used instead of the file below, if the test sets it.
+      MYCTX_CONFIG_TOML:
     volumes:
       - ./setup/myctx.toml:/etc/myctx/config.toml:ro
       - files:/var/lib/myctx
+    read_only: true
+    tmpfs: [/tmp]
 
   worker:
     <<: *myctx
