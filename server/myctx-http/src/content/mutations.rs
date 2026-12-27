@@ -14,6 +14,7 @@ use myctx_store::set_sensitive;
 use myctx_types::{AuditReason, MAX_BULK_ARCHIVE_IDS, RecordUuid};
 use myctx_wire::content::DocumentLinkDirection;
 
+use super::document::reload_first;
 use super::dto::{
     ContentBulkArchiveRequest, ContentBulkArchiveResponse, ContentDocumentLinkMutationResponse,
     ContentDocumentMutationRequest, ContentDocumentMutationResponse, CreateDocumentLinkRequest,
@@ -53,12 +54,10 @@ pub fn router() -> ConsoleRouter {
         )
 }
 
-// ============================================================================
-// 8. POST /api/content/records/{id}/archive
+// =====================================================================// 8. POST /api/content/records/{id}/archive
 // 9. POST /api/content/records/{id}/restore
 // 10. POST /api/content/records/bulk-archive
-// ============================================================================
-
+// =====================================================================
 /// One request that changes a document together with its files is not there yet. Say so instead of leaving them out.
 pub fn refuse_files(also: &[RecordUuid]) -> Result<(), ApiErr> {
     if also.is_empty() {
@@ -181,11 +180,9 @@ async fn post_api_content_bulk_archive(
     ))
 }
 
-// ============================================================================
-// 13. POST /api/content/records/{id}/links
+// =====================================================================// 13. POST /api/content/records/{id}/links
 // 14. DELETE /api/content/records/{id}/links
-// ============================================================================
-
+// =====================================================================
 #[derive(Debug, PartialEq, Eq)]
 struct ValidatedCreateDocumentLink {
     from_id: RecordUuid,
@@ -346,9 +343,13 @@ async fn restore_record_version(
         .with_file_user_tx(&ctx, move |tx| {
             Box::pin(restore_version(tx, id, req.expected_revision, version))
         })
-        .await?;
-    state.pools.wake_file_indexing();
-    Ok(changed(id, revision))
+        .await
+        .map_err(reload_first)?;
+    let restored = revision != req.expected_revision;
+    if restored {
+        state.pools.wake_file_indexing();
+    }
+    Ok(mutation(id, revision, restored))
 }
 
 async fn put_record_sensitive(
@@ -378,17 +379,17 @@ async fn put_record_sensitive(
     if !req.sensitive {
         state.pools.wake_file_indexing();
     }
-    Ok(changed(id, revision))
+    Ok(mutation(id, revision, true))
 }
 
-fn changed(id: RecordUuid, revision: i32) -> axum::response::Response {
+fn mutation(id: RecordUuid, revision: i32, changed: bool) -> axum::response::Response {
     api_json(
         StatusCode::OK,
         &ContentDocumentMutationResponse {
             id,
             revision,
             archived_at: None,
-            changed: true,
+            changed,
         },
     )
 }

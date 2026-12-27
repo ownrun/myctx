@@ -405,7 +405,7 @@ async fn publish_upload(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(AppError::from_sqlx)?;
-            let name = UploadFilename::try_with_mime(&name, &mime_type)?;
+            let name = UploadFilename::for_contents(&name, &mime_type)?;
             sqlx::query("SELECT context.replace_file($1, $2, $3, $4, p_title => $5, p_version => $6)")
                 .bind(current.id.as_uuid())
                 .bind(current.revision)

@@ -5,7 +5,7 @@ use myctx_core::error::{AppError, ErrorCode};
 use myctx_core::{RowEntityUuid, RowTimestamp, RowValidated};
 use myctx_types::{
     AclRole, FILE_EXTRACTOR_VERSION, FileKind, FileStorageKind, PageNumber, RecordOrVersionUuid,
-    RecordPrefix, RecordUuid, Sha256Hex, SpaceName, VersionUuid,
+    RecordPrefix, RecordUuid, Sha256Hex, SpaceName, UploadFilename, VersionUuid,
 };
 use serde::Deserialize;
 use sqlx::postgres::PgRow;
@@ -13,6 +13,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::approvals::ApprovedRecord;
+use crate::documents::archive::check_edit;
 use crate::documents::shown_page;
 use crate::{access_role, check_access_once};
 
@@ -399,27 +400,35 @@ pub async fn cannot_see(
     })
 }
 
-/// Make an earlier version of a file the current one. Nothing else about the file changes. Returns the new revision.
+/// Make an earlier version the current one, as a new version. A file keeps its name and description, but the ending
+/// of the name follows the contents. Returns the new revision, or the same one if nothing changed.
 pub async fn restore_version(
     tx: &mut Transaction<'_, Postgres>,
     id: RecordUuid,
     expected_revision: i32,
     version: i32,
 ) -> Result<i32, AppError> {
-    let source: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT version_id FROM context.record_history WHERE record_id = $1 AND version = $2",
+    let record = check_edit(tx, id, expected_revision).await?;
+    let earlier = sqlx::query(
+        "SELECT version_id, mime_type FROM context.record_history
+         WHERE record_id = $1 AND version = $2 AND replaced_at IS NOT NULL",
     )
     .bind(id.as_uuid())
     .bind(version)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(AppError::from_sqlx)?;
-    let source =
-        source.ok_or_else(|| AppError::tool(ErrorCode::NotFound, "Version not found."))?;
-    sqlx::query_scalar("SELECT context.restore_version($1, $2, $3)")
+    .map_err(AppError::from_sqlx)?
+    .ok_or_else(|| AppError::tool(ErrorCode::NotFound, "There is no such earlier version."))?;
+    let version_id: VersionUuid = earlier.entity_uuid("version_id")?;
+    let name = earlier
+        .get::<Option<&str>, _>("mime_type")
+        .map(|mime| UploadFilename::for_contents(record.get("title"), mime))
+        .transpose()?;
+    sqlx::query_scalar("SELECT context.restore_version($1, $2, $3, $4)")
         .bind(id.as_uuid())
         .bind(expected_revision)
-        .bind(source)
+        .bind(version_id.as_uuid())
+        .bind(name.as_ref().map(UploadFilename::as_str))
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::from_sqlx)

@@ -180,6 +180,33 @@ impl UploadFilename {
         let suffix = required_extension(name, mime);
         Self::try_new(format!("{name}{suffix}"))
     }
+
+    /// The name of a file that gets contents of another type: the old ending goes, and the new one comes.
+    pub fn for_contents(name: &str, mime: &str) -> Result<Self, UploadFilenameError> {
+        const BINARY: &[&str] = &[
+            ".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif",
+        ];
+        const TEXT: &[&str] = &[".txt", ".md", ".csv", ".json"];
+        let lower = name.to_ascii_lowercase();
+        let stem = |endings: &[&str]| {
+            endings
+                .iter()
+                .find(|ending| lower.len() > ending.len() && lower.ends_with(**ending))
+                .and_then(|ending| name.get(..name.len() - ending.len()))
+        };
+        // Text can have any ending, except that of a picture or PDF.
+        let is_binary = !required_extension("", mime).is_empty();
+        let renamed = match default_extension_for_mime(mime) {
+            ".bin" => None,
+            _ if is_binary && required_extension(name, mime).is_empty() => None,
+            ending if is_binary => Some((stem(BINARY).or_else(|| stem(TEXT)).unwrap_or(name), ending)),
+            ending => stem(BINARY).map(|stem| (stem, ending)),
+        };
+        Self::try_new(renamed.map_or_else(
+            || name.to_string(),
+            |(stem, ending)| format!("{stem}{ending}"),
+        ))
+    }
 }
 
 /// For external attachments, shorten the stem to leave room for the required extension.
@@ -195,6 +222,24 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::same_type("lease.PDF", "application/pdf", "lease.PDF")]
+    #[case::picture_becomes_pdf("lease.png", "application/pdf", "lease.pdf")]
+    #[case::text_becomes_picture("lease.txt", "image/jpeg", "lease.jpg")]
+    #[case::pdf_becomes_text("lease.pdf", "text/plain", "lease.txt")]
+    #[case::text_keeps_any_ending("lease.log", "text/plain", "lease.log")]
+    #[case::unknown_ending_stays("lease.v2", "application/pdf", "lease.v2.pdf")]
+    #[case::unknown_type("lease.pdf", "application/zip", "lease.pdf")]
+    #[case::only_an_ending(".pdf", "image/png", ".pdf.png")]
+    fn the_ending_follows_the_contents(
+        #[case] name: &str,
+        #[case] mime: &str,
+        #[case] expected: &str,
+    ) -> Result<(), UploadFilenameError> {
+        assert_eq!(UploadFilename::for_contents(name, mime)?.as_str(), expected);
+        Ok(())
+    }
 
     #[rstest]
     #[case::pdf(b"%PDF-1.7\n...", Some(SniffedMime { mime: "application/pdf" }))]
