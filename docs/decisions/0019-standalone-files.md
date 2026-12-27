@@ -570,7 +570,6 @@ The question in the console says who asks, for what, and why in the words of the
 >
 > - [x] Dad's passport
 > - [x] Travel insurance
-> - [ ] scan-front.pdf, attached to Dad's passport. Not asked for
 >
 > For how long: 10 minutes | **One day** | Until I end it
 >
@@ -584,12 +583,17 @@ The question in the console says who asks, for what, and why in the words of the
 
 **So that nobody is asked every minute:**
 
-- One question can hold several records, and the person ticks which ones. If a document has sensitive
-  files, the question lists them too, not ticked.
+- One question can hold several records, and the person ticks which ones. The assistant finds the
+  names of attached files, so it can ask for them in the same question.
 - An open question waits for one day. If the assistant asks again, it is the same question.
 - After **Deny**, this assistant cannot ask for this record again for one day.
-- People can approve in advance, on the page of the record or of the assistant. The same pages show
-  what is approved until when, and end it.
+
+**Nothing is approved ahead of time.** An approval always answers a question, for records that are
+named in it. There is no approval for everything, for a prefix, or for records that come later.
+
+**The page of the assistant** shows what it may do without asking, and the approvals it used last. A
+link opens the full list: each record, the level, until when, and when it was last read. One approval
+or all of them can be ended there. The page of a record shows which of your assistants can open it.
 
 ## 3. Building and upgrading
 
@@ -632,8 +636,9 @@ A file that becomes a record does not count as a document in the quota.
   often needs both, and [decision 0016](0016-vault-entries-and-versions.md) works with one role.
 - **An approval for one version**, as today. The person sees exactly what they approve. But each change
   ends it, and in a record that changes often the person is asked again and again.
-- **One approval for all sensitive records.** Even fewer questions. But then the mark protects nothing
-  from this assistant. One question for several records does the same for a task.
+- **Approvals ahead of time**, for all sensitive records, a prefix, or one record before the assistant
+  asks. Even fewer questions. But nobody can judge what is added later, and the mark would protect
+  nothing from this assistant. One question for several records is enough for a task.
 - **Attaching gives access.** Less to click, but adding a file to a shared document would show it
   to people nobody thought of, and access would depend on every document it is on.
 - **A table of folders.** A folder could be empty, and renaming it would change one row. But it is one
