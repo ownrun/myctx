@@ -320,6 +320,13 @@ async fn the_trash_restores_and_deletes_for_good() -> Result<()> {
         .wait_for()
         .await?;
     page.get_by_text("The trash is empty").wait_for().await?;
+    // Somebody with only a keyboard goes on from the list, not from the top of the page.
+    page.wait_for_function(
+        "() => document.activeElement.getAttribute('aria-label') === 'Trash'",
+        std::time::Duration::from_millis(20),
+        None,
+    )
+    .await?;
     assert_eq!(*restored.lock().await, [json!({ "version_id": version })]);
     page.close().await
 }

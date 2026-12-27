@@ -9,7 +9,7 @@ use crate::routes::FlashMessage;
 use crate::ui::{
     ConfirmDialogSpec, ConfirmModal, EmptyState, Icon, IconName, IconSize, MascotScene,
     format_person, format_place, format_relative_future_ts, format_relative_past_ts,
-    format_short_date_ts, format_ts_iso,
+    format_short_date_ts, format_ts_iso, try_focus,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,23 +82,34 @@ pub fn TrashView(
                 on_auth_err=on_auth_err
                 show=move |trash| {
                     let empty = trash.entries.is_empty();
+                    // The button that the person pressed is gone.
+                    let section = NodeRef::<leptos::html::Section>::new();
+                    Effect::new(move || {
+                        if let Some(section) = section.get()
+                            && reload.get_untracked() > 0
+                        {
+                            try_focus(&section);
+                        }
+                    });
                     view! {
-                        <OverdueNote overdue=trash.overdue />
-                        {empty.then(|| view! {
-                            <EmptyState
-                                scene=MascotScene::Empty
-                                title="The trash is empty"
-                                description="What you delete stays here for some days, and you can restore it."
-                            />
-                        })}
-                        {(!empty).then(|| view! {
-                            <p class="hint">"Only owners see this. You can restore each one until its days are over."</p>
-                        })}
-                        <ul class="flush-list record-rows" aria-label="Deleted records">
-                            {trash.entries.into_iter().map(|entry| view! {
-                                <TrashRow entry busy run confirming />
-                            }).collect_view()}
-                        </ul>
+                        <section aria-label="Trash" tabindex="-1" node_ref=section>
+                            <OverdueNote overdue=trash.overdue />
+                            {empty.then(|| view! {
+                                <EmptyState
+                                    scene=MascotScene::Empty
+                                    title="The trash is empty"
+                                    description="What you delete stays here for some days, and you can restore it."
+                                />
+                            })}
+                            {(!empty).then(|| view! {
+                                <p class="hint">"Only owners see this. You can restore each one until its days are over."</p>
+                            })}
+                            <ul class="flush-list record-rows" aria-label="Deleted records">
+                                {trash.entries.into_iter().map(|entry| view! {
+                                    <TrashRow entry busy run confirming />
+                                }).collect_view()}
+                            </ul>
+                        </section>
                     }
                 }
             />
