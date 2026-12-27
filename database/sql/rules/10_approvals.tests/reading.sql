@@ -136,7 +136,7 @@ BEGIN
   PERFORM pg_temp.assistant(dad, 'helper');
   PERFORM pg_temp.same('after the end', concat_ws(', ', pg_temp.read(bank), pg_temp.read(scan)), '3|front.txt|front side|new');
 
-  -- Every read of the assistant is in the log. In the console, opening a version is one entry in 10 minutes, and only
+  -- Every read of a document by the assistant is in the log, and of a file one for each version in 10 minutes. In the console, opening a version is one entry in 10 minutes, and only
   -- for a sensitive record that the person can see.
   PERFORM pg_temp.console(dad);
   UPDATE context.agents SET custom_name = 'private name' WHERE client_id = 'helper';
@@ -161,6 +161,10 @@ BEGIN
   PERFORM pg_temp.same('for the owner', (
     SELECT string_agg(concat_ws(' ', person, 'v' || version, actor_app, agent_name), ', ' ORDER BY read_at) FROM context.record_reads(bank)),
     'r_dad v3 helper helper, r_dad v2 helper helper, r_mom v4 helper helper, r_dad v4 helper helper, r_dad v4 helper helper, r_dad v4 console');
+  PERFORM pg_temp.same('of a file', (
+    SELECT string_agg(concat_ws(' ', person, 'v' || version, entries), ', ' ORDER BY person, version)
+    FROM (SELECT person, version, count(*) AS entries FROM context.record_reads(scan) GROUP BY 1, 2) x),
+    'r_dad v1 1, r_dad v2 1, r_dad v3 1, r_mom v3 1');
   RESET ROLE;
   UPDATE context.agents SET client_id = 'external-as', default_name = NULL, custom_name = NULL, fallback_name = false WHERE user_id = mom AND client_id = 'helper';
   SET LOCAL ROLE myctx_user;

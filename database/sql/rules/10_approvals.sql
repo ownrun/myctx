@@ -216,7 +216,8 @@ $$;
 
 -- An assistant reads one version of a record with an approval: the text of a document, or the contents and
 -- description of a file. p_id is the record or one of its versions. Without p_version a record gives its current
--- version. Nothing comes back without an approval in force, and each read is logged.
+-- version. Nothing comes back without an approval in force, and each read is logged. A program loads one file in
+-- many requests, so the same version of a file is one entry in 10 minutes.
 -- Call it after a save in the same transaction, not before, because it locks the approval.
 CREATE FUNCTION context.read_approved(p_id uuid, p_version integer DEFAULT null) RETURNS TABLE (
   record_id uuid,
@@ -259,7 +260,13 @@ BEGIN
       AND (g.binding IS NULL OR g.binding = nullif(current_setting('myctx.secret_client', true), '')::jsonb ->> 'binding')
       AND context.my_grant(rec) IS NOT NULL;
   IF NOT FOUND THEN RETURN; END IF;
-  PERFORM context.log_change(rec, 'READ', '{}', found_id, NULL, jsonb_build_object('agent_id', aid));
+  IF NOT EXISTS (
+    SELECT FROM context.audit_log l JOIN context.records r ON r.id = l.record_id
+    WHERE l.record_id = rec AND r.kind = 'file' AND l.changed_at > clock_timestamp() - interval '10 minutes' AND l.action = 'READ'
+      AND l.changed_by = context.acting_user_id() AND l.version_id = found_id AND l.new_data ->> 'agent_id' = aid
+  ) THEN
+    PERFORM context.log_change(rec, 'READ', '{}', found_id, NULL, jsonb_build_object('agent_id', aid));
+  END IF;
   RETURN QUERY
     SELECT v.record_id, v.id, v.version,
       -- A file has one name and description for all versions, and a version only those of its day.
