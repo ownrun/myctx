@@ -512,10 +512,11 @@ files need excerpts.
 page of a file has a single row for its words. For a page with more than 1 MB
 of distinct words, index as much of its start as fits. Quoted phrases match
 within the first 16,383 words of a page. Single words match beyond that.
-PostgreSQL also keeps at most 256 places of one word in a part or page, so a
-phrase can be missed if one of its words is repeated more often than that. The
-short parts make this rare in long texts. With three or more languages, a
-phrase in a long part may match only as it is written, and not by its stems.
+PostgreSQL also keeps at most 256 places of one word in a part or page. So in
+a long table with the same currency in each row, a phrase with that currency
+matches only in the first 256 rows of a part. The same words without quotes
+find the record. With three or more languages, a phrase near the end of a part
+may match only as it is written, and not by its stems.
 
 **Index access.** PostgreSQL does not use a word index under RLS, because the
 match operator is not leakproof. So the lookup runs with the rights of the

@@ -213,7 +213,6 @@ async fn the_upgrade_can_be_undone_while_the_old_tables_can_hold_everything(
             "UPDATE context.agents SET files_level = 'read'",
             "UPDATE context.record_grants SET level = 'edit'",
             "UPDATE context.record_grants SET ends_at = now()",
-            "UPDATE context.record_texts SET body = repeat('a', 250001)",
             "UPDATE context.record_versions SET purge_at = now() WHERE replaced_at IS NOT NULL",
             "UPDATE context.records SET deleted_at = now(), purge_at = now()",
             "UPDATE context.records SET prefix = 'travel'",

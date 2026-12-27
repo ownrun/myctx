@@ -63,15 +63,15 @@ struct Chunk {
     input: String,
 }
 
-/// The next step of a text that has its first `done` chunks already.
-fn chunks(title: &str, body: &str, done: usize) -> Vec<Chunk> {
+/// The next step of a text that has chunks up to the character `indexed_to`.
+fn chunks(title: &str, body: &str, indexed_to: usize) -> Vec<Chunk> {
     // Postgres substring offsets count Unicode characters, not UTF-8 bytes.
     let chars: Vec<_> = body.chars().collect();
     // A chunk that starts within the last OVERLAP characters would repeat the previous one.
-    let starts = 0..chars.len().saturating_sub(OVERLAP).max(1);
+    let first = indexed_to.saturating_sub(OVERLAP);
+    let starts = first..chars.len().saturating_sub(OVERLAP).max(first + 1);
     starts
         .step_by(WINDOW - OVERLAP)
-        .skip(done)
         .take(STEP)
         .map(|start| {
             let end = (start + WINDOW).min(chars.len());
@@ -145,6 +145,7 @@ struct Target {
     title: String,
     body: String,
     next_chunk: i32,
+    indexed_to: i32,
 }
 
 /// Index one step of the record of a lease. PostgreSQL decides whether this user can read it for indexing, and
@@ -183,6 +184,7 @@ async fn index_one(
                             title: r.get("title"),
                             body: r.get("body"),
                             next_chunk: r.get("next_chunk"),
+                            indexed_to: r.get("indexed_to"),
                         })
                     })
                     .transpose()
@@ -192,13 +194,11 @@ async fn index_one(
     let Some(target) = target else {
         return Ok(Progress::Complete);
     };
-    let done = usize::try_from(target.next_chunk)?;
-    let parts = chunks(&target.title, &target.body, done);
-    if parts.is_empty() {
-        // The chunks do not fit the text, so another try would find the same.
-        tracing::warn!(record_id = %target.record, "the vectors of a record have a gap");
-        return Ok(Progress::Complete);
-    }
+    let parts = chunks(
+        &target.title,
+        &target.body,
+        usize::try_from(target.indexed_to)?,
+    );
     let vectors = match encode_parts(worker, pools, &ctx, ticket, target.record, &parts).await? {
         ControlFlow::Continue(vectors) => vectors,
         ControlFlow::Break(progress) => return Ok(progress),
@@ -452,6 +452,21 @@ mod tests {
             .await
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_step_starts_where_the_last_chunk_ends() {
+        let body = "x".repeat(WINDOW * 3);
+        // Also after an odd end, for example from a version that cut texts in another way.
+        [1, OVERLAP, WINDOW, WINDOW + 7, body.len() - 1]
+            .into_iter()
+            .for_each(|indexed_to| {
+                let parts = chunks("title", &body, indexed_to);
+                assert_eq!(parts[0].start, indexed_to.saturating_sub(OVERLAP) as i32);
+                assert!(parts.windows(2).all(|w| w[1].start < w[0].end));
+                assert_eq!(parts.last().map(|p| p.end), Some(body.len() as i32));
+                assert!(parts[0].end > indexed_to as i32, "no progress");
+            });
     }
 
     #[test]
