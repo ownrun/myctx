@@ -15,7 +15,7 @@ use myctx_core::db::DbPools;
 use myctx_database_tests::enroll_embeddings;
 use myctx_files::text::{Extractor, UnreadableFiles};
 use myctx_store::embeddings::{model_identity, run_indexer};
-use myctx_test_support::fixtures::{TestServer, WebClient, json_str, json_uuid};
+use myctx_test_support::fixtures::{NewFile, TestServer, json_arr, json_str, json_uuid};
 use myctx_types::{ApprovalTime, EmbeddingProfile, FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -86,9 +86,10 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         .await?;
     env.check_indexing_wakeups(true, true)?;
     env.check_indexing_wakeups(false, false)?;
-    let mut replacement = upload("renamed.txt", "Z2hp");
-    replacement["replace_file_id"] = file["id"].clone();
-    replacement["expected_revision"] = file["revision"].clone();
+    let replacement = json!({
+        "replace_file_id":file["id"], "expected_revision":file["revision"], "filename":"renamed.txt",
+        "mime_type":"text/plain", "content_base64":"Z2hp", "reason":"test indexing"
+    });
     env.tool_ok(&jwt, "upload_file", replacement.clone())
         .await?;
     env.check_indexing_wakeups(true, true)?;
@@ -97,14 +98,14 @@ pub async fn wakeups(env: &TestServer) -> Result<()> {
         .await?;
     env.check_indexing_wakeups(false, false)?;
 
-    // Names are searchable before extraction. Only the current one matches.
-    let hits = env
-        .tool_ok(&jwt, "search_documents", json!({"query":"renamed.txt"}))
-        .await?;
-    assert_eq!(hits["documents"][0]["id"], file["id"]);
-    assert_eq!(hits["documents"][0]["kind"], "file");
-    let old = alice.get_json("/api/content/files?q=one.txt").await?;
-    assert_eq!(old["files"], json!([]));
+    // A name is searchable before extraction. A replaced file keeps its name.
+    for (query, expected) in [("one", vec![&file["id"]]), ("renamed", vec![])] {
+        let hits = env
+            .tool_ok(&jwt, "search_documents", json!({"query":query}))
+            .await?;
+        let found: Vec<_> = json_arr(&hits, "documents")?.iter().map(|hit| &hit["id"]).collect();
+        assert_eq!(found, expected, "{query}");
+    }
     env.check_indexing_wakeups(false, false)?;
     Ok(())
 }
@@ -256,7 +257,7 @@ pub async fn run(hybrid: bool) -> Result<()> {
 async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
     let mut tx = env.ephemeral_admin_pool.begin().await?;
     tx.execute(
-        "LOCK TABLE context.search_settings, context.document_embeddings IN ACCESS EXCLUSIVE MODE",
+        "LOCK TABLE context.search_settings, context.record_chunks IN ACCESS EXCLUSIVE MODE",
     )
     .await?;
     let wait_for_both = async {
@@ -265,7 +266,7 @@ async fn check_parallel_search(env: &TestServer, jwt: &str) -> Result<()> {
                 "SELECT count(DISTINCT pid) = 2 AND count(DISTINCT relation) = 2
                  FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database
                     WHERE datname = current_database()) AND relation IN
-                    ('context.search_settings'::regclass,'context.document_embeddings'::regclass)",
+                    ('context.search_settings'::regclass,'context.record_chunks'::regclass)",
             )
             .fetch_one(&mut *tx)
             .await?;
@@ -336,7 +337,7 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
             env.pools.clone(),
             stop,
         ),
-        "SELECT count(*) FROM context.document_embeddings",
+        "SELECT count(*) FROM context.record_chunks",
         1,
     );
     let (article, ()) = tokio::time::timeout(Duration::from_secs(10), async {
@@ -350,18 +351,19 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     // last hit a weaker semantic match as well, so it competes in both lists.
     let mut tx = env.begin_user_tx(env.alice_id).await?;
     sqlx::query(
-        "INSERT INTO context.records(space,title,body)
-         SELECT context.acting_user(),'Message '||n,'Please review repo changes'
+        "SELECT context.add_record('document',context.acting_user(),'Message '||n,'Please review repo changes')
          FROM generate_series(1,40) n",
     )
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     sqlx::query(
-        "INSERT INTO context.document_embeddings(document_id,model,chunk_no,start_char,end_char,embedding)
-         SELECT i.id,e.model,0,0,10,ARRAY[0,0,1,2]::real[]
-         FROM context.records i CROSS JOIN context.document_embeddings e
-         WHERE i.title='Message 40' AND e.document_id=$1",
+        "INSERT INTO context.record_chunks
+           (version_id,record_id,model,extractor,page_no,chunk_no,start_char,end_char,embedding)
+         SELECT v.id,v.record_id,c.model,0,0,0,0,10,ARRAY[0,0,1,2]::real[]
+         FROM context.records r JOIN context.record_versions v ON v.record_id=r.id
+         CROSS JOIN context.record_chunks c
+         WHERE r.title='Message 40' AND c.record_id=$1",
     )
     .bind(article)
     .execute(&env.ephemeral_admin_pool)
@@ -476,13 +478,13 @@ async fn exercise_hybrid(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Resul
     Ok(())
 }
 
-// The extractor signalled only its own process. Abandon a committed claim
+// The extractor signalled only its own process. Abandon committed claims
 // on a second connection, then let a fresh indexer discover the work by polling.
 #[expect(
     clippy::disallowed_methods,
     reason = "the embedding queue lives in mcp.*"
 )]
-async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend) -> Result<()> {
+async fn recover_indexing(env: &TestServer, backend: EmbeddingBackend) -> Result<()> {
     let mut worker = PgConnection::connect(&env.proxy_url).await?;
     let (model, _) = model_identity(&backend)?;
     let claim = || {
@@ -492,7 +494,11 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
         .bind(model.as_str())
         .bind([FILE_EXTRACTOR_VERSION, IMPORTED_OCR_VERSION])
     };
-    let ticket = claim().fetch_one(&mut worker).await?;
+    let mut tickets = Vec::new();
+    while let Some(ticket) = claim().fetch_optional(&mut worker).await? {
+        tickets.push(ticket);
+    }
+    assert_eq!(tickets.len(), 4, "one for each record");
     worker.close().await?;
 
     let replacement = DbPools::connect(&env.config).await?;
@@ -502,15 +508,14 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
             .await?
             .is_none()
     );
-    // Expire just this claim without waiting for the production timeout.
+    // Expire the claims without waiting for the production timeout.
     let expired = sqlx::query(
-        "UPDATE context.embedding_work SET ready_at='-infinity' WHERE lease=$1 AND document_id=$2",
+        "UPDATE context.embedding_work SET ready_at='-infinity' WHERE lease=ANY($1)",
     )
-    .bind(ticket)
-    .bind(doc)
+    .bind(tickets)
     .execute(&env.ephemeral_admin_pool)
     .await?;
-    assert_eq!(expired.rows_affected(), 1);
+    assert_eq!(expired.rows_affected(), 4);
 
     let (_shutdown, stop) = watch::channel(false);
     run_until(
@@ -520,9 +525,9 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
             replacement.clone(),
             stop,
         ),
-        "SELECT count(*) FROM context.target_embeddings
+        "SELECT count(*) FROM context.record_chunks
          WHERE NOT EXISTS (SELECT FROM context.embedding_work)",
-        2,
+        3,
     )
     .await?;
     replacement.close().await;
@@ -532,28 +537,31 @@ async fn recover_indexing(env: &TestServer, doc: Uuid, backend: EmbeddingBackend
 async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     enroll_embeddings(&env.ephemeral_admin_pool, env.alice_id.as_uuid()).await?;
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    let doc: Uuid = sqlx::query_scalar(
-        "INSERT INTO context.records(space,title) VALUES(context.acting_user(),'Records') RETURNING id")
-        .fetch_one(&mut *tx).await?;
-    sqlx::query("SELECT vault.save_field($1, 'door_code', 'v1:0000000000000000:value-sentinel')")
-        .bind(doc)
-        .execute(&mut *tx)
+    let mut documents = Vec::with_capacity(2);
+    for (title, sensitive) in [("Records", false), ("door_code", true)] {
+        let id: Uuid = sqlx::query_scalar(
+            "SELECT context.add_record('document',context.acting_user(),$1,p_sensitive=>$2)",
+        )
+        .bind(title)
+        .bind(sensitive)
+        .fetch_one(&mut *tx)
         .await?;
-    let pass = myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "boarding pass").await?;
-    let receipt =
-        myctx_database_tests::store_blob(&env.ephemeral_admin_pool, "purchase receipt").await?;
-    let protected: Uuid =
-        sqlx::query_scalar("SELECT vault.save_file($1, 'private.txt', 'text/plain', $2, true)")
-            .bind(doc)
-            .bind(pass)
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query("SELECT vault.save_file($1, 'public.txt', 'text/plain', $2)")
-        .bind(doc)
-        .bind(receipt)
-        .execute(&mut *tx)
-        .await?;
+        documents.push(id);
+    }
     tx.commit().await?;
+    let (doc, code) = (documents[0], documents[1]);
+    let add = async |filename, sensitive, text: &str| {
+        let file = NewFile {
+            space: &env.alice_space,
+            filename,
+            mime_type: "text/plain",
+            sensitive,
+            attach_to: Some(doc),
+        };
+        env.add_file(env.alice_id, file, text.as_bytes()).await
+    };
+    let protected = add("private.txt", true, "boarding pass").await?;
+    let public = add("public.txt", false, "purchase receipt").await?;
 
     // Raw SQL seeds bypass application signals. Only the extractor can
     // wake the embedding worker when its page inserts commit.
@@ -591,8 +599,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
             stop.clone(),
         )
     };
-    let targets = "SELECT count(*) FROM context.target_embeddings";
-    recover_indexing(env, doc, ordinary).await?;
+    recover_indexing(env, ordinary).await?;
     assert_eq!(
         take_inputs(inputs).await,
         ["Records", "public.txt", "purchase receipt"]
@@ -603,9 +610,13 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     env.ephemeral_admin_pool
         .execute("UPDATE context.embedding_queue_state SET last_seen='-infinity'")
         .await?;
-    // Reuse the ordinary index. Drop both workers before changing approvals,
-    // so live access is the only thing that can change the results.
-    run_until(env, index(trusted), targets, 5).await?;
+    run_until(
+        env,
+        index(trusted),
+        "SELECT count(*) FROM context.record_chunks",
+        6,
+    )
+    .await?;
     assert_eq!(
         take_inputs(inputs).await,
         ["boarding pass", "door_code", "private.txt"]
@@ -616,10 +627,7 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     let limited = env.mint_jwt_with_scopes("rauthy-sub-alice", "context:read")?;
     let search = |query: &str| env.tool_ok(&jwt, "search_documents", json!({"query":query}));
     let literal = search("receipt").await?;
-    assert_eq!(
-        literal["documents"][0]["matches"][0]["filename"],
-        "public.txt"
-    );
+    assert_eq!(literal["documents"][0]["id"], json!(public));
     assert!(
         inputs.lock().await.is_empty(),
         "fallback mode encoded a keyword hit"
@@ -639,40 +647,25 @@ async fn exercise(env: &TestServer, inputs: &Mutex<Vec<String>>) -> Result<()> {
     assert!(inputs.lock().await.is_empty(), "nothing in scope to rank");
     let ordinary = search("expenses").await?;
     assert_eq!(ordinary["documents"][0]["match_type"], "semantic");
-    assert_eq!(
-        ordinary["documents"][0]["matches"][0]["filename"],
-        "public.txt"
-    );
+    assert_eq!(ordinary["documents"][0]["id"], json!(public));
     let limited_result = env
         .tool_ok(&limited, "search_documents", json!({"query":"expenses"}))
         .await?;
     assert_eq!(limited_result["documents"], json!([]));
-    let field = search("combination").await?;
-    assert_eq!(field["documents"][0]["matches"][0]["key"], "door_code");
-    assert!(!field.to_string().contains("value-sentinel"));
 
-    let console = alice.get_json("/api/content/documents?q=airfare").await?;
-    let hit = &console["documents"][0]["matches"][0];
-    assert_eq!(hit["file_id"], protected.to_string());
-    assert_eq!(hit["kind"], "secret_file");
-    assert!(hit.get("excerpt").is_none());
-    assert_eq!(search("airfare").await?["documents"], json!([]));
-    let pending = env
-        .tool_ok(&jwt, "get_secret", json!({"id":doc,"file_id":protected}))
+    // The person finds sensitive records by their meaning. An assistant does not, also not with an approval, which
+    // opens the record and changes no search.
+    let ask = json!({"read_ids":[code, protected],"reason":"test search"});
+    let asked = env.tool_ok(&jwt, "create_approval_link", ask).await?;
+    alice.answer(&asked, Some(ApprovalTime::UntilEnded)).await?;
+    let console = alice
+        .get_json("/api/content/documents?q=combination")
         .await?;
-    alice.answer(&pending, Some(ApprovalTime::UntilEnded)).await?;
-    let approved = search("airfare").await?;
-    assert_eq!(&approved["documents"][0]["matches"][0], hit);
-    assert!(!approved.to_string().contains("boarding pass"));
-    let review = WebClient::approval_id_from_url(json_str(&pending, "approval_url")?)?;
-    alice
-        .post_json(
-            &format!("/api/secret-approvals/{review}"),
-            json!({"action":"revoke"}),
-            StatusCode::OK,
-        )
-        .await?;
-    assert_eq!(search("airfare").await?["documents"], json!([]));
+    assert_eq!(console["documents"][0]["id"], json!(code));
+    assert_eq!(console["documents"][0]["snippet"], "");
+    for query in ["combination", "airfare"] {
+        assert_eq!(search(query).await?["documents"], json!([]));
+    }
     take_inputs(inputs).await;
     lifecycle(env, inputs, doc).await
 }
@@ -706,12 +699,12 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     assert_eq!(take_inputs(inputs).await, ["expenses"]);
 
     // Green gets the document, public name and public page only. No
-    // re-encoding the active model, protected filename, page or field key.
+    // re-encoding the active model or sending it anything sensitive.
     run_until(
         env,
         workers(),
-        "SELECT count(*) FROM context.target_embeddings",
-        7,
+        "SELECT count(*) FROM context.record_chunks",
+        9,
     )
     .await?;
     assert_eq!(
@@ -744,7 +737,8 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     assert!(cutoff("missing", 1.5).await.is_err());
     assert!(cutoff("green", 0.0).await.is_err());
     cutoff("green", 1.5).await?;
-    assert_eq!(unrelated().await?["documents"][0]["id"], doc.to_string());
+    let wide = unrelated().await?;
+    assert!(json_arr(&wide, "documents")?.iter().any(|hit| hit["id"] == doc.to_string()));
     take_inputs(inputs).await;
     let retire = async || {
         manage(ModelAction::Retire {
@@ -763,7 +757,7 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     assert!(purge().await.is_err());
 
     let mut tx = env.begin_user_tx(env.alice_id).await?;
-    sqlx::query("UPDATE context.records SET title='Updated' WHERE id=$1")
+    sqlx::query("SELECT context.save_record($1,1,NULL,NULL,p_title=>'Updated')")
         .bind(doc)
         .execute(&mut *tx)
         .await?;
@@ -772,8 +766,8 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     run_until(
         env,
         workers(),
-        "SELECT count(*) FROM context.document_embeddings",
-        2,
+        "SELECT count(*) FROM context.record_chunks",
+        9,
     )
     .await?;
     assert_eq!(take_inputs(inputs).await, ["Updated", "green Updated"]);
@@ -784,17 +778,15 @@ async fn lifecycle(env: &TestServer, inputs: &Mutex<Vec<String>>, doc: Uuid) -> 
     retire().await?;
     purge().await?;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT (SELECT count(*) FROM context.document_embeddings)
-        + (SELECT count(*) FROM context.target_embeddings)"
-        )
-        .fetch_one(db)
-        .await?,
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM context.record_chunks")
+            .fetch_one(db)
+            .await?,
         6
     );
     // Simulate publication after a delayed HTTP response to a retired worker.
-    let result = sqlx::query("INSERT INTO context.document_embeddings
-        SELECT $1,model,0,0,0,ARRAY[1,0,0,0,0]::real[] FROM context.embedding_models WHERE name='green'")
+    let result = sqlx::query("INSERT INTO context.record_chunks
+        SELECT v.id,v.record_id,m.model,0,0,0,0,0,ARRAY[1,0,0,0,0]::real[]
+        FROM context.record_versions v, context.embedding_models m WHERE v.record_id=$1 AND m.name='green'")
         .bind(doc).execute(db).await?;
     assert_eq!(result.rows_affected(), 0);
     Ok(())
